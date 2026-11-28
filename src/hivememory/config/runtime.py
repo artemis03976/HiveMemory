@@ -4,14 +4,10 @@ from pydantic import BaseModel, ConfigDict, Field
 
 
 class MaintenanceTasksConfig(BaseModel):
-    # 检查话题是否停下或积够了材料、该沉淀；阈值是感知配置的 settle_after_seconds 与
-    # settle_after_tokens。
-    perception_settle_interval_seconds: float = Field(default=30.0)
-    enable_perception_settle: bool = Field(default=True)
-    # 检查话题是否停下或积够了材料、该写一条进展记录；阈值是感知配置的
-    # progress_record_after_seconds 与 progress_record_after_tokens。
-    perception_progress_record_interval_seconds: float = Field(default=30.0)
-    enable_perception_progress_record: bool = Field(default=True)
+    # 话题扫描：检查每个话题是否停下或积够了材料、该写一条进展记录或沉淀；阈值是感知配置的
+    # progress_record_after_* 与 settle_after_*。关闭时既不写进展记录，也不按停下或积量沉淀。
+    perception_scan_interval_seconds: float = Field(default=30.0)
+    enable_perception_scan: bool = Field(default=True)
     lifecycle_gc_interval_hours: int = Field(default=24)
     enable_lifecycle_gc: bool = Field(default=True)
     # 检查 idle_unload 推理模型是否空闲超时；空闲时限由各模型配置决定。
