@@ -99,7 +99,7 @@ WorkspaceAsset 的 Store、解析服务与资产端口只接收资产归属，`I
 
 Cache 命中、MTP READ/RUN、PendingAtom resolution、Artifact ref 读取、MemoryLibrary archive/revive 和 background retry 都必须由最终状态所有者重新验证资源归属与适用的 policy。Patchouli 公开入口从 `IdentityScope` 拆出这两项输入，内部读取以 `from_actor` 为可见性主体；owner-management 只跳过 actor 可见性，不跳过 Workspace 归属。上游检查不能替代下游检查，因为请求可能跨越重试、队列和子系统边界。
 
-生成后台任务的 `from_actor` 是执行该操作的发起者，不是记忆来源字段。WRITE/UPDATE 保留提交者，SETTLE 的各个触发（手动沉淀并退役、话题停下后的沉淀扫描、池满腾位置与重启后重新发起的退役沉淀）都由 `system_actor_for_workspace` 构造 `system` actor。`system` 不能成为 PRIVATE target 且无 team，因此查重只看得到 PUBLIC，不把结算内容并入相似的 PRIVATE/TEAM 记忆。四触发与真实生成链证据见 [SETTLE 集成回归](../../../tests/integration/patchouli/test_settlement_identity.py)。
+生成后台任务的 `from_actor` 是执行该操作的发起者，不是记忆来源字段。WRITE/UPDATE 保留提交者，SETTLE 的各个触发（手动沉淀并退役、话题扫描中的沉淀、池满腾位置与重启后重新发起的退役沉淀）都由 `system_actor_for_workspace` 构造 `system` actor。`system` 不能成为 PRIVATE target 且无 team，因此查重只看得到 PUBLIC，不把结算内容并入相似的 PRIVATE/TEAM 记忆。四触发与真实生成链证据见 [SETTLE 集成回归](../../../tests/integration/patchouli/test_settlement_identity.py)。
 
 ### 3.3 缓存不承载授权
 

@@ -136,7 +136,7 @@ System Import Bus
   -> PerceptionFamiliar.receive_interaction
        -> MemoryPerceptionEngine.build_block（纯算法）
        -> TopicWorkingSet lease + ShortTermMemoryStore
-  -> 话题停下后的沉淀扫描（话题留在池中） | 池满腾位置 | 手动沉淀并退役（退役前沉淀）——共用 _settle_topic
+  -> 话题扫描中的沉淀（停下或积够，话题留在池中） | 池满腾位置 | 手动沉淀并退役（退役前沉淀）——共用 _settle_topic
   -> TopicSettleMaterial
   -> background Generation task
 ```
@@ -182,10 +182,9 @@ RetrievalRequest
 
 ### 4.2 维护任务与关闭
 
-Patchouli 向全局调度器注册四个维护任务：
+Patchouli 向全局调度器注册三个维护任务：
 
-- `perception_settle`：扫描没有被占用的驻留话题，停下超过 `patchouli.perception.settle_after_seconds`、或上次沉淀之后积了超过 `settle_after_tokens` 的，沉淀有新交互的；从没接收过交互的空话题只在停下够久时退役；返回被沉淀或退役的话题 ID；
-- `perception_progress_record`：扫描没有被占用的驻留话题，停下超过 `progress_record_after_seconds`（比沉淀的短，两者看同一个访问时间）、或上一条进展记录之后积了超过 `progress_record_after_tokens` 的，为有还没整理的交互的话题在交互提交队列中排入写一条进展记录，返回排入了的话题 ID（[短期记忆](../architecture/short-term-memory.md#43-写进展记录)第 4.3 节）；
+- `perception_scan`：话题扫描，逐个检查没有被占用的驻留话题，先看写进展记录、再看沉淀，两者用同一条规则：自己的位置之后有交互，并且话题停下够久或这些交互积够了。写进展记录看 `patchouli.perception.progress_record_after_seconds` 与 `progress_record_after_tokens`，在交互提交队列中排入写一条；沉淀看 `settle_after_seconds` 与 `settle_after_tokens`（比写进展记录的大，两者看同一个访问时间），交给生成队列；从没接收过交互的空话题只在停下够久时退役。返回这一轮排入了进展记录、被沉淀或退役的话题 ID（[短期记忆](../architecture/short-term-memory.md#3-基本概念)第 3 节）；
 - `memory_gardening`：刷新生命力并归档低生命力中期记忆，返回归档数与耗时；
 - `model_idle_unload`：卸载空闲超过各自时限的 `idle_unload` 模型（第 4.1 节），返回本次卸载的模型名。
 

@@ -20,14 +20,17 @@
 触发表
 ======
 
-每个触发写四项：看什么、做什么、推进哪个位置、失败与关闭时怎样。写进展记录与沉淀两个触发各看
-两个维度，任一满足即可：话题停下多久，即驻留记录的同一个访问时间；以及各自的位置之后积了多少
-材料，即这些轮次写入时的 token 估算之和。连续进行、从不停下的话题因此也会写进展记录、也会沉淀。
-两组阈值都是写进展记录的更小：``progress_record_after_seconds`` 比 ``settle_after_seconds`` 短，
-``progress_record_after_tokens`` 比 ``settle_after_tokens`` 小，沉淀时通常已经写过一条进展记录；
-按量的阈值不超过折叠阈值（配置加载时校验），折叠时还没整理、还没沉淀而只剩摘要的部分因此少一些。
-两个维度推进的是同一个位置，刚因一个维度生成过，另一个维度从这个位置之后重新算，同一段不会再
-生成一次。
+每个触发写四项：看什么、做什么、推进哪个位置、失败与关闭时怎样。
+
+写进展记录与沉淀由同一个话题扫描（调度任务 ``perception_scan`` 调用 ``scan_topics_once``）检查：
+每个没有被占用的驻留话题先看写进展记录、再看沉淀，两者用同一条规则（``_advance_reason``）判断
+自己的位置该不该往前推：位置之后有交互，并且话题停下够久，或这些交互积够了。停下多久是驻留记录
+的同一个访问时间；积了多少是这些轮次写入时的 token 估算之和。连续进行、从不停下的话题因此也会
+写进展记录、也会沉淀。两组阈值都是写进展记录的更小：``progress_record_after_seconds`` 比
+``settle_after_seconds`` 短，``progress_record_after_tokens`` 比 ``settle_after_tokens`` 小，沉淀时
+通常已经写过一条进展记录；按量的阈值不超过折叠阈值（配置加载时校验），折叠时还没整理、还没沉淀
+而只剩摘要的部分因此少一些。两个维度推进的是同一个位置，刚因一个维度生成过，另一个维度从这个
+位置之后重新算，同一段不会再生成一次。
 
 接收一轮交互（``receive_interaction``，交互提交队列调用）
     看什么：目标是不是新话题；新话题时池是否已满。
@@ -37,7 +40,7 @@
     推进：``interaction_count``。
     失败：话题正被占用时以 ``TopicBusyError`` 失败，提交队列稍后重试（有次数上限）；目标话题
         已不在池中时以 ``ResourceNotFoundError`` 失败，提交方可以重新路由后再交。追加这一轮是
-        最后一个可能失败的步骤，失败时这一轮没有写入；已经建立的新话题没有交互，由沉淀扫描退役。
+        最后一个可能失败的步骤，失败时这一轮没有写入；已经建立的新话题没有交互，由话题扫描退役。
 
 折叠（``fold_topic``，交互提交队列的维护项）
     看什么：工作视图的 token 是否超过折叠阈值，轮数是否多于保留的最近几轮。
@@ -48,11 +51,10 @@
         照常提交；其他错误使这一项失败、不折叠，下一次接收交互时重新判断。话题正被占用时提交
         队列重试；已退役或删除时直接结束。关闭时进行中的被取消，什么也不写。
 
-写进展记录（调度任务 ``perception_progress_record`` 调用 ``scan_for_progress_record_once`` 排入
-维护项，``write_progress_entry`` 执行）
-    看什么：话题没有被占用；``recorded_until`` 之后有交互；``progress_failed_until`` 小于
-        ``interaction_count``；话题停下超过 ``progress_record_after_seconds``，或 ``recorded_until``
-        之后各轮的 token 之和超过 ``progress_record_after_tokens``。没有写进展记录的模型时不写。
+写进展记录（话题扫描排入维护项，``write_progress_entry`` 执行）
+    看什么：``progress_failed_until`` 小于 ``interaction_count``；``recorded_until`` 该往前推，
+        阈值是 ``progress_record_after_seconds`` 与 ``progress_record_after_tokens``。没有写进展
+        记录的模型时不写。
     做什么：排一项维护；执行时不取 lease，以旧进展记录与 ``recorded_until`` 之后的交互写一条，
         写完才追加；不刷新访问时间。这些交互的开头已经被折叠时（``recorded_until`` 小于
         ``folded_until``），被折叠的部分只给覆盖它们的折叠记录的摘要，其后给原文：写进展记录
@@ -62,14 +64,14 @@
         都会再排一次；生成期间话题退役或删除时这一条不记。话题已有未结束的维护项、维护已关闭
         或队列已满时这一轮不排。关闭时进行中的被取消，什么也不写。
 
-沉淀（调度任务 ``perception_settle`` 调用 ``scan_for_settle_once``）
-    看什么：话题没有被占用；话题停下超过 ``settle_after_seconds``，或 ``settled_until`` 与
-        ``settling_until`` 中较远的那个之后各轮的 token 之和超过 ``settle_after_tokens``；这个位置
-        之后有没有交互。停下够久时触发原因记为 ``IDLE_TIMEOUT``，同时积够了也一样；没停下够久、
-        只是积够了时记为 ``VOLUME_THRESHOLD``。
-    做什么：有新交互：取 lease，冻结全部交互与折叠记录交给生成队列，话题留在池中，访问时间不变，
-        话题停下的同一段时间里因此不会反复沉淀。从没接收过交互（为写入预先建立、这一轮却没有
-        交互）：停下够久时退役，日志直接删除；它没有材料，按量不会成立。其余什么也不做。
+沉淀（话题扫描）
+    看什么：``settled_until`` 与 ``settling_until`` 中较远的那个该往前推，阈值是
+        ``settle_after_seconds`` 与 ``settle_after_tokens``。停下够久时触发原因记为
+        ``IDLE_TIMEOUT``，同时积够了也一样；没停下够久、只是积够了时记为 ``VOLUME_THRESHOLD``。
+        从没接收过交互的空话题没有材料，只看停下够不够久。
+    做什么：取 lease，冻结全部交互与折叠记录交给生成队列，话题留在池中，访问时间不变，话题停下
+        的同一段时间里因此不会反复沉淀。从没接收过交互（为写入预先建立、这一轮却没有交互）：
+        退役，日志直接删除。
     推进：``settling_until``。协调器在材料里没有可生成的轮次时不建任务，这时直接推进
         ``settled_until``；工作视图总保留最近几轮，正常不会走到这一支。
     失败：接纳失败（任何异常）时只记日志，话题原样保留，下一轮再看；正被占用时这一轮跳过。
@@ -112,11 +114,11 @@
 
 关闭、崩溃
     看什么：无。
-    做什么：关闭时停掉两个扫描与话题维护，交互提交队列排空；生成队列中还没开始写入记忆的沉淀
+    做什么：关闭时停掉话题扫描与话题维护，交互提交队列排空；生成队列中还没开始写入记忆的沉淀
         丢弃，已经开始写入的写完并记下位置；话题不沉淀、不另外保存（日志随时落盘）。崩溃时
         进程内的一切同样丢失。
     推进：日志停在上一次记下的位置。
-    失败：重启后池中的话题由沉淀扫描重新沉淀，退役的话题在启动时重新发起最后一次沉淀。
+    失败：重启后池中的话题由话题扫描重新沉淀，退役的话题在启动时重新发起最后一次沉淀。
 
 lease
 =====
@@ -207,8 +209,8 @@ class PerceptionFamiliar:
         self._store = store
         self._working_set = working_set
         self._bus = bus
-        # 两个扫描的阈值（停下的秒数与积累的 token 各两个）在每次扫描时读取，配置对象被原地改写后
-        # 下一次扫描即按新值判断。
+        # 话题扫描的阈值（写进展记录与沉淀各有停下的秒数与积累的 token）在每次扫描时读取，配置
+        # 对象被原地改写后下一次扫描即按新值判断。
         self._config = config
         self._events = (runtime_events or RuntimeEventPublisher(NullRuntimeEventSink())).scoped(
             subsystem="patchouli", component="perception"
@@ -462,7 +464,7 @@ class PerceptionFamiliar:
         """写一条进展记录；触发规则见模块说明的触发表：写进展记录。
 
         生成失败时先记下失败的位置，再照常抛出，让这个维护项以失败结束。没有写进展记录的模型时
-        进展记录扫描不排，这里直接返回。
+        话题扫描不排，这里直接返回。
         """
         writer = self._progress_writer
         if writer is None:
@@ -587,80 +589,87 @@ class PerceptionFamiliar:
 
     # ========== 扫描与启动时读回 ==========
 
-    async def scan_for_settle_once(self) -> list[str]:
-        """沉淀扫描，返回被沉淀或退役的话题；触发规则见模块说明的触发表：沉淀。"""
-        settled: list[str] = []
-        for belong_to, topic_id, idle_seconds in self._working_set.list_unleased():
-            topic = self._store.get(belong_to, topic_id)
-            reason = self._settle_reason(belong_to, topic, idle_seconds)
-            if reason is None:
-                continue
-            logger.debug("话题到了沉淀的时候: topic_id=%s, reason=%s", topic_id, reason.value)
-            # 读取与 _settle_topic 取得 lease 之间没有 await，判断时的空话题在 lease 内仍为空。
-            retire = topic is not None and topic.is_empty
-            try:
-                completed, _ = await self._settle_topic(
-                    belong_to,
-                    topic_id,
-                    reason=reason,
-                    retire=retire,
-                    raise_on_admission_failure=False,
-                )
-            except TopicBusyError:  # 列出候选之后才被占用，留给下一轮
-                continue
-            if completed:
-                settled.append(topic_id)
-        return settled
-
-    def _settle_reason(
-        self, belong_to: WorkspaceIdentity, topic: TopicData | None, idle_seconds: float
-    ) -> TriggerReason | None:
-        """沉淀扫描对一个话题的判断：停下够久时记为停下，这时还没沉淀的材料积够了也一样；没停下
-        够久、还没沉淀的材料积够了时记为按量；都不满足时为 ``None``。
-
-        从没接收过交互的空话题没有材料，按量对它不成立，只在停下够久时退役。
-        """
-        if idle_seconds > self._config.settle_after_seconds:
-            return TriggerReason.IDLE_TIMEOUT
-        if topic is None:
-            return None
-        unsettled_tokens = self._tokens_after(
-            topic, self._settled_or_settling_until(belong_to, topic)
-        )
-        if unsettled_tokens > self._config.settle_after_tokens:
-            return TriggerReason.VOLUME_THRESHOLD
-        return None
-
-    async def scan_for_progress_record_once(
+    async def scan_topics_once(
         self, schedule_progress_entry: Callable[[WorkspaceIdentity, str], Awaitable[bool]]
     ) -> list[str]:
-        """进展记录扫描，返回排入了写一条进展记录的话题；触发规则见模块说明的触发表：写进展记录。
+        """话题扫描，返回这一轮排入了进展记录、被沉淀或退役的话题；触发规则见模块说明的触发表：
+        写进展记录、沉淀。
 
-        ``schedule_progress_entry`` 是交互提交队列的排入函数，没有排入时返回假。
+        每个没有被占用的驻留话题先看要不要写一条进展记录，再看要不要沉淀，两者都以
+        ``_advance_reason`` 判断自己的位置是否该往前推。``schedule_progress_entry`` 是交互提交
+        队列的排入函数，没有排入时返回假。
         """
-        if self._progress_writer is None:
-            return []
-        scheduled: list[str] = []
+        touched: list[str] = []
         for belong_to, topic_id, idle_seconds in self._working_set.list_unleased():
-            topic = self._store.get(belong_to, topic_id)
-            if topic is None:
-                continue
-            if topic.recorded_until == topic.interaction_count:
-                continue
-            if self._working_set.progress_failed_until(belong_to, topic_id) >= (
-                topic.interaction_count
-            ):
-                continue
-            stopped = idle_seconds > self._config.progress_record_after_seconds
-            piled_up = (
-                self._tokens_after(topic, topic.recorded_until)
-                > self._config.progress_record_after_tokens
+            scheduled = await self._schedule_progress_entry_if_due(
+                belong_to, topic_id, idle_seconds, schedule_progress_entry
             )
-            if not (stopped or piled_up):
-                continue
-            if await schedule_progress_entry(belong_to, topic_id):
-                scheduled.append(topic_id)
-        return scheduled
+            settled = await self._settle_if_due(belong_to, topic_id, idle_seconds)
+            if scheduled or settled:
+                touched.append(topic_id)
+        return touched
+
+    async def _schedule_progress_entry_if_due(
+        self,
+        belong_to: WorkspaceIdentity,
+        topic_id: str,
+        idle_seconds: float,
+        schedule_progress_entry: Callable[[WorkspaceIdentity, str], Awaitable[bool]],
+    ) -> bool:
+        """话题扫描中写进展记录的一步，返回是否排入；触发规则见模块说明的触发表：写进展记录。"""
+        if self._progress_writer is None:
+            return False
+        topic = self._store.get(belong_to, topic_id)
+        if topic is None:
+            return False
+        if self._working_set.progress_failed_until(belong_to, topic_id) >= topic.interaction_count:
+            return False
+        reason = self._advance_reason(
+            topic,
+            topic.recorded_until,
+            idle_seconds,
+            after_seconds=self._config.progress_record_after_seconds,
+            after_tokens=self._config.progress_record_after_tokens,
+        )
+        if reason is None:
+            return False
+        return await schedule_progress_entry(belong_to, topic_id)
+
+    async def _settle_if_due(
+        self, belong_to: WorkspaceIdentity, topic_id: str, idle_seconds: float
+    ) -> bool:
+        """话题扫描中沉淀的一步，返回是否沉淀或退役；触发规则见模块说明的触发表：沉淀。"""
+        topic = self._store.get(belong_to, topic_id)
+        if topic is None or topic.is_empty:
+            # 存储里已经没有的话题与从没接收过交互的空话题没有材料，只在停下够久时清掉陈旧的
+            # 驻留记录或退役。
+            if idle_seconds <= self._config.settle_after_seconds:
+                return False
+            reason: TriggerReason | None = TriggerReason.IDLE_TIMEOUT
+        else:
+            reason = self._advance_reason(
+                topic,
+                self._settled_or_settling_until(belong_to, topic),
+                idle_seconds,
+                after_seconds=self._config.settle_after_seconds,
+                after_tokens=self._config.settle_after_tokens,
+            )
+        if reason is None:
+            return False
+        logger.debug("话题到了沉淀的时候: topic_id=%s, reason=%s", topic_id, reason.value)
+        # 读取与 _settle_topic 取得 lease 之间没有 await，判断时的空话题在 lease 内仍为空。
+        retire = topic is not None and topic.is_empty
+        try:
+            completed, _ = await self._settle_topic(
+                belong_to,
+                topic_id,
+                reason=reason,
+                retire=retire,
+                raise_on_admission_failure=False,
+            )
+        except TopicBusyError:  # 列出候选之后才被占用，留给下一轮
+            return False
+        return completed
 
     def restore_topics(self, topics: Sequence[TopicData]) -> None:
         """为从日志读回的话题登记驻留；触发规则见模块说明的触发表：启动。
@@ -751,6 +760,30 @@ class PerceptionFamiliar:
         已经完成的。按量判断与冻结材料都从这里算起，刚按量沉淀过的一段因此不会再沉淀一次。
         """
         return max(topic.settled_until, self._working_set.settling_until(belong_to, topic.topic_id))
+
+    @classmethod
+    def _advance_reason(
+        cls,
+        topic: TopicData,
+        position: int,
+        idle_seconds: float,
+        *,
+        after_seconds: float,
+        after_tokens: int,
+    ) -> TriggerReason | None:
+        """写进展记录与沉淀共用的规则：第 ``position`` 轮之后有交互，并且话题停下超过
+        ``after_seconds``，或这些交互积了超过 ``after_tokens``，这个位置就该往前推。
+
+        停下够久时返回 ``IDLE_TIMEOUT``，同时积够了也一样；只是积够了时返回 ``VOLUME_THRESHOLD``；
+        不该推时返回 ``None``。写进展记录只看是不是 ``None``，沉淀把它记作这次沉淀的原因。
+        """
+        if position >= topic.interaction_count:
+            return None
+        if idle_seconds > after_seconds:
+            return TriggerReason.IDLE_TIMEOUT
+        if cls._tokens_after(topic, position) > after_tokens:
+            return TriggerReason.VOLUME_THRESHOLD
+        return None
 
     @staticmethod
     def _tokens_after(topic: TopicData, position: int) -> int:

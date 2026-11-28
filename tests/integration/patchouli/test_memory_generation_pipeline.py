@@ -551,7 +551,7 @@ def _wire_process(
     """一次运行的 Patchouli：真实感知、生成控制面与数据面，话题日志写在 ``topic_dir``。
 
     中期库跨运行共用；话题池按启动顺序从同一目录的日志读回。驻留时钟每读一次前进 10000 秒，
-    超过缺省的沉淀阈值，话题在下一次沉淀扫描时总是停下够久。
+    超过缺省的沉淀阈值，话题在下一次话题扫描时总是停下够久。
     """
     bus = PatchouliBus()
     store = ShortTermMemoryStore(JsonlShortTermStorage(topic_dir))
@@ -611,7 +611,7 @@ async def test_restart_reads_topics_back_and_resettles_what_shutdown_dropped(
     memory_library, artifact_engine, tmp_path
 ):
     """正常关闭后用同一目录重启：话题连同本话题生成的记忆与沉淀进度读回，新交互写进同一个话题；关闭时
-    排队中的沉淀没有保存，重启后的沉淀扫描重新沉淀它，复述第一次沉淀所建记忆的草稿被丢弃。"""
+    排队中的沉淀没有保存，重启后的话题扫描重新沉淀它，复述第一次沉淀所建记忆的草稿被丢弃。"""
     topic_dir = tmp_path / "topics"
     work_path = tmp_path / "pending_generation.json"
     extractor = AsyncMock()
@@ -625,11 +625,11 @@ async def test_restart_reads_topics_back_and_resettles_what_shutdown_dropped(
     controller, perception, _ = _wire_process(memory_library, engine, artifact_engine, topic_dir)
     await controller.start()
     topic_id = await _apply(perception, "how do we deploy now")
-    await perception.scan_for_settle_once()
+    await perception.scan_topics_once(AsyncMock(return_value=False))
     await controller.wait_all()
     await _apply(perception, "and staging?", topic_id)
     await controller.stop_dispatch()
-    await perception.scan_for_settle_once()
+    await perception.scan_topics_once(AsyncMock(return_value=False))
     saved = await controller.save_unfinished(work_path)
     await controller.stop()
 
@@ -639,7 +639,7 @@ async def test_restart_reads_topics_back_and_resettles_what_shutdown_dropped(
     try:
         restored = store.get(_identity_scope().workspace_identity, topic_id)
         await _apply(perception, "and production?", topic_id)
-        await perception.scan_for_settle_once()
+        await perception.scan_topics_once(AsyncMock(return_value=False))
         await controller.wait_all()
     finally:
         await controller.stop()
@@ -685,7 +685,7 @@ async def test_last_settlement_of_a_retired_topic_knows_what_earlier_settlements
     await controller.start()
     try:
         topic_id = await _apply(perception, "how do we deploy now")
-        await perception.scan_for_settle_once()
+        await perception.scan_topics_once(AsyncMock(return_value=False))
         await _apply(perception, "and staging?", topic_id)
         await perception.settle_and_retire_topic(_identity_scope().workspace_identity, topic_id)
         release.set()
@@ -719,7 +719,7 @@ async def test_retired_topic_last_settlement_is_resubmitted_after_restart(
     controller, perception, _ = _wire_process(memory_library, engine, artifact_engine, topic_dir)
     await controller.start()
     topic_id = await _apply(perception, "how do we deploy now")
-    await perception.scan_for_settle_once()
+    await perception.scan_topics_once(AsyncMock(return_value=False))
     [earlier] = await controller.list_tasks()
     await asyncio.wait_for(started.wait(), timeout=5)
     await _apply(perception, "and staging?", topic_id)
@@ -773,10 +773,10 @@ async def test_crash_keeps_completed_progress_and_redoes_the_settlement_in_fligh
     second_run.extract.return_value = []
     try:
         topic_id = await _apply(perception, "how do we deploy now")
-        await perception.scan_for_settle_once()
+        await perception.scan_topics_once(AsyncMock(return_value=False))
         await crashed.wait_all()
         await _apply(perception, "and staging?", topic_id)
-        await perception.scan_for_settle_once()
+        await perception.scan_topics_once(AsyncMock(return_value=False))
         await asyncio.wait_for(in_flight.wait(), timeout=5)
 
         controller, perception, store = await _start_process(
@@ -787,7 +787,7 @@ async def test_crash_keeps_completed_progress_and_redoes_the_settlement_in_fligh
         )
         try:
             restored = store.get(_identity_scope().workspace_identity, topic_id)
-            await perception.scan_for_settle_once()
+            await perception.scan_topics_once(AsyncMock(return_value=False))
             await controller.wait_all()
         finally:
             await controller.stop()

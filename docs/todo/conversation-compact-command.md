@@ -21,7 +21,7 @@ last_reviewed: 2026-10-20
 ConversationSession 落地后，前台对话与后台的记忆 Topic 管理是两项各自独立的工作：
 
 - **compact 归属前台**：压缩的对象是 CPU 基于会话派生的上下文。用户发出的 `/compact` 指令，对外部 Actor 是触发其 harness 自带的压缩，对 Alice 则需要 Alice 自己实现压缩。
-- **后台的记忆 Topic 管理继续使用 page folding**：主要面向 Topic 累计消息过长时，保证输入 Patchouli 记忆生成的资料不会导致上下文爆炸。这是另一个问题，候选优化见[短期记忆 Idea](../ideas/short-term-memory-and-context-compaction.md#6-折叠只为材料服务)，不在本 Todo 范围内。
+- **后台的记忆 Topic 管理继续使用 page folding**：主要面向 Topic 累计消息过长时，保证输入 Patchouli 记忆生成的资料不会导致上下文爆炸。这是另一个问题，候选优化见[短期记忆 Idea](../ideas/short-term-memory-and-context-compaction.md#61-折叠)，不在本 Todo 范围内。
 
 本 Todo 由原“Topic `/compact` 系统指令接入”（`docs/todo/topic-compact-command-ingress.md`，重写前最后版本见 commit `74b5056`）重写。原问题——用户能从聊天前端用 `/compact` 压缩上下文——仍然有效，但形式发生了变化：压缩对象从 Patchouli 的 Topic 工作集改为 CPU 的会话上下文。原设计中经 Gateway dispatcher 执行命令、由前端传播 `current_topic_id`、调用 Patchouli Topic manual compact 的路径不再成立：dispatcher 已删除，前端回归会话模型后已取消“当前 Topic”概念。
 

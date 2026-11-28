@@ -1,12 +1,13 @@
 """话题沉淀的发起者与生成查重可见性跨组件回归。"""
 
-from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
 from hivememory.config.patchouli import (
     ArtifactConfig,
     DeduplicatorConfig,
+    MemoryPerceptionConfig,
     PerceptionEngineConfig,
 )
 from hivememory.core.constants import SYSTEM_AGENT_ID
@@ -252,7 +253,7 @@ async def test_settle_scan_persists_public_memory_without_merging_similar_privat
         store=store,
         working_set=TopicWorkingSet(clock=clock),
         bus=bus,
-        config=SimpleNamespace(settle_after_seconds=5),
+        config=MemoryPerceptionConfig(settle_after_seconds=5),
     )
     await controller.start()
     try:
@@ -263,7 +264,7 @@ async def test_settle_scan_persists_public_memory_without_merging_similar_privat
             interaction_id="idle-interaction",
         )
         clock.value = 6
-        assert await perception.scan_for_settle_once() == [topic_id]
+        assert await perception.scan_topics_once(AsyncMock(return_value=False)) == [topic_id]
         (task,) = await controller.list_tasks()
         completed = await controller.wait_task(task.task_id, timeout=2)
 

@@ -11,7 +11,7 @@ Bus（Generation 队列）是边界之外协作者，使用 Mock，时间使用�
   折叠摘要按顺序拼接、失败后话题完整且可再次折叠、占用时 busy 拒绝、话题已退役时直接结束、
   未超保留块数不折叠
 - settle_and_retire_topic / delete_topic 具名用例，含 admission 失败可重试、已沉淀的话题退役不生成
-- scan_for_settle_once：话题停下够久时只沉淀，话题留在话题池、访问时间不变，没有新交互不再沉淀；
+- 话题扫描中的沉淀：话题停下够久时只沉淀，话题留在话题池、访问时间不变，没有新交互不再沉淀；
   从没接收过交互的空话题停下够久时直接退役；从不停下的话题积够了还没沉淀的交互时按量沉淀、留在
   池中，在途的那一段不再计入，空话题不因按量退役；两个维度同时成立时记为停下；折叠后沉淀携带
   被折叠的轮次
@@ -23,7 +23,7 @@ Bus（Generation 队列）是边界之外协作者，使用 Mock，时间使用�
 - 进展记录：话题停下超过阈值、或还没整理的交互积累超过阈值时排入写一条，写一条只看旧进展记录与
   还没整理的交互（其中已经被折叠的只给覆盖它们的折叠记录的摘要），写下之后两个维度都从这一条之后
   算，没有新交互不再排入；失败后同一位置不重试，有新交互后再写；写一条不取 lease，生成期间话题
-  退役时这一条不记
+  退役时这一条不记；两件事都到了时，同一次话题扫描既排入写一条、又沉淀
 """
 
 import asyncio
@@ -630,7 +630,7 @@ class TestNamedUseCases:
             interaction_id="i-1",
         )
         clock.advance(100)
-        assert await familiar.scan_for_settle_once() == [topic_id]
+        assert await familiar.scan_topics_once(_ScheduledEntries()) == [topic_id]
 
         result = await familiar.settle_and_retire_topic(scope.workspace_identity, topic_id)
 
@@ -751,7 +751,7 @@ class TestNamedUseCases:
         assert store.get(scope.workspace_identity, topic_id) is None
 
 
-# ========== 沉淀扫描 ==========
+# ========== 话题扫描 ==========
 
 
 class TestMaintenance:
@@ -779,7 +779,7 @@ class TestMaintenance:
             interaction_id="i-2",
         )
 
-        flushed = await familiar.scan_for_settle_once()
+        flushed = await familiar.scan_topics_once(_ScheduledEntries())
 
         assert flushed == [stale_id]
         assert store.get(scope.workspace_identity, stale_id).settled_until == 1
@@ -827,7 +827,7 @@ class TestMaintenance:
         bus.request = AsyncMock(side_effect=admit)
         clock.advance(100)
 
-        scan = asyncio.create_task(familiar.scan_for_settle_once())
+        scan = asyncio.create_task(familiar.scan_topics_once(_ScheduledEntries()))
         await asyncio.wait_for(admitting.wait(), timeout=1)
         await familiar.record_generated_memories(
             topic_id, belong_to=workspace, generated=frozenset({"m"}), absorbed_into={}
@@ -851,7 +851,7 @@ class TestMaintenance:
         clock.advance(100)
         working_set.acquire(scope.workspace_identity, topic_id)
 
-        flushed = await familiar.scan_for_settle_once()
+        flushed = await familiar.scan_topics_once(_ScheduledEntries())
 
         assert flushed == []
         assert store.get(scope.workspace_identity, topic_id) is not None
@@ -870,13 +870,13 @@ class TestMaintenance:
         clock.advance(100)
         bus.request = AsyncMock(side_effect=RuntimeError("admission boom"))
 
-        flushed = await familiar.scan_for_settle_once()
+        flushed = await familiar.scan_topics_once(_ScheduledEntries())
 
-        # 沉淀扫描不向上传播；话题与沉淀进度不变，下一轮重试
+        # 话题扫描不向上传播；话题与沉淀进度不变，下一轮重试
         assert flushed == []
         assert store.get(scope.workspace_identity, topic_id).has_unsettled_interactions is True
         bus.request = AsyncMock(return_value=None)
-        assert await familiar.scan_for_settle_once() == [topic_id]
+        assert await familiar.scan_topics_once(_ScheduledEntries()) == [topic_id]
 
     @pytest.mark.asyncio
     async def test_scan_for_settle_settles_again_only_after_new_interactions(self, tmp_path):
@@ -891,15 +891,15 @@ class TestMaintenance:
             interaction_id="i-1",
         )
         clock.advance(100)
-        assert await familiar.scan_for_settle_once() == [topic_id]
+        assert await familiar.scan_topics_once(_ScheduledEntries()) == [topic_id]
 
         clock.advance(100)
-        assert await familiar.scan_for_settle_once() == []
+        assert await familiar.scan_topics_once(_ScheduledEntries()) == []
         assert bus.request.await_count == 1
 
         await _apply_to_topic(familiar, scope, topic_id, "2")
         clock.advance(100)
-        assert await familiar.scan_for_settle_once() == [topic_id]
+        assert await familiar.scan_topics_once(_ScheduledEntries()) == [topic_id]
 
         assert bus.request.await_count == 2
         settlement = bus.request.await_args.args[1]
@@ -918,7 +918,7 @@ class TestMaintenance:
         topic_id = await familiar.prepare_topic("NEW_TOPIC", None, None, scope.workspace_identity)
 
         clock.advance(100)
-        flushed = await familiar.scan_for_settle_once()
+        flushed = await familiar.scan_topics_once(_ScheduledEntries())
 
         assert flushed == [topic_id]
         bus.request.assert_not_awaited()
@@ -950,11 +950,11 @@ class TestMaintenance:
         store.create(workspace, topic_id="t1")
 
         await _apply_to_topic(familiar, scope, "t1", _medium_turn("a"))
-        below = await familiar.scan_for_settle_once()
+        below = await familiar.scan_topics_once(_ScheduledEntries())
         await _apply_to_topic(familiar, scope, "t1", _medium_turn("b"))
-        over = await familiar.scan_for_settle_once()
+        over = await familiar.scan_topics_once(_ScheduledEntries())
         await _apply_to_topic(familiar, scope, "t1", _medium_turn("c"))
-        after_in_flight = await familiar.scan_for_settle_once()
+        after_in_flight = await familiar.scan_topics_once(_ScheduledEntries())
 
         assert (below, over, after_in_flight) == ([], ["t1"], [])
         settlement = bus.request.await_args.args[1]
@@ -985,7 +985,7 @@ class TestMaintenance:
         await _apply_to_topic(familiar, scope, "t1", _medium_turn("a"), _medium_turn("b"))
         clock.advance(100)
 
-        assert await familiar.scan_for_settle_once() == ["t1"]
+        assert await familiar.scan_topics_once(_ScheduledEntries()) == ["t1"]
         assert bus.request.await_args.args[1].reason == TriggerReason.IDLE_TIMEOUT
 
     @pytest.mark.asyncio
@@ -1021,7 +1021,7 @@ class TestMaintenance:
         bus.request.side_effect = _accept_settlement_task
         clock.advance(100)
 
-        assert await familiar.scan_for_settle_once() == [topic_id]
+        assert await familiar.scan_topics_once(_ScheduledEntries()) == [topic_id]
 
         bus.request.assert_awaited_once()
         route, settlement = bus.request.await_args.args
@@ -1040,7 +1040,7 @@ class TestMaintenance:
 class TestSettlementProgress:
     @pytest.mark.asyncio
     async def test_accepted_settlement_stays_in_flight_until_generation_completes(self, tmp_path):
-        """接纳之后只记在途：日志中的进度不动，在途期间沉淀扫描不再沉淀同一段；生成完成后日志
+        """接纳之后只记在途：日志中的进度不动，在途期间话题扫描不再沉淀同一段；生成完成后日志
         记下进度、在途清除，此后接收新交互的话题再次停下够久时照常沉淀。"""
         clock = _FakeClock()
         familiar, store, _, bus = _make_familiar(tmp_path, settle_after=30, clock=clock)
@@ -1051,10 +1051,10 @@ class TestSettlementProgress:
             _payload("1"), belong_to=workspace, from_actor=scope.actor_identity
         )
         clock.advance(100)
-        assert await familiar.scan_for_settle_once() == [topic_id]
+        assert await familiar.scan_topics_once(_ScheduledEntries()) == [topic_id]
         in_flight = store.get(workspace, topic_id)
         clock.advance(100)
-        assert await familiar.scan_for_settle_once() == []
+        assert await familiar.scan_topics_once(_ScheduledEntries()) == []
 
         await familiar.record_settled(topic_id, belong_to=workspace, settled_until=1)
         reloaded = ShortTermMemoryStore(JsonlShortTermStorage(tmp_path / "topics"))
@@ -1064,7 +1064,7 @@ class TestSettlementProgress:
 
         assert in_flight.settled_until == 0
         assert reloaded.get(workspace, topic_id).settled_until == 1
-        assert await familiar.scan_for_settle_once() == [topic_id]
+        assert await familiar.scan_topics_once(_ScheduledEntries()) == [topic_id]
         assert bus.request.await_count == 2
 
     @pytest.mark.asyncio
@@ -1106,7 +1106,7 @@ class TestSettlementProgress:
             _payload("1"), belong_to=workspace, from_actor=scope.actor_identity
         )
         clock.advance(100)
-        await familiar.scan_for_settle_once()
+        await familiar.scan_topics_once(_ScheduledEntries())
 
         result = await familiar.settle_and_retire_topic(workspace, topic_id)
         kept = _log_exists(tmp_path, topic_id)
@@ -1121,7 +1121,7 @@ class TestSettlementProgress:
 
 
 class _ScheduledEntries:
-    """进展记录扫描排入维护项的替身：记下排入的话题，总是排入成功。"""
+    """话题扫描排入维护项的替身：记下排入的话题，总是排入成功。"""
 
     def __init__(self) -> None:
         self.topics: list[str] = []
@@ -1139,7 +1139,7 @@ class TestProgressRecord:
         clock = _FakeClock()
         llm = ScriptedLLMService('{"entry": "讨论了发布顺序"}', '{"entry": "定下先发 staging"}')
         familiar, store, _, _ = _make_familiar(
-            tmp_path, clock=clock, progress_record_after=30, progress_llm=llm
+            tmp_path, clock=clock, settle_after=999999, progress_record_after=30, progress_llm=llm
         )
         scope = _identity_scope()
         belong_to = scope.workspace_identity
@@ -1159,14 +1159,14 @@ class TestProgressRecord:
         clock.advance(100)
         await apply("fresh")
         first_scan = _ScheduledEntries()
-        assert await familiar.scan_for_progress_record_once(first_scan) == [stopped]
+        assert await familiar.scan_topics_once(first_scan) == [stopped]
         await familiar.write_progress_entry(belong_to, stopped)
         clock.advance(100)
         after_entry = _ScheduledEntries()
-        await familiar.scan_for_progress_record_once(after_entry)
+        await familiar.scan_topics_once(after_entry)
         await apply("q3", stopped)
         clock.advance(100)
-        await familiar.scan_for_progress_record_once(_ScheduledEntries())
+        await familiar.scan_topics_once(_ScheduledEntries())
         await familiar.write_progress_entry(belong_to, stopped)
 
         topic = store.get(belong_to, stopped)
@@ -1184,6 +1184,30 @@ class TestProgressRecord:
         assert "q1" not in second_input and "q2" not in second_input
 
     @pytest.mark.asyncio
+    async def test_one_scan_schedules_an_entry_and_settles_the_same_topic(self, tmp_path):
+        """写进展记录与沉淀在同一个话题扫描里检查：两者都到了时，同一轮既排入写一条、又沉淀，
+        返回的话题只列一次。"""
+        clock = _FakeClock()
+        llm = ScriptedLLMService('{"entry": "讨论了发布顺序"}')
+        familiar, store, _, _ = _make_familiar(
+            tmp_path, clock=clock, settle_after=60, progress_record_after=30, progress_llm=llm
+        )
+        scope = _identity_scope()
+        belong_to = scope.workspace_identity
+        topic_id = await familiar.receive_interaction(
+            _payload("q1"),
+            belong_to=belong_to,
+            from_actor=scope.actor_identity,
+            interaction_id="i-1",
+        )
+        clock.advance(100)
+        entries = _ScheduledEntries()
+
+        assert await familiar.scan_topics_once(entries) == [topic_id]
+        assert entries.topics == [topic_id]
+        assert store.get(belong_to, topic_id).settled_until == 1
+
+    @pytest.mark.asyncio
     async def test_active_topic_gets_an_entry_once_its_unrecorded_turns_pile_up(self, tmp_path):
         """从不停下的话题，还没整理的交互积累超过阈值时排入写一条，没超过时不排；写下一条之后
         两个维度都从它之后算：话题停下够久不再为同一段排入，之后的交互没积够时也不排。"""
@@ -1192,6 +1216,7 @@ class TestProgressRecord:
         familiar, store, _, _ = _make_familiar(
             tmp_path,
             clock=clock,
+            settle_after=999999,
             progress_record_after=30,
             progress_record_after_tokens=_VOLUME_TOKENS,
             progress_llm=llm,
@@ -1201,14 +1226,14 @@ class TestProgressRecord:
         store.create(belong_to, topic_id="t1")
 
         await _apply_to_topic(familiar, scope, "t1", _medium_turn("a"))
-        below = await familiar.scan_for_progress_record_once(_ScheduledEntries())
+        below = await familiar.scan_topics_once(_ScheduledEntries())
         await _apply_to_topic(familiar, scope, "t1", _medium_turn("b"))
-        over = await familiar.scan_for_progress_record_once(_ScheduledEntries())
+        over = await familiar.scan_topics_once(_ScheduledEntries())
         await familiar.write_progress_entry(belong_to, "t1")
         clock.advance(100)
-        stopped_after_entry = await familiar.scan_for_progress_record_once(_ScheduledEntries())
+        stopped_after_entry = await familiar.scan_topics_once(_ScheduledEntries())
         await _apply_to_topic(familiar, scope, "t1", _medium_turn("c"))
-        after_new_turn = await familiar.scan_for_progress_record_once(_ScheduledEntries())
+        after_new_turn = await familiar.scan_topics_once(_ScheduledEntries())
 
         assert (below, over, stopped_after_entry, after_new_turn) == ([], ["t1"], [], [])
         assert [entry.covered_until for entry in store.get(belong_to, "t1").progress_record] == [2]
@@ -1269,7 +1294,7 @@ class TestProgressRecord:
             '{"entry": "讨论了发布顺序"}',
         )
         familiar, store, _, _ = _make_familiar(
-            tmp_path, clock=clock, progress_record_after=30, progress_llm=llm
+            tmp_path, clock=clock, settle_after=999999, progress_record_after=30, progress_llm=llm
         )
         scope = _identity_scope()
         belong_to = scope.workspace_identity
@@ -1280,12 +1305,12 @@ class TestProgressRecord:
             interaction_id="i-1",
         )
         clock.advance(100)
-        assert await familiar.scan_for_progress_record_once(_ScheduledEntries()) == [topic_id]
+        assert await familiar.scan_topics_once(_ScheduledEntries()) == [topic_id]
 
         with pytest.raises(ModelProviderError):
             await familiar.write_progress_entry(belong_to, topic_id)
         clock.advance(100)
-        retried_at_same_position = await familiar.scan_for_progress_record_once(_ScheduledEntries())
+        retried_at_same_position = await familiar.scan_topics_once(_ScheduledEntries())
         await familiar.receive_interaction(
             _payload("q2"),
             belong_to=belong_to,
@@ -1294,7 +1319,7 @@ class TestProgressRecord:
             interaction_id="i-2",
         )
         clock.advance(100)
-        after_new_turn = await familiar.scan_for_progress_record_once(_ScheduledEntries())
+        after_new_turn = await familiar.scan_topics_once(_ScheduledEntries())
         await familiar.write_progress_entry(belong_to, topic_id)
 
         assert retried_at_same_position == []

@@ -184,25 +184,17 @@ class PatchouliSystem(SubsystemProtocol):
     def register_maintenance_tasks(self, scheduler: AsyncMaintenanceScheduler) -> None:
         """向全局维护器注册 Patchouli 子系统的维护任务，各任务按自己的开关启停。"""
         tasks_config = self._scheduler_config.tasks
+        # 话题扫描只挑出该写一条进展记录的话题，写一条经交互提交队列排在话题的提交之间；沉淀在
+        # 扫描中直接交给生成队列。
         scheduler.register(
             MaintenanceTaskSpec(
                 owner=self._MAINTENANCE_OWNER,
-                name="perception_settle",
-                interval_seconds=tasks_config.perception_settle_interval_seconds,
-                enabled=tasks_config.enable_perception_settle,
-            ),
-            self.runtime.perception_familiar.scan_for_settle_once,
-        )
-        # 进展记录扫描只挑出该写一条进展记录的话题，写一条经交互提交队列排在话题的提交之间。
-        scheduler.register(
-            MaintenanceTaskSpec(
-                owner=self._MAINTENANCE_OWNER,
-                name="perception_progress_record",
-                interval_seconds=tasks_config.perception_progress_record_interval_seconds,
-                enabled=tasks_config.enable_perception_progress_record,
+                name="perception_scan",
+                interval_seconds=tasks_config.perception_scan_interval_seconds,
+                enabled=tasks_config.enable_perception_scan,
             ),
             partial(
-                self.runtime.perception_familiar.scan_for_progress_record_once,
+                self.runtime.perception_familiar.scan_topics_once,
                 self._interaction_submission_queue.schedule_progress_entry,
             ),
         )
