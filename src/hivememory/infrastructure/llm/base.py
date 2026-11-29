@@ -88,6 +88,9 @@ class LLMRequestParams(BaseModel):
     temperature: float | None = Field(default=None, description="采样温度")
     top_p: float | None = Field(default=None, description="Top-p 采样率")
     max_tokens: int | None = Field(default=None, description="最大生成 token 数")
+    reasoning_effort: str | None = Field(
+        default=None, description="思考强度，原样交给提供商，例如 'none' 关闭思考"
+    )
     stop: tuple[str, ...] = Field(default=(), description="停止序列")
     json_output: bool = Field(default=False, description="是否要求 JSON 对象输出")
     tools: tuple[LLMTool, ...] = Field(default=(), description="模型可以调用的工具")

@@ -80,6 +80,7 @@ def _sdk_arguments(messages: list[dict[str, Any]], params: LLMRequestParams) -> 
         "temperature": params.temperature,
         "top_p": params.top_p,
         "max_tokens": params.max_tokens,
+        "reasoning_effort": params.reasoning_effort,
     }
     arguments.update({key: value for key, value in optional.items() if value is not None})
     if params.stop:

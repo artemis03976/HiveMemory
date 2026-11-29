@@ -387,7 +387,7 @@ class TestCredentialResolution:
 
 class TestResolve:
     def test_resolve_by_id(self, tmp_path):
-        """未给覆盖值时，请求参数取模型定义的默认值。"""
+        """未给覆盖值时，请求参数取模型定义的默认值；思考强度没有模型默认值，不发送。"""
         model = _make_model("m1", temperature=0.8, max_tokens=2048, top_p=0.9)
         registry = _make_registry(tmp_path, models=[model, _make_model("m2")])
 
@@ -396,6 +396,7 @@ class TestResolve:
         assert params.temperature == 0.8
         assert params.max_tokens == 2048
         assert params.top_p == 0.9
+        assert params.reasoning_effort is None
 
     @pytest.mark.parametrize("model_id", ["default", None])
     def test_default_and_unselected_model_resolve_to_registry_default(self, tmp_path, model_id):
@@ -418,16 +419,19 @@ class TestResolve:
         assert registry.select_model("default").id == "m2"
 
     def test_resolve_with_overrides(self, tmp_path):
-        """temperature/max_tokens/top_p 覆盖参数优先于模型默认值。"""
+        """temperature/max_tokens/top_p 覆盖参数优先于模型默认值，思考强度随选择带上。"""
         model = _make_model("m1", temperature=0.7, max_tokens=4096, top_p=1.0)
         registry = _make_registry(tmp_path, models=[model])
 
         params = registry.resolve(
-            ModelSelection(model_id="m1", temperature=0.1, max_tokens=512, top_p=0.5)
+            ModelSelection(
+                model_id="m1", temperature=0.1, max_tokens=512, top_p=0.5, reasoning_effort="none"
+            )
         )
         assert params.temperature == 0.1
         assert params.max_tokens == 512
         assert params.top_p == 0.5
+        assert params.reasoning_effort == "none"
 
     def test_select_model_not_found_raises(self, tmp_path):
         registry = _make_registry(tmp_path)

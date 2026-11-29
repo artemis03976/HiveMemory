@@ -3,7 +3,7 @@ title: Research
 status: current
 owner: project
 scope: external-systems-papers-and-technical-research
-last_reviewed: 2026-11-28
+last_reviewed: 2026-11-29
 ---
 
 # 调研资料
@@ -32,6 +32,7 @@ last_reviewed: 2026-11-28
 | Agent 上下文与记忆管理 | [Agent Harness 会话压缩技术调研](./agent-context-compaction-research.md) | 2026-10-16 | Claude Code、Codex、Hermes、pi、OpenCode V2 的固定源码/文档快照；预算、历史投影、检查点、取消与恢复。保留当时的适配建议，未做真实长会话质量对比。 |
 | 记忆系统设计 | [记忆核心的外部参考](./memory-core-external-references.md) | 2026-11-14、2026-11-15 | 八个记忆项目的写入路径与保存形态（依据 DeeperResearch 工作区的调研报告，不是源码）、VCPToolBox 的 Rust 运行时与 OneRing（基线 `73fd165`）、Anthropic 与 Perplexity 的文章、Obelisk 与 Nowledge Mem（仓库说明、演讲材料与论文摘要）；为 v0.8 记忆核心的讨论供料 |
 | Agent 上下文与记忆管理 | [GrepMem 无索引历史回查调研与适配备忘](./grepmem-lossless-history-recall.md) | 2026-11-28 | 论文 *Forget Freely, Grep Later*（`arXiv:2611.25123v1`，2026-11-18）全文与附录核对；有损压缩配无损纯文本日志与 `grep_history`、五项基准与 RL 对比、与 HiveMemory v0.8.1 进展目录的对照及话题内 `grep` 适配备忘（未复现源码与实验）。 |
+| 话题路由 | [Decision Model 技术调研与 HiveMemory 话题路由评估](./decision-models-for-topic-routing.md) | 2026-11-29 | 核对 Jev、Gemini Decision 1、OpenAI Decisions 的接口与公开实验，对照 v0.8.1 路由契约、历史误并案例和 36 项本地测试，提出区分误并、误拆与候选缺失的回放方法。真实模型路由质量待测。 |
 
 新报告按主题加入本索引；Memory 系统设计、Agent 架构、检索与存储、论文与算法等方向均可在此积累。报告增多后再按稳定主题拆分子目录。
 

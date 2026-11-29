@@ -65,12 +65,17 @@ memory_compiler:
 # ========== System Gateway 配置 ==========
 gateway:
   # 话题路由与查询分析使用的模型：model_id 引用 configs/models.yaml 中的模型（不写为默认模型），
-  # 凭证由 Provider 凭证补齐；temperature/top_p/max_tokens 覆盖模型默认值，不写时沿用。
-  # 这里写的是组件任务要求的值。整段写为 null 表示不使用 LLM。启动时解析，修改后重启生效。
+  # 凭证由 Provider 凭证补齐；temperature/top_p/max_tokens 覆盖模型默认值，不写时沿用；
+  # reasoning_effort 原样交给提供商，不写时不发送。这里写的是组件任务要求的值。整段写为 null
+  # 表示不使用 LLM。启动时解析，修改后重启生效。
   llm:
     model_id: "deepseek-chat"
     temperature: 0.0           # 网关用极低温，确保路由稳定
     max_tokens: 512
+    # 关闭思考：路由与查询分析要在几秒的步骤时限内给出一段短 JSON。DeepSeek 的模型默认开启
+    # 思考，推理计入 max_tokens 并拖长响应，开启时话题路由多半超时，temperature 也不生效。
+    # 换成不接受这个参数的模型时删掉这一行，否则每次调用都会在 SDK 或提供商处被拒绝
+    reasoning_effort: "none"
 
   context_preparation:
     session_turn_limit: 3

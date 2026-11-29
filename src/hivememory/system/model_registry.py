@@ -294,7 +294,8 @@ class ModelRegistry:
 
         Alice 与 Gateway、Patchouli 的组件共用这一入口：模型取选中定义的
         litellm_model（``model_id`` 为 None 时取默认模型），凭证取它的 provider 凭证；
-        生成参数以选择中的覆盖值优先，为 None 时取模型定义的默认值。
+        生成参数以选择中的覆盖值优先，为 None 时取模型定义的默认值。思考强度只来自
+        选择，模型定义没有它的默认值，为 None 时不发送。
 
         Raises:
             ModelNotFoundError: 同 select_model
@@ -308,6 +309,7 @@ class ModelRegistry:
             temperature=_or_default(selection.temperature, model.temperature),
             top_p=_or_default(selection.top_p, model.top_p),
             max_tokens=_or_default(selection.max_tokens, model.max_tokens),
+            reasoning_effort=selection.reasoning_effort,
         )
 
     # ------------------------------------------------------------------
