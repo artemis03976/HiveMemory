@@ -20,7 +20,7 @@ related_contracts:
 related_docs:
   - docs/workspace/README.md
   - docs/system/import-bus.md
-last_reviewed: 2026-11-26
+last_reviewed: 2026-11-28
 ---
 
 # System 配置与注册表
@@ -53,7 +53,7 @@ last_reviewed: 2026-11-26
 
 主动写入的背景轮数由 `patchouli.generation.active_recent_blocks` 控制，默认 5、最小 0；即话题过去 N 个 block 与 `fold_summary`，不含当前轮。该项与 `patchouli.perception.fold_retain_recent_blocks` 的折叠保留轮数独立，见[Patchouli 生成](../patchouli/generation.md)。
 
-话题结算的生成方式由 `patchouli.generation.settle_mode` 选择，只接受 `one_shot`（一次性生成，默认）与 `librarian`（馆长）；旧配置文件没有这一项时取默认值，升级后的结算行为不变。`patchouli.generation.librarian`（`LibrarianConfig`）是馆长的预算，只在选馆长时使用：`max_steps`（默认 12，至少 1）是一次结算中模型最多输出的动作数，`search_top_k`（默认 5，至少 1）是每次检索最多返回的记忆条数。`extractor.enabled` 是两种方式共同的开关，关闭时结算不产生记忆；`deduplicator` 只服务主动写入与一次性生成。两项都不在立即生效的字段中，保存后重启生效，改回 `one_shot` 并重启即回到一次性生成，已建成的记忆不受影响。设置页常用页“记忆”一节以下拉“话题结算时的生成方式”显示 `settle_mode`。两种方式的语义见 [Patchouli 生成](../patchouli/generation.md#31-mode-a被动观察--archive)第 3.1 节。
+话题结算的生成方式由 `patchouli.generation.settle_mode` 选择，只接受 `one_shot`（一次性生成，默认）与 `librarian`（馆长）；旧配置文件没有这一项时取默认值，升级后的结算行为不变。`patchouli.generation.librarian`（`LibrarianConfig`）是馆长的预算，只在选馆长时使用：`max_steps`（默认 50，至少 1）是一次结算中模型最多调用几次工具，按目录读回原文也算一次，`search_top_k`（默认 5，至少 1）是每次检索最多返回的记忆条数。`extractor.enabled` 是两种方式共同的开关，关闭时结算不产生记忆；`deduplicator` 只服务主动写入与一次性生成。两项都不在立即生效的字段中，保存后重启生效，改回 `one_shot` 并重启即回到一次性生成，已建成的记忆不受影响。选 `librarian` 时 `patchouli.perception.engine.summary_writer.type` 必须是 `llm`：馆长按进展记录组成的目录读原文，进展记录只由用模型的写作者写；加载时校验，不满足时加载失败，经设置页保存时以 400（`request.validation_failed`）拒绝。设置页常用页“记忆”一节以下拉“话题结算时的生成方式”显示 `settle_mode`。两种方式的语义见 [Patchouli 生成](../patchouli/generation.md#31-mode-a被动观察--archive)第 3.1 节。
 
 `patchouli.generation.transcript`（`GenerationTranscriptConfig`）只有一项 `max_result_chars`（默认 `800`，至少 1）：一轮交互材料中单条外部工具结果的字符上限。思考、工具参数与一轮的全部条目原样渲染，不受任何总量上限约束。记忆生成视图、LLM 接力摘要与逻辑块的 token 统计使用同一个上限，折叠阈值因此反映生成实际看到的材料。默认值写在 `configs/config.yaml` 中，渲染与截断规则见 [Patchouli 生成](../patchouli/generation.md)。
 
@@ -63,7 +63,7 @@ last_reviewed: 2026-11-26
 
 折叠摘要与进展记录的写法由 `patchouli.perception.engine.summary_writer` 决定：`type: llm`（随附配置）用 `patchouli.llm` 的模型写，`type: simple`（代码缺省）的折叠摘要只有标题与代码从原文取出的部分、不写进展记录。`llm` 时另有 `summary_timeout_seconds`（默认 60，大于 0），是每次摘要调用的时限；超时与提供商失败一样，这一次的折叠摘要只写代码取出的部分。折叠阈值 `engine.fold_token_threshold` 要小于 `patchouli.llm` 模型的上下文窗口：记忆生成、写进展记录与写折叠摘要都用这个模型读话题的工作视图，启动时不校验。折叠在交互提交队列中以独立工作项执行，这一项决定一次折叠最多占用一个执行槽多久。随仓库发布的 `configs/config.yaml` 不写这一项，按默认值运行，语义见[短期记忆](../architecture/short-term-memory.md#44-折叠)。
 
-话题停下多久按驻留话题的访问时间计（接收交互、为写入或读当前话题预先确定话题，以及启动读回，都会刷新它），沉淀与写进展记录两个阈值都看它：话题停下 `patchouli.perception.settle_after_seconds`（代码缺省与随附配置都是 3600）秒之后，把上次沉淀之后的新交互交给记忆生成，话题仍留在话题池；停下 `progress_record_after_seconds`（默认 1800，大于 0，随附配置 1800）秒之后，有还没整理的交互时写一条进展记录，这个阈值比沉淀的短，沉淀时通常已经写过一条。话题一直不停时，两件事也按积了多少触发：进展记录写到的位置之后各轮写入时估算的 token 之和超过 `progress_record_after_tokens`（代码缺省 8192，随附配置 32768）时写一条，已完成与在途的沉淀中较远的那个位置之后超过 `settle_after_tokens`（代码缺省 16384，随附配置 65536）时沉淀，两个键都要求大于 0；停下与积量满足一个就触发。加载时校验 `progress_record_after_tokens < settle_after_tokens <= engine.fold_token_threshold`，不满足时加载失败，经设置页保存时以 422 拒绝：按量的阈值越小于折叠阈值，折叠时还没整理或还没沉淀、只剩摘要的部分越少。写一条与用模型写的折叠摘要用同一个模型与时限（`summary_timeout_seconds`），只在 `summary_writer.type` 为 `llm`、且 `patchouli.llm` 配置了模型时写。两件事由同一个话题扫描检查：每个话题先看写进展记录、再看沉淀，周期与开关在 `scheduler.tasks.perception_scan_interval_seconds`、`enable_perception_scan`（周期默认 30 秒，默认开启）；关闭时既不写进展记录，也不按停下或积量沉淀。`patchouli.perception.max_resident_topics`（默认 5，随附配置 5）是每个 Workspace 同时驻留的话题数：建新话题时池满，最久没用的话题先沉淀再退役。语义见[短期记忆](../architecture/short-term-memory.md#3-基本概念)第 3 节。
+话题停下多久按驻留话题的访问时间计（接收交互、为写入或读当前话题预先确定话题，以及启动读回，都会刷新它），沉淀与写进展记录两个阈值都看它：话题停下 `patchouli.perception.settle_after_seconds`（代码缺省与随附配置都是 3600）秒之后，把上次沉淀之后的新交互交给记忆生成，话题仍留在话题池；停下 `progress_record_after_seconds`（默认 1800，大于 0，随附配置 1800）秒之后，有还没整理的交互时写一条进展记录，这个阈值比沉淀的短，沉淀时通常已经写过一条。话题一直不停时，两件事也按积了多少触发：进展记录写到的位置之后各轮写入时估算的 token 之和超过 `progress_record_after_tokens`（代码缺省 8192，随附配置 32768）时写一条，已完成与在途的沉淀中较远的那个位置之后超过 `settle_after_tokens`（代码缺省 16384，随附配置 65536）时沉淀，两个键都要求大于 0；停下与积量满足一个就触发。加载时校验 `progress_record_after_tokens < settle_after_tokens <= engine.fold_token_threshold`，不满足时加载失败，经设置页保存时以 400（`request.validation_failed`）拒绝：按量的阈值越小于折叠阈值，折叠时还没整理或还没沉淀、只剩摘要的部分越少。写一条与用模型写的折叠摘要用同一个模型与时限（`summary_timeout_seconds`），只在 `summary_writer.type` 为 `llm`、且 `patchouli.llm` 配置了模型时写。两件事由同一个话题扫描检查：每个话题先看写进展记录、再看沉淀，周期与开关在 `scheduler.tasks.perception_scan_interval_seconds`、`enable_perception_scan`（周期默认 30 秒，默认开启）；关闭时既不写进展记录，也不按停下或积量沉淀。`patchouli.perception.max_resident_topics`（默认 5，随附配置 5）是每个 Workspace 同时驻留的话题数：建新话题时池满，最久没用的话题先沉淀再退役。语义见[短期记忆](../architecture/short-term-memory.md#3-基本概念)第 3 节。
 
 推理模型的驻留方式按模型配置：`shared.embedding.default` 与 `patchouli.retrieval.reranker` 各有 `residency` 与 `idle_timeout_seconds`。`residency` 取 `resident`（加载后一直驻留到进程结束）或 `idle_unload`（空闲超过时限即卸载，下一次使用时重新加载），两处默认都是 `idle_unload`；`idle_timeout_seconds` 是空闲时限（大于 0），嵌入模型默认 1800 秒、重排模型默认 600 秒。检查周期与开关在 `scheduler.tasks.model_idle_unload_interval_seconds`（默认 60 秒）与 `enable_model_idle_unload`（默认开启）；关闭该任务时模型不卸载。内存充足的机器可以把两处 `residency` 设为 `resident`。语义见 [Patchouli](../patchouli/README.md#41-模型驻留与空闲卸载)。
 
@@ -86,6 +86,8 @@ last_reviewed: 2026-11-26
 会话升级后 `session_id` 实际绑定资源；缺省仍自动新建。SSE 首个事件回传会话 ID，done 以 `topic_id` 标注本轮材料归属；`topic_info` 与 `pool_topics` 已删除。Interaction codec 5 增加 `outcome`，旧版本不重放；会话仅在内存中，后端重启后前端需重新新建。
 
 升级注意（短期话题配置改名）：`patchouli.perception.idle_timeout_seconds` 改名为 `settle_after_seconds`，`progress_record_pause_seconds` 改名为 `progress_record_after_seconds`；`engine.max_resident_topics` 移到 `patchouli.perception.max_resident_topics`；`engine.relay` 改为 `engine.summary_writer`，去掉它的 `enable` 与中间的 `engine` 一层，`type` 直接写在 `summary_writer` 下；`engine.enable` 删除，感知总是开启。调度器的 `perception_idle_flush_interval_seconds`、`enable_perception_idle_flush` 改名为 `perception_scan_interval_seconds`、`enable_perception_scan`，这个话题扫描同时写进展记录。个人覆盖文件或环境变量中留有旧键时，因未知键启动失败，需要改为新键或删除；随附配置已改。
+
+升级注意（馆长按目录读取）：选了 `librarian`、而 `summary_writer` 按代码缺省 `simple` 运行或覆盖为 `simple` 的配置，升级后启动失败，要把 `summary_writer.type` 改为 `llm`，或改回 `one_shot`。`librarian.max_steps` 的默认值从 12 改为 50，读回原文也计一步；个人覆盖中写了它的按写的值运行。
 
 升级注意（语言设置改名）：`i18n.default_language` 改名为 `i18n.language`，类型收紧为 `zh` 或 `en`；个人覆盖文件或环境变量中留有旧键时启动失败，错误指出新键。Agent 图纸不再携带语言，存量图纸中的 `language` 键在读取时忽略。
 
