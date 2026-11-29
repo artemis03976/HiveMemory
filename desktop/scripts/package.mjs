@@ -8,6 +8,8 @@
  *             frontend/dist 与 integrations（外部 harness 的插件）；后端按源码位置找到
  *             随程序发布的配置、前端与插件
  *   qdrant/   qdrant.exe，取自 .hivememory/dev.env 的 QDRANT_BIN，与开发时同一个版本
+ * Electron 的运行时由 electron 包自带的 install.js 放进 node_modules/electron/dist，作为
+ * electron-builder 的 electronDist。
  * 模型不随包，首次启动时由后端下载到数据根。运行时用不到的 pip 与各包自带的测试目录不随包：
  * 随包 Python 的文件数决定安装与覆盖安装的耗时。
  *
@@ -125,11 +127,21 @@ function prepareQdrant() {
   cpSync(qdrantBin, join(BUILD_DIR, 'qdrant', 'qdrant.exe'))
 }
 
+/**
+ * 准备 Electron 的运行时。electron 包安装时不取运行时，只带一个 install.js：npm ci 之后
+ * node_modules/electron/dist 不存在，electron-builder 找不到 electronDist 就失败。install.js
+ * 从本机缓存解压，缓存里没有时下载；已经装好同一版本时直接退出。
+ */
+function prepareElectron() {
+  run('node', [join(DESKTOP_DIR, 'node_modules', 'electron', 'install.js')], DESKTOP_DIR)
+}
+
 const dirOnly = process.argv.includes('--dir')
 rmSync(BUILD_DIR, { recursive: true, force: true })
 preparePython()
 prepareBackend()
 prepareQdrant()
+prepareElectron()
 
 await builder.build({
   targets: builder.Platform.WINDOWS.createTarget(dirOnly ? 'dir' : 'nsis', builder.Arch.x64),
