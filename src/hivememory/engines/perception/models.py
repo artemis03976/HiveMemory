@@ -18,6 +18,7 @@ from hivememory.core.models import (
     TopicAssetBinding,
     TopicData,
     TopicFold,
+    TopicProgressEntry,
     WorkspaceIdentity,
     topic_fold_summary,
     topic_working_blocks,
@@ -48,10 +49,10 @@ class TopicSettleMaterial(BaseModel):
     """
     沉淀时感知层交给生成层的材料
 
-    沉淀时冻结话题的全部交互记录与折叠记录，发送给 Generation 模块：
+    沉淀时冻结话题的全部交互记录、折叠记录与进展记录，发送给 Generation 模块：
     来源 InteractionArtifact 覆盖全部轮次（包括已折叠的轮次）并带上折叠记录；
-    生成材料仍是工作视图（``fold_summary`` 与未折叠的 blocks），与 ``TopicData``
-    同一派生。字段转换统一由 :meth:`from_topic_data` 完成。
+    工作视图（``fold_summary`` 与未折叠的 blocks）与 ``TopicData`` 同一派生，一次性生成
+    读它；馆长按进展记录组成的目录读全部交互。字段转换统一由 :meth:`from_topic_data` 完成。
     """
 
     topic_id: str = Field(..., description="话题 ID")
@@ -66,6 +67,11 @@ class TopicSettleMaterial(BaseModel):
     folds: tuple[TopicFold, ...] = Field(
         default_factory=tuple,
         description="话题的全部折叠记录，按折叠顺序",
+    )
+    # 各条与交互记录一致由 TopicData 的校验保证，这里不再校验。
+    progress_record: tuple[TopicProgressEntry, ...] = Field(
+        default_factory=tuple,
+        description="冻结材料时话题的进展记录，按写下的顺序",
     )
 
     # 冻结材料时话题实际使用的附件关系。进入生成队列后不再读话题；codec 与重试必须原样
@@ -139,6 +145,7 @@ class TopicSettleMaterial(BaseModel):
             topic_summary=topic_data.topic_summary,
             interactions=topic_data.interactions,
             folds=topic_data.folds,
+            progress_record=topic_data.progress_record,
             asset_bindings=topic_data.bindings,
             topic_generated_memory_ids=topic_data.topic_generated_memory_ids,
             reason=reason,

@@ -118,16 +118,17 @@ def _require_exact_keys(
 
 
 class _MemoryGenerationWorkAdapter:
-    """Memory Generation 私有工作信封 1.6 的队列适配器。
+    """Memory Generation 私有工作信封 1.7 的队列适配器。
 
     适配器集中定义工作标识、同 topic 顺序键和幂等键，并负责在每次执行尝试前
     重建独立的领域任务对象。1.3 起生成材料的轮次带轮次标识与段，交互记录的
     事件带响应序号；1.4 起任务带话题是否随这次沉淀退役；1.5 起生成材料的折叠摘要
-    叫 ``fold_summary``；1.6 起生成请求中本话题生成的记忆叫 ``topic_generated_memory_ids``。
+    叫 ``fold_summary``；1.6 起生成请求中本话题生成的记忆叫 ``topic_generated_memory_ids``；
+    1.7 起生成请求带馆长按目录读取时的进展记录（``progress_record``）。
     """
 
     kind = "patchouli.memory_generation"
-    schema_version = "1.6"
+    schema_version = "1.7"
 
     @staticmethod
     def identity(work: _MemoryGenerationWork) -> QueueTaskIdentity:
@@ -341,12 +342,27 @@ class MemoryGenerationHandle(TaskHandle[MemoryGenerationResults]):
         self._commit_started = True
 
 
-class _SavedWorkV15Adapter(_MemoryGenerationWorkAdapter):
+class _SavedWorkV16Adapter(_MemoryGenerationWorkAdapter):
+    """只用于读回升级前以 1.6 保存的工作：那时生成请求还不带进展记录。
+
+    补为空的进展记录：馆长的材料就是请求中的上下文，与保存时相同。其余字段与 1.7 相同，补齐后
+    按 1.7 的规则严格解码。
+    """
+
+    schema_version = "1.6"
+
+    def decode(self, payload: object) -> _MemoryGenerationWork:
+        upgraded = cast(dict[str, Any], copy.deepcopy(payload))
+        upgraded["spec"]["request"]["progress_record"] = []
+        return super().decode(upgraded)
+
+
+class _SavedWorkV15Adapter(_SavedWorkV16Adapter):
     """只用于读回升级前以 1.5 保存的工作：那时生成请求中本话题生成的记忆叫
     ``topic_write_memory_ids``。
 
-    改名为 ``topic_generated_memory_ids``，值不变。其余字段与 1.6 相同，改名后按 1.6 的规则
-    严格解码。
+    改名为 ``topic_generated_memory_ids``，值不变。其余字段与 1.6 相同，改名后按 1.6 的读回
+    规则继续补齐。
     """
 
     schema_version = "1.5"
@@ -533,7 +549,8 @@ class MemoryGenerationQueue:
         self._adapter = _MemoryGenerationWorkAdapter()
         self._codecs = WorkPayloadCodecRegistry()
         self._codecs.register(self._adapter)
-        # 升级前保存的工作仍按 1.1～1.5 读回；新工作只以当前版本编码。
+        # 升级前保存的工作仍按 1.1～1.6 读回；新工作只以当前版本编码。
+        self._codecs.register(_SavedWorkV16Adapter())
         self._codecs.register(_SavedWorkV15Adapter())
         self._codecs.register(_SavedWorkV14Adapter())
         self._codecs.register(_SavedWorkV13Adapter())

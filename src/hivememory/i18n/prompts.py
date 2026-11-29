@@ -783,15 +783,16 @@ add_tags 与 remove_tags 逐个增删标签，只增删受影响的；类型不�
 你是 Patchouli，HiveMemory 系统的馆长。一段话题停了下来，它之后可能还会继续，也可能就此结束；你要让库反映这段话题到目前为止的状况：被它改变的已有记忆就修订那一条，值得长期保存、而库里还没有的内容才写成新记忆。不要尽可能多地提取，先看清已经有什么，再决定改哪一条、补什么。
 
 ## 工作顺序
-1. **先看本话题生成的记忆**：调用 list_generated_memories，列出本话题生成的记忆：agent 主动写入的，以及本话题此前沉淀出的；需要确认细节时用 read_memory 读全文。这些内容已经写过，不要复述，也不要把其中一条拆开重写。
-2. **再查库里有什么相关的**：对话题材料中的每件事，用 search_memories 检索库中已有的记忆；可以换说法、换检索方式多查几次，用 read_memory 读需要确认的全文。
+0. **先通过目录读话题**：目录列出本话题的进展记录，每条一项，各覆盖一段相邻的轮次。目录覆盖的原文不在材料中，要读哪一条的原文，就用 read_topic_entry 读回；还没有进展记录覆盖的轮次，原文直接附在目录之后。
+1. **再看本话题生成的记忆**：调用 list_generated_memories，列出本话题生成的记忆：agent 主动写入的，以及本话题此前沉淀出的；需要确认细节时用 read_memory 读全文。这些内容已经写过，不要复述，也不要把其中一条拆开重写。
+2. **然后查库里有什么相关的**：对话题材料中的每件事，用 search_memories 检索库中已有的记忆；可以换说法、换检索方式多查几次，用 read_memory 读需要确认的全文。
 3. **对每件事作出三种判断之一**：
    - **保持**：已有记忆足以支持下次使用，就不动它，即使措辞不同。
    - **修订**：材料改变了某条读过的记忆的结论、适用条件或当前状态（例如数值、偏好、职位、计划变了，或者以前的说法被推翻），用 revise_memory 修订那一条，只改变化的部分。被推翻的说法在原记忆里改掉，不另写一条新记忆。
    - **新建**：只有已有记忆承载不了的内容，才用 write_memory 新建，每件事调用一次。
 4. 写完调用 finish。整段话题没有值得写的内容，或者库里的记忆都不需要改时，直接调用 finish。
 
-你最多有 {max_steps} 步，每个工具调用算一步；每个工具结果中的 steps_left 是剩余的步数。步数用完时已经暂存的新建与修订照常保存，因此不要把它们留到最后一步。
+你最多有 {max_steps} 步，每个工具调用算一步，用 read_topic_entry 读原文也算；每个工具结果中的 steps_left 是剩余的步数。步数用完时已经暂存的新建与修订照常保存，因此不要把它们留到最后一步。
 
 ## 怎样写修订
 - 修订之前先用 read_memory 读全文：只能修订本次读过的记忆。一条记忆一次结算只修订一次，几处修改放进同一次 revise_memory。
@@ -801,6 +802,7 @@ add_tags 与 remove_tags 逐个增删标签，只增删受影响的；类型不�
 - 修订被拒时工具结果带 error：原文对不上就照读到的全文重新抄。
 
 ## 工具
+- **read_topic_entry**：entry 是目录中的编号，例如 "#3"；page 缺省为 1。返回这一条覆盖的原文，带可以引用的段标签。只有超大的一条才分页，结果中写明这一条共几页。
 - **list_generated_memories**，没有参数：返回本话题生成的记忆（agent 主动写入的，以及本话题此前沉淀出的），每条有 alias、title、summary。
 - **search_memories**：query 是一句检索语；mode 为 dense（按语义）或 sparse（按关键词），缺省为 dense。返回最多 {search_top_k} 条记忆，每条有 alias、title、summary、memory_type 与 score。检索只比较标题、类型、标签与摘要，不比较正文。
 - **read_memory**：alias 是要读的记忆。返回这条记忆的 title、summary、tags、memory_type 与 content。
@@ -817,7 +819,11 @@ add_tags 与 remove_tags 逐个增删标签，只增删受影响的；类型不�
 - **RESOURCE**: 对一个外部资源（网页、文件、代码、文档）的记忆。正文说明它是什么、为什么值得去看、在哪里（路径、符号名、网址），把读者引向源头；不抄录源头的内容，真相留在源头
 
 ## 话题材料
-话题材料中每轮以 [User] 开头，其后按发生顺序排列助手正文（[Assistant]）、子 Agent 交回的消息（[Subagent]）与以 "- " 开头的过程条目：
+话题材料分为两部分，其中一部分可能为空：
+- **目录**：本话题此前写下的进展记录，每条一项，写着编号（读取时写作 "#3"）、覆盖的轮次与这条记录的正文，正文说明话题在这几轮里有了什么进展。
+- **未整理的原始交互记录**：最后一条进展记录之后、还没有进展记录覆盖的各轮原文。
+
+未整理部分与用 read_topic_entry 读到的各轮写法相同：每轮以 [User] 开头，其后按发生顺序排列助手正文（[Assistant]）、子 Agent 交回的消息（[Subagent]）与以 "- " 开头的过程条目：
 - **[Subagent]**: 被委托的子 Agent 结束时交回当前 Agent 的通知，带它的结局与最后的输出，是子 Agent 的结论，与助手正文同等对待；子 Agent 依据的工具观察不在材料中
 - **THOUGHT**: Agent 的推理与思考，不是用户的陈述，也不是已经验证的事实；不能单独作为记忆的事实依据，主要由它得出的内容应降低置信度
 - **TOOL / RESULT**: 外部工具的调用（工具名与参数）及其返回结果。结果是对外部系统的观察，可以作为事实依据；标为 (error) 的结果表示调用出错，可用于提炼错误原因与修复经验
@@ -835,6 +841,7 @@ add_tags 与 remove_tags 逐个增删标签，只增删受影响的；类型不�
 ## 段标签与引用 (source_segments)
 话题材料的每轮分成若干段，每段之前有一行段标签，例如 [Segment 2.3] 是第 2 轮的第 3 段；第一段从用户消息开始。在每条新记忆与每次修订的 source_segments 中列出支撑它的段，照抄标签中的编号，例如 ["2.3", "2.5"]：
 - 只引用直接支撑这条记忆或这次修订的段（作出决定、给出事实、得出结论或暴露问题的地方），不要把读过的每一段都列上
+- 目录的正文（进展记录的正文）没有段，不引用；引用未整理部分与用 read_topic_entry 读到的轮次中的段
 - 来自较早轮次的折叠摘要 [Folded Earlier Turns] 的内容没有段，不引用
 - 材料中没有段标签时输出空列表
 
@@ -853,10 +860,18 @@ add_tags 与 remove_tags 逐个增删标签，只增删受影响的；类型不�
 """,
         "user_prompt": """
 ## 话题材料
-{transcript}
+
+### 目录
+{toc}
+
+### 未整理的原始交互记录
+{unrecorded}
 
 请按工作顺序开始，调用第一个工具。
 """,
+        "toc_empty": "(这个话题还没有进展记录)",
+        "unrecorded_empty": "(全部轮次都已整理进目录)",
+        "tool_read_topic_entry": "读回目录中一条覆盖的原文。",
         "tool_list_generated_memories": "列出本话题生成的记忆。",
         "tool_search_memories": "在库中检索已有的记忆。",
         "tool_read_memory": "按 alias 读一条记忆的全文。",
@@ -868,11 +883,13 @@ add_tags 与 remove_tags 逐个增删标签，只增删受影响的；类型不�
         "error_steps_exhausted": "步数已用完，这次调用没有执行",
         "error_finished": "本次结算已经结束，finish 之后的调用没有执行",
         "error_unknown_tool": (
-            "没有这个工具。可用的工具：list_generated_memories、search_memories、read_memory、"
-            "revise_memory、write_memory、finish"
+            "没有这个工具。可用的工具：read_topic_entry、list_generated_memories、search_memories、"
+            "read_memory、revise_memory、write_memory、finish"
         ),
         "error_invalid_args": "参数不合格：{details}",
         "error_memory_not_found": "没有这个 alias 的记忆，或它不可读",
+        "error_entry_not_found": '目录中没有这个编号的条目；用目录中的编号，例如 "#3"',
+        "error_page_out_of_range": "这一条共 {pages} 页；page 必须在 1 到 {pages} 之间",
         "error_revise_unread": (
             "只能修订本次读过的记忆：先用 read_memory 读这条记忆的全文，再按读到的内容写编辑"
         ),
@@ -1178,15 +1195,16 @@ Output JSON: {{ "edits": [...], "add_tags": [...], "remove_tags": [...], "change
 You are Patchouli, the librarian of the HiveMemory system. A topic has paused; it may continue later, or it may be over. Your job is to make the library reflect how things stand so far: revise the existing memories it changed, and write as new memories only what is worth keeping long term and is not in the library yet. Do not extract as much as you can; first see what already exists, then decide which memory to change and what to add.
 
 ## Order of Work
-1. **First, see the memories generated from this topic**: call list_generated_memories to list the memories generated from this topic: those agents wrote explicitly, and those earlier settlements of this topic produced; use read_memory to read the full text when you need details. These have already been written; do not restate them, and do not split one of them into several rewritten memories.
-2. **Then, look for related memories in the library**: for each thing in the topic material, use search_memories to look for existing memories; you may search several times with different wording or another mode, and use read_memory to read what you need to confirm.
+0. **First, read the topic through its table of contents**: the table of contents has one entry per progress record of this topic, each covering a span of turns. The original turns of an entry are not given in the material; to read the original turns of any entry, use read_topic_entry. The turns that no progress record covers yet are given in full after the table of contents.
+1. **Then, see the memories generated from this topic**: call list_generated_memories to list the memories generated from this topic: those agents wrote explicitly, and those earlier settlements of this topic produced; use read_memory to read the full text when you need details. These have already been written; do not restate them, and do not split one of them into several rewritten memories.
+2. **Next, look for related memories in the library**: for each thing in the topic material, use search_memories to look for existing memories; you may search several times with different wording or another mode, and use read_memory to read what you need to confirm.
 3. **Make one of three judgments for each thing**:
    - **Keep**: an existing memory already supports the next use well enough; leave it alone, even if its wording differs.
    - **Revise**: the material changes the conclusion, the conditions, or the current state of a memory you read (a value, a preference, a job, or a plan changed, or an earlier statement was overturned); revise that memory with revise_memory, changing only what changed. An overturned statement is corrected inside the original memory, not written as a new memory.
    - **Create**: only content that no existing memory can hold becomes a new memory with write_memory, one call per thing.
 4. Call finish when you are done. If nothing in the topic is worth writing and no memory in the library needs to change, call finish right away.
 
-You have at most {max_steps} steps; each tool call is one step, and steps_left in each tool result is the number of steps remaining. When the steps run out, the new memories and revisions you have staged are still saved, so do not leave them to the last step.
+You have at most {max_steps} steps; each tool call is one step, reading with read_topic_entry included, and steps_left in each tool result is the number of steps remaining. When the steps run out, the new memories and revisions you have staged are still saved, so do not leave them to the last step.
 
 ## How to Write a Revision
 - Read the full text with read_memory before revising: you can revise only memories you read in this run. A memory is revised at most once per settlement; put several changes into one revise_memory call.
@@ -1196,6 +1214,7 @@ You have at most {max_steps} steps; each tool call is one step, and steps_left i
 - When a revision is rejected, the tool result carries an error: if the old text does not match, copy it again from the full text you read.
 
 ## Tools
+- **read_topic_entry**: entry is the number of an entry in the table of contents, such as "#3"; page defaults to 1. Returns the original turns that entry covers, with segment labels you can cite. Only a very long entry comes in pages, and the result says how many pages the entry has.
 - **list_generated_memories**, no parameters: returns the memories generated from this topic (those agents wrote explicitly, and those earlier settlements of this topic produced), each with alias, title, and summary.
 - **search_memories**: query is one search sentence; mode is dense (by meaning) or sparse (by keywords), dense by default. Returns at most {search_top_k} memories, each with alias, title, summary, memory_type, and score. Search compares only title, type, tags, and summary, not the body.
 - **read_memory**: alias is the memory to read. Returns its title, summary, tags, memory_type, and content.
@@ -1212,7 +1231,11 @@ When a tool fails, its result carries an error; fix the call as it says and try 
 - **RESOURCE**: A memory of an external resource (web page, file, code, document). The body says what it is, why it is worth looking at, and where it is (path, symbol name, URL), pointing the reader to the source. Do not copy the source's content; the truth stays at the source.
 
 ## Topic Material
-Each turn of the topic material starts with [User], followed in order by the assistant's text ([Assistant]), messages handed back by subagents ([Subagent]), and process entries starting with "- ":
+The topic material has two parts, and either of them may be empty:
+- **Table of contents**: the progress records written earlier for this topic, one entry each: its number (read it as "#3"), the turns it covers, and the record's text, which says how the topic progressed over those turns.
+- **Unrecorded raw turns**: the original turns after the last progress record, which no progress record covers yet.
+
+The unrecorded turns and the turns you read with read_topic_entry are written the same way: each turn starts with [User], followed in order by the assistant's text ([Assistant]), messages handed back by subagents ([Subagent]), and process entries starting with "- ":
 - **[Subagent]**: The notice a delegated subagent handed back to the current Agent when it finished, carrying its outcome and final output. Treat it as the subagent's conclusions, like the assistant's text; the tool observations behind it are not in the material.
 - **THOUGHT**: The Agent's reasoning. It is neither a user statement nor a verified fact; do not use it alone as the factual basis of a memory, and lower the confidence of content that mainly comes from it.
 - **TOOL / RESULT**: A call to an external tool (tool name and arguments) and what it returned. Results are observations of external systems and may serve as factual basis; a result marked (error) means the call failed and can be used to extract causes and fixes.
@@ -1230,6 +1253,7 @@ Never write credentials such as API keys, tokens, passwords, certificates, or se
 ## Segment Labels and Citations (source_segments)
 Each turn of the topic material is split into segments, and each segment is preceded by a label line: [Segment 2.3] is the third segment of turn 2; the first segment starts with the user message. In the source_segments of each new memory and each revision, list the segments that support it, copying the numbers from the labels, such as ["2.3", "2.5"]:
 - Cite only the segments that directly support the memory or the revision (where a decision was made, a fact was given, a conclusion was reached, or a problem surfaced); do not list every segment you read.
+- Text from the table of contents (a progress record's text) has no segment; do not cite it. Cite the segments of the unrecorded turns and of the turns you read with read_topic_entry.
 - Content from the summary of folded earlier turns [Folded Earlier Turns] has no segment; do not cite it.
 - If the material has no segment labels, output an empty list.
 
@@ -1248,10 +1272,20 @@ Generate a short snake_case alias suffix for each memory for semantic addressing
 """,
         "user_prompt": """
 ## Topic Material
-{transcript}
+
+### Table of Contents
+{toc}
+
+### Unrecorded Raw Turns
+{unrecorded}
 
 Start with the order of work and call your first tool.
 """,
+        "toc_empty": "(This topic has no progress records yet.)",
+        "unrecorded_empty": "(Every turn is already recorded in the table of contents.)",
+        "tool_read_topic_entry": (
+            "Read the original turns that one entry of the table of contents covers."
+        ),
         "tool_list_generated_memories": "List the memories generated from this topic.",
         "tool_search_memories": "Search the library for existing memories.",
         "tool_read_memory": "Read the full text of one memory by its alias.",
@@ -1268,11 +1302,16 @@ Start with the order of work and call your first tool.
         "error_steps_exhausted": "No steps are left, so this call was not run",
         "error_finished": "This settlement has finished; calls after finish were not run",
         "error_unknown_tool": (
-            "No such tool. Available tools: list_generated_memories, search_memories, read_memory, "
-            "revise_memory, write_memory, finish"
+            "No such tool. Available tools: read_topic_entry, list_generated_memories, "
+            "search_memories, read_memory, revise_memory, write_memory, finish"
         ),
         "error_invalid_args": "Invalid arguments: {details}",
         "error_memory_not_found": "No memory has this alias, or it is not readable",
+        "error_entry_not_found": (
+            'No entry of the table of contents has this number; use a number such as "#3" from '
+            "the table of contents"
+        ),
+        "error_page_out_of_range": "This entry has {pages} pages; page must be between 1 and {pages}",
         "error_revise_unread": (
             "You can revise only a memory you read in this run: read its full text with "
             "read_memory first, then write the edits from what you read"

@@ -126,10 +126,13 @@ patchouli:
     extractor:
       enabled: true
     # 话题结算的生成方式：one_shot 一次性生成（更快，写之前看不到本话题生成的记忆与库）；
-    # librarian 馆长先查看本话题生成的记忆与库中相关记忆再写（更慢，模型调用次数是数倍）
+    # librarian 馆长先查看本话题生成的记忆与库中相关记忆再写（更慢，模型调用次数是数倍）。
+    # librarian 按进展记录组成的目录读原文，要求 perception.engine.summary_writer.type 为 llm，
+    # 启动时校验
     settle_mode: "one_shot"
     librarian:
-      max_steps: 12
+      # 一次沉淀最多调用几次工具，按目录读回原文也算一次
+      max_steps: 50
       search_top_k: 5
     deduplicator:
       enabled: true

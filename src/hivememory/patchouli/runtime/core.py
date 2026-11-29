@@ -602,19 +602,23 @@ class PatchouliRuntime:
 
         deduplicator: BaseDeduplicator = create_deduplicator(config.deduplicator)
 
+        # 话题沉淀选馆长时才装配；否则沉淀走一次性生成。装配了馆长时沉淀按目录读取，生成协调器
+        # 注册时读这个结果，两者在同一次装配中决定，按目录读取的请求因此不会交给一次性生成。
+        librarian = create_librarian(
+            config,
+            mid_term=self.memory_library.mid_term,
+            llm_service=self._llm_service,
+            llm_params=self._llm_params,
+        )
+        self._settle_reads_toc = librarian is not None
+
         return MemoryGenerationEngine(
             mid_term=self.memory_library.mid_term,
             extractor=extractor,
             deduplicator=deduplicator,
             # alias 唯一性第一层：生成侧以中期库为占用查询端口。
             alias_generator=AliasGenerator(self.memory_library.mid_term),
-            # 话题沉淀选馆长时才装配；否则沉淀走一次性生成。
-            librarian=create_librarian(
-                config,
-                mid_term=self.memory_library.mid_term,
-                llm_service=self._llm_service,
-                llm_params=self._llm_params,
-            ),
+            librarian=librarian,
         )
 
     def _build_artifact_engine(self):
@@ -721,6 +725,7 @@ class PatchouliRuntime:
             recent_block_limit=self._patchouli_config.generation.active_recent_blocks,
             pending_atom_settler=self._pending_atom_settler,
             transcript_config=self._patchouli_config.generation.transcript,
+            settle_reads_toc=self._settle_reads_toc,
         )
 
         self._task_controller = MemoryGenerationTaskController(

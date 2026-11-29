@@ -13,6 +13,7 @@ from hivememory.config.patchouli import (
     ArtifactConfig,
     DeduplicatorConfig,
     ExtractorConfig,
+    GenerationTranscriptConfig,
     LibrarianConfig,
     MemoryPerceptionConfig,
     PerceptionEngineConfig,
@@ -45,6 +46,7 @@ from hivememory.engines.generation.models import (
 )
 from hivememory.engines.perception.memory_perception_engine import MemoryPerceptionEngine
 from hivememory.engines.perception.models import TopicSettleMaterial
+from hivememory.engines.perception.progress_record import ProgressRecordWriter
 from hivememory.infrastructure.llm.base import LLMRequestParams
 from hivememory.memory_library.adapters.artifact import (
     FilesystemArtifactStorageAdapter,
@@ -177,10 +179,12 @@ def _settlement_result(alias="draft_write") -> list[MemoryGenerationResult]:
 
 
 def _wire_generation_pipeline(
-    bus: PatchouliBus, topics: ShortTermMemoryStore
+    bus: PatchouliBus, topics: ShortTermMemoryStore, *, settle_reads_toc: bool = False
 ) -> tuple[MemoryGenerationCoordinator, MemoryGenerationTaskController]:
     controller = MemoryGenerationTaskController(bus=bus)
-    coordinator = MemoryGenerationCoordinator(bus=bus, recent_block_limit=5)
+    coordinator = MemoryGenerationCoordinator(
+        bus=bus, recent_block_limit=5, settle_reads_toc=settle_reads_toc
+    )
     register_topic_routes(bus, topics)
     bus.register(
         PatchouliLocalRoutes.MEMORY_TASK_SUBMIT_GENERATION,
@@ -547,21 +551,27 @@ def _wire_process(
     engine: MemoryGenerationEngine,
     artifact_engine: ArtifactEngine,
     topic_dir,
+    *,
+    progress_writer: ProgressRecordWriter | None = None,
+    settle_reads_toc: bool = False,
 ) -> tuple[MemoryGenerationTaskController, PerceptionFamiliar, ShortTermMemoryStore]:
     """一次运行的 Patchouli：真实感知、生成控制面与数据面，话题日志写在 ``topic_dir``。
 
     中期库跨运行共用；话题池按启动顺序从同一目录的日志读回。驻留时钟每读一次前进 10000 秒，
-    超过缺省的沉淀阈值，话题在下一次话题扫描时总是停下够久。
+    超过缺省的沉淀阈值，话题在下一次话题扫描时总是停下够久。没有给出写进展记录的写作者时不写
+    进展记录；``settle_reads_toc`` 与组合根相同，装配了馆长时为真。
     """
     bus = PatchouliBus()
     store = ShortTermMemoryStore(JsonlShortTermStorage(topic_dir))
-    coordinator, controller = _wire_generation_pipeline(bus, store)
+    coordinator, controller = _wire_generation_pipeline(
+        bus, store, settle_reads_toc=settle_reads_toc
+    )
     bus.register(PatchouliLocalRoutes.GENERATION_SUBMIT_SETTLEMENT, coordinator.submit_settlement)
     _wire_generation_familiar(bus, memory_library, engine, artifact_engine)
     perception = PerceptionFamiliar(
         engine=MemoryPerceptionEngine(config=PerceptionEngineConfig(fold_token_threshold=999999)),
         fold_summary_writer=Mock(),
-        progress_writer=None,
+        progress_writer=progress_writer,
         store=store,
         working_set=TopicWorkingSet(clock=itertools.count(step=10_000).__next__),
         bus=bus,
@@ -1103,6 +1113,72 @@ async def test_librarian_settlement_revises_an_existing_memory_instead_of_adding
         existing.id,
         "deploys run by hand",
         2,
+    )
+
+
+@pytest.mark.asyncio
+async def test_librarian_settlement_reads_an_entry_through_the_toc_and_cites_what_it_read(
+    memory_library, tmp_path
+):
+    """装配了馆长时沉淀按目录读取：先写进展记录、再由馆长结算；第一条消息只有目录与未整理的那一轮，
+    馆长读回目录的一条，写下的记忆按新建入库，版本记录引用的段落在读过的那一轮上。"""
+    store = ArtifactStore(FilesystemArtifactStorageAdapter(root_dir=str(tmp_path / "artifacts")))
+    fact = _draft("deploy is manual", "deploys are now run by hand").model_copy(
+        update={"source_segments": ["1.1"]}
+    )
+    librarian_llm = ScriptedLLMService(
+        tool_call_completion(("read_topic_entry", {"entry": "#1"})),
+        tool_call_completion(("write_memory", fact.model_dump(exclude={"has_value"}))),
+        tool_call_completion(("finish", {})),
+    )
+    engine = MemoryGenerationEngine(
+        mid_term=memory_library.mid_term,
+        extractor=AsyncMock(),
+        deduplicator=MemoryDeduplicator(DeduplicatorConfig()),
+        librarian=Librarian(
+            mid_term=memory_library.mid_term,
+            llm_service=librarian_llm,
+            llm_params=LLMRequestParams(model="test-model"),
+            config=LibrarianConfig(),
+        ),
+    )
+    controller, perception, topics = _wire_process(
+        memory_library,
+        engine,
+        ArtifactEngine.from_store(store, ArtifactConfig(enabled=True)),
+        tmp_path / "topics",
+        progress_writer=ProgressRecordWriter(
+            ScriptedLLMService('{"entry": "decided to deploy by hand"}'),
+            LLMRequestParams(model="test-model"),
+            timeout_seconds=60,
+            transcript_config=GenerationTranscriptConfig(),
+        ),
+        settle_reads_toc=True,
+    )
+    scope = _identity_scope()
+    await controller.start()
+    try:
+        topic_id = await _apply(perception, "how do we deploy now")
+        await perception.write_progress_entry(scope.workspace_identity, topic_id)
+        await _apply(perception, "and staging?", topic_id)
+        recorded_turn = topics.get(scope.workspace_identity, topic_id).interactions[0].turn
+        await perception.settle_and_retire_topic(scope.workspace_identity, topic_id)
+        [settled] = await controller.wait_all()
+    finally:
+        await controller.stop()
+
+    assert settled.status == MemoryGenerationTaskStatus.COMPLETED
+    first_message = librarian_llm.calls[0].messages[1]["content"]
+    assert "#1 · turns 1–1\ndecided to deploy by hand" in first_message
+    assert "[Turn 1]" not in first_message
+    [stored] = await _stored(memory_library)
+    refs = {ref.artifact_type: ref for ref in stored.payload.artifacts.refs}
+    version = MemoryVersionArtifact.model_validate(
+        await store.get(scope.workspace_identity, refs[ArtifactType.MEMORY_VERSION])
+    )
+    assert (stored.payload.content, version.cited_segments) == (
+        "deploys are now run by hand",
+        [CitedSegment(turn_id=recorded_turn.turn_id, first_sequence=0, last_sequence=1)],
     )
 
 
