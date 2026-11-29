@@ -10,7 +10,7 @@ updates:
   - docs/ideas/
   - docs/todo/
   - docs/archive/plans/
-last_reviewed: 2026-11-24
+last_reviewed: 2026-11-28
 ---
 
 # HiveMemory 开发路线图
@@ -31,9 +31,9 @@ last_reviewed: 2026-11-24
 | Partially Landed | 一部分已进入当前实现，其余仍未完成 |
 | Deferred | 已明确后置，不属于近期承诺 |
 
-- **最近已发布**：`v0.7.3`（Git tag，2026-11-04），主动写入与被动提取的收敛，作为过渡措施。
-- **当前内容基线**：`v0.8.0`，生成核心的升级，2026-11-21 收尾（第 3 节，[收尾审计](./archive/plans/v0.8.0-release-closeout-audit.md)），发布标签 `v0.8.0` 在合并后创建；下一个版本 `v0.8.1` 围绕短期记忆，开发中（第 3.4 节）。
-- **规范代码版本**：`0.8.0`，由 `src/hivememory/_version.py` 唯一声明，Python 包、前端清单与锁文件保持一致。
+- **最近已发布**：`v0.8.0`（Git tag，2026-11-21），生成核心的升级。
+- **当前内容基线**：`v0.8.1`，短期记忆，2026-11-28 收尾（第 3.4 节，[收尾审计](./archive/plans/v0.8.1-release-closeout-audit.md)），发布标签 `v0.8.1` 在合并后创建；之后的版本目标尚未确定。
+- **规范代码版本**：`0.8.1`，由 `src/hivememory/_version.py` 唯一声明，Python 包、前端清单与锁文件保持一致。
 - **v1.0 已确定的范围**：桌面客户端，以及 Claude Code、DeepSeek Harness、Codex 与 pi 四个 harness 的 plugin 模式接入。从 v1.0 起，每个版本的 GitHub Release 附上本机打的桌面安装包；此前的版本照常只发布工作流生成的 Python 包与前端产物（owner，2026-11-21）。
 
 ## 2. 发布历史
@@ -53,10 +53,11 @@ last_reviewed: 2026-11-24
 | `v0.7.2` | 生成质量：生成材料不再按单轮截断、一个话题提取多条记忆、查重命中后先落库再合并、Claude Code 经 MCP 写入与更新记忆 | [记忆生成](./patchouli/generation.md)、[收尾审计](./archive/plans/v0.7.2-release-closeout-audit.md) |
 | `v0.7.3` | 主动写入与被动提取的收敛（过渡措施）：话题内主动写入优先、生成失败带原因码、主动写入沿用 agent 的标题 | [记忆生成](./patchouli/generation.md#42-本话题生成的记忆)、[收尾审计](./archive/plans/v0.7.3-release-closeout-audit.md) |
 | `v0.8.0` | 生成核心的升级：记忆类型的收敛、AgentProfileStore、生成的记忆指向交互轮次、馆长 agent 与写入时的编辑集修订；试验场与第一次 HaluMem 评测 | [记忆生成](./patchouli/generation.md)、[收尾审计](./archive/plans/v0.8.0-release-closeout-audit.md) |
+| `v0.8.1` | 短期记忆：话题的进展记录、沉淀与退役、话题跨重启保存、折叠作为系统内部的材料压缩、拉取与压缩后只推指针、按量补齐生成触发；馆长改用原生工具调用、按目录读取原文 | [短期记忆](./architecture/short-term-memory.md)、[收尾审计](./archive/plans/v0.8.1-release-closeout-audit.md) |
 
 各版本的计划见 [Archived Plans](./archive/plans/README.md)。过去文档中的 `v0.5.1` 至 `v0.5.3` 是 v0.5 开发期的内部批次，不是发布标签；旧文档中出现的、后来撤销或改排的版本号（例如 `v0.7.2` Deep Research、`v0.8.x` 产品化窗口）以本文为准，不重写历史。
 
-## 3. v0.8：记忆核心（v0.8.0 已收尾，v0.8.1 开发中）
+## 3. v0.8：记忆核心（v0.8.0、v0.8.1 已收尾）
 
 ### 3.1 v0.8.0 的版本目标
 
@@ -80,7 +81,7 @@ last_reviewed: 2026-11-24
 - 未纳入 v0.8.0 的事项见[收尾审计](./archive/plans/v0.8.0-release-closeout-audit.md)第 4 节：被动生成写什么与短期记忆的定义仍在孵化，主动写入的生成材料、时空图索引与读的一侧没有开始；各设计领域的开放问题见 [v0.8 总纲](./ideas/memory-flow-short-to-mid-term.md)第 4.1 节。
 - 验收方式仍是候选：单轮不交记忆税，长程看演化质量与人工介入（[v0.8 总纲](./ideas/memory-flow-short-to-mid-term.md)第 4.2 节）；留存率与人工介入量没有在新机制上复测。
 
-### 3.4 v0.8.1：短期记忆（开发中）
+### 3.4 v0.8.1：短期记忆（已收尾）
 
 版本目标：短期记忆以话题为载体，话题的进展回答“进行到哪一步”：一项工作做到哪了，或一段对话聊到哪了。版本开始时话题只写不读，只被 Patchouli 用来生成记忆；话题停下一段时间就结算，又把连续的对话切成几个话题，后台的话题反而比前台的会话更不连贯。设计要点：
 
@@ -89,7 +90,7 @@ last_reviewed: 2026-11-24
 - 折叠是系统内部的材料压缩：一次性生成与写进展记录读工作视图，每条折叠记录只存这一次的结构化摘要，折叠摘要不给前台与 Gateway；馆长沉淀时按进展记录组成的目录读原文。
 - 拉取是基线：被路由回已有话题时由 agent 拉取当前话题；推送只在会话压缩之后做，只推送一个话题句柄的指针；话题的归属按需确定，每轮至多一次，不单独在轮首路由。
 
-设计与开放问题见[短期记忆：话题的进展及其维护](./ideas/short-term-memory-and-context-compaction.md)；结算拆成沉淀与退役（[短期记忆](./architecture/short-term-memory.md#45-沉淀)）与话题跨重启保存（同一文档[第 7 节](./architecture/short-term-memory.md#7-保存与重启)）已完成，进展落地之前的短期记忆代码整理与话题的存储介质（每个话题一条只追加的日志，[短期记忆](./architecture/short-term-memory.md#7-保存与重启)）与话题的进展记录（话题停下够久时写一条，话题池展示，[短期记忆](./architecture/short-term-memory.md#7-保存与重启)）、短期记忆代码可读性整理（统一用词，话题的位置与触发规则写在感知服务的模块说明里，[短期记忆](./architecture/short-term-memory.md#102-话题上记的位置)）、压缩之后的推送与按句柄拉取（agent 经 READ 读话题句柄，[架构概览](./architecture/overview.md)）也已完成，计划见 [Archived Plans](./archive/plans/README.md#v081)；拉取当前话题与压缩后只推指针（agent 读 `topic:current`，读取时按需确定话题；压缩之后只推送话题句柄）也已完成；话题折叠的重构（折叠作为系统内部的材料压缩，写进展记录共用工作视图，[短期记忆](./architecture/short-term-memory.md#44-折叠)）也已完成，短期记忆 V1 初步成立；按量补齐短期记忆的生成触发（进展记录与沉淀也按积累的材料量生成，与停下任一满足即可，[短期记忆](./architecture/short-term-memory.md#45-沉淀)）也已完成。沉淀时馆长按进展记录组成的目录读原文（目录加未整理的原始交互记录，按需读回一条的原文，[记忆生成](./patchouli/generation.md#馆长)）也已完成。之后是两种接入模式的统一（候选）与兼容长 turn 的 V2，还没有计划。
+设计与开放问题见[短期记忆：话题的进展及其维护](./ideas/short-term-memory-and-context-compaction.md)。2026-11-28 收尾，owner 决定以已经完成的方向收尾：结算拆成沉淀与退役、话题跨重启保存与存储介质、话题的进展记录、拉取当前话题与压缩后只推指针、话题折叠的重构、按量补齐生成触发、写进展记录与沉淀合成一个话题扫描、馆长改用原生工具调用与按目录读取原文，事实见[短期记忆](./architecture/short-term-memory.md)与[记忆生成](./patchouli/generation.md#馆长)，方向表见[收尾审计](./archive/plans/v0.8.1-release-closeout-audit.md#2-版本内容核对)第 2 节。未纳入的事项见同一审计第 4 节：一次性生成的重构与折叠的去留放在一起，版本未定；两种接入模式的统一（候选）与兼容长 turn 的 V2 还没有计划。
 
 ## 4. 版本之外的工作与候选方向
 
@@ -105,8 +106,8 @@ last_reviewed: 2026-11-24
 
 | 方向 | 状态 | 目标结果 | 入口 |
 |:---|:---:|:---|:---|
-| `v0.8.0` 生成核心的升级 | Completed（2026-11-21 收尾） | 类型的更迭、馆长 agent 与写入时的编辑集修订；被动生成与主动写入的版本未定 | 第 3 节 |
-| `v0.8.1` 短期记忆 | Current Development（结算拆成沉淀与退役、话题跨重启保存、短期记忆代码整理、话题的存储介质、话题的进展记录、短期记忆代码可读性整理、压缩后推送与按句柄拉取与拉取当前话题与压缩后只推指针已完成） | 话题成为前台可读的进展记录：话题的进展、沉淀与退役、折叠与推送 | 第 3.4 节；[短期记忆 Idea](./ideas/short-term-memory-and-context-compaction.md) |
+| `v0.8.0` 生成核心的升级 | Released（2026-11-21） | 类型的更迭、馆长 agent 与写入时的编辑集修订；被动生成与主动写入的版本未定 | 第 3 节 |
+| `v0.8.1` 短期记忆 | Completed（2026-11-28 收尾） | 话题成为前台可读的进展记录：话题的进展、沉淀与退役、折叠与推送；沉淀时馆长按进展记录组成的目录读原文 | 第 3.4 节；[短期记忆 Idea](./ideas/short-term-memory-and-context-compaction.md) |
 | 身份与访问体系 | Candidate / 单独主线 | 发布前打好地基：调用方证明、登记生效时点等仍未决定的项 | 第 4.3 节；[身份与访问体系 Idea](./ideas/identity-and-access-model.md) |
 | 观测与日志 | Unscheduled / 版本之外 | 存量日志收敛的剩余部分 | [日志与运行时事件](./governance/observability/logs-and-events.md) |
 | 冷启动、历史导入与外源文档资产化 | Candidate | 冷启动种子、历史对话导入、文档解析与来源保全 | 第 4.4 节 |
@@ -152,8 +153,8 @@ owner 重新设计价值体系，不在现有信号上增补。现状：入口�
 ```text
 v0.7.3（已发布）
    |
-   +-> v0.8.0（已收尾）生成核心的升级：类型 / AgentProfileStore / 轮次指向 / 馆长 / 编辑集修订；试验场第一版承载评测
-          -> v0.8.1（开发中）短期记忆：话题的进展 / 沉淀与退役 / 折叠 / 推送
+   +-> v0.8.0（已发布）生成核心的升级：类型 / AgentProfileStore / 轮次指向 / 馆长 / 编辑集修订；试验场第一版承载评测
+          -> v0.8.1（已收尾）短期记忆：话题的进展 / 沉淀与退役 / 折叠 / 推送 / 馆长按目录读原文
           -> 被动生成 -> 主动写入（版本未定）
 
 候选方向之间的依赖（判断一份计划能否立即执行，不表示排期）：
