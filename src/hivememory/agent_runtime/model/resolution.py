@@ -53,6 +53,7 @@ def resolve_frame_model(
     - api_key / api_base：来自解析出的模型（Profile 仅通过 model 选择模型）
     - temperature / top_p：会话覆盖优先，其次 Profile，最后模型定义默认
     - max_tokens：会话覆盖优先，其次模型定义默认
+    - reasoning_effort：只来自会话，不给时不发送
 
     设计原则：
     - 注册表未注入（model_registry 为 None）时，会话选择的 model_id 直接作为可执行的
@@ -70,6 +71,7 @@ def resolve_frame_model(
             temperature=_or_default(session.temperature, DEFAULT_TEMPERATURE),
             top_p=_or_default(session.top_p, DEFAULT_TOP_P),
             max_tokens=max_tokens,
+            reasoning_effort=session.reasoning_effort,
         )
         return params, _input_token_limit(config, None, max_tokens), ""
 
@@ -85,6 +87,7 @@ def resolve_frame_model(
         temperature=temperature,
         top_p=top_p,
         max_tokens=session.max_tokens,
+        reasoning_effort=session.reasoning_effort,
     )
     # 两次查询之间没有 await，'default' 不会在中途指向另一个模型。
     model_definition = model_registry.select_model(selection.model_id or "default")

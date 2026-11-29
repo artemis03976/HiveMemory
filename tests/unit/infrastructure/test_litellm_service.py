@@ -102,6 +102,7 @@ _FULL_PARAMS = LLMRequestParams(
     temperature=0.2,
     top_p=0.9,
     max_tokens=64,
+    reasoning_effort="none",
     stop=("⟫",),
 )
 _FULL_SDK_ARGUMENTS = {
@@ -112,6 +113,7 @@ _FULL_SDK_ARGUMENTS = {
     "temperature": 0.2,
     "top_p": 0.9,
     "max_tokens": 64,
+    "reasoning_effort": "none",
     "stop": ["⟫"],
 }
 

@@ -86,6 +86,10 @@ class ModelSelection(BaseModel):
     取注册表的默认模型。生成参数跟着使用方而不是模型定义，因为它们常常是使用方任务的
     要求（例如一次结算输出多条记忆所需的输出上限），放进模型定义会随模型记录被其他
     使用方连带修改。
+
+    思考强度没有模型定义的默认值：一路都没有给出时不发送，由提供商按自己的默认决定。
+    同一个模型的思考模式常常默认开启，推理占用输出上限、拖长响应，需要短时作答的使用方
+    （例如 Gateway 的话题路由）因此在自己这一层关闭它。
     """
 
     model_id: str | None = Field(
@@ -96,5 +100,13 @@ class ModelSelection(BaseModel):
     temperature: float | None = Field(default=None, ge=0.0, le=2.0, description="采样温度覆盖")
     top_p: float | None = Field(default=None, ge=0.0, le=1.0, description="核采样阈值覆盖")
     max_tokens: int | None = Field(default=None, ge=1, description="最大生成 token 数覆盖")
+    reasoning_effort: str | None = Field(
+        default=None,
+        min_length=1,
+        description=(
+            "思考强度，原样交给提供商，例如 'none' 关闭思考；取值以模型提供商接受的为准，"
+            "None 表示不发送"
+        ),
+    )
 
     model_config = ConfigDict(extra="forbid")

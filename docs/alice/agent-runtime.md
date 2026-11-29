@@ -129,7 +129,7 @@ User    current user message
   > ModelRegistry definition
 ```
 
-- 会话的选择与 Gateway、Patchouli 的组件配置是同一个类型 `ModelSelection`（`core.models.model_definition`）：`model_id` 与 temperature、top_p、max_tokens 都可以不给，不给的项沿用下一层；Alice 按上面的顺序拼出这一帧的选择；
+- 会话的选择与 Gateway、Patchouli 的组件配置是同一个类型 `ModelSelection`（`core.models.model_definition`）：`model_id` 与 temperature、top_p、max_tokens、reasoning_effort 都可以不给，不给的项沿用下一层；Alice 按上面的顺序拼出这一帧的选择，思考强度只来自会话，会话没给时不发送；
 - 会话 `model_id` 与 Profile `model` 都被解释为注册表 ID；
 - api key/base 来自注册表解析结果，为空时由提供商 SDK 从环境变量读取；
 - 注册表解析失败在 `run_frame()` 边界形成 `FAILED`，不静默换成另一个模型；
@@ -138,7 +138,7 @@ User    current user message
 
 模型注册表启用时，frame 记录的是展示名，供执行结果的 `model_used` 与话题 UI 使用。未启用注册表的兼容路径可以正常生成，但当前不会把生成结果中的底层 model 名写入 frame，因此 `model_used` 可能为空。
 
-`AgentRuntime.resolve_model()` 返回本帧的请求参数（`LLMRequestParams`：模型、凭证、temperature、top_p 与 max_tokens，不含停止符）、输入上限与展示名。帧直接保存前两项（`ExecutionFrame.llm_params` 与 `input_token_limit`，在同一处一起赋值），展示名写入 `progress.model_used`。根 frame 在上下文组装前解析，由上下文构建器把这两项交给运行层挂到帧上；CALL 子 frame 按自身模型独立解析；同一 frame 从 CALL 恢复时沿用已保存的两项，避免注册表变动导致预算与请求漂移。会话摘要器复用本帧的请求参数（只把输出上限收紧到摘要预算）与输入上限。输入上限为总 `context_window` 减去解析后的 `max_tokens` 和安全余量，缺少窗口登记时采用保守默认；非正上限不会自动扩大。预算与展示名不进入请求参数。
+`AgentRuntime.resolve_model()` 返回本帧的请求参数（`LLMRequestParams`：模型、凭证、temperature、top_p、max_tokens 与会话给出的思考强度，不含停止符）、输入上限与展示名。帧直接保存前两项（`ExecutionFrame.llm_params` 与 `input_token_limit`，在同一处一起赋值），展示名写入 `progress.model_used`。根 frame 在上下文组装前解析，由上下文构建器把这两项交给运行层挂到帧上；CALL 子 frame 按自身模型独立解析；同一 frame 从 CALL 恢复时沿用已保存的两项，避免注册表变动导致预算与请求漂移。会话摘要器复用本帧的请求参数（只把输出上限收紧到摘要预算）与输入上限。输入上限为总 `context_window` 减去解析后的 `max_tokens` 和安全余量，缺少窗口登记时采用保守默认；非正上限不会自动扩大。预算与展示名不进入请求参数。
 
 帧生成没有文本增量时按空文本收敛。只有会话摘要器使用完整调用：提供商没有返回文本时，LLM 服务以 `ModelProviderError` 结束。估算沿用 `TokenEstimator`，另计每条消息 4 token 开销；配置与默认值见 [System 配置](../system/configuration.md#12-alice-会话预算与压缩)。
 

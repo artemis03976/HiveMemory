@@ -204,10 +204,18 @@ def test_session_selection_overrides_profile_before_registry_defaults():
         update={"model": "profile-model", "temperature": 0.9, "top_p": 0.7}
     )
 
-    runtime.resolve_model(profile, ModelSelection(temperature=0.2, max_tokens=256))
+    runtime.resolve_model(
+        profile, ModelSelection(temperature=0.2, max_tokens=256, reasoning_effort="low")
+    )
 
     resolver.resolve.assert_called_once_with(
-        ModelSelection(model_id="profile-model", temperature=0.2, top_p=0.7, max_tokens=256)
+        ModelSelection(
+            model_id="profile-model",
+            temperature=0.2,
+            top_p=0.7,
+            max_tokens=256,
+            reasoning_effort="low",
+        )
     )
 
 
@@ -216,7 +224,8 @@ def test_resolution_without_registry_fills_unset_sampling_params_with_defaults()
     runtime = AgentRuntime(runtime_config=AgentRuntimeConfig(), loop_executor=MagicMock())
 
     params, _, _ = runtime.resolve_model(
-        OMNI_DOLL_PROFILE, ModelSelection(model_id="provider/model", top_p=0.5)
+        OMNI_DOLL_PROFILE,
+        ModelSelection(model_id="provider/model", top_p=0.5, reasoning_effort="none"),
     )
 
     assert params == LLMRequestParams(
@@ -224,6 +233,7 @@ def test_resolution_without_registry_fills_unset_sampling_params_with_defaults()
         temperature=DEFAULT_TEMPERATURE,
         top_p=0.5,
         max_tokens=DEFAULT_MAX_TOKENS,
+        reasoning_effort="none",
     )
 
 
