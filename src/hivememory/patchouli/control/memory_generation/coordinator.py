@@ -47,12 +47,15 @@ class MemoryGenerationCoordinator:
         recent_block_limit: int,
         pending_atom_settler: PendingAtomSettler | None = None,
         transcript_config: GenerationTranscriptConfig | None = None,
+        settle_reads_toc: bool = False,
     ) -> None:
         if recent_block_limit < 0:
             raise ValueError("recent_block_limit 不能为负数")
         self._bus = bus
         # 主动生成只取话题最近的若干个 block 作为材料（含 fold_summary）。
         self._recent_block_limit = recent_block_limit
+        # 沉淀是否按目录读取：组合根装配了馆长时为真，与生成引擎在同一次装配中决定。
+        self._settle_reads_toc = settle_reads_toc
         self._pending_atom_settler = pending_atom_settler or PendingAtomSettler(bus)
         # 生成材料只有工具结果按配置的上限截断，感知的 token 统计使用同一个上限。
         self._transcript_builder = GenerationTranscriptBuilder(transcript_config)
@@ -60,14 +63,21 @@ class MemoryGenerationCoordinator:
     async def submit_settlement(self, material: TopicSettleMaterial) -> MemoryGenerationTask | None:
         """将话题的沉淀材料转为 SETTLE 任务，统一以归属对应的 system 为发起者。
 
-        生成材料是话题的工作视图；来源记录冻结全部交互记录与折叠记录，覆盖
+        按目录读取时（馆长结算），生成材料是话题的全部交互、不带折叠摘要，请求带上进展记录：
+        目录各项的轮次与段标签都按全部交互计，已经折叠的轮次也能读回原文。否则（一次性生成）
+        生成材料是话题的工作视图，不带进展记录。来源记录冻结全部交互记录与折叠记录，覆盖
         已折叠的轮次。生成请求带着冻结时本话题生成的记忆，执行时再并入话题当时的记录；
         升级之前的版本保存的沉淀的话题不在话题池里，执行时只有这一份。
         """
-        gen_context = self._transcript_builder.build_context(
-            material.blocks,
-            fold_summary=material.fold_summary,
-        )
+        if self._settle_reads_toc:
+            gen_context = self._transcript_builder.build_context(material.interactions)
+            progress_record = material.progress_record
+        else:
+            gen_context = self._transcript_builder.build_context(
+                material.blocks,
+                fold_summary=material.fold_summary,
+            )
+            progress_record = ()
         if not gen_context.turns:
             logger.debug("Empty conversation turn, skipping passive generation")
             return None
@@ -81,6 +91,7 @@ class MemoryGenerationCoordinator:
             request=GenerationRequest(
                 context=gen_context,
                 topic_generated_memory_ids=material.topic_generated_memory_ids,
+                progress_record=progress_record,
             ),
             interaction_input=self._build_interaction_input(
                 topic_id=material.topic_id,

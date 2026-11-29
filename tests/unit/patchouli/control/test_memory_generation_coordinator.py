@@ -33,7 +33,7 @@ from hivememory.patchouli.control.memory_generation.models import (
     MemoryGenerationTask,
 )
 from tests.helpers.memory import make_memory_metadata
-from tests.helpers.sessions import make_logical_block
+from tests.helpers.sessions import make_logical_block, make_topic_data
 from tests.helpers.workspace import make_identity_scope
 
 
@@ -94,6 +94,25 @@ def _fold(*blocks, summary: str) -> TopicFold:
         folded_block_ids=tuple(block.block_id for block in blocks),
         summary=summary,
         folded_at=0.0,
+    )
+
+
+def _folded_settlement_with_progress_record() -> TopicSettleMaterial:
+    """三轮的话题沉淀：前两轮已经折叠，进展记录的一条覆盖前两轮。"""
+    topic = make_topic_data(
+        workspace_identity=_identity_scope().workspace_identity,
+        turns=[_topic_block(f"q{index}") for index in range(3)],
+        progress=[("讨论了部署", 2)],
+    )
+    return TopicSettleMaterial(
+        topic_id="t1",
+        topic_title="title",
+        topic_summary="summary",
+        interactions=topic.interactions,
+        folds=(_fold(*topic.interactions[:2], summary="state"),),
+        progress_record=topic.progress_record,
+        belong_to=_identity_scope().workspace_identity,
+        retires_topic=True,
     )
 
 
@@ -184,21 +203,14 @@ class TestMemoryGenerationCoordinator:
 
     @pytest.mark.asyncio
     async def test_submit_settlement_builds_settle_spec(self):
-        """生成材料是工作视图；来源记录携带全部交互（包括已折叠的轮次）与折叠记录。"""
+        """不按目录读取时生成材料是工作视图，不带进展记录；来源记录携带全部交互（包括已折叠的
+        轮次）与折叠记录。"""
         bus = Mock()
         bus.request = AsyncMock(return_value=_task_handle())
         coordinator = MemoryGenerationCoordinator(bus=bus, recent_block_limit=5)
-        blocks = tuple(_topic_block(f"q{index}") for index in range(3))
-        fold = _fold(*blocks[:2], summary="state")
-        payload = TopicSettleMaterial(
-            topic_id="t1",
-            topic_title="title",
-            topic_summary="summary",
-            interactions=blocks,
-            folds=(fold,),
-            belong_to=_identity_scope().workspace_identity,
-            retires_topic=True,
-        )
+        payload = _folded_settlement_with_progress_record()
+        blocks = payload.interactions
+        fold = payload.folds[0]
 
         task = await coordinator.submit_settlement(payload)
 
@@ -215,10 +227,32 @@ class TestMemoryGenerationCoordinator:
         )
         assert spec.request.context.fold_summary == "state"
         assert [turn.user_message for turn in spec.request.context.turns] == ["q2"]
+        assert spec.request.progress_record == ()
         assert spec.interaction_input.topic_title == "title"
         assert spec.interaction_input.interactions == blocks
         assert spec.interaction_input.folds == (fold,)
         assert spec.retires_topic is True
+
+    @pytest.mark.asyncio
+    async def test_settlement_read_through_the_toc_carries_every_turn_and_the_progress_record(
+        self,
+    ):
+        """按目录读取时生成材料是全部交互，不带折叠摘要，请求带上进展记录；来源记录不变。"""
+        bus = Mock()
+        bus.request = AsyncMock(return_value=_task_handle())
+        coordinator = MemoryGenerationCoordinator(
+            bus=bus, recent_block_limit=5, settle_reads_toc=True
+        )
+        payload = _folded_settlement_with_progress_record()
+
+        await coordinator.submit_settlement(payload)
+
+        spec = bus.request.await_args.args[1]
+        assert spec.request.context.fold_summary == ""
+        assert [turn.user_message for turn in spec.request.context.turns] == ["q0", "q1", "q2"]
+        assert spec.request.progress_record == payload.progress_record
+        assert spec.interaction_input.interactions == payload.interactions
+        assert spec.interaction_input.folds == payload.folds
 
     @pytest.mark.asyncio
     async def test_submit_settlement_skips_empty_generation_context(self):

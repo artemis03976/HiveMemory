@@ -13,6 +13,10 @@ Patchouli 定义的工具，先看本话题生成的记忆，再检索并阅读�
 
 修订只改本次运行读过的记忆，一条记忆一次结算只修订一次；编辑集在循环中以读到的版本为底应用，
 对不上时作为工具错误交回模型，由它在剩余的步数内改正。
+
+话题材料按目录给出：第一条消息是话题的进展记录组成的目录，加上进展记录还没有覆盖到的各轮原文；
+目录一条覆盖的原文用 read_topic_entry 读回，带段标签。引用只换算馆长看到过的段，即未整理部分的段
+与读到的页上的段：目录的正文没有段，没有读过的原文不能作为依据。
 """
 
 import json
@@ -23,7 +27,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from hivememory.config.patchouli import LibrarianConfig, MemoryGenerationConfig
 from hivememory.core.models import ActorIdentity, MemoryAtom, WorkspaceIdentity
@@ -32,7 +36,11 @@ from hivememory.engines.generation.edits import (
     apply_edit_set,
     describe_validation_error,
 )
-from hivememory.engines.generation.models import ExtractedMemoryDraft, MemoryEditSet
+from hivememory.engines.generation.models import (
+    ExtractedMemoryDraft,
+    LibrarianMaterial,
+    MemoryEditSet,
+)
 from hivememory.i18n import Language, get_generation_prompt_text, resolve_language
 from hivememory.infrastructure.llm.base import (
     BaseLLMService,
@@ -60,6 +68,14 @@ class _ReadArgs(BaseModel):
 
 class _ReviseArgs(MemoryEditSet):
     alias: str = Field(min_length=1)
+
+
+class _ReadEntryArgs(BaseModel):
+    # 目录中的编号写作 "#3"，模型也可能写成数字 3：Schema 声明为字符串，数字照样接受。
+    entry: str
+    page: int = Field(default=1, ge=1)
+
+    model_config = ConfigDict(coerce_numbers_to_str=True)
 
 
 def _without_descriptions(node: Any) -> Any:
@@ -93,6 +109,7 @@ _NO_PARAMETERS: dict[str, Any] = {"type": "object", "properties": {}}
 # 工具名到参数的 JSON Schema，按提示词中工具的顺序；日志只按这些名字计数，模型编造的名字
 # 记为 unknown。
 _TOOL_PARAMETERS: dict[str, dict[str, Any]] = {
+    "read_topic_entry": _without_descriptions(_ReadEntryArgs.model_json_schema()),
     "list_generated_memories": _NO_PARAMETERS,
     "search_memories": _without_descriptions(_SearchArgs.model_json_schema()),
     "read_memory": _without_descriptions(_ReadArgs.model_json_schema()),
@@ -125,19 +142,29 @@ class StagedRevision:
 
 @dataclass(frozen=True)
 class LibrarianResult:
-    """一次结算暂存的内容：新建的草稿与对已有记忆的修订，各按暂存的顺序。"""
+    """一次结算暂存的内容：新建的草稿与对已有记忆的修订，各按暂存的顺序。
+
+    ``seen_labels`` 是馆长看到过的段：未整理部分的段与读到的页上的段，引用只换算其中的段。
+    """
 
     drafts: list[ExtractedMemoryDraft]
     revisions: list[StagedRevision]
+    seen_labels: frozenset[str]
 
 
 @dataclass
 class _Run:
-    """一次结算的工具上下文：读取的归属与发起者、本话题生成的记忆、读过的记忆与已暂存的内容。"""
+    """一次结算的工具上下文：读取的归属与发起者、本话题生成的记忆、话题材料、读过的记忆与原文、
+    已暂存的内容。"""
 
     belong_to: WorkspaceIdentity
     from_actor: ActorIdentity
     topic_generated_memory_ids: list[str]
+    material: LibrarianMaterial
+    # 看到过的段：开始时是未整理部分的段，每读到一页并入这一页上的段。
+    seen_labels: set[str]
+    # read_topic_entry 读到过的条目编号。
+    entries_read: set[int] = field(default_factory=set)
     staged: list[ExtractedMemoryDraft] = field(default_factory=list)
     # read_memory 读到的版本，按 alias；同一条读了几次时取最后一次。
     read: dict[str, MemoryAtom] = field(default_factory=dict)
@@ -149,16 +176,18 @@ class Librarian:
 
     循环与步数:
         每次请求模型，把它返回的 assistant 消息原样追加进对话，再按顺序逐个执行其中的工具调用，
-        每个调用计一步，每个调用都以一条 tool 消息交回结果与剩余步数。一批调用执行到一半步数
-        用完时，余下的调用交回错误、不执行，循环结束；finish 之后同一批中的调用同样交回错误、
-        不执行。模型没有调用工具时，交回一条 user 消息要求调用工具，计一步。
+        每个调用计一步（读回原文也一样，不另设读取预算），每个调用都以一条 tool 消息交回结果与
+        剩余步数。一批调用执行到一半步数用完时，余下的调用交回错误、不执行，循环结束；finish
+        之后同一批中的调用同样交回错误、不执行。模型没有调用工具时，交回一条 user 消息要求调用
+        工具，计一步。
 
     失败语义:
-        没有调用工具、参数不是合法的 JSON 对象、工具不存在、参数不合格或修订不能落地时，把错误
-        交回模型并计一步，不中止循环；步数用完时照常返回已暂存的内容。提供商失败在同一次请求内
-        重试一次、不另计步，与提取器的模型调用相同，一次瞬时失败不让整次结算失败。重试耗尽或
-        上下文超窗时原样传播，生成任务以对应的原因码失败；模型不支持工具调用时由提供商拒绝请求，
-        同样以提供商失败结束；取消原样传播。
+        没有调用工具、参数不是合法的 JSON 对象、工具不存在、参数不合格、目录中没有这一条、页码
+        超出范围或修订不能落地时，把错误交回模型并计一步，不中止循环；步数用完时照常返回已暂存的
+        内容。提供商失败在同一次请求内重试一次、不另计步，与提取器的模型调用相同，一次瞬时失败
+        不让整次结算失败。重试耗尽或上下文超窗时原样传播，生成任务以对应的原因码失败：读到的
+        原文留在对话里、之后每次请求都重发，目录或读到的原文超出模型的上下文窗口时同样如此。
+        模型不支持工具调用时由提供商拒绝请求，同样以提供商失败结束；取消原样传播。
     """
 
     def __init__(
@@ -182,6 +211,10 @@ class Librarian:
             "librarian", "system_prompt", language
         ).format(max_steps=config.max_steps, search_top_k=config.search_top_k)
         self._user_prompt = get_generation_prompt_text("librarian", "user_prompt", language)
+        self._toc_empty = get_generation_prompt_text("librarian", "toc_empty", language)
+        self._unrecorded_empty = get_generation_prompt_text(
+            "librarian", "unrecorded_empty", language
+        )
         self._error_no_tool_call = get_generation_prompt_text(
             "librarian", "error_no_tool_call", language
         )
@@ -201,6 +234,12 @@ class Librarian:
         self._error_memory_not_found = get_generation_prompt_text(
             "librarian", "error_memory_not_found", language
         )
+        self._error_entry_not_found = get_generation_prompt_text(
+            "librarian", "error_entry_not_found", language
+        )
+        self._error_page_out_of_range = get_generation_prompt_text(
+            "librarian", "error_page_out_of_range", language
+        )
         self._error_revise_unread = get_generation_prompt_text(
             "librarian", "error_revise_unread", language
         )
@@ -213,16 +252,17 @@ class Librarian:
 
     async def settle(
         self,
-        transcript: str,
+        material: LibrarianMaterial,
         *,
         topic_generated_memory_ids: Collection[str],
         belong_to: WorkspaceIdentity,
         from_actor: ActorIdentity,
     ) -> LibrarianResult:
-        """对一段话题材料运行馆长循环，返回暂存的草稿与修订。
+        """对一段话题材料运行馆长循环，返回暂存的草稿、修订与看到过的段。
 
         Args:
-            transcript: 带段标签的话题材料，放在第一条消息中
+            material: 话题材料：目录与未整理部分放在第一条消息中，其中一部分为空时写明为空；
+                目录各条的原文由 read_topic_entry 读回
             topic_generated_memory_ids: 本话题生成的记忆 ID（主动写入结算到的，以及本话题此前
                 沉淀新建的），由 list_generated_memories 列出
             belong_to: 读取的 Workspace 归属
@@ -236,10 +276,16 @@ class Librarian:
             belong_to=belong_to,
             from_actor=from_actor,
             topic_generated_memory_ids=sorted(topic_generated_memory_ids),
+            material=material,
+            seen_labels=set(material.unrecorded.labels),
+        )
+        first_message = self._user_prompt.format(
+            toc=material.toc or self._toc_empty,
+            unrecorded=material.unrecorded.text or self._unrecorded_empty,
         )
         messages: list[dict[str, Any]] = [
             {"role": "system", "content": self._system_prompt},
-            {"role": "user", "content": self._user_prompt.format(transcript=transcript)},
+            {"role": "user", "content": first_message},
         ]
         tool_calls: Counter[str] = Counter()
         revise_rejected = 0
@@ -286,12 +332,13 @@ class Librarian:
                 messages.append(tool_result_message(call, json.dumps(reply, ensure_ascii=False)))
 
         # 步数用完是预算截断：模型没有说写完，已暂存的照常提交。步数多于请求次数，说明有请求
-        # 一次返回了多个调用；tool_calls 中的 not_run 是交回了错误、没有执行的调用。
+        # 一次返回了多个调用；tool_calls 中的 not_run 是交回了错误、没有执行的调用。目录的条数、
+        # 读到过的条数与分了页的条数只是计数；读取的调用次数在 tool_calls 里。
         logger.log(
             logging.INFO if finished else logging.WARNING,
             "馆长结算结束: end=%s, steps=%d, requests=%d, staged=%d, total_tokens=%d, "
             "prompt_tokens=%d, cached_prompt_tokens=%d, tool_calls=%s, revised=%d, "
-            "revise_rejected=%d",
+            "revise_rejected=%d, toc_entries=%d, entries_read=%d, entries_paged=%d",
             "finish" if finished else "max_steps",
             steps,
             requests,
@@ -302,8 +349,15 @@ class Librarian:
             " ".join(f"{name}={count}" for name, count in sorted(tool_calls.items())),
             len(run.revisions),
             revise_rejected,
+            len(material.entries),
+            len(run.entries_read),
+            sum(1 for pages in material.entries if len(pages) > 1),
         )
-        return LibrarianResult(drafts=run.staged, revisions=run.revisions)
+        return LibrarianResult(
+            drafts=run.staged,
+            revisions=run.revisions,
+            seen_labels=frozenset(run.seen_labels),
+        )
 
     async def _run_call(self, run: _Run, call: LLMToolCall) -> tuple[str, dict[str, Any]]:
         """执行一个工具调用，返回日志中的计数项与交回模型的结果。
@@ -317,9 +371,11 @@ class Librarian:
         return label, await self._run_tool(run, call.name, arguments)
 
     async def _run_tool(self, run: _Run, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
-        """执行一个工具，返回交回模型的结果；参数不合格或读不到记忆时返回错误。"""
+        """执行一个工具，返回交回模型的结果；参数不合格、读不到记忆或原文时返回错误。"""
         try:
             match name:
+                case "read_topic_entry":
+                    return self._read_topic_entry(run, _ReadEntryArgs.model_validate(arguments))
                 case "list_generated_memories":
                     return {"result": await self._list_generated_memories(run)}
                 case "search_memories":
@@ -387,6 +443,30 @@ class Librarian:
         run.revisions.append(StagedRevision(base=base, edit_set=edit_set, revised=revised))
         return {"result": {"revised": args.alias}}
 
+    def _read_topic_entry(self, run: _Run, args: _ReadEntryArgs) -> dict[str, Any]:
+        """交回目录中一条覆盖的原文的一页，这一页上的段登记为看到过的段。
+
+        一条没有分页时只有一页，就是它的全部原文。编号不在目录中或页码超出范围时返回错误。
+        """
+        number = _entry_number(args.entry)
+        entries = run.material.entries
+        if number is None or not 1 <= number <= len(entries):
+            return {"error": self._error_entry_not_found}
+        pages = entries[number - 1]
+        if args.page > len(pages):
+            return {"error": self._error_page_out_of_range.format(pages=len(pages))}
+        page = pages[args.page - 1]
+        run.seen_labels.update(page.labels)
+        run.entries_read.add(number)
+        return {
+            "result": {
+                "entry": f"#{number}",
+                "page": args.page,
+                "pages": len(pages),
+                "text": page.text,
+            }
+        }
+
     async def _list_generated_memories(self, run: _Run) -> list[dict[str, Any]]:
         """本话题生成的记忆；发起者读不到的（PRIVATE、TEAM 或已删除）跳过。"""
         views = []
@@ -397,6 +477,12 @@ class Librarian:
             if memory is not None:
                 views.append(_index_view(memory))
         return views
+
+
+def _entry_number(entry: str) -> int | None:
+    """read_topic_entry 的 entry（"#3" 或 "3"）对应的编号；写法不对时为 None。"""
+    text = entry.strip().removeprefix("#").strip()
+    return int(text) if text.isdecimal() else None
 
 
 def _index_view(memory: MemoryAtom) -> dict[str, Any]:

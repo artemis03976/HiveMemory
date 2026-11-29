@@ -3,7 +3,7 @@ HiveMemory Generation 模块数据模型
 
 仅保留生成流水线内部 DTO（``ExtractedMemoryDraft`` / ``MemoryEditSet`` /
 ``GenerationRequest`` / ``GenerationContext`` / ``GenerationTurn`` / ``GenerationSegment`` /
-``GenerationOutcome``）。
+``LibrarianMaterial`` / ``GenerationOutcome``）。
 
 跨 alice/engines/compiler 共享的领域模型（``PendingAtom`` /
 ``PendingAtomSettlement`` / ``PendingAtomResolution`` / ``PendingAtomStatus`` /
@@ -29,6 +29,7 @@ from hivememory.core.constants import SYSTEM_AGENT_ID
 from hivememory.core.models import (
     ActorIdentity,
     CitedSegment,
+    TopicProgressEntry,
     UpdateFocus,
     WriteFocus,
 )
@@ -310,6 +311,29 @@ class GenerationContext(BaseModel):
         return cited
 
 
+class LabeledMaterial(BaseModel):
+    """一段带段标签的生成材料：渲染好的文本与其中出现的段标签。"""
+
+    text: str
+    labels: frozenset[str]
+
+    model_config = ConfigDict(frozen=True)
+
+
+class LibrarianMaterial(BaseModel):
+    """馆长结算的材料：第一条消息中的目录与未整理的原始交互记录，以及目录各条覆盖的原文。
+
+    ``entries`` 的第 n 项是目录第 n 条覆盖的原文，按页排列，至少一页。没有进展记录时目录为空、
+    没有条目，未整理部分就是全部材料。由生成材料的渲染组装，馆长只读取。
+    """
+
+    toc: str
+    unrecorded: LabeledMaterial
+    entries: tuple[tuple[LabeledMaterial, ...], ...]
+
+    model_config = ConfigDict(frozen=True)
+
+
 def provenance_from_actor(
     from_actor: ActorIdentity,
     context: GenerationContext,
@@ -374,6 +398,13 @@ class GenerationRequest(BaseModel):
             "沉淀新建的。结算接纳时带上冻结材料时话题的记录，控制面在执行时再并入话题当前的"
             "记录。Mode A 草稿查重命中其中一条时丢弃；Mode B 草稿相似命中其中一条时照常新建、"
             "不提名合并"
+        ),
+    )
+    progress_record: tuple[TopicProgressEntry, ...] = Field(
+        default_factory=tuple,
+        description=(
+            "馆长按目录读取时的目录：冻结材料时话题的进展记录，这时 context 是话题的全部交互。"
+            "为空时馆长的材料就是 context 本身"
         ),
     )
 
@@ -444,6 +475,8 @@ __all__ = [
     "GenerationTurn",
     "GenerationContext",
     "GenerationOutcome",
+    "LabeledMaterial",
+    "LibrarianMaterial",
     "provenance_from_actor",
     "segment_label",
     "system_settlement_provenance",

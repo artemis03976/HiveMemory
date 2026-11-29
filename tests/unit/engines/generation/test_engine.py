@@ -37,6 +37,7 @@ from hivememory.core.models import (
     PayloadLayer,
     StreamMessage,
     StreamMessageType,
+    TopicProgressEntry,
     UpdateFocus,
     WriteFocus,
 )
@@ -1165,9 +1166,9 @@ class TestGenerationEngineSettleMode:
             ),
         )
 
-    async def _settle(self, engine: MemoryGenerationEngine):
+    async def _settle(self, engine: MemoryGenerationEngine, *progress_record: TopicProgressEntry):
         return await engine.process(
-            GenerationRequest(context=_segmented_context()),
+            GenerationRequest(context=_segmented_context(), progress_record=progress_record),
             belong_to=self.identity.workspace_identity,
             from_actor=self.identity.actor_identity,
             now=FIXED_NOW,
@@ -1206,6 +1207,45 @@ class TestGenerationEngineSettleMode:
         assert outcome.cited_segments == [
             CitedSegment(turn_id="turn-b", first_sequence=3, last_sequence=7)
         ]
+
+    @pytest.mark.parametrize(
+        ("reads_entry", "expected"),
+        [
+            (False, [CitedSegment(turn_id="turn-b", first_sequence=3, last_sequence=7)]),
+            (
+                True,
+                [
+                    CitedSegment(turn_id="turn-a", first_sequence=0, last_sequence=1),
+                    CitedSegment(turn_id="turn-b", first_sequence=3, last_sequence=7),
+                ],
+            ),
+        ],
+        ids=["entry-not-read", "entry-read"],
+    )
+    @pytest.mark.asyncio
+    async def test_librarian_cites_only_segments_it_saw(self, reads_entry, expected):
+        """第 1 轮已整理进目录的一条，第 2 轮未整理：引用只换算未整理部分与读到的页上的段，
+        没有读过的那一条上的段丢弃。"""
+        draft = self.same_draft.model_copy(update={"source_segments": ["1.1", "2.2"]})
+        read = [tool_call_completion(("read_topic_entry", {"entry": "#1"}))] if reads_entry else []
+        llm = ScriptedLLMService(
+            *read,
+            tool_call_completion(("write_memory", draft.model_dump(exclude={"has_value"}))),
+            tool_call_completion(("finish", {})),
+        )
+        engine = self._engine(MemoryGenerationConfig(settle_mode="librarian"), llm)
+        entry = TopicProgressEntry(
+            text="讨论了部署",
+            from_turn_id="turn-a",
+            to_turn_id="turn-a",
+            to_event_seq=1,
+            covered_until=1,
+            written_at=1.0,
+        )
+
+        [outcome] = await self._settle(engine, entry)
+
+        assert outcome.cited_segments == expected
 
     @pytest.mark.asyncio
     async def test_librarian_drafts_of_one_settlement_get_distinct_aliases(self):

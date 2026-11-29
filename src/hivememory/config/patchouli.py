@@ -154,9 +154,11 @@ class LibrarianConfig(BaseModel):
     """话题沉淀选馆长时的预算；一次性生成不使用。"""
 
     max_steps: int = Field(
-        default=12,
+        default=50,
         ge=1,
-        description="一次沉淀中模型最多输出几个动作；用完时照常提交已暂存的记忆",
+        description=(
+            "一次沉淀中模型最多调用几次工具，按目录读回原文也算一次；用完时照常提交已暂存的记忆"
+        ),
     )
     search_top_k: int = Field(default=5, ge=1, description="馆长每次检索最多返回的记忆条数")
 
@@ -515,3 +517,18 @@ class PatchouliConfig(BaseModel):
     shutdown: PatchouliShutdownConfig = Field(default_factory=PatchouliShutdownConfig)
 
     model_config = ConfigDict(extra="forbid")
+
+    @model_validator(mode="after")
+    def _librarian_reads_progress_records(self) -> "PatchouliConfig":
+        # 馆长按进展记录组成的目录读原文，进展记录只由用模型写折叠摘要的写作者写；折叠摘要不用
+        # 模型时目录永远为空，馆长每一步都重发越来越长的整段材料。校验只看两项写法，不看有没有
+        # 配置模型：没有模型时馆长与写进展记录的写作者都不装配，沉淀走一次性生成。
+        settle_mode = self.generation.settle_mode
+        summary_writer = self.perception.engine.summary_writer
+        if settle_mode == "librarian" and not isinstance(summary_writer, LLMSummaryWriterConfig):
+            raise ValueError(
+                "generation.settle_mode 为 librarian 时 perception.engine.summary_writer.type "
+                f"必须为 llm，当前为 {summary_writer.type}：馆长按进展记录读原文，进展记录只由 "
+                "llm 的写作者写"
+            )
+        return self

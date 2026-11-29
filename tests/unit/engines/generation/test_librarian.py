@@ -1,5 +1,5 @@
-"""Librarian 单元测试：工具调用的循环、步数预算、工具定义、六个工具（含修订的四项校验）与模型服务
-失败的重试和传播。"""
+"""Librarian 单元测试：工具调用的循环、步数预算、工具定义、按目录读取原文与看到过的段、其余六个
+工具（含修订的四项校验）与模型服务失败的重试和传播。"""
 
 import json
 import re
@@ -13,8 +13,12 @@ from hivememory.core.errors import ModelContextWindowExceededError, ModelProvide
 from hivememory.core.memory_access import memory_is_readable
 from hivememory.core.models import ActorIdentity, IndexLayer, MemoryAtom, MemoryType, PayloadLayer
 from hivememory.engines.generation.librarian import Librarian
-from hivememory.engines.generation.models import ExtractedMemoryDraft
-from hivememory.i18n import set_language
+from hivememory.engines.generation.models import (
+    ExtractedMemoryDraft,
+    LabeledMaterial,
+    LibrarianMaterial,
+)
+from hivememory.i18n import get_generation_prompt_text, set_language
 from hivememory.infrastructure.llm.base import LLMCompletion, LLMRequestParams
 from hivememory.memory_library.stores import MidTermMemoryStore
 from tests.helpers.llm import ScriptedLLMService, tool_call_completion
@@ -137,11 +141,44 @@ def _librarian(
     )
 
 
+def _labeled(text: str, *labels: str) -> LabeledMaterial:
+    return LabeledMaterial(text=text, labels=frozenset(labels))
+
+
+def _librarian_text(key: str) -> str:
+    """馆长的中文文案；测试的全局语言缺省为中文。"""
+    return get_generation_prompt_text("librarian", key, "zh")
+
+
+# 没有进展记录的话题：目录为空，全部轮次都在未整理部分。
+UNRECORDED_ONLY = LibrarianMaterial(
+    toc="",
+    unrecorded=_labeled("[Turn 1]\n[Segment 1.1]\n[User]: 以后怎么部署", "1.1"),
+    entries=(),
+)
+
+# 两条进展记录：#1 一页，#2 超大、分两页；第 4 轮还没有整理。
+WITH_TOC = LibrarianMaterial(
+    toc="#1 · turns 1–1\n讨论了部署\n\n#2 · turns 2–3\n定下手动部署",
+    unrecorded=_labeled("[Turn 4]\n[Segment 4.1]\n[User]: 还有呢", "4.1"),
+    entries=(
+        (_labeled("[Turn 1]\n[Segment 1.1]\n[User]: 以后怎么部署", "1.1"),),
+        (
+            _labeled("[Turn 2]\n[Segment 2.1]\n[User]: 改成手动", "2.1"),
+            _labeled("[Turn 3]\n[Segment 3.1]\n[User]: 好", "3.1"),
+        ),
+    ),
+)
+
+
 async def _settle(
-    librarian: Librarian, *generated_memories: MemoryAtom, extra_ids: tuple[str, ...] = ()
+    librarian: Librarian,
+    *generated_memories: MemoryAtom,
+    extra_ids: tuple[str, ...] = (),
+    material: LibrarianMaterial = UNRECORDED_ONLY,
 ):
     return await librarian.settle(
-        "[Turn 1]\n[Segment 1.1]\n[User]: 以后怎么部署",
+        material,
         topic_generated_memory_ids=[*(str(memory.id) for memory in generated_memories), *extra_ids],
         belong_to=WORKSPACE,
         from_actor=SYSTEM,
@@ -320,7 +357,7 @@ class TestLibrarianLoop:
 class TestLibrarianToolDefinitions:
     @pytest.mark.asyncio
     async def test_tool_parameters_come_from_the_argument_models(self):
-        """请求带六个工具，参数 Schema 由参数模型生成；写入的 Schema 是草稿去掉 has_value，
+        """请求带七个工具，参数 Schema 由参数模型生成；写入的 Schema 是草稿去掉 has_value，
         是否值得写由馆长在写之前判断。"""
         llm = ScriptedLLMService(FINISH)
 
@@ -329,6 +366,7 @@ class TestLibrarianToolDefinitions:
         tools = {tool.name: tool.parameters for tool in llm.calls[0].params.tools}
         draft = ExtractedMemoryDraft.model_json_schema()
         assert set(tools) == {
+            "read_topic_entry",
             "list_generated_memories",
             "search_memories",
             "read_memory",
@@ -336,6 +374,7 @@ class TestLibrarianToolDefinitions:
             "write_memory",
             "finish",
         }
+        assert tools["read_topic_entry"]["required"] == ["entry"]
         assert tools["search_memories"]["properties"]["mode"]["enum"] == ["dense", "sparse"]
         assert sorted(tools["revise_memory"]["required"]) == ["alias", "changelog"]
         assert (
@@ -447,6 +486,94 @@ class TestLibrarianTools:
         await _settle(_librarian(llm, memory))
 
         assert memory.meta.lifecycle == before
+
+
+class TestLibrarianTopicEntries:
+    @pytest.mark.parametrize(
+        ("material", "toc_text", "unrecorded_text"),
+        [
+            (UNRECORDED_ONLY, _librarian_text("toc_empty"), "[Turn 1]"),
+            (
+                LibrarianMaterial(toc=WITH_TOC.toc, unrecorded=_labeled(""), entries=()),
+                "#2 · turns 2–3",
+                _librarian_text("unrecorded_empty"),
+            ),
+        ],
+        ids=["no-progress-record", "every-turn-recorded"],
+    )
+    @pytest.mark.asyncio
+    async def test_first_message_holds_the_toc_and_the_unrecorded_turns(
+        self, material, toc_text, unrecorded_text
+    ):
+        """第一条消息分目录与未整理部分；其中一部分为空时写明为空，不留空白。"""
+        llm = ScriptedLLMService(FINISH)
+
+        await _settle(_librarian(llm), material=material)
+
+        first_message = llm.calls[0].messages[1]["content"]
+        assert [toc_text in first_message, unrecorded_text in first_message] == [True, True]
+
+    @pytest.mark.asyncio
+    async def test_reading_an_entry_returns_one_page_and_counts_a_step(self):
+        """读一次交回一页与这一条共几页，计一步，与其他工具相同；编号写作 "#1" 或 2 都认。"""
+        llm = ScriptedLLMService(
+            _action("read_topic_entry", entry="#1"),
+            _action("read_topic_entry", entry=2, page=2),
+            FINISH,
+        )
+
+        await _settle(_librarian(llm), material=WITH_TOC)
+
+        assert _replies(llm)[:2] == [
+            {
+                "result": {
+                    "entry": "#1",
+                    "page": 1,
+                    "pages": 1,
+                    "text": "[Turn 1]\n[Segment 1.1]\n[User]: 以后怎么部署",
+                },
+                "steps_left": 11,
+            },
+            {
+                "result": {
+                    "entry": "#2",
+                    "page": 2,
+                    "pages": 2,
+                    "text": "[Turn 3]\n[Segment 3.1]\n[User]: 好",
+                },
+                "steps_left": 10,
+            },
+        ]
+
+    @pytest.mark.parametrize(
+        ("args", "error"),
+        [
+            ({"entry": "#3"}, _librarian_text("error_entry_not_found")),
+            ({"entry": "部署"}, _librarian_text("error_entry_not_found")),
+            (
+                {"entry": "#2", "page": 3},
+                _librarian_text("error_page_out_of_range").format(pages=2),
+            ),
+        ],
+        ids=["unknown-entry", "not-a-number", "page-out-of-range"],
+    )
+    @pytest.mark.asyncio
+    async def test_reading_outside_the_toc_is_an_error_and_counts_a_step(self, args, error):
+        """编号不在目录中或页码超出范围时交回错误，计一步，循环继续。"""
+        llm = ScriptedLLMService(_action("read_topic_entry", **args), FINISH)
+
+        await _settle(_librarian(llm), material=WITH_TOC)
+
+        assert _replies(llm)[0] == {"error": error, "steps_left": 11}
+
+    @pytest.mark.asyncio
+    async def test_seen_labels_are_the_unrecorded_turns_and_the_pages_read(self):
+        """看到过的段是未整理部分的段，加上读到的页上的段；没有读的页与条目上的段不在其中。"""
+        llm = ScriptedLLMService(_action("read_topic_entry", entry="#2"), FINISH)
+
+        result = await _settle(_librarian(llm), material=WITH_TOC)
+
+        assert result.seen_labels == {"4.1", "2.1"}
 
 
 def _revise(alias: str, *edits: dict, **fields) -> LLMCompletion:

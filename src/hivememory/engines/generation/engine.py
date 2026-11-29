@@ -252,16 +252,25 @@ class MemoryGenerationEngine:
     ) -> list[GenerationOutcome]:
         """话题结算的馆长方式：馆长先看本话题生成的记忆与库中相关记忆，再暂存草稿与修订。
 
+        材料按目录组装：请求带进展记录时是目录、未整理部分与目录各条的原文；不带时（一次性
+        生成构造的请求，或升级之前冻结的请求）目录为空，未整理部分就是请求中的整段上下文。
         馆长在写之前已经查看过两者，暂存的草稿全部按新建提交，不查重、不触碰、
-        不提名合并；残余的重叠接受。来源裁定、别名分配与段引用与 Mode A 相同。
+        不提名合并；残余的重叠接受。来源裁定与别名分配与 Mode A 相同；引用只换算馆长看到过的段。
         修订以馆长读到的版本为底应用编辑集，成为 UPDATE；结算的贡献者并入那条记忆。
         """
+        # 延迟导入：理由与 _render_transcript 相同。
+        from hivememory.prompts.transcript import GenerationTranscriptBuilder
+
+        material = GenerationTranscriptBuilder().build_librarian_material(
+            request.context, request.progress_record
+        )
         result = await librarian.settle(
-            self._render_transcript(request),
+            material,
             topic_generated_memory_ids=request.topic_generated_memory_ids,
             belong_to=belong_to,
             from_actor=from_actor,
         )
+        seen = result.seen_labels
         provenance = system_settlement_provenance(request.context)
         outcomes: list[GenerationOutcome] = []
         taken_aliases: set[str] = set()
@@ -281,7 +290,7 @@ class MemoryGenerationEngine:
                 GenerationOutcome(
                     atom=memory,
                     action=GenerationAction.CREATE,
-                    cited_segments=_cite(request.context, draft.source_segments),
+                    cited_segments=_cite(request.context, draft.source_segments, seen=seen),
                 )
             )
         outcomes.extend(
@@ -290,7 +299,7 @@ class MemoryGenerationEngine:
                 revision.revised,
                 revision.edit_set,
                 contributors=provenance.contributing_agent_ids,
-                cited_segments=_cite(request.context, revision.edit_set.source_segments),
+                cited_segments=_cite(request.context, revision.edit_set.source_segments, seen=seen),
             )
             for revision in result.revisions
         )
@@ -789,10 +798,16 @@ def _update_fallback(
     return appended, apply_edit_set(existing, appended)
 
 
-def _cite(context: GenerationContext, labels: list[str]) -> list[CitedSegment]:
-    """把模型引用的段标签换算为事件区间；材料中不存在的标签丢弃并记一条日志。"""
-    cited = context.cited_segments(labels)
-    # 一个标签只对应一段，去重后的标签数与换算出的段数之差就是不存在的标签数。
+def _cite(
+    context: GenerationContext, labels: list[str], *, seen: Collection[str] | None = None
+) -> list[CitedSegment]:
+    """把模型引用的段标签换算为事件区间；材料中不存在的标签丢弃并记一条日志。
+
+    给出 ``seen`` 时只换算其中的段：馆长只看到了未整理部分与读到的页，没有读过的原文不能作为
+    依据，其余标签与不存在的标签一样丢弃、计入同一条日志。
+    """
+    cited = context.cited_segments([label for label in labels if seen is None or label in seen])
+    # 一个标签只对应一段，去重后的标签数与换算出的段数之差就是丢弃的标签数。
     dropped = len(set(labels)) - len(cited)
     if dropped:
         logger.info("模型引用了材料中不存在的段，已丢弃: count=%d", dropped)

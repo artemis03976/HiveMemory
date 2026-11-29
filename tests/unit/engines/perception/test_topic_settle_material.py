@@ -2,8 +2,8 @@
 
 字段映射、Workspace 归属传递、binding 快照和 no-material 判断统一由该类方法
 负责；服务与调用方不得重复拼装。调用方给出的沉淀位置（已完成与在途的沉淀覆盖到的
-交互数）之后没有新交互时没有材料；有新交互时沉淀冻结全部交互与折叠记录，不只是新增的部分，
-生成材料仍是与 TopicData 同一派生的工作视图。
+交互数）之后没有新交互时没有材料；有新交互时沉淀冻结全部交互、折叠记录与进展记录，不只是新增的
+部分，工作视图与 TopicData 同一派生。
 """
 
 from hivememory.core.models import (
@@ -15,7 +15,7 @@ from hivememory.core.models import (
     WorkspaceAssetRef,
 )
 from hivememory.engines.perception.models import TopicSettleMaterial, TriggerReason
-from tests.helpers.sessions import make_logical_block
+from tests.helpers.sessions import make_logical_block, make_topic_data
 from tests.helpers.workspace import make_identity_scope
 
 
@@ -136,6 +136,28 @@ class TestFromTopicData:
         assert task.folds == (fold,)
         assert task.blocks == (b3,)
         assert task.fold_summary == "折叠历史"
+
+    def test_progress_record_is_frozen_with_the_material(self):
+        """沉淀冻结话题当时的进展记录：馆长按它组成的目录读原文。"""
+        scope = _identity_scope()
+        topic = make_topic_data(
+            workspace_identity=scope.workspace_identity,
+            turns=[("q1", "a1"), ("q2", "a2"), ("q3", "a3")],
+            progress=[("讨论了部署", 1), ("定下手动部署", 2)],
+        )
+
+        task = TopicSettleMaterial.from_topic_data(
+            topic,
+            belong_to=scope.workspace_identity,
+            reason=TriggerReason.IDLE_TIMEOUT,
+            retires_topic=False,
+            settled_until=0,
+        )
+
+        assert [(entry.text, entry.covered_until) for entry in task.progress_record] == [
+            ("讨论了部署", 1),
+            ("定下手动部署", 2),
+        ]
 
     def test_bindings_are_frozen_as_snapshot(self):
         from datetime import UTC, datetime

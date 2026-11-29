@@ -6,15 +6,17 @@ GenerationTranscriptBuilder / GenerationContext 单测
    条目与各段；各类步骤的渲染规则由感知层材料模块的测试覆盖，切段规则由切段模块的测试覆盖
 2. build_transcript() 格式：话题状态、轮首结局标注、每段之前的段标签、用户消息之后按顺序
    的材料；没有段的轮次（升级前保存的生成任务）不印段标签
-3. GenerationRequest.has_context
-4. MemoryGenerationEngine.process() 识别 request.context；Mode B 与上下文兼容
+3. build_librarian_material()：目录、未整理部分与目录各条的页；按记下的区间定位，超过上限才
+   在段的边界上分页；没有进展记录时就是整段材料
+4. GenerationRequest.has_context
+5. MemoryGenerationEngine.process() 识别 request.context；Mode B 与上下文兼容
 """
 
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from hivememory.core.models import ActorIdentity, TurnEvent, WriteFocus
+from hivememory.core.models import ActorIdentity, TopicProgressEntry, TurnEvent, WriteFocus
 from hivememory.engines.generation.models import (
     GenerationContext,
     GenerationRequest,
@@ -22,8 +24,9 @@ from hivememory.engines.generation.models import (
     GenerationTurn,
 )
 from hivememory.prompts.transcript import GenerationTranscriptBuilder
+from hivememory.prompts.transcript.generation import ENTRY_PAGE_MAX_TOKENS
 from tests.helpers.memory import make_memory_identity_scope
-from tests.helpers.sessions import make_logical_block
+from tests.helpers.sessions import make_logical_block, make_topic_data
 
 # ============ 辅助工厂 ============
 
@@ -210,6 +213,125 @@ class TestBuildTranscript:
             "[Turn 2]\n[Outcome: cancelled] This turn did not complete normally.\n"
             "[User]: 问题2\n[Assistant]: 半截"
         )
+
+
+# ============ 3. build_librarian_material ============
+
+
+def _response(sequence: int, text: str) -> TurnEvent:
+    """一次带正文的模型响应：每次带正文的响应开启新的一段。"""
+    return TurnEvent(
+        kind="assistant_message", sequence=sequence, content=text, response_index=sequence
+    )
+
+
+def _turn_with_segments(*texts: str):
+    """一轮：用户消息之后每条正文一次响应，正文有几条就有几段。"""
+    return make_logical_block(
+        turn_events=[
+            TurnEvent(kind="user_message", sequence=0, content="q"),
+            *(_response(sequence, text) for sequence, text in enumerate(texts, 1)),
+        ]
+    )
+
+
+def _entry(text: str, first, last, *, to_event_seq: int, covered_until: int) -> TopicProgressEntry:
+    return TopicProgressEntry(
+        text=text,
+        from_turn_id=first.turn.turn_id,
+        to_turn_id=last.turn.turn_id,
+        to_event_seq=to_event_seq,
+        covered_until=covered_until,
+        written_at=1.0,
+    )
+
+
+def _chars_for(page_share: float) -> int:
+    """估算约占一页上限 ``page_share`` 的英文字符数（英文 4 个字符约 1 个 token）。"""
+    return int(ENTRY_PAGE_MAX_TOKENS * 4 * page_share)
+
+
+class TestBuildLibrarianMaterial:
+    def test_toc_and_unrecorded_turns_count_turns_over_all_interactions(self):
+        """目录各项的轮次与段标签按话题的全部交互计；不超过上限的一条只有一页，就是它的全部原文；
+        未整理部分从最后一条覆盖之后开始。"""
+        topic = make_topic_data(
+            workspace_identity=make_memory_identity_scope().workspace_identity,
+            turns=[(f"q{index}", f"a{index}") for index in range(1, 5)],
+            progress=[("讨论了部署", 1), ("定下手动部署", 3)],
+        )
+        context = builder.build_context(topic.interactions)
+
+        material = builder.build_librarian_material(context, topic.progress_record)
+
+        assert material.toc == "#1 · turns 1–1\n讨论了部署\n\n#2 · turns 2–3\n定下手动部署"
+        [second_page] = material.entries[1]
+        assert (second_page.text, second_page.labels) == (
+            "[Turn 2]\n[Segment 2.1]\n[User]: q2\n[Assistant]: a2\n\n"
+            "[Turn 3]\n[Segment 3.1]\n[User]: q3\n[Assistant]: a3",
+            {"2.1", "3.1"},
+        )
+        assert (material.unrecorded.text, material.unrecorded.labels) == (
+            "[Turn 4]\n[Segment 4.1]\n[User]: q4\n[Assistant]: a4",
+            {"4.1"},
+        )
+
+    def test_without_progress_records_the_material_is_the_whole_transcript(self):
+        """没有进展记录时目录为空、没有条目，未整理部分与整段材料逐字相同，含折叠摘要；没有段
+        的轮次（升级前保存的生成任务）照旧不印标签。"""
+        context = builder.build_context(
+            [_turn_with_segments("a1", "a2"), make_logical_block("q2", "a3", outcome="cancelled")],
+            fold_summary="较早内容的摘要",
+        )
+        context.turns.append(_turn("q3", "[Assistant]: a4"))
+
+        material = builder.build_librarian_material(context, ())
+
+        assert (material.toc, material.entries) == ("", ())
+        assert material.unrecorded.text == builder.build_transcript(context)
+        assert material.unrecorded.labels == {"1.1", "1.2", "2.1"}
+
+    def test_entry_over_the_page_limit_is_paged_at_segment_boundaries(self):
+        """超过上限的一条在段的边界上分页：一页尽量多装几段，单独一段超过上限时独占一页，后一页
+        从下一段的段标签开始，各页拼起来就是这一条的全部原文；不超过上限的一条仍只有一页。"""
+        big = _turn_with_segments(
+            "a" * _chars_for(0.3),
+            "b" * _chars_for(0.3),
+            "c" * _chars_for(1.5),
+            "d" * _chars_for(0.2),
+        )
+        near_limit = [_turn_with_segments("e" * _chars_for(0.45)) for _ in range(2)]
+        topic = make_topic_data(
+            workspace_identity=make_memory_identity_scope().workspace_identity,
+            turns=[big, *near_limit],
+            progress=[("一轮很长的实现", 1), ("两轮讨论", 3)],
+        )
+        context = builder.build_context(topic.interactions)
+
+        material = builder.build_librarian_material(context, topic.progress_record)
+
+        paged, whole = material.entries
+        assert [page.labels for page in paged] == [{"1.1", "1.2"}, {"1.3"}, {"1.4"}]
+        assert paged[1].text.startswith("[Segment 1.3]\n")
+        assert "\n".join(page.text for page in paged) == builder.build_transcript(
+            builder.build_context([big])
+        )
+        assert [page.labels for page in whole] == [{"2.1", "3.1"}]
+
+    def test_entry_is_located_by_its_recorded_span_not_by_its_turn_count(self):
+        """一条按记下的区间找原文：首轮与末轮的标识，末轮只取起点不在 to_event_seq 之后的段；
+        覆盖的轮数不参与，末轮余下的段属于未整理部分。"""
+        first, second = make_logical_block("q1", "a1"), _turn_with_segments("b1", "b2", "b3")
+        context = builder.build_context([first, second])
+        # 按覆盖的轮数（1）找会读到第 1 轮；记下的区间是第 2 轮的前两段（第二段从序号 2 开始）。
+        entry = _entry("第 2 轮的前半", second, second, to_event_seq=2, covered_until=1)
+
+        material = builder.build_librarian_material(context, (entry,))
+
+        assert material.toc == "#1 · turns 2–2\n第 2 轮的前半"
+        assert [page.labels for page in material.entries[0]] == [{"2.1", "2.2"}]
+        assert material.unrecorded.labels == {"2.3"}
+        assert material.unrecorded.text.startswith("[Segment 2.3]\n")
 
 
 # ============ 5. GenerationRequest.has_context ============

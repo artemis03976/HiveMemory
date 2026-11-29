@@ -224,11 +224,28 @@ def test_registry_rejects_previous_memory_generation_versions(schema_version: in
         registry.decode(adapter.kind, schema_version, payload)
 
 
+def _without_progress_record(item: dict) -> dict:
+    """把当前版本保存的工作改回 1.7 之前的写法：那时生成请求还不带进展记录。"""
+    del item["payload"]["spec"]["request"]["progress_record"]
+    return item
+
+
 def _with_topic_write_memory_ids(item: dict) -> dict:
     """把当前版本保存的工作改回 1.6 之前的写法：那时本话题生成的记忆叫 topic_write_memory_ids。"""
-    request = item["payload"]["spec"]["request"]
+    request = _without_progress_record(item)["payload"]["spec"]["request"]
     request["topic_write_memory_ids"] = request.pop("topic_generated_memory_ids")
     return item
+
+
+def test_write_saved_as_1_6_reads_back_without_a_progress_record() -> None:
+    """升级前以 1.6 保存的工作不带进展记录：读回时补为空，其余内容不变，照常执行。"""
+    queue = MemoryGenerationQueue(AsyncMock())
+    spec = _spec(topic_id="topic-old", intent_id="intent-old", pending_alias="draft-old")
+    item = _without_progress_record(queue.encode_for_restart("active:intent-old", spec))
+
+    restored = queue.decode_for_restart({**item, "schema_version": "1.6"})
+
+    assert restored == spec
 
 
 def _with_state_summary(item: dict) -> dict:
