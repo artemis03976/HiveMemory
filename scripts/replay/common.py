@@ -16,6 +16,7 @@ from typing import Any
 
 from hivememory.config.app import load_app_config, provider_credentials_from_env
 from hivememory.config.patchouli import ExtractorConfig
+from hivememory.core.models.model_definition import ModelSelection
 from hivememory.infrastructure.llm.base import BaseLLMService, LLMRequestParams
 from hivememory.infrastructure.llm.litellm_service import LiteLLMService
 from hivememory.system.model_registry import ModelRegistry
@@ -54,14 +55,20 @@ def upgrade_turn(turn: dict[str, Any]) -> dict[str, Any]:
     return {"turn_id": "", "segments": [], **turn}
 
 
+def resolve_model(selection: ModelSelection) -> tuple[BaseLLMService, LLMRequestParams]:
+    """按一个组件的模型配置组装模型服务与请求参数；凭证与后端一样来自环境变量和 ``.env``。"""
+    providers = ProviderRegistry(env_providers=provider_credentials_from_env())
+    params = ModelRegistry(provider_registry=providers).resolve(selection)
+    return LiteLLMService(), params
+
+
 def librarian_model() -> tuple[BaseLLMService, LLMRequestParams, ExtractorConfig]:
     """按日常记忆整理的配置组装模型；返回服务、请求参数与提取器配置。"""
     config = load_app_config()
     if config.patchouli.llm is None:
         raise SystemExit("主配置没有 patchouli.llm，回放需要一个记忆整理模型")
-    providers = ProviderRegistry(env_providers=provider_credentials_from_env())
-    params = ModelRegistry(provider_registry=providers).resolve(config.patchouli.llm)
-    return LiteLLMService(), params, config.patchouli.generation.extractor
+    llm, params = resolve_model(config.patchouli.llm)
+    return llm, params, config.patchouli.generation.extractor
 
 
 async def gather_limited(jobs: list[Callable[[], Awaitable[Any]]], concurrency: int) -> list[Any]:
