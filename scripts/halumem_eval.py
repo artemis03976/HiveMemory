@@ -56,7 +56,7 @@ from typing import Any
 import httpx
 import litellm
 import openai
-from memory_replay import gather_limited, read_jsonl
+from replay.common import gather_limited, read_jsonl
 from trial_instance import (
     InstanceEndpoints,
     TrialInstanceError,

@@ -125,7 +125,7 @@ Mode B/C 的背景同样经这个构建器生成。三种模式的提取提示�
 
 引擎把合格的标签按引用顺序去重，换算为 `CitedSegment`（轮次标识加首尾都包含的事件序号区间），经 `GenerationOutcome.cited_segments` 交给提交；新建（含查重为相似时的新建与馆长的新建）与修订带引用，查重命中而只触碰已有记忆（TOUCH）时不带。Familiar 把它写进这一版的 MemoryVersionArtifact（第 5 节），合并与手动编辑的版本记录为空。被引用的轮次就在同一份版本记录 `source_artifacts` 指向的交互快照中；被动结算捕获话题的全部交互，主动写入与修订捕获作为背景的最近几轮。引用不进入记忆原子、`ArtifactRef` 与 Qdrant 载荷，管理接口与 MCP 的读取都不返回它；生成侧现在也没有读取方，它供之后对已有记忆的复核读取。
 
-在 1,216 轮真实 Claude Code 记录拼成的材料上回放被动提取（deepseek-chat，30 份材料各 3 次），引用全部格式合格、标签全部存在，同一份材料各次运行引用的段集合两两 Jaccard 均值 0.90；抽查中多数引用指向事实或决定所在的段，少数偏向这一轮开头的段。引用没有标准答案，准确性只能靠合格率、一致性与抽查判断。回放工具是 `scripts/memory_replay.py` 的 `turns-claude-code`、`segments`、`extract-turns` 与 `citations` 子命令。
+在 1,216 轮真实 Claude Code 记录拼成的材料上回放被动提取（deepseek-chat，30 份材料各 3 次），引用全部格式合格、标签全部存在，同一份材料各次运行引用的段集合两两 Jaccard 均值 0.90；抽查中多数引用指向事实或决定所在的段，少数偏向这一轮开头的段。引用没有标准答案，准确性只能靠合格率、一致性与抽查判断。回放工具是 `scripts/replay/mid_term.py` 的 `turns-claude-code`、`segments`、`extract-turns` 与 `citations` 子命令。
 
 ## 3. 三种生成模式
 

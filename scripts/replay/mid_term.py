@@ -45,14 +45,13 @@ import json
 import re
 import statistics
 import sys
-from collections.abc import Awaitable, Callable, Iterable
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
 
+from common import gather_limited, librarian_model, read_jsonl, upgrade_turn, write_jsonl
 from pydantic import ValidationError
 
-from hivememory.config.app import load_app_config, provider_credentials_from_env
-from hivememory.config.patchouli import ExtractorConfig
 from hivememory.core.errors.model import ModelProviderError
 from hivememory.core.models import (
     ActorIdentity,
@@ -69,10 +68,7 @@ from hivememory.engines.generation.models import (
 )
 from hivememory.engines.perception.segments import segment_turn
 from hivememory.infrastructure.llm.base import BaseLLMService, LLMRequestParams
-from hivememory.infrastructure.llm.litellm_service import LiteLLMService
 from hivememory.prompts.transcript import GenerationTranscriptBuilder
-from hivememory.system.model_registry import ModelRegistry
-from hivememory.system.provider_registry import ProviderRegistry
 from hivememory.system.services.import_bus import ImportedTurn
 from hivememory.utils.json_parser import JSONParseError, parse_llm_json
 
@@ -80,45 +76,13 @@ from hivememory.utils.json_parser import JSONParseError, parse_llm_json
 CLASSIFY_CONTENT_CHARS = 1500
 
 # 连接器不在 hivememory 包内，按插件运行时的方式从仓库目录导入。
-CONNECTOR_ROOT = Path(__file__).resolve().parents[1] / "integrations" / "hivememory"
+CONNECTOR_ROOT = Path(__file__).resolve().parents[2] / "integrations" / "hivememory"
 
 # 回放材料中各轮的来源身份；只影响来源记录，不影响材料与引用。
 REPLAY_IDENTITY = ActorIdentity(user_id="replay", agent_id="replay")
 
 
-def read_jsonl(path: Path) -> list[dict[str, Any]]:
-    with path.open(encoding="utf-8") as file:
-        return [json.loads(line) for line in file if line.strip()]
-
-
-def write_jsonl(path: Path, rows: Iterable[dict[str, Any]]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("w", encoding="utf-8") as file:
-        for row in rows:
-            file.write(json.dumps(row, ensure_ascii=False) + "\n")
-
-
 # ---------------------------------------------------------------- export
-
-
-def upgrade_turn(turn: dict[str, Any]) -> dict[str, Any]:
-    """把较早结算记录中的轮次改成现在的形状，使生成材料能按现在的模型解码。
-
-    较早的记录把一轮拆成 ``user_query``、``assistant_final_text`` 与 ``action_entries``，
-    现在的材料只有 ``user_message`` 与 ``material_entries``；回复正文按材料条目的写法
-    追加在末尾。分段之前的材料没有轮次标识与段，补成空串与空列表，渲染时不印段标签。
-    """
-    if "user_message" not in turn:
-        entries = [e if e.startswith("- ") else f"- {e}" for e in turn.get("action_entries") or []]
-        if turn.get("assistant_final_text"):
-            entries.append(f"[Assistant]: {turn['assistant_final_text']}")
-        turn = {
-            "outcome": turn.get("outcome", "completed"),
-            "user_message": turn.get("user_query", ""),
-            "material_entries": entries,
-            "identity": turn["identity"],
-        }
-    return {"turn_id": "", "segments": [], **turn}
 
 
 def export(artifacts: Path, out: Path) -> None:
@@ -196,16 +160,6 @@ def export(artifacts: Path, out: Path) -> None:
 # ---------------------------------------------------------------- model
 
 
-def librarian_model() -> tuple[BaseLLMService, LLMRequestParams, ExtractorConfig]:
-    """按日常记忆整理的配置组装模型；返回服务、请求参数与提取器配置。"""
-    config = load_app_config()
-    if config.patchouli.llm is None:
-        raise SystemExit("主配置没有 patchouli.llm，回放需要一个记忆整理模型")
-    providers = ProviderRegistry(env_providers=provider_credentials_from_env())
-    params = ModelRegistry(provider_registry=providers).resolve(config.patchouli.llm)
-    return LiteLLMService(), params, config.patchouli.generation.extractor
-
-
 async def complete_json(
     llm: BaseLLMService, params: LLMRequestParams, system: str, user: str
 ) -> Any:
@@ -213,17 +167,6 @@ async def complete_json(
         [{"role": "system", "content": system}, {"role": "user", "content": user}], params
     )
     return parse_llm_json(completion.text)
-
-
-async def gather_limited(jobs: list[Callable[[], Awaitable[Any]]], concurrency: int) -> list[Any]:
-    """按给定并发运行一组协程工厂，结果与输入同序。"""
-    semaphore = asyncio.Semaphore(concurrency)
-
-    async def run(job: Callable[[], Awaitable[Any]]) -> Any:
-        async with semaphore:
-            return await job()
-
-    return await asyncio.gather(*(run(job) for job in jobs))
 
 
 # ---------------------------------------------------------------- extract
