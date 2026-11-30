@@ -16,6 +16,10 @@
   ``.usage.jsonl``；累计 token 到 ``--stop-tokens`` 时停下。
 - ``score``：按标注推出每一轮可以接受的答案，给 ``run`` 的结果打分，写出报告。
 - ``agreement``：比较两份标注表在共同轮次上的逐轮一致率。
+- ``pairs``：从 ``run`` 的结果中挑出两种做法的分歧题与校准题，写出供人判断的题目表与单独的对照表；
+  已存在的不覆盖。
+- ``tally``：读回填好的题目表与对照表，统计两种做法各胜几题、净差与符号检验，以及位置偏差与两次
+  重复之间的偏好，写出报告。
 
 怎样对上与重建：
 
@@ -61,6 +65,12 @@
 ``topic <话题> | <工作> | …``：它属于窗口里的哪项工作就填那个编号，否则留空。编号的含义写在
 ``W01 = 一句话描述`` 的行里。
 
+``pairs`` 的两组题：分歧题是两种做法各自每次重复的结果都相同、彼此却不同的轮次，只剩做法本身造成
+的差别；校准题是同一种做法第 0 次与第 1 次重复不同的轮次，两边是同一种做法，用来检查判断有没有
+偏向。两组打乱顺序混在一起，每题的左右随机排放，题面不写做法；对照表记下每题的轮次、左右各是
+哪一种做法与哪一次重复，以及随机种子。``tally`` 的净差是第二种做法胜的题数减第一种做法胜的题数，
+除以全部轮数：两种做法选得一样的轮次对比较的贡献是零。
+
 ``score`` 的判法：一轮属于工作 W 时，候选中含有 W 此前轮次的话题（或标为 W 的窗口之前的话题）都算
 对；没有这样的候选时，新建才算对。选了旧话题而应当新建是误并，应当续接却新建是误拆，应当续接
 却续到别的话题是续错。W 此前出现过、却没有一个含它的话题在候选中，是候选没有覆盖：这时只能
@@ -75,6 +85,7 @@ import bisect
 import collections
 import json
 import math
+import random
 import re
 import time
 from collections.abc import Awaitable, Callable
@@ -401,9 +412,9 @@ def menu_topic_ids(row: dict[str, Any], index: TopicIndex, menu: str, capacity: 
 # ---------------------------------------------------------------- worksheet
 
 
-def excerpt(text: str) -> str:
+def excerpt(text: str, limit: int = EXCERPT_CHARS) -> str:
     flat = " ⏎ ".join(line.strip() for line in text.strip().splitlines() if line.strip())
-    return flat if len(flat) <= EXCERPT_CHARS else flat[:EXCERPT_CHARS] + "…"
+    return flat if len(flat) <= limit else flat[:limit] + "…"
 
 
 def worksheet(args: argparse.Namespace) -> None:
@@ -953,6 +964,331 @@ def render_report(
     return "\n".join(lines)
 
 
+# ---------------------------------------------------------------- pairs 与 tally
+
+# 题目表中节选的长度：这一轮多给一些，前后几轮与候选话题的轮次少一些。
+PAIR_TURN_USER_CHARS = 300
+PAIR_TURN_REPLY_CHARS = 200
+PAIR_CONTEXT_CHARS = 150
+PAIR_FOLLOWING_TURNS = 2
+PAIR_RECENT_TOPIC_TURNS = 3
+# 两种做法在全部轮次上的净差不超过这个比例，算作没有差别；与预注册的门槛相同。
+PAIR_NET_THRESHOLD = 0.03
+SIGNIFICANCE = 0.05
+TIE_SHARE_LIMIT = 0.7
+
+
+def pair_items(results: list[dict[str, Any]], first: str, second: str) -> list[dict[str, Any]]:
+    """分歧题与校准题，题与题之间还没有打乱。"""
+    finals = {(row["block_id"], row["condition"], row["run"]): row["final"] for row in results}
+    runs = sorted({row["run"] for row in results})
+    blocks = sorted({row["block_id"] for row in results})
+    if len(runs) < 2:
+        raise SystemExit("校准题需要每种做法至少重复两次")
+    for block_id in blocks:
+        for condition in (first, second):
+            if any((block_id, condition, run) not in finals for run in runs):
+                raise SystemExit(f"结果不全：{block_id[:8]} 缺少 {condition} 的某次重复")
+
+    def side(block_id: str, condition: str, run: int) -> dict[str, Any]:
+        return {"condition": condition, "run": run, "final": finals[(block_id, condition, run)]}
+
+    def stable(block_id: str, condition: str) -> bool:
+        return len({finals[(block_id, condition, run)] for run in runs}) == 1
+
+    items = [
+        {
+            "group": "divergence",
+            "block_id": block_id,
+            "sides": [side(block_id, first, runs[0]), side(block_id, second, runs[0])],
+        }
+        for block_id in blocks
+        if stable(block_id, first)
+        and stable(block_id, second)
+        and finals[(block_id, first, runs[0])] != finals[(block_id, second, runs[0])]
+    ]
+    for condition in (first, second):
+        items += [
+            {
+                "group": "calibration",
+                "block_id": block_id,
+                "sides": [side(block_id, condition, runs[0]), side(block_id, condition, runs[1])],
+            }
+            for block_id in blocks
+            if finals[(block_id, condition, runs[0])] != finals[(block_id, condition, runs[1])]
+        ]
+    return items
+
+
+def spoken(turn: dict[str, Any], user_limit: int, reply_limit: int) -> str:
+    message = user_message(turn)
+    said = f"用户：{excerpt(message, user_limit)}" if message.strip() else "[空消息]"
+    return f"{said} ‖ 回复：{excerpt(assistant_text(turn), reply_limit)}"
+
+
+def topic_card(index: TopicIndex, topic_id: str, at: float) -> list[str]:
+    """一种放法在题目中的样子：新建，或者旧话题在这一轮之前的标题、摘要、第一轮与最近几轮。"""
+    if topic_id == NEW_TOPIC:
+        return ["新建一个话题"]
+    row = index.topics[topic_id]
+    before = index.turns_before(topic_id, at)
+    summary = f"：{row['topic_summary']}" if row["topic_summary"] else ""
+
+    def asked(turn: dict[str, Any]) -> str:
+        message = user_message(turn)
+        return f"用户：{excerpt(message, PAIR_CONTEXT_CHARS)}" if message.strip() else "[空消息]"
+
+    lines = [f"话题「{row['topic_title']}」{summary}", f"第一轮：{asked(before[0])}"]
+    recent = before[1:][-PAIR_RECENT_TOPIC_TURNS:]
+    if recent:
+        lines.append("最近几轮：" + "；".join(asked(turn) for turn in recent))
+    return lines
+
+
+def render_pair(
+    number: int,
+    row: dict[str, Any],
+    left: str,
+    right: str,
+    index: TopicIndex,
+    following: list[dict[str, Any]],
+) -> list[str]:
+    at = row["created_at"]
+    lines = [
+        f"## 第 {number} 题（{clock(at)}，会话 {row['conversation_id'][:8]}）",
+        "[之前几轮]",
+    ]
+    lines += [
+        f"  {spoken(index.turns[b], PAIR_CONTEXT_CHARS, PAIR_CONTEXT_CHARS)}"
+        for b in row["session_block_ids"]
+    ] or ["  （这是会话的第一轮）"]
+    lines += [
+        "[这一轮]",
+        f"  {spoken(index.turns[row['block_id']], PAIR_TURN_USER_CHARS, PAIR_TURN_REPLY_CHARS)}",
+        "[之后两轮]",
+    ]
+    lines += [
+        f"  {spoken(index.turns[later['block_id']], PAIR_CONTEXT_CHARS, PAIR_CONTEXT_CHARS)}"
+        for later in following
+    ] or ["  （会话到这里结束）"]
+    for label, topic_id in (("左", left), ("右", right)):
+        card = topic_card(index, topic_id, at)
+        lines.append(f"[{label}] {card[0]}")
+        lines += [f"     {line}" for line in card[1:]]
+    lines += ["选择：", ""]
+    return lines
+
+
+def pairs(args: argparse.Namespace) -> None:
+    """写出题目表与对照表；对照表记下答案对应哪种做法，判完之前不要打开。"""
+    if args.sheet.exists() or args.key.exists():
+        raise SystemExit("题目表或对照表已存在，不覆盖：里面可能已有判断")
+    timeline = read_jsonl(args.timeline)
+    by_block = {row["block_id"]: row for row in timeline}
+    index = TopicIndex(read_jsonl(args.topics))
+    results = read_jsonl(args.results)
+    items = pair_items(results, args.first, args.second)
+    shuffler = random.Random(args.seed)
+    shuffler.shuffle(items)
+
+    conversations: dict[str, list[dict[str, Any]]] = collections.defaultdict(list)
+    for row in timeline:
+        conversations[row["conversation_id"]].append(row)
+
+    def following(row: dict[str, Any]) -> list[dict[str, Any]]:
+        rows = conversations[row["conversation_id"]]
+        position = next(i for i, other in enumerate(rows) if other["block_id"] == row["block_id"])
+        return rows[position + 1 : position + 1 + PAIR_FOLLOWING_TURNS]
+
+    lines = [
+        f"# 话题路由的成对比较：{len(items)} 题",
+        "# 每题给出一轮对话（之前几轮、这一轮与之后两轮的节选）与两种放法：放进左边或右边。",
+        "# 在“选择：”后填一个字：左 或 右，表示这一轮与那一边说的是同一个方向，放进去接着读更接得上；",
+        "# 差，表示两边都说得通，或者都不好，分不出。",
+        "# 旧话题只给这一轮之前的内容：标题与摘要，第一轮与最近几轮的用户消息。没填的题不计，可以分几次判完。",
+        "",
+    ]
+    key_items = []
+    for number, item in enumerate(items, start=1):
+        sides = item["sides"][::-1] if shuffler.random() < 0.5 else item["sides"]
+        row = by_block[item["block_id"]]
+        lines += render_pair(
+            number, row, sides[0]["final"], sides[1]["final"], index, following(row)
+        )
+        key_items.append(
+            {
+                "number": number,
+                "group": item["group"],
+                "block_id": item["block_id"],
+                "left": sides[0],
+                "right": sides[1],
+            }
+        )
+    args.sheet.parent.mkdir(parents=True, exist_ok=True)
+    args.sheet.write_text("\n".join(lines), encoding="utf-8", newline="\n")
+    key = {
+        "seed": args.seed,
+        "results_file": file_ref(args.results),
+        "first": args.first,
+        "second": args.second,
+        "turns": len({row["block_id"] for row in results}),
+        "items": key_items,
+    }
+    args.key.parent.mkdir(parents=True, exist_ok=True)
+    args.key.write_text(json.dumps(key, ensure_ascii=False, indent=1), encoding="utf-8")
+    groups = collections.Counter(item["group"] for item in key_items)
+    print(f"items={len(key_items)} {dict(groups)}")
+
+
+_PAIR_HEADER = re.compile(r"^## 第 (\d+) 题")
+_PAIR_CHOICE = re.compile(r"^选择：(.*)$")
+
+
+def read_choices(path: Path) -> dict[int, str]:
+    """读回每题的选择；没填的题跳过，填了却不是左、右或差的拒绝。"""
+    choices: dict[int, str] = {}
+    number = None
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if header := _PAIR_HEADER.match(line):
+            number = int(header.group(1))
+        elif (choice := _PAIR_CHOICE.match(line)) and number is not None:
+            value = choice.group(1).strip()
+            if not value:
+                continue
+            if value not in ("左", "右", "差"):
+                raise SystemExit(f"第 {number} 题的选择应为 左、右 或 差：{value}")
+            choices[number] = value
+    return choices
+
+
+def sign_test(wins: int, losses: int) -> float | None:
+    """精确符号检验的双侧 p 值；两边都是 0 时没有检验。"""
+    total = wins + losses
+    if total == 0:
+        return None
+    larger = max(wins, losses)
+    tail = sum(math.comb(total, k) for k in range(larger, total + 1)) / 2**total
+    return min(1.0, 2 * tail)
+
+
+def tally(args: argparse.Namespace) -> None:
+    key = json.loads(args.key.read_text(encoding="utf-8"))
+    items = {item["number"]: item for item in key["items"]}
+    choices = read_choices(args.sheet)
+    unknown = sorted(set(choices) - set(items))
+    if unknown:
+        raise SystemExit(f"题目表中有对照表里没有的题：{unknown[:5]}")
+    first, second, turns = key["first"], key["second"], key["turns"]
+
+    def winner(item: dict[str, Any], choice: str) -> dict[str, Any] | None:
+        return None if choice == "差" else item["left" if choice == "左" else "right"]
+
+    answered = [(items[number], choice) for number, choice in sorted(choices.items())]
+    divergence = [(item, choice) for item, choice in answered if item["group"] == "divergence"]
+    calibration = [(item, choice) for item, choice in answered if item["group"] == "calibration"]
+
+    wins: collections.Counter[str] = collections.Counter()
+    by_kind: dict[str, collections.Counter[str]] = collections.defaultdict(collections.Counter)
+    for item, choice in divergence:
+        side = winner(item, choice)
+        label = "差" if side is None else side["condition"]
+        kind = (
+            "旧对新建" if NEW_TOPIC in (item["left"]["final"], item["right"]["final"]) else "旧对旧"
+        )
+        wins[label] += 1
+        by_kind[kind][label] += 1
+    net = (wins[second] - wins[first]) / turns
+    p_divergence = sign_test(wins[second], wins[first])
+
+    left = sum(choice == "左" for _, choice in answered)
+    right = sum(choice == "右" for _, choice in answered)
+    p_position = sign_test(left, right)
+    run_wins: collections.Counter[str] = collections.Counter()
+    for item, choice in calibration:
+        side = winner(item, choice)
+        run_wins["差" if side is None else f"run{side['run']}"] += 1
+    # 校准题两边是同一种做法的两次重复；对照表里只有这两次。
+    runs = sorted(
+        {
+            side["run"]
+            for item in items.values()
+            if item["group"] == "calibration"
+            for side in (item["left"], item["right"])
+        }
+    )
+    p_runs = sign_test(run_wins[f"run{runs[0]}"], run_wins[f"run{runs[1]}"]) if runs else None
+
+    usable = all(p is None or p > SIGNIFICANCE for p in (p_position, p_runs))
+    significant = p_divergence is not None and p_divergence <= SIGNIFICANCE
+    if not usable:
+        decision = (
+            "比较方法没有通过自检（位置偏差或两次重复之间的偏好显著）：只报数字，不据此决定下一步"
+        )
+    elif significant and net > PAIR_NET_THRESHOLD:
+        decision = f"{second} 显著更好，并且净差超过 {PAIR_NET_THRESHOLD:.0%}"
+    elif significant and net < -PAIR_NET_THRESHOLD:
+        decision = f"{first} 显著更好，并且净差超过 {PAIR_NET_THRESHOLD:.0%}"
+    else:
+        decision = "没有可测的差别"
+    tie_share = wins["差"] / len(divergence) if divergence else None
+    if tie_share is not None and tie_share > TIE_SHARE_LIMIT:
+        decision += f"；分歧题中“差”占 {tie_share:.0%}，超过七成"
+
+    def p_text(p: float | None) -> str:
+        return "-" if p is None else f"{p:.3f}"
+
+    def counts(counter: collections.Counter[str]) -> str:
+        return f"{second} 胜 {counter[second]}，{first} 胜 {counter[first]}，差 {counter['差']}"
+
+    total_by_group = collections.Counter(item["group"] for item in items.values())
+    lines = [
+        "# 成对比较的统计",
+        "",
+        f"- 已判：分歧题 {len(divergence)}/{total_by_group['divergence']}，"
+        f"校准题 {len(calibration)}/{total_by_group['calibration']}",
+        f"- 分歧题：{counts(wins)}；净差 {net:+.1%}（除以全部 {turns} 轮）；符号检验 p = {p_text(p_divergence)}",
+    ]
+    lines += [f"  - {kind}：{counts(counter)}" for kind, counter in sorted(by_kind.items())]
+    lines += [
+        f"- 位置偏差：选左 {left}，选右 {right}；符号检验 p = {p_text(p_position)}",
+        f"- 校准题（两次重复之间）：{dict(run_wins)}；符号检验 p = {p_text(p_runs)}",
+        (
+            f"- “差”的比例：分歧题 {tie_share if tie_share is None else f'{tie_share:.0%}'}，校准题 "
+            f"{run_wins['差'] / len(calibration):.0%}"
+            if calibration
+            else "- “差”的比例：校准题未判"
+        ),
+        "",
+        f"预注册的核对：H2′（净差不超过 {PAIR_NET_THRESHOLD:.0%}，即两边胜的题数之差不超过 "
+        f"{int(PAIR_NET_THRESHOLD * turns)} 题）"
+        f"{'成立' if abs(wins[second] - wins[first]) <= PAIR_NET_THRESHOLD * turns else '不成立'}；"
+        f"决定规则：{decision}。",
+    ]
+    report = "\n".join(lines)
+    args.report.parent.mkdir(parents=True, exist_ok=True)
+    args.report.write_text(report + "\n", encoding="utf-8", newline="\n")
+    args.report.with_suffix(".json").write_text(
+        json.dumps(
+            {
+                "answered": {"divergence": len(divergence), "calibration": len(calibration)},
+                "divergence": dict(wins),
+                "by_kind": {kind: dict(counter) for kind, counter in by_kind.items()},
+                "net": net,
+                "p_divergence": p_divergence,
+                "position": {"left": left, "right": right, "p": p_position},
+                "calibration": dict(run_wins),
+                "p_runs": p_runs,
+                "usable": usable,
+                "decision": decision,
+            },
+            ensure_ascii=False,
+            indent=1,
+        ),
+        encoding="utf-8",
+    )
+    print(report)
+
+
 # ---------------------------------------------------------------- agreement
 
 
@@ -1036,6 +1372,21 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("topics", type=Path, help="话题 jsonl")
     p.add_argument("first_sheet", type=Path, help="一份标注表")
     p.add_argument("second_sheet", type=Path, help="另一份标注表")
+
+    p = commands.add_parser("pairs", help="挑出两种做法的分歧题与校准题，写出题目表与对照表")
+    p.add_argument("timeline", type=Path, help="timeline 输出的时间线 jsonl")
+    p.add_argument("topics", type=Path, help="话题 jsonl")
+    p.add_argument("results", type=Path, help="run 的输出，含两种做法的各次重复")
+    p.add_argument("sheet", type=Path, help="写出的题目表；已存在时不覆盖")
+    p.add_argument("key", type=Path, help="写出的对照表；判完之前不要打开")
+    p.add_argument("--first", default="C0", help="第一种做法（条件名）")
+    p.add_argument("--second", default="C1", help="第二种做法（条件名）")
+    p.add_argument("--seed", type=int, required=True, help="打乱题目与左右的随机种子")
+
+    p = commands.add_parser("tally", help="统计填好的题目表")
+    p.add_argument("sheet", type=Path, help="填好的题目表")
+    p.add_argument("key", type=Path, help="pairs 写出的对照表")
+    p.add_argument("report", type=Path, help="写出的 Markdown 报告；数字另写在同名的 .json")
     return parser
 
 
@@ -1049,8 +1400,12 @@ def main(argv: list[str] | None = None) -> None:
         asyncio.run(run(args))
     elif args.command == "score":
         score(args)
-    else:
+    elif args.command == "agreement":
         agreement(args)
+    elif args.command == "pairs":
+        pairs(args)
+    else:
+        tally(args)
 
 
 if __name__ == "__main__":
