@@ -9,19 +9,37 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import re
-from collections.abc import Awaitable, Callable, Iterable, Iterator
+import subprocess
+import time
+from collections.abc import AsyncGenerator, Awaitable, Callable, Iterable, Iterator
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 from hivememory.config.app import load_app_config, provider_credentials_from_env
 from hivememory.config.patchouli import ExtractorConfig
+from hivememory.core.errors.model import ModelProviderError
+from hivememory.core.models import WorkspaceIdentity
 from hivememory.core.models.model_definition import ModelSelection
-from hivememory.infrastructure.llm.base import BaseLLMService, LLMRequestParams
+from hivememory.infrastructure.llm.base import (
+    BaseLLMService,
+    LLMCompletion,
+    LLMRequestParams,
+    LLMStreamChunk,
+)
 from hivememory.infrastructure.llm.litellm_service import LiteLLMService
 from hivememory.system.model_registry import ModelRegistry
 from hivememory.system.provider_registry import ProviderRegistry
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+
+# 回放构造的话题都放在这个 Workspace 下；归属只用来构造话题的读取值，不影响材料与判定。
+REPLAY_WORKSPACE = WorkspaceIdentity(
+    owner_user_id="replay", workspace_key="replay", workspace_id="replay"
+)
 
 _ROTATED_SUFFIX = re.compile(r"\.(\d{4}-\d{2}-\d{2})$")
 
@@ -36,6 +54,121 @@ def write_jsonl(path: Path, rows: Iterable[dict[str, Any]]) -> None:
     with path.open("w", encoding="utf-8") as file:
         for row in rows:
             file.write(json.dumps(row, ensure_ascii=False) + "\n")
+
+
+def append_jsonl(path: Path, row: dict[str, Any]) -> None:
+    """追加一行；回放每得到一个结果就写下，中断或停下时已有的结果不丢。"""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8") as file:
+        file.write(json.dumps(row, ensure_ascii=False) + "\n")
+
+
+def sha256_hex(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def code_version() -> dict[str, Any]:
+    """检出的提交，以及 ``src`` 与 ``scripts`` 中还没有提交的改动的哈希（没有改动时为 None）。
+
+    改动包括已跟踪文件的差异与未跟踪文件的内容，结果因此能对应到确切的代码，从未提交的代码跑也一样。
+    """
+
+    def git(*arguments: str) -> bytes:
+        return subprocess.run(
+            ["git", *arguments], cwd=REPO_ROOT, capture_output=True, check=True
+        ).stdout
+
+    commit = git("rev-parse", "HEAD").decode().strip()
+    diff = git("diff", "HEAD", "--binary", "--", "src", "scripts")
+    untracked = sorted(
+        name
+        for name in git("ls-files", "--others", "--exclude-standard", "-z", "--", "src", "scripts")
+        .decode()
+        .split("\0")
+        if name
+    )
+    digest = hashlib.sha256(diff)
+    for name in untracked:
+        digest.update(name.encode() + b"\0" + (REPO_ROOT / name).read_bytes())
+    changed = bool(diff) or bool(untracked)
+    return {"commit": commit, "changes": digest.hexdigest()[:16] if changed else None}
+
+
+def write_run_record(out: Path, fields: dict[str, Any]) -> None:
+    """在输出旁写下这次运行的记录 ``<输出>.run.json``：代码版本与调用方给出的输入。
+
+    输出已经存在时这次是续跑，记录也必须已经存在并且除开始时间外完全相同：续跑只接在同样的代码与输入
+    上，否则拒绝运行，免得一份输出混着两次不同运行的结果。
+    """
+    record = json.loads(json.dumps({"code": code_version(), **fields}, ensure_ascii=False))
+    path = out.with_suffix(".run.json")
+    if out.exists():
+        stored = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+        if stored is not None:
+            stored.pop("started_at", None)
+        if stored != record:
+            raise SystemExit(
+                f"{out} 已有结果，但这次的代码或输入与 {path.name} 不同；换一个输出，或删掉旧的输出重跑"
+            )
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    record["started_at"] = datetime.now(UTC).isoformat()
+    path.write_text(json.dumps(record, ensure_ascii=False, indent=1), encoding="utf-8")
+
+
+class StopLineReachedError(RuntimeError):
+    """累计用量到了停止线：不再发出新的模型调用。"""
+
+
+class MeteredLLM(BaseLLMService):
+    """把每次模型调用的耗时与用量追加到用量文件，累计 token 到了停止线就不再调用。
+
+    用量取提供商报告的数字：输入、其中缓存命中的部分与总数；提供商没有报告时这一次只记耗时，不计入
+    累计。停止线只按 token 判断，金额以账单为准，不在这里换算。打开时读回用量文件中已有的记录，续跑时
+    停止线照样有效。检查在发出调用之前，所以停下时最多再多出正在进行的那几次。
+    """
+
+    def __init__(self, inner: BaseLLMService, usage_path: Path, *, stop_tokens: int) -> None:
+        self._inner = inner
+        self._usage_path = usage_path
+        self._stop_tokens = stop_tokens
+        existing = read_jsonl(usage_path) if usage_path.exists() else []
+        self._spent = sum(row.get("total_tokens") or 0 for row in existing)
+
+    @property
+    def spent(self) -> int:
+        return self._spent
+
+    async def _complete(
+        self, messages: list[dict[str, Any]], params: LLMRequestParams
+    ) -> LLMCompletion:
+        if self._spent >= self._stop_tokens:
+            raise StopLineReachedError(f"累计 {self._spent} token，到了停止线 {self._stop_tokens}")
+        row: dict[str, Any] = {"at": datetime.now(UTC).isoformat(), "model": params.model}
+        started = time.monotonic()
+        try:
+            completion = await self._inner.complete(messages, params)
+        except ModelProviderError as error:
+            row.update(duration_ms=round((time.monotonic() - started) * 1000))
+            row.update(error=type(error).__name__)
+            append_jsonl(self._usage_path, row)
+            raise
+        row["duration_ms"] = round((time.monotonic() - started) * 1000)
+        usage = completion.usage
+        if usage is not None:
+            row.update(
+                prompt_tokens=usage.prompt_tokens,
+                cached_prompt_tokens=usage.cached_prompt_tokens,
+                total_tokens=usage.total_tokens,
+            )
+            self._spent += usage.total_tokens
+        append_jsonl(self._usage_path, row)
+        return completion
+
+    def _stream(
+        self, messages: list[dict[str, Any]], params: LLMRequestParams
+    ) -> AsyncGenerator[LLMStreamChunk, None]:
+        raise NotImplementedError("回放只用完整调用")
 
 
 def read_runtime_events(paths: Iterable[Path]) -> Iterator[dict[str, Any]]:

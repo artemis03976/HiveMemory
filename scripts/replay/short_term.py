@@ -10,8 +10,10 @@
   写入时间；
 - ``plan``：不调用模型，列出生产会在每个话题的哪些位置写进展记录、因为停下还是积量，以及每条覆盖的
   轮次的 token 估算，用来在调用模型之前估计规模；
-- ``write``：按同样的规则调用生产的写作者写出每一条，可以换提示词、每个话题重复几次；输出旁写一份
-  ``<输出>.run.json``，记下这次运行的代码版本、话题文件、模型、阈值与替换的提示词。
+- ``write``：按同样的规则调用生产的写作者写出每一条，可以换提示词、每个话题重复几次。每回放完一个
+  话题就追加一行；输出已经存在时跳过写过的话题接着跑（代码与输入必须相同）。输出旁写
+  ``<输出>.run.json``（代码版本、话题文件、模型、阈值与替换的提示词）与 ``<输出>.usage.jsonl``
+  （每次模型调用的耗时与用量）；累计 token 到 ``--stop-tokens`` 时停下。
 
 回放怎样对应生产（``plan`` 与 ``write`` 走同一段回放，``plan`` 只是不调用模型）：
 
@@ -32,7 +34,8 @@
 
 ``plan`` 与 ``write`` 的输出每行一个话题，``entries`` 中每条写明覆盖的轮次（``first_turn`` 到
 ``last_turn``，话题中从 1 数起）、原因、写下的时刻 ``at``（Unix 秒）与覆盖轮次的 token 估算；
-``write`` 另有正文 ``text``，失败的一条 ``text`` 为 null 并带错误类名。
+``write`` 另有正文 ``text`` 与指回原文的 ``from_turn_id``、``to_turn_id``、``to_event_seq``，失败的
+一条 ``text`` 为 null 并带错误类名。
 
 替换提示词：``--prompts`` 给出一个目录，其中 ``system_prompt.txt``、``user_prompt.txt``、
 ``previous_record_empty.txt`` 与 ``folded_summaries_empty.txt`` 有哪个就替换哪个，其余沿用代码中
@@ -46,17 +49,26 @@ import argparse
 import asyncio
 import collections
 import contextlib
-import hashlib
 import json
 import math
 import string
-import subprocess
 from collections.abc import Awaitable, Callable, Iterator, Sequence
-from datetime import UTC, datetime
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from common import gather_limited, read_jsonl, resolve_model, write_jsonl
+from common import (
+    REPLAY_WORKSPACE,
+    MeteredLLM,
+    StopLineReachedError,
+    append_jsonl,
+    gather_limited,
+    read_jsonl,
+    resolve_model,
+    sha256_hex,
+    write_jsonl,
+    write_run_record,
+)
 from pydantic import ValidationError
 
 from hivememory.config.app import load_app_config
@@ -68,7 +80,6 @@ from hivememory.core.models import (
     TopicProgressEntry,
     TurnEvent,
     TurnRecord,
-    WorkspaceIdentity,
     validate_turn_events,
 )
 from hivememory.engines.perception import progress_record as progress_record_module
@@ -86,13 +97,6 @@ from hivememory.memory_library.topic_log import (
 from hivememory.patchouli.services.perception import PerceptionFamiliar
 from hivememory.utils.json_parser import JSONParseError
 from hivememory.utils.token_estimator import estimate_tokens
-
-REPO_ROOT = Path(__file__).resolve().parents[2]
-
-# 回放的话题都放在这个 Workspace 下；归属只用来构造话题的读取值，不影响材料与判定。
-REPLAY_WORKSPACE = WorkspaceIdentity(
-    owner_user_id="replay", workspace_key="replay", workspace_id="replay"
-)
 
 PROMPT_KEYS = ("system_prompt", "user_prompt", "previous_record_empty", "folded_summaries_empty")
 USER_PROMPT_FIELDS = {"previous_record", "folded_summaries", "interactions"}
@@ -279,7 +283,15 @@ async def replay_topic(
                 covered_until=topic.interaction_count,
             ),
         )
-        entries.append({**entry, "text": text})
+        entries.append(
+            {
+                **entry,
+                "text": text,
+                "from_turn_id": covered[0].turn.turn_id,
+                "to_turn_id": last.turn_id,
+                "to_event_seq": last.turn_events[-1].sequence,
+            }
+        )
 
     for index, block in enumerate(blocks):
         topic = apply_interaction(topic, TopicInteractionRecord(at=block.created_at, block=block))
@@ -396,24 +408,20 @@ def prompts_replaced(overrides: dict[str, str]) -> Iterator[None]:
         )
 
 
-def sha256_hex(data: bytes) -> str:
-    return hashlib.sha256(data).hexdigest()
-
-
-def code_version() -> dict[str, Any]:
-    """检出的提交与工作区是否有未提交的改动；结果因此能对应到确切的代码。"""
-
-    def git(*arguments: str) -> str:
-        completed = subprocess.run(
-            ["git", *arguments], cwd=REPO_ROOT, capture_output=True, text=True, check=True
-        )
-        return completed.stdout.strip()
-
-    return {"commit": git("rev-parse", "HEAD"), "dirty": bool(git("status", "--porcelain"))}
+def touches_window(row: dict[str, Any], first: str | None, last: str | None) -> bool:
+    """话题是否有一轮的写入日期（本机时区）落在 ``first`` 到 ``last`` 之间；没给窗口时都算。"""
+    if first is None and last is None:
+        return True
+    dates = {datetime.fromtimestamp(turn["created_at"]).date().isoformat() for turn in row["turns"]}
+    return any((first or "") <= date <= (last or "9999-99-99") for date in dates)
 
 
 async def write(args: argparse.Namespace) -> None:
-    """每个话题回放 ``repeats`` 次，一次一行；运行之前先写出这次运行的记录。"""
+    """每个话题回放 ``repeats`` 次，一次一行；运行之前先写出这次运行的记录。
+
+    给出窗口时只回放在窗口里收到过交互的话题，每个话题仍从它的第一轮回放起：窗口开始时的进展记录
+    取决于此前的全部交互。
+    """
     config = load_app_config()
     if config.patchouli.llm is None:
         raise SystemExit("主配置没有 patchouli.llm，写进展记录需要模型")
@@ -425,42 +433,51 @@ async def write(args: argparse.Namespace) -> None:
     set_language(config.i18n.language)
     overrides = load_prompt_overrides(args.prompts) if args.prompts else {}
     rows, incomplete = complete_topics(read_jsonl(args.topics))
+    rows = [row for row in rows if touches_window(row, args.first, args.last)]
     rows = rows[: args.limit or None]
     llm, params = resolve_model(config.patchouli.llm)
+    metered = MeteredLLM(llm, args.out.with_suffix(".usage.jsonl"), stop_tokens=args.stop_tokens)
     writer = ProgressRecordWriter(
-        llm,
+        metered,
         params,
         timeout_seconds=summary_writer.summary_timeout_seconds,
         transcript_config=transcript_config,
     )
-
-    run_record = {
-        "command": "write",
-        "started_at": datetime.now(UTC).isoformat(),
-        "code": code_version(),
-        "topics_file": {"path": str(args.topics), "sha256": sha256_hex(args.topics.read_bytes())},
-        "topics": len(rows),
-        "repeats": args.repeats,
-        "model": params.model,
-        "language": config.i18n.language.value,
-        "progress_record_after_seconds": perception.progress_record_after_seconds,
-        "progress_record_after_tokens": perception.progress_record_after_tokens,
-        "summary_timeout_seconds": summary_writer.summary_timeout_seconds,
-        "prompt_overrides": {
-            key: sha256_hex(text.encode("utf-8"))[:16] for key, text in overrides.items()
+    write_run_record(
+        args.out,
+        {
+            "command": "write",
+            "topics_file": {
+                "path": str(args.topics),
+                "sha256": sha256_hex(args.topics.read_bytes()),
+            },
+            "window": [args.first, args.last],
+            "timezone": datetime.now().astimezone().strftime("%z"),
+            "topics": [row["topic_id"] for row in rows],
+            "repeats": args.repeats,
+            "model": params.model,
+            "language": config.i18n.language.value,
+            "progress_record_after_seconds": perception.progress_record_after_seconds,
+            "progress_record_after_tokens": perception.progress_record_after_tokens,
+            "summary_timeout_seconds": summary_writer.summary_timeout_seconds,
+            "prompt_overrides": {
+                key: sha256_hex(text.encode("utf-8"))[:16] for key, text in overrides.items()
+            },
         },
-    }
-    run_path = args.out.with_suffix(".run.json")
-    run_path.parent.mkdir(parents=True, exist_ok=True)
-    run_path.write_text(json.dumps(run_record, ensure_ascii=False, indent=1), encoding="utf-8")
+    )
+    done = (
+        {(row["topic_id"], row["run"]) for row in read_jsonl(args.out)}
+        if args.out.exists()
+        else set()
+    )
 
     async def write_entry(
         previous: Sequence[TopicProgressEntry], blocks: Sequence[LogicalBlock], first_turn: int
     ) -> str:
         return await writer.write_entry(previous, blocks, first_turn_number=first_turn)
 
-    def job(row: dict[str, Any], run: int) -> Callable[[], Awaitable[dict[str, Any]]]:
-        async def go() -> dict[str, Any]:
+    def job(row: dict[str, Any], run: int) -> Callable[[], Awaitable[None]]:
+        async def go() -> None:
             blocks = topic_blocks(row, transcript_config)
             entries = await replay_topic(
                 row,
@@ -469,23 +486,36 @@ async def write(args: argparse.Namespace) -> None:
                 after_seconds=perception.progress_record_after_seconds,
                 after_tokens=perception.progress_record_after_tokens,
             )
-            return {
-                **topic_row(row, blocks, perception.engine.fold_token_threshold),
-                "run": run,
-                "entries": entries,
-            }
+            append_jsonl(
+                args.out,
+                {
+                    **topic_row(row, blocks, perception.engine.fold_token_threshold),
+                    "run": run,
+                    "entries": entries,
+                },
+            )
 
         return go
 
-    with prompts_replaced(overrides):
-        jobs = [job(row, run) for row in rows for run in range(args.repeats)]
-        results = await gather_limited(jobs, args.concurrency)
-    write_jsonl(args.out, results)
+    jobs = [
+        job(row, run)
+        for row in rows
+        for run in range(args.repeats)
+        if (row["topic_id"], run) not in done
+    ]
+    try:
+        with prompts_replaced(overrides):
+            await gather_limited(jobs, args.concurrency)
+    except StopLineReachedError as error:
+        raise SystemExit(
+            f"{error}；已写出的话题保留，调高 --stop-tokens 后用同一个输出续跑"
+        ) from error
+    results = read_jsonl(args.out)
     entries = [entry for result in results for entry in result["entries"]]
     failed = sum(entry["text"] is None for entry in entries)
     print(
         f"topics={len(rows)} incomplete_skipped={incomplete} runs={len(results)} "
-        f"entries={len(entries)} failed={failed}"
+        f"entries={len(entries)} failed={failed} spent_tokens={metered.spent}"
     )
 
 
@@ -507,7 +537,14 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = commands.add_parser("write", help="按生产的规则与写作者写出进展记录")
     p.add_argument("topics", type=Path, help="topics 导出的话题 jsonl")
-    p.add_argument("out", type=Path, help="输出的 jsonl；运行记录写在同名的 .run.json")
+    p.add_argument(
+        "out", type=Path, help="输出的 jsonl；运行记录与用量写在同名的 .run.json 与 .usage.jsonl"
+    )
+    p.add_argument("--stop-tokens", type=int, required=True, help="累计用量到这么多 token 时停下")
+    p.add_argument(
+        "--from", dest="first", help="只回放这一天（本机时区，YYYY-MM-DD）起收到过交互的话题"
+    )
+    p.add_argument("--to", dest="last", help="只回放到这一天为止收到过交互的话题")
     p.add_argument("--prompts", type=Path, help="替换提示词的目录；不给时用代码中的提示词")
     p.add_argument("--repeats", type=int, default=1, help="每个话题回放几次")
     p.add_argument("--limit", type=int, default=0, help="只取前几个话题，0 为全部")
