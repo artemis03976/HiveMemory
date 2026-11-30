@@ -57,6 +57,8 @@ last_reviewed: 2026-11-28
   它没有标准答案，也不经过话题、查重与检索（[评测集](./memory-evaluation-benchmarks.md)第 2 节）。
 
   短期记忆的回放 [`short_term.py`](../../scripts/replay/short_term.py) 导出按话题合并的交互记录，在上面按生产的规则与写作者重新写出每个话题的进展记录；`plan` 不调用模型，只列出会在哪些位置写、因为停下还是积量。
+
+  话题路由的回放 [`routing.py`](../../scripts/replay/routing.py) 的 `timeline` 把这份交互记录与实例的运行时事件对上，重建每一轮属于哪个外部会话、话题是由模型选出还是按规则续接或兜底，以及路由时池中有哪些候选话题；它不调用模型。
 - **两套实例**（[桌面客户端](../frontend/desktop-client.md)第 1、5 节）：
 
   | | 安装版（日常，插件接入） | 用 checkout 运行（开发） |
