@@ -6,7 +6,7 @@ scope: trial-instance-and-halumem-evaluation-scripts
 code_paths:
   - scripts/trial_instance.py
   - scripts/halumem_eval.py
-  - scripts/memory_replay.py
+  - scripts/replay/common.py
 related_contracts:
   - docs/system/import-bus.md
 last_reviewed: 2026-11-20

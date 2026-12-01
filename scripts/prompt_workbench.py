@@ -2,11 +2,11 @@
 
 工作台只读，不进入产品：
 
-- 材料来自 ``memory_replay.py export`` 导出的数据集目录（``settlements.jsonl`` 与
+- 材料来自 ``replay/mid_term.py export`` 导出的数据集目录（``settlements.jsonl`` 与
   ``memories.jsonl``），按生产的方式渲染成话题材料；
 - 馆长的检索与读取只读连接 Qdrant，缺省是开发实例的 6343/6344，``write_memory`` 照常只暂存，
   运行结束后显示暂存的记忆，不提交，也不写任何记忆；一次性生成只调用模型，显示草稿；
-- 模型按主配置的 ``patchouli.llm`` 解析，与 ``memory_replay`` 相同，凭证同样来自环境变量和
+- 模型按主配置的 ``patchouli.llm`` 解析，与中期记忆生成的回放相同，凭证同样来自环境变量和
   ``.env``；语言按主配置的 ``i18n.language``；馆长的步数与检索条数按主配置的
   ``patchouli.generation.librarian``。
 
@@ -14,7 +14,7 @@
 
 1. 从开发实例的 Artifact 目录导出结算材料（只读）::
 
-       python scripts/memory_replay.py export .hivememory/artifacts/<owner>/<workspace> .hivememory/prompt_workbench/materials
+       python scripts/replay/mid_term.py export .hivememory/artifacts/<owner>/<workspace> .hivememory/prompt_workbench/materials
 
 2. 确认开发实例的 Qdrant 在运行（``powershell -File scripts/hivememory-dev.ps1 status``），
    然后启动工作台::
@@ -65,7 +65,7 @@ from pathlib import Path
 from typing import Any, override
 from urllib.parse import parse_qs, urlparse
 
-from memory_replay import librarian_model, read_jsonl, upgrade_turn
+from replay.common import librarian_model, read_jsonl, upgrade_turn
 
 from hivememory.config.app import load_app_config
 from hivememory.config.patchouli import ExtractorConfig, LibrarianConfig, QdrantConfig
@@ -658,7 +658,9 @@ class Handler(BaseHTTPRequestHandler):
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="本地的提示词工作台")
-    parser.add_argument("dataset", type=Path, help="memory_replay.py export 导出的数据集目录，只读")
+    parser.add_argument(
+        "dataset", type=Path, help="replay/mid_term.py export 导出的数据集目录，只读"
+    )
     parser.add_argument("--port", type=int, default=8790, help="页面端口，只监听本机")
     parser.add_argument("--qdrant-port", type=int, default=6343, help="只读连接的 Qdrant HTTP 端口")
     parser.add_argument("--qdrant-grpc-port", type=int, default=6344, help="Qdrant gRPC 端口")

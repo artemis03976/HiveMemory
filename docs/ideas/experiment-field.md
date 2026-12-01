@@ -5,7 +5,7 @@ horizon: long-term
 owner: project
 scope: idea-incubator-experiment-field-and-garbage-collection-yard-on-frozen-real-data
 code_paths:
-  - scripts/memory_replay.py
+  - scripts/replay/
   - scripts/trial_instance.py
   - scripts/halumem_eval.py
   - src/hivememory/config/files.py
@@ -49,12 +49,16 @@ last_reviewed: 2026-11-28
 
 ## 2. 现状（以代码为准）
 
-- **回放脚本**：[`memory_replay.py`](../../scripts/memory_replay.py) 只读已有数据，结果写到调用方给出的位置，不启动后端，也不写记忆。
+- **回放脚本**：离线回放在 `scripts/replay/` 下，几个脚本共用的读写、模型组装与并发工具在 [`common.py`](../../scripts/replay/common.py)。中期记忆生成的回放 [`mid_term.py`](../../scripts/replay/mid_term.py) 只读已有数据，结果写到调用方给出的位置，不启动后端，也不写记忆。
   - `export` 从一个 Workspace 的 Artifact 目录导出被动结算的生成材料，以及每条记忆建成时的类型与正文；
   - `extract` 与 `classify` 用当前的提取器，或一份自定义提示词，把同一批材料重复跑几次；
   - `agreement` 统计多次运行是否一致。
 
   它没有标准答案，也不经过话题、查重与检索（[评测集](./memory-evaluation-benchmarks.md)第 2 节）。
+
+  短期记忆的回放 [`short_term.py`](../../scripts/replay/short_term.py) 导出按话题合并的交互记录，在上面按生产的规则与写作者重新写出每个话题的进展记录；`plan` 不调用模型，只列出会在哪些位置写、因为停下还是积量。
+
+  话题路由的回放 [`routing.py`](../../scripts/replay/routing.py) 的 `timeline` 把这份交互记录与实例的运行时事件对上，重建每一轮属于哪个外部会话、话题是由模型选出还是按规则续接或兜底，以及路由时池中有哪些候选话题，它不调用模型；`trajectory` 让一种路由机制在一段原始交互轨迹上从空话题池开始逐轮跑完，自己建话题、维护话题池，得到全部轮次的路由结果；`view` 把几条轨迹写成一个独立的网页，按时间线逐轮看每一轮落进哪个话题、当时的话题池与会话上下文，以及每个话题怎样增长。调用模型的回放都记下每次调用的用量，累计到停止线时停下；路由的回放中断后，跑完的轨迹保留，没跑完的整条重跑。
 - **两套实例**（[桌面客户端](../frontend/desktop-client.md)第 1、5 节）：
 
   | | 安装版（日常，插件接入） | 用 checkout 运行（开发） |
@@ -242,7 +246,7 @@ last_reviewed: 2026-11-28
 
 ### 4.6 代码与数据放在哪（候选）
 
-- **仓库内只放试验台**：快照导出、派生视图、插座的评分器与对照跑分，写成 `scripts/` 下的脚本，沿用 `memory_replay.py` 的写法（只读输入、结果写到调用方给出的目录、不启动日常后端）。这样它们自动受 ruff、black 与注释自包含测试约束，不需要新目录，也不需要新的配置项；用法说明写在 `docs/` 中，`scripts/` 下不放 README。
+- **仓库内只放试验台**：快照导出、派生视图、插座的评分器与对照跑分，写成 `scripts/` 下的脚本。离线回放放在 `scripts/replay/`：每个被回放的机制一个入口，几个脚本共用的部分放在同目录的 `common.py`。写法沿用中期记忆生成的回放（只读输入、结果写到调用方给出的目录、不启动日常后端）。这样它们自动受 ruff、black 与注释自包含测试约束，不需要新的配置项；用法说明写在 `docs/` 中，`scripts/` 下不放 README。
 - **仓库外的试验根**：快照、试验实例、原型与结果账本放在调用方给出的目录，不提交。原型可以用任何语言或库实现，不受仓库的分层、类型与覆盖率要求约束。
 
 备选：在仓库顶层新建一个提交原型代码的目录。好处是原型有版本记录、可以评审；代价是多出一个不受分层规则管理、却与源码同仓的区域。本文默认不这样做。

@@ -6,7 +6,7 @@ serves_version: v0.8
 owner: patchouli
 scope: v0.8-memory-evaluation-public-benchmarks-agent-workflow-datasets-and-harness
 code_paths:
-  - scripts/memory_replay.py
+  - scripts/replay/mid_term.py
   - scripts/halumem_eval.py
   - scripts/trial_instance.py
   - src/hivememory/system/services/import_bus/models.py
@@ -32,7 +32,7 @@ last_reviewed: 2026-11-21
 
 ## 2. 现状（以代码为准）
 
-- **回放**：[回放脚本](../../scripts/memory_replay.py)从一个 Workspace 的 Artifact 目录只读导出生成材料与建成的记忆，能重放被动提取、按提示词分类、统计多次运行是否一致；它没有标准答案，也不经过话题、查重与检索。
+- **回放**：[回放脚本](../../scripts/replay/mid_term.py)从一个 Workspace 的 Artifact 目录只读导出生成材料与建成的记忆，能重放被动提取、按提示词分类、统计多次运行是否一致；它没有标准答案，也不经过话题、查重与检索。
 - **导入**：外部会话经 Import Bus 按轮导入。一轮带来源、外部会话与轮次的标识、用户消息、此后的事件与结局，没有时间字段（[Import Bus 模型](../../src/hivememory/system/services/import_bus/models.py)），记忆记下的是导入的时刻。
 - **读取**：外部 harness 经 MCP 的 `memory_search` 只传一句查询（[MCP 入口](../../src/hivememory/mcp_server/server.py)）；HiveMemory 只交出记忆，不负责作答。
 - **长程**：owner 每天实际使用 HiveMemory，这是现成的长程试验场，但只能验收已建成的机制（[总纲](./memory-flow-short-to-mid-term.md)第 4.2 节）。

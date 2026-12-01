@@ -14,13 +14,13 @@ from __future__ import annotations
 
 import argparse
 import json
-import re
 import sys
 from collections.abc import Iterator
 from pathlib import Path
 
+from replay.common import read_runtime_events
+
 CORRELATION_FIELDS = ("task_id", "process_id", "topic_id", "trace_id", "agent_run_id")
-_ROTATED_SUFFIX = re.compile(r"\.(\d{4}-\d{2}-\d{2})$")
 
 
 def parse_filter(text: str) -> tuple[str, str]:
@@ -32,25 +32,10 @@ def parse_filter(text: str) -> tuple[str, str]:
     return field, value
 
 
-def in_write_order(paths: list[Path]) -> list[Path]:
-    """按天切分出的旧文件按日期在前，没有日期后缀的当天文件在最后。"""
-
-    def key(path: Path) -> str:
-        rotated = _ROTATED_SUFFIX.search(path.name)
-        return rotated.group(1) if rotated else "9999-99-99"
-
-    return sorted(paths, key=key)
-
-
 def matching_events(paths: list[Path], field: str, value: str) -> Iterator[dict]:
-    for path in in_write_order(paths):
-        with path.open(encoding="utf-8") as lines:
-            for line in lines:
-                if not line.strip():
-                    continue
-                event = json.loads(line)
-                if event.get(field) == value:
-                    yield event
+    for event in read_runtime_events(paths):
+        if event.get(field) == value:
+            yield event
 
 
 def format_event(event: dict, field: str) -> str:
