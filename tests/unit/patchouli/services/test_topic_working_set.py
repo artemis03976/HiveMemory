@@ -2,12 +2,15 @@
 
 测试覆盖:
 - LRU 顺序: touch 刷新排序、候选按最久未访问选择、Workspace 隔离
-- 占用权: acquire 互斥（含同 Workspace 不同执行者）、不要求驻留、过期令牌释放被忽略
+- 占用权: acquire 互斥（含同 Workspace 不同执行者）、不要求驻留、过期令牌释放被忽略；排队等的
+  按先来后到交接，被取消的等待者把占用权传给下一个
 - 扫描的候选: 全部未被占用的驻留话题及各自停下的秒数、跨 Workspace、只携带归属
 - 容量: needs_eviction 的上限判断与 Workspace 隔离
 - 在途沉淀与写进展记录失败的位置: 只记最远的在途、刷新访问不改位置、只记在驻留话题上
 - 移除: 驻留记录整条删除（访问时间与两个位置一起消失），不清理 lease
 """
+
+import asyncio
 
 import pytest
 
@@ -154,6 +157,52 @@ class TestLease:
 
         assert second is not None
         assert ws.acquire(scope.workspace_identity, "topic-1") is None
+
+    @pytest.mark.asyncio
+    async def test_release_hands_the_lease_to_waiters_in_arrival_order(self):
+        """放开时占用权直接交给排在最前的等待者，交接期间试一次的调用方取不到；全部放开后才空出。"""
+        ws, _ = _make_working_set()
+        workspace = _identity_scope().workspace_identity
+        holder = ws.acquire(workspace, "topic-1")
+        first = asyncio.create_task(ws.acquire_waiting(workspace, "topic-1"))
+        second = asyncio.create_task(ws.acquire_waiting(workspace, "topic-1"))
+        await asyncio.sleep(0)
+
+        ws.release(holder)
+        first_lease = await asyncio.wait_for(first, timeout=1)
+        barged_during_handoff = ws.acquire(workspace, "topic-1")
+        second_waiting = not second.done()
+        ws.release(first_lease)
+        ws.release(await asyncio.wait_for(second, timeout=1))
+
+        assert (barged_during_handoff, second_waiting) == (None, True)
+        assert ws.acquire(workspace, "topic-1") is not None
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("cancelled", ["while_waiting", "after_handoff"])
+    async def test_cancelled_waiter_passes_the_lease_on(self, cancelled):
+        """等待中被取消的离开队列；占用权已经交到手上、还没返回就被取消的把它放开：两种情况下
+        占用权都落到下一个等待者手里，不会悬空。"""
+        ws, _ = _make_working_set()
+        workspace = _identity_scope().workspace_identity
+        holder = ws.acquire(workspace, "topic-1")
+        abandoned = asyncio.create_task(ws.acquire_waiting(workspace, "topic-1"))
+        next_waiter = asyncio.create_task(ws.acquire_waiting(workspace, "topic-1"))
+        await asyncio.sleep(0)
+
+        if cancelled == "while_waiting":
+            abandoned.cancel()
+            await asyncio.gather(abandoned, return_exceptions=True)
+            ws.release(holder)
+        else:
+            ws.release(holder)
+            abandoned.cancel()
+            await asyncio.gather(abandoned, return_exceptions=True)
+        lease = await asyncio.wait_for(next_waiter, timeout=1)
+
+        assert abandoned.cancelled()
+        ws.release(lease)
+        assert ws.acquire(workspace, "topic-1") is not None
 
 
 # ========== 容量判断 ==========

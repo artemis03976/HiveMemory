@@ -1,7 +1,5 @@
 """话题沉淀的发起者与生成查重可见性跨组件回归。"""
 
-from unittest.mock import AsyncMock
-
 import pytest
 
 from hivememory.config.patchouli import (
@@ -264,7 +262,7 @@ async def test_settle_scan_persists_public_memory_without_merging_similar_privat
             interaction_id="idle-interaction",
         )
         clock.value = 6
-        assert await perception.scan_topics_once(AsyncMock(return_value=False)) == [topic_id]
+        assert await perception.scan_topics_once() == [topic_id]
         (task,) = await controller.list_tasks()
         completed = await controller.wait_task(task.task_id, timeout=2)
 

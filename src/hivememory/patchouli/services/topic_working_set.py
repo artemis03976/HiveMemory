@@ -1,14 +1,16 @@
 """话题池在进程内的状态：每个驻留话题一条记录，加上话题的占用（lease）表。
 
 话题的内容（交互、折叠、进展记录、已沉淀到第几轮）在 ``ShortTermMemoryStore``，随日志落盘；这里
-只有进程内才有、进程退出就丢掉的东西。零外部依赖，可纯单元测试。所有方法均为同步方法且不在内部
-await，单事件循环内天然串行；跨线程使用需调用方先行串行化。
+只有进程内才有、进程退出就丢掉的东西。零外部依赖，可纯单元测试。除了排队等占用权的
+``acquire_waiting``，所有方法都是同步方法且不在内部 await，单事件循环内天然串行；跨线程使用需调用方
+先行串行化。
 """
 
 from __future__ import annotations
 
+import asyncio
 import time
-from collections import OrderedDict
+from collections import OrderedDict, deque
 from collections.abc import Callable
 from dataclasses import dataclass
 
@@ -52,7 +54,10 @@ class TopicWorkingSet:
     ``max_resident`` 按 Workspace 计。
 
     占用表与驻留记录分开：lease 是跨 await 的占用权，取得它不要求话题驻留（新建的话题在登记
-    驻留之前就要写入），话题离开驻留时也不清除，由持有者自己释放。
+    驻留之前就要写入），话题离开驻留时也不清除，由持有者自己释放。取得有两种方式：试一次
+    （``acquire``，被占着时返回 ``None``），与排队等（``acquire_waiting``，先来先到）。放开时
+    有人在等，占用权直接交给排在最前的等待者，话题在交接期间始终是占着的，试一次的调用方插不到
+    等待者前面。
 
     不职责：不持有话题内容、不调用存储或队列、不解释触发原因，这些由感知服务编排。
     """
@@ -69,6 +74,8 @@ class TopicWorkingSet:
         # 队首最久未访问，队尾最近访问。
         self._resident: OrderedDict[TopicKey, ResidentTopic] = OrderedDict()
         self._leases: dict[TopicKey, LeaseToken] = {}
+        # 排队等占用权的调用方，按先来后到；放开时从队首交接。
+        self._waiters: dict[TopicKey, deque[asyncio.Future[LeaseToken]]] = {}
         # 只用于相对时长的可注入时钟；默认单调时钟，不受系统墙钟回拨影响。
         self._clock = clock or time.monotonic
 
@@ -181,11 +188,55 @@ class TopicWorkingSet:
         self._leases[key] = lease
         return lease
 
+    async def acquire_waiting(self, belong_to: WorkspaceIdentity, topic_id: str) -> LeaseToken:
+        """取得占用权；被占着时排队等，先来先到；是否驻留不影响取得。
+
+        等待没有上限，上限由占着话题的那件事自己的时限决定。等待中被取消时离开队列；占用权已经
+        交到手上、还没来得及返回就被取消时，把它放开，交给下一个等待者。
+        """
+        lease = self.acquire(belong_to, topic_id)
+        if lease is not None:
+            return lease
+        key = (belong_to, topic_id)
+        waiter: asyncio.Future[LeaseToken] = asyncio.get_running_loop().create_future()
+        self._waiters.setdefault(key, deque()).append(waiter)
+        try:
+            return await waiter
+        except asyncio.CancelledError:
+            if waiter.done() and not waiter.cancelled():
+                self.release(waiter.result())
+            else:
+                self._forget_waiter(key, waiter)
+            raise
+
     def release(self, lease: LeaseToken) -> None:
-        """释放占用权；令牌已失效（重复释放）时忽略，避免误清后来者的租约。"""
+        """释放占用权；有人在等时直接交给排在最前的等待者。令牌已失效（重复释放）时忽略，避免误清
+        后来者的租约。"""
         key = (lease.belong_to, lease.topic_id)
-        if self._leases.get(key) is lease:
-            del self._leases[key]
+        if self._leases.get(key) is not lease:
+            return
+        waiters = self._waiters.get(key)
+        while waiters:
+            waiter = waiters.popleft()
+            if waiter.done():  # 已经被取消的等待者
+                continue
+            handed = LeaseToken(belong_to=lease.belong_to, topic_id=lease.topic_id)
+            self._leases[key] = handed
+            waiter.set_result(handed)
+            if not waiters:
+                del self._waiters[key]
+            return
+        self._waiters.pop(key, None)
+        del self._leases[key]
+
+    def _forget_waiter(self, key: TopicKey, waiter: asyncio.Future[LeaseToken]) -> None:
+        waiters = self._waiters.get(key)
+        if waiters is None:
+            return
+        if waiter in waiters:
+            waiters.remove(waiter)
+        if not waiters:
+            del self._waiters[key]
 
 
 __all__ = ["LeaseToken", "ResidentTopic", "TopicWorkingSet"]

@@ -41,6 +41,9 @@ class RuntimeEventType(str, Enum):
     TOPIC_CREATED = "topic.created"
     TOPIC_SETTLED = "topic.settled"
     TOPIC_DELETED = "topic.deleted"
+    # 一次折叠或写一条进展记录写下、或失败时发出，结局在 status：completed 或 failed。
+    TOPIC_FOLDED = "topic.folded"
+    TOPIC_PROGRESS_RECORDED = "topic.progress_recorded"
 
     MEMORY_TASK_CREATED = "memory.task.created"
     MEMORY_TASK_STATUS = "memory.task.status"
