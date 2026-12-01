@@ -15,7 +15,7 @@ related_contracts:
   - docs/architecture/boundaries.md
 related_docs:
   - docs/workspace/README.md
-last_reviewed: 2026-11-11
+last_reviewed: 2026-12-01
 ---
 
 # Gateway 话题与查询分析
@@ -37,7 +37,7 @@ raw message + IdentityScope
   -> GatewayDecision
 ```
 
-L1 只做确定性快速判断。系统命令属于[命令文档](./commands.md)；简单寒暄命中后，workflow 跳过 Query Understanding，直接使用 `CHAT` 意图与不检索的默认值。`PASSIVE_MEMORY` 的每一轮同样不运行查询分析：[Import Bus](../system/import-bus.md) 只使用决定中的目标话题与新话题标题、摘要，二者都来自话题路由，查询分析的产物（重写、关键词与检索计划）没有使用方，因此以同一组默认值收口，每个导入轮次少一次模型调用。`ACTIVE_CHAT` 的普通消息进入完整分析。
+L1 只做确定性快速判断。系统命令属于[命令文档](./commands.md)；简单寒暄命中后，workflow 跳过 Query Understanding，直接使用 `CHAT` 意图与不检索的默认值。`PASSIVE_MEMORY` 的每一轮同样不运行查询分析：[Import Bus](../system/import-bus.md) 只使用决定中的目标话题，它来自话题路由，查询分析的产物（重写、关键词与检索计划）没有使用方，因此以同一组默认值收口，每个导入轮次少一次模型调用。`ACTIVE_CHAT` 的普通消息进入完整分析。
 
 ## 2. 两阶段话题上下文
 
@@ -54,16 +54,16 @@ Provider 负责读取和类型验证，不做决策。Patchouli 若返回非 tup
 
 ## 3. Topic Router：只做选择
 
-`TopicRouterEngine` 接收原始消息、候选 `TopicSnapshot` 和会话 `session_turns`。候选话题在提示词中每个一行：`topic_id`、标题与话题摘要；话题写过进展记录时，再加最近一条进展记录的节选（截到 200 字符）。话题的折叠摘要不进入路由：它是给记忆生成读的材料。它只允许返回：
+`TopicRouterEngine` 接收原始消息、候选 `TopicSnapshot` 和会话 `session_turns`。候选话题在提示词中每个一行：`topic_id`、标题与话题摘要；话题写过进展记录时，再加最近一条进展记录的节选（截到 200 字符）。话题的折叠摘要不进入路由：它是给记忆生成读的材料。还没有命名的话题，这一行是“新建话题”与它的第一条用户消息；新话题的标题与摘要不由路由写，而由 Patchouli 在话题收到交互之后命名（[短期记忆](../architecture/short-term-memory.md)第 4.7 节）。路由的输出只有选择，它只允许返回：
 
 - 候选列表中的一个 `topic_id`；
-- `NEW_TOPIC`，并在模型成功响应时同时提供非空 title 与 summary。
+- `NEW_TOPIC`。
 
-模型返回候选列表外 ID、非 object、缺少 target 或 `NEW_TOPIC` 缺少标题/摘要时，Engine 抛出 `TopicRouterError`。LLM 服务报告的提供商失败（`ModelProviderError`，含超窗与提供商没有返回文本）和模型 JSON 解析失败也转为该能力错误，再由 workflow 按下文的兜底选择话题；未知程序错误、投影失败与取消继续传播。QueryUnderstanding 使用同样的窄分类，不把全部 Exception 当作模型不可用；两个 Engine 都不识别提供商 SDK 的异常类型。
+结果只带话题标识与理由（`reason` 只作观测）。模型的输出多出其他字段（例如按旧的输出写出新话题的标题与摘要）时忽略，不算失败。模型返回候选列表外 ID、非 object 或缺少 target 时，Engine 抛出 `TopicRouterError`。LLM 服务报告的提供商失败（`ModelProviderError`，含超窗与提供商没有返回文本）和模型 JSON 解析失败也转为该能力错误，再由 workflow 按下文的兜底选择话题；未知程序错误、投影失败与取消继续传播。QueryUnderstanding 使用同样的窄分类，不把全部 Exception 当作模型不可用；两个 Engine 都不识别提供商 SDK 的异常类型。
 
-话题路由失败（能力错误、步骤超时或整次请求 deadline 在这一步耗尽）时，workflow 的兜底是续接上一轮：`session_turns` 最近一轮的 `topic_id` 仍在本次候选话题中时，路由到该话题，标题与摘要为空；会话的第一轮、上一轮所在的话题未知、该话题已退役或被删除而不在候选中，或候选话题读取本身已降级为空时，按 `NEW_TOPIC`（标题与摘要为空）兜底。同一会话的相邻轮次大多仍在同一话题上，续接比每次失败都新建无标题话题归错的代价小；代价是用户恰在故障期间换话题时，这一轮会被归入旧话题。只认候选中的话题，保证兜底不会落到已经不存在的话题上。这一兜底在 Gateway 内实现，任务进程与 Import Bus 共用。
+话题路由失败（能力错误、步骤超时或整次请求 deadline 在这一步耗尽）时，workflow 的兜底是续接上一轮：`session_turns` 最近一轮的 `topic_id` 仍在本次候选话题中时，路由到该话题；会话的第一轮、上一轮所在的话题未知、该话题已退役或被删除而不在候选中，或候选话题读取本身已降级为空时，按 `NEW_TOPIC` 兜底。同一会话的相邻轮次大多仍在同一话题上，续接比每次失败都新建话题归错的代价小；代价是用户恰在故障期间换话题时，这一轮会被归入旧话题。只认候选中的话题，保证兜底不会落到已经不存在的话题上。这一兜底在 Gateway 内实现，任务进程与 Import Bus 共用。
 
-用户消息去掉空白后为空时，workflow 不调用 Topic Router，按同样的判定续接上一轮仍在候选中的话题，否则新建话题，标题与摘要为空。这样的轮次来自外部 harness：agent 空闲时被后台任务的完成通知、子 Agent 交回的报告或宿主事件唤醒后的续作（[Import Bus](../system/import-bus.md#83-轮次的切分与映射)第 8.3 节），dsh 中被子 Agent 结算通知开启的轮次与 pi 中由其他扩展的消息开始的运行也是如此。空输入没有可供模型判断的内容，交给模型时它多半会新建话题，后台通知与 Monitor 事件因此会各占一个话题；而续作几乎总在处理上一轮发起的工作。这条规则不是降级，步骤不标记为 fallback；导入与为一轮确定话题（写入或读当前话题时）都经过它，续作中的写入、读当前话题与回流落在同一个话题。
+用户消息去掉空白后为空时，workflow 不调用 Topic Router，按同样的判定续接上一轮仍在候选中的话题，否则新建话题。这样的轮次来自外部 harness：agent 空闲时被后台任务的完成通知、子 Agent 交回的报告或宿主事件唤醒后的续作（[Import Bus](../system/import-bus.md#83-轮次的切分与映射)第 8.3 节），dsh 中被子 Agent 结算通知开启的轮次与 pi 中由其他扩展的消息开始的运行也是如此。空输入没有可供模型判断的内容，交给模型时它多半会新建话题，后台通知与 Monitor 事件因此会各占一个话题；而续作几乎总在处理上一轮发起的工作。这条规则不是降级，步骤不标记为 fallback；导入与为一轮确定话题（写入或读当前话题时）都经过它，续作中的写入、读当前话题与回流落在同一个话题。
 
 用户为这一轮指定了话题（chat 请求的 `topic_id`）时，workflow 先于上述规则处理，同样不调用 Topic Router：指定的话题在候选中就直接取用，否则这一轮以 `gateway.topic.designated_unavailable` 失败，不走续接上一轮的兜底（[固定工作流](./workflow.md#22-decision-前缀)第 2.2 节）。
 
@@ -127,7 +127,7 @@ Tier 2 不再调用模型。检索模式是 Gateway 根据已提交分析派生�
 
 ## 6. `GatewayDecision` 的含义
 
-- `target_topic_id` 是话题路由建议，话题实体仍由 Patchouli 管理；
+- `target_topic_id` 是话题路由建议，话题实体仍由 Patchouli 管理；决定不带新话题的标题与摘要，目标为 `NEW_TOPIC` 时，Patchouli 以这一轮的用户消息建立话题，在它收到交互之后命名；
 - `rewritten_query` 与 `search_keywords` 是检索输入，不是新的用户原文；
 - `intent_type` 是入口主意图，不是 Alice 任务图；
 - `retrieval_plan` 是依赖中立的模式与权重提示，不包含具体 Retriever 或索引实现，也不携带条数：检索条数只由 Patchouli 的检索器配置决定。

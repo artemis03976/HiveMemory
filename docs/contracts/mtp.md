@@ -15,7 +15,7 @@ related_contracts:
   - docs/contracts/routes-and-events.md
 related_docs:
   - docs/workspace/README.md
-last_reviewed: 2026-11-26
+last_reviewed: 2026-12-01
 ---
 
 # Memory Tool Protocol (MTP)
@@ -128,7 +128,7 @@ READ 列表是协议中显式支持的批量读取，而不是多命令特例。
 - `content` 必填；`title`、`reason` 可选；
 - 提交 `SubmitWriteIntentRequest`，workspace 登记 MATERIALIZING 意图并立即经 Patchouli 意图路由派发，生成队列接纳后返回 `ack + pending_alias`；同 Workspace 的其他 Agent 可经读取许可回读；
 - 不在 Koakuma 内同步创建正式 MemoryAtom；
-- 派发话题是进程这一轮的话题：Gateway 指向已有话题时是 PREPARE 确认的话题；指向新话题时，本轮第一次写入由进程以 Gateway 的标题与摘要建立话题，之后的写入（含 CALL 子帧）共用它（[执行线程](../workspace/execution-threads.md#8-派发话题)）。生成材料取过去的 block 与摘要，不含当前轮；
+- 派发话题是进程这一轮的话题：Gateway 指向已有话题时是 PREPARE 确认的话题；指向新话题时，本轮第一次写入由进程以这一轮请求的消息建立话题，之后的写入（含 CALL 子帧）共用它（[执行线程](../workspace/execution-threads.md#8-派发话题)）。生成材料取过去的 block 与摘要，不含当前轮；
 - 建立话题失败（例如活跃池已满且 LRU 候选都被占用）时这次写入以 `mtp.system.fault` 回填，不登记意图，下一次写入重新建立；
 - CPU 结果与 `InteractionPayload` 都不携带物化任务，交互提交不派发写入。
 

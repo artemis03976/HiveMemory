@@ -24,7 +24,7 @@ related_docs:
   - docs/contracts/mcp.md
   - docs/patchouli/generation.md
   - docs/architecture/decisions/0006-memory-library-custody-criteria-and-independence-contract.md
-last_reviewed: 2026-11-26
+last_reviewed: 2026-12-01
 ---
 
 # 读取视图与写入意图
@@ -74,7 +74,7 @@ WRITE 经 `memory.write`、UPDATE 经 `memory.update` 分别授权后登记为 M
 
 派发话题是 Patchouli 读取生成材料的话题，有两个来源：
 
-- **线程提交**（Alice 的 MTP WRITE、UPDATE）：经线程表的 `dispatch_topic` 取得进程这一轮的话题。Gateway 指向已有话题时它在 PREPARE 已经冻结；指向新话题时，第一次写入以 Gateway 的标题与摘要建立话题，主线程与 CALL 子线程共享（[执行线程](./execution-threads.md#8-派发话题)）；
+- **线程提交**（Alice 的 MTP WRITE、UPDATE）：经线程表的 `dispatch_topic` 取得进程这一轮的话题。Gateway 指向已有话题时它在 PREPARE 已经冻结；指向新话题时，第一次写入以这一轮请求的消息建立话题，主线程与 CALL 子线程共享（[执行线程](./execution-threads.md#8-派发话题)）；
 - **请求级提交**（外部 harness 经 MCP）：没有线程，调用方给出一个确定派发话题的回调，actor API 在第 3 步才调用它；MCP 入口的回调经 Import Bus 为这一轮确定话题，这一轮回流时沿用同一话题（[Import Bus](../system/import-bus.md#47-写入与读当前话题时确定话题)）。授权取入口认证得到的工作 actor，登记不带进程与线程关联（[能力层](./capability.md#6-操作入口)）。
 
 两种提交登记的是同一种意图，回读、派发、ACK 与结算的规则相同。

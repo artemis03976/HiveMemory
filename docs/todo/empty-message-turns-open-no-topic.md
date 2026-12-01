@@ -11,7 +11,6 @@ related_docs:
   - docs/gateway/analysis.md
   - docs/system/import-bus.md
   - docs/architecture/short-term-memory.md
-  - docs/plans/topic-routing-and-naming.md
 last_reviewed: 2026-12-01
 ---
 
@@ -41,6 +40,6 @@ last_reviewed: 2026-12-01
 - 规则在决定话题的那一层有测试覆盖；
 - Gateway 分析、Import Bus 与短期记忆的文档写明：新话题只由明确的用户请求开启。
 
-## 与话题路由计划的关系
+## 与话题命名的关系
 
-[话题路由：选择与命名分开](../plans/topic-routing-and-naming.md)让 Patchouli 在话题收到第一轮交互之后为它命名。这条 Todo 完成之前，空消息规则建立的话题仍按那份计划命名：命名之前摘要为空，第一轮交互应用之后由 Patchouli 读回复写出标题与摘要。
+话题收到第一轮交互之后，Patchouli 读回复为它命名（[短期记忆](../architecture/short-term-memory.md)第 4.7 节）。这条 Todo 完成之前，空消息规则建立的话题同样这样命名：命名之前摘要为空，第一轮交互应用之后由 Patchouli 写出标题与摘要。

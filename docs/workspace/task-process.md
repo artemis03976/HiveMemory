@@ -27,7 +27,7 @@ related_docs:
   - docs/system/application-services.md
   - docs/system/attachments.md
   - docs/system/import-bus.md
-last_reviewed: 2026-11-26
+last_reviewed: 2026-12-01
 ---
 
 # 任务进程
@@ -128,7 +128,7 @@ TaskProcessService.run_process(handle)：创建进程 task；流式交付订阅�
 
 调用 Gateway 之前，进程请求 Patchouli 在后台预取推理模型：路由只开始加载、立即返回，模型加载与 Gateway 的 LLM 调用并行，空闲卸载之后的重新加载因此尽量不落在预检索的路径上（[Patchouli](../patchouli/README.md#41-模型驻留与空闲卸载)）。预取在 Gateway 的 root 授权之后发出，准入已失效的进程不触发加载；Gateway 判定为命令或不需要检索时模型同样会加载，这部分内存由空闲卸载回收。预取不涉及 Workspace 资源，不是阶段调用，不携带 scope；预取失败只记录日志，不影响进程。
 
-Gateway 阶段从会话取最近 `gateway.context_preparation.session_turn_limit` 轮的用户与助手文本，连同每轮在会话中记录的所在话题 `topic_id`（交互没有应用成功的轮次为空），随 `session_turns` 交给 Gateway（[Gateway 分析](../gateway/analysis.md)）。所在话题只在话题路由失败时使用：Gateway 续接上一轮的话题（该话题仍在本次的候选话题中时），否则新建话题；同一会话的相邻轮次大多仍在同一话题上，续接比每次失败都新建无标题话题归错的代价小。
+Gateway 阶段从会话取最近 `gateway.context_preparation.session_turn_limit` 轮的用户与助手文本，连同每轮在会话中记录的所在话题 `topic_id`（交互没有应用成功的轮次为空），随 `session_turns` 交给 Gateway（[Gateway 分析](../gateway/analysis.md)）。所在话题只在话题路由失败时使用：Gateway 续接上一轮的话题（该话题仍在本次的候选话题中时），否则新建话题；同一会话的相邻轮次大多仍在同一话题上，续接比每次失败都新建话题归错的代价小。
 
 chat 请求可以用 `topic_id` 为这一轮指定话题（前端的 `#` 话题引用）。HTTP 入口把它作为注册参数 `designated_topic_id` 交给注册入口，记入任务参数 `ProcessRequest`，Gateway 阶段原样交给 Gateway 的同名参数。话题仍在候选话题中时，Gateway 直接取用、不调用话题路由模型，之后与 Gateway 指向已有话题相同，在 PREPARE 中确认（第 5.3 节）；已不在候选中时，Gateway 以 `DesignatedTopicUnavailableError`（`gateway.topic.designated_unavailable`）拒绝，进程在 Gateway 阶段按 Workspace 领域错误失败收口：不进入 PREPARE，不预检索、不调用 CPU、不提交、不写会话，流式交付的 `error` 事件与 `chat.run.failed` 都带这个错误码，由用户重新选择话题。进程不自行校验指定的话题，也不在被拒后改由话题路由决定：话题是否可用只由 Gateway 的候选话题判定（[Gateway 工作流](../gateway/workflow.md#22-decision-前缀)）。
 
@@ -152,7 +152,7 @@ scope 不保存在工作集中等待使用，也不进入 CPU 输入清单、线
 进程这一轮只有一个话题，即工作集中的派发话题。它不在 PREPARE 预先建立，而是在需要时由线程表确定，同一进程只成功确定一次（[执行线程](./execution-threads.md#8-派发话题)）：
 
 - **Gateway 指向已有话题**：PREPARE 中，执行器在预检索之后以主线程向线程表取得派发话题，root API 确认话题存在并刷新驻留，派发话题随即冻结，此后的 `chat.run.*` 事件带这个话题；输入清单的 `topic_id` 取它。确认失败（例如话题在 Gateway 之后已被结算）时进程在 PREPARE 以失败收口。
-- **Gateway 指向新话题**：PREPARE 不建立话题，输入清单的 `topic_id` 为空。本轮第一次写入（主线程或 CALL 子线程的 WRITE、UPDATE）时，线程表以 Gateway 给出的标题与摘要建立话题并冻结；本轮没有写入时，提交携带 Gateway 的新话题决定（`NEW_TOPIC` 与标题、摘要），话题在交互应用时建立，与导入相同。
+- **Gateway 指向新话题**：PREPARE 不建立话题，输入清单的 `topic_id` 为空。本轮第一次写入（主线程或 CALL 子线程的 WRITE、UPDATE）时，线程表以这一轮请求的消息建立话题并冻结；本轮没有写入时，提交携带 Gateway 的新话题决定（`NEW_TOPIC`），话题在交互应用时以这一轮的用户消息建立，与导入相同。Gateway 只做选择，新话题的标题与摘要由 Patchouli 在这一轮的交互应用之后命名（[短期记忆](../architecture/short-term-memory.md)第 4.7 节）。
 - 建立话题时话题池已满，先让最久没用的已有话题沉淀并退役（[短期记忆](../architecture/short-term-memory.md#41-建立)）；只有真正建立话题的轮次才会触发池满时的退役。
 
 这样安排的理由：写入派发需要一个已经存在的话题，而话题只有被写入或接收交互之后才有内容。预先建立话题会让没有写入也没有输出的轮次留下空话题，提交还要依赖准备阶段的结果去补偿它们；按需确定之后，进行中的一轮只有线程表一处确定话题，没有写入的新话题交给交互应用建立，交互提交不依赖准备阶段，任何路径都不补偿或清理话题。确定之后最终没有接收交互的话题（确定话题之后线程结束或进程收到停止、派发被拒、写入后 CPU 没有输出）留在话题池中，在停下超过沉淀阈值或池满时退役。
