@@ -1,8 +1,7 @@
 ---
 title: 记忆核心：类型体系
 status: idea
-horizon: current
-serves_version: v0.8
+horizon: candidate
 owner: patchouli
 scope: v0.8-memory-type-system-purpose-criteria-decided-splits-and-replay-check
 code_paths:
@@ -19,9 +18,8 @@ code_paths:
   - src/hivememory/mcp_server/server.py
   - integrations/hivememory/
 related_docs:
-  - docs/ideas/memory-flow-short-to-mid-term.md
-  - docs/ideas/memory-flow-write-path.md
-  - docs/ideas/memory-library-shape-and-index.md
+  - docs/plans/memory-flow-write-path.md
+  - docs/plans/memory-library-shape-and-index.md
   - docs/research/memory-core-external-references.md
   - docs/archive/ideas/memory-as-tool-skill-plugin-boundary.md
   - docs/ideas/external-actor-registration-and-runtime-access.md
@@ -33,7 +31,7 @@ last_reviewed: 2026-11-21
 
 ## 0. 文档性质
 
-本文是 v0.8 记忆核心的子文档，记忆类型的设计：类型是做什么的、怎样判断一个区分该不该成为类型、已从类型中移出的三处，以及剩下的类型怎样划分。v0.8 的目标与各子文档见[总纲](./memory-flow-short-to-mid-term.md)，外部项目与文章的事实见[外部参考](../research/memory-core-external-references.md)。
+本文是记忆类型的设计：类型是做什么的、怎样判断一个区分该不该成为类型、已从类型中移出的三处，以及剩下的类型怎样划分。外部项目与文章的事实见[外部参考](../research/memory-core-external-references.md)。
 
 正文是已定的设计，候选设计标“候选”；已经实现的部分以当前事实文档为准，本文只链接。
 
@@ -75,15 +73,15 @@ last_reviewed: 2026-11-21
 |:---|:---|:---|
 | 类型按“怎样使用”划分，各有不同的送达方式 | 类型只是标签（第 3 节） | 语义丢失；本文的起点 |
 | 原始层按会话与消息指回原文 | 记忆的版本记录引用到段（[记忆生成](../patchouli/generation.md#22-段标签与记忆引用)） | 已经找回 |
-| 生成补丁、不覆盖；历史摘要对 agent 可见 | 修订以编辑集只改变化的部分（[记忆生成](../patchouli/generation.md#34-编辑集修订已有记忆的共同形式)），版本快照保留了，agent 看不到变迁 | 补丁已经找回；变迁对 agent 可见对应沿时间轴回读（[库的形状](./memory-library-shape-and-index.md)第 2.2 节） |
-| 来源分级与动态验证循环 | 置信度生成后基本固定，验证状态没有写入方，负反馈没有发出方 | 设计了没有实现；对应“缺少结果信号”（[总纲](./memory-flow-short-to-mid-term.md)第 2.3 节） |
-| EVOLVE：同一实体的状态变更就地演化 | 馆长修订读过的记忆；一次性生成先新建，再由合并补进命中的记忆 | 馆长一侧已经找回，一次性生成仍先新建（[写入链路](./memory-flow-write-path.md)第 2.1 节） |
+| 生成补丁、不覆盖；历史摘要对 agent 可见 | 修订以编辑集只改变化的部分（[记忆生成](../patchouli/generation.md#34-编辑集修订已有记忆的共同形式)），版本快照保留了，agent 看不到变迁 | 补丁已经找回；变迁对 agent 可见对应沿时间轴回读（[库的形状](../plans/memory-library-shape-and-index.md)第 2.2 节） |
+| 来源分级与动态验证循环 | 置信度生成后基本固定，验证状态没有写入方，负反馈没有发出方 | 设计了没有实现；对应“缺少结果信号”（[注入渲染](../../src/hivememory/engines/memory_compiler/handlers/prompt.py)、[强化](../../src/hivememory/engines/lifecycle/reinforcement.py)） |
+| EVOLVE：同一实体的状态变更就地演化 | 馆长修订读过的记忆；一次性生成先新建，再由合并补进命中的记忆 | 馆长一侧已经找回，一次性生成仍先新建（[写入链路](../plans/memory-flow-write-path.md)第 2.1 节） |
 | DISCARD：低置信的草稿不得覆盖高置信的旧记忆 | 没有 | 丢失；与主动写入的优先权、防止推断冒充事实同类 |
 | 私有记忆经验证后晋升为全局 | 只有 PUBLIC 与 PRIVATE，没有晋升 | 未实现 |
 | 闲置时生成 WIP 快照，用户回来时主动提示续接 | 类型已去掉（第 6.1 节） | “做到哪了”留在时间轴上 |
-| 短期即上下文窗口（第一方视角） | 短期是话题工作台 | 外部者拿不到上下文，解释了偏离（[写入链路](./memory-flow-write-path.md)第 2.2 节） |
-| 评估指标包含人工干预频率 | — | 与长程标准一致（[总纲](./memory-flow-short-to-mid-term.md)第 4.2 节） |
-| System 2 是在对话间隙阅读、打标、去重、入库的图书管理员 | 馆长 agent（[写入链路](./memory-flow-write-path.md)第 3.1 节） | 最初设想的回归 |
+| 短期即上下文窗口（第一方视角） | 短期是话题工作台 | 外部者拿不到上下文，解释了偏离（[写入链路](../plans/memory-flow-write-path.md)第 2.2 节） |
+| 评估指标包含人工干预频率 | — | 与长程标准一致（[评测集](../plans/memory-evaluation-benchmarks.md)第 7 节） |
+| System 2 是在对话间隙阅读、打标、去重、入库的图书管理员 | 馆长 agent（[写入链路](../plans/memory-flow-write-path.md)第 3.1 节） | 最初设想的回归 |
 
 当初就有一处内在张力：粒度定义要求剥去尝试过程与错误分支，REFLECTION 却专门记“错误反思”；在编程中失败路径正是不再重蹈覆辙的凭据（[外部参考](../research/memory-core-external-references.md)第 6 节）。这处张力由“经历”回答：失败路径写入时必须保住（第 7.4 节）。
 
@@ -129,17 +127,17 @@ last_reviewed: 2026-11-21
   | 怎样被找到 | — | 标签与锚点 |
 
 - **检验问题**：用下面五个维度检验候选类型，看出哪些是同一种东西的不同标签、哪些需要不同的处理流程、缺了哪一类；每项是否值得成为原子上的固定字段，分别判断。
-  1. 怎样送达：常驻、按需检索、注入执行环境、替代外部查询（[库的形状](./memory-library-shape-and-index.md)第 2.1 节）。
-  2. 在一个月里会发生什么、怎样维护：会过时、会被推翻、会到期、缓慢变化，还是越用越好（[总纲](./memory-flow-short-to-mid-term.md)第 4.2 节）。
+  1. 怎样送达：常驻、按需检索、注入执行环境、替代外部查询（[库的形状](../plans/memory-library-shape-and-index.md)第 2.1 节）。
+  2. 在一个月里会发生什么、怎样维护：会过时、会被推翻、会到期、缓慢变化，还是越用越好（[评测集](../plans/memory-evaluation-benchmarks.md)第 7 节）。
   3. 真相来自哪里、怎样验证：用户说的、运行验证过的、外部资料还是推断。
-  4. 挂在哪条轴上：空间（主题）还是时间（经历）（[库的形状](./memory-library-shape-and-index.md)第 2.2 节）。
+  4. 挂在哪条轴上：空间（主题）还是时间（经历）（[库的形状](../plans/memory-library-shape-and-index.md)第 2.2 节）。
   5. 靠什么被找到：锚点（文件路径、报错原文、方案名）还是语义（执行记忆与社交情节记忆的区别，[外部参考](../research/memory-core-external-references.md)第 6 节）。
 
 ## 6. 已从类型中移出的
 
 ### 6.1 WORK_IN_PROGRESS
 
-**设计**：去掉 WORK_IN_PROGRESS 类型，中期库也不再收“当前进度”；“做到哪了”留在交互记录上，即时间轴上，以后由短期记忆（[写入链路](./memory-flow-write-path.md)第 2.2 节）或经历节点上的状态（[库的形状](./memory-library-shape-and-index.md)第 2.2 节）承担。
+**设计**：去掉 WORK_IN_PROGRESS 类型，中期库也不再收“当前进度”；“做到哪了”留在交互记录上，即时间轴上，以后由短期记忆（[写入链路](../plans/memory-flow-write-path.md)第 2.2 节）或经历节点上的状态（[库的形状](../plans/memory-library-shape-and-index.md)第 2.2 节）承担。
 
 理由：
 
@@ -155,7 +153,7 @@ last_reviewed: 2026-11-21
 
 **设计**：
 
-1. 可运行是一条独立的轴，不绑在类型上；只适用于有可执行主体的记忆，不延伸到 AGENT_PROFILE。AGENT_PROFILE 的“可运行”只是能被 CALL 调用：CALL 是委派给有准入的 agent，RUN 是执行记忆的内容，两者性质不同（[写入链路](./memory-flow-write-path.md)第 3.3 节）。
+1. 可运行是一条独立的轴，不绑在类型上；只适用于有可执行主体的记忆，不延伸到 AGENT_PROFILE。AGENT_PROFILE 的“可运行”只是能被 CALL 调用：CALL 是委派给有准入的 agent，RUN 是执行记忆的内容，两者性质不同（[写入链路](../plans/memory-flow-write-path.md)第 3.3 节）。
 2. 这条轴分两层：环境声明属于知识，宿主执行属于 MaaT。
 
    | | 环境声明 | 宿主执行 |
@@ -165,7 +163,7 @@ last_reviewed: 2026-11-21
    | 谁消费 | 任何读者，例如外部 harness 的 agent 在自己的环境里运行 | 只在经 HiveMemory 执行时 |
    | 归属 | 知识，是记忆的一部分 | MaaT，即工具宿主 |
 
-3. 可执行物是从记忆编译出的派生物，与索引同一原则（[库的形状](./memory-library-shape-and-index.md)第 3.2 节）：可以重建，挂在记忆的版本上，版本变了即失效；生成链只写知识，不产出可执行物。
+3. 可执行物是从记忆编译出的派生物，与索引同一原则（[库的形状](../plans/memory-library-shape-and-index.md)第 3.2 节）：可以重建，挂在记忆的版本上，版本变了即失效；生成链只写知识，不产出可执行物。
 4. v0.8 不新增机制，并关闭 RUN 的用户工具路径（解析记忆、把正文放进沙箱执行的那一条）；`sys_*` 系统工具走另一条路径，不受影响；可运行的轴或 MaaT 落地之后再打开。
 
 理由：类型本身是在声明记忆的使用形态。最初的想法其实是给记忆加一个 runnable 修饰符，而不是单列一个类型；CODE_SNIPPET 同时承担了代码知识、RUN 的门槛与最高的固有价值三件事，而生成链写出的 CODE_SNIPPET 是带说明文字的 Markdown，基本运行不了：能否运行是某一份内容的性质，不是类型的。
@@ -191,7 +189,7 @@ last_reviewed: 2026-11-21
 
 **现状**：已实现，见 [MemoryLibrary 与存储层](../patchouli/memory-library.md#15-agent-profile人偶图纸)第 1.5 节与[任务进程](../workspace/task-process.md#6-cpu-分配)第 6 节。
 
-候选设计：关于一个 agent 的知识（擅长什么、做砸过什么）是否作为普通记忆生成，见[写入链路](./memory-flow-write-path.md)第 3.3 节。
+候选设计：关于一个 agent 的知识（擅长什么、做砸过什么）是否作为普通记忆生成，见[写入链路](../plans/memory-flow-write-path.md)第 3.3 节。
 
 ## 7. 剩下的类型
 
@@ -212,7 +210,7 @@ last_reviewed: 2026-11-21
 - 资源记忆的形态对应单条原子的冰山三层：索引层用来被找到；正文是引向源头的说明，“在哪里”写到路径、符号名、条款号一级，并带版本锚；Artifact 层是指向源头的链接，需要时还有当时的快照。
 - “必须原样保住”收窄为锚点与起决定作用的细节（函数名、报错原文、关键的条件），它们既是检索的锚点，也不能被转述；其余部分可以概括。
 - “直接去读源头”不成立的三种情况：
-  1. 源头会变或会消失，而需要的是当时那一份（网页搜索结果、不跨重启的附件、一次性的命令输出与 API 返回、harness 网页工具按提问处理过的内容）：资源记忆照写，当时那一份作为证据存成带定位符的 Artifact 快照（[写入链路](./memory-flow-write-path.md)第 3.2 节），快照是证据，不是正文。
+  1. 源头会变或会消失，而需要的是当时那一份（网页搜索结果、不跨重启的附件、一次性的命令输出与 API 返回、harness 网页工具按提问处理过的内容）：资源记忆照写，当时那一份作为证据存成带定位符的 Artifact 快照（[写入链路](../plans/memory-flow-write-path.md)第 3.2 节），快照是证据，不是正文。
   2. 读者够不到源头（跨机器共享、chat 形态的 agent 没有文件工具、需要认证的来源）：正文带上足以判断的信息，例如来源在哪台机器、哪个仓库、哪个版本。
   3. 记忆本身就是唯一的副本：它不是资源记忆，而是资产本身（第 7.5 节）。
 - 用判据检验：读者最容易把资源记忆中的转述当作源头本身来引用或执行，类型要提示行动之前先顺着指引去读源头；馆长最容易在合并时丢掉锚点，或者照对话内容而不是照源头去更新资源记忆。
@@ -270,7 +268,7 @@ last_reviewed: 2026-11-21
 - 来源标记的规则：说过的引述原话，是硬约束，只有用户能改；归纳的列出依据，是软的默认，新的反馈可以修正它，但不能覆盖说过的；用户确认之后转为说过的。它对三类都同样适用，做成类型会让类型数量翻倍。
 - 归纳必须依据用户自己的信号（例如几次拒绝了某类推荐），不能依据 agent 自己的行为：agent 从没推荐过辣菜，并不说明用户不吃辣，把自己做过的事记成用户的偏好正是 SME 丢弃 assistant 消息所要切断的自我强化。agent 一般没有主动归纳的意愿，真正成为记忆的多半是用户亲手定下的，归纳的一格因此可能很少。
 - Decision 原则上只有说过的；agent 自己作出、用户没有确认的选择不进这三类：关于代码的进资源记忆中的设计意图，其余进知识并带上理由；用户认可后转为 Decision。
-- Decision 的对象是“正在做的那件事”：在代码仓库里是项目或组件，工程约定就是对象为代码仓库的决定；对全天候助手是一次旅行、家里的三餐安排或一件进行中的事务。这个对象就是时空图索引中空间轴上的主题节点（[库的形状](./memory-library-shape-and-index.md)第 2.2 节），所以不依赖“工程项目”的概念。
+- Decision 的对象是“正在做的那件事”：在代码仓库里是项目或组件，工程约定就是对象为代码仓库的决定；对全天候助手是一次旅行、家里的三餐安排或一件进行中的事务。这个对象就是时空图索引中空间轴上的主题节点（[库的形状](../plans/memory-library-shape-and-index.md)第 2.2 节），所以不依赖“工程项目”的概念。
 - Preference 的全局部分与单个 agent 自己的身份与职责（第 6.3 节）分开：外部 harness 的 agent 在 HiveMemory 一侧没有 Profile，规则又多半由对话中的纠正与认可产生，要经生成链写入，而 Agent Profile 是生成链之外的配置。
 - 参照：Claude Code 自己的记忆分 user、feedback、project、reference 四类，与 USER_PROFILE、Preference、Decision 以及资源记忆大致对应；ChatGPT 的自定义指令分“希望了解你什么”与“希望怎样回应”两栏。
 
@@ -282,7 +280,7 @@ last_reviewed: 2026-11-21
 
 1. **判据**：下一位 agent 需要回到这一次具体经历，才能判断它对眼前的问题有没有用。
 2. **写入时要保住**：情境；发生了什么（做了什么、推荐了什么、说了什么，包括失败的尝试）；结果，包括用户的反应；出处，即轮次与事件锚点；教训可选。
-3. **身份按出处**：一条经历对应一次发生。同一段轨迹不论被主动写入与被动结算读到几次，都只算一次经历；两次独立的经历即使文字相似，也各自保留出处。这给两条写入路径的汇合提供了比“摘要是否相似”更可靠的依据，也是“生成的记忆指向交互轮次”（[写入链路](./memory-flow-write-path.md)第 5 节）最直接的用处。
+3. **身份按出处**：一条经历对应一次发生。同一段轨迹不论被主动写入与被动结算读到几次，都只算一次经历；两次独立的经历即使文字相似，也各自保留出处。这给两条写入路径的汇合提供了比“摘要是否相似”更可靠的依据，也是“生成的记忆指向交互轮次”（[写入链路](../plans/memory-flow-write-path.md)第 5 节）最直接的用处。
 4. **不算经历的**：
 
    | 内容 | 去处 |
@@ -300,8 +298,8 @@ last_reviewed: 2026-11-21
 
 候选设计：
 
-- 归组：相似的经历不并成一条，交给图索引：经历是时间轴上的节点，再由空间轴上的主题节点连起来（[库的形状](./memory-library-shape-and-index.md)第 2.2 节）。
-- 演化：跨多次经历的教训作为知识演化，并链接回那些经历作为依据，这一步属于维护（[写入链路](./memory-flow-write-path.md)第 4 节）；Preference 中“逐渐了解”的部分，依据就是经历，例如连续三次拒绝辣菜推荐是三次经历。
+- 归组：相似的经历不并成一条，交给图索引：经历是时间轴上的节点，再由空间轴上的主题节点连起来（[库的形状](../plans/memory-library-shape-and-index.md)第 2.2 节）。
+- 演化：跨多次经历的教训作为知识演化，并链接回那些经历作为依据，这一步属于维护（[写入链路](../plans/memory-flow-write-path.md)第 4 节）；Preference 中“逐渐了解”的部分，依据就是经历，例如连续三次拒绝辣菜推荐是三次经历。
 - 用途：工作流中，动手之前对照相似的经历；助手场景中，推荐与反馈的案例（[MealAssistant 产品规格](../applications/MealAssistantProductSpec.md)已把“用户对某次推荐的反馈”映射为 REFLECTION）、共同经历与对话的连续性、Preference 归纳的依据。时间轴的设计要把助手场景中未结的话头考虑进去，个人助手比工作流更需要“下次见面问一句面试怎么样了”。
 - 背景与经过留在一条经历里，只把用户说出的 Preference、Decision 与真正独立的知识拆出去，被动结算产出的碎片可能减少。
 
@@ -319,7 +317,7 @@ last_reviewed: 2026-11-21
 
 ## 8. 写法与修订（候选）
 
-- 一份材料含有几种回答时，不拆成几条原子（“选不出唯一类型就拆开”会加重碎片），而是让每一段可以被单独定位与修订，与[写入链路](./memory-flow-write-path.md)第 2.1 节“只修改变化的部分”一致。
+- 一份材料含有几种回答时，不拆成几条原子（“选不出唯一类型就拆开”会加重碎片），而是让每一段可以被单独定位与修订，与[写入链路](../plans/memory-flow-write-path.md)第 2.1 节“只修改变化的部分”一致。
 - 第 4 节例子中三个答案的修订触发，正好对应三种来源：owner 的决定（规定）、对照代码核实（描述）、新案例累积（证据）。来源这条轴落在段落上，不在整条记忆上。
 - 描述运行事实的一段，写入时带上版本锚（截至哪个版本、经哪条路径）：它只会变旧、不会变错，读者据锚点去核对代码，馆长不必追着改。与 WIP 同理：真相在代码仓库中、变化又快的东西，不让馆长追着改。
 - 类型是否还写进稠密向量的输入文本，随具体划分一起决定。
@@ -362,7 +360,7 @@ last_reviewed: 2026-11-21
 
 - 按取舍规则应取变体 B，但 B 的稳定性优势主要来自把 Decision 与 Preference 的翻转挪进了适用范围，而范围决定常驻还是按需出现，不稳定没有消失，只是换了位置。
 - “资源记忆与不存”“知识与资源记忆”的摇摆，是两条原则在代码相关的事实上相撞：“环境能重新告诉你的不记”（[外部参考](../research/memory-core-external-references.md)第 4 节）与“真相在可以查看的源头的归资源记忆”（第 7.1、7.2 节）。
-- 只换类型，碎片只少了约两成；碎片的成因在结构上，不在类型（[总纲](./memory-flow-short-to-mid-term.md)第 1.1 节）。
+- 只换类型，碎片只少了约两成；碎片的成因在结构上，不在类型（[ROADMAP](../ROADMAP.md) 第 3 节）。
 - 局限：“已不在库中”几乎没有信号意义，owner 只顺手删过一部分记忆，没有筛过全库；chatbot 样本与预期标签由 Claude 起草，不是标准答案。
 
 ### 9.2 对照组：按描述直接选类型

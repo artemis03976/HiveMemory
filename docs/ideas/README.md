@@ -12,18 +12,6 @@ last_reviewed: 2026-11-30
 
 外部系统、论文与技术方案的独立调研需求和报告统一收录于 [Research](../research/README.md)；本目录保留 HiveMemory 的设计，通过链接引用调研资料。
 
-## 当前版本的设计（`current`）
-
-| Idea | 服务的版本 | 简述 |
-|:---|:---|:---|
-| [记忆核心：短期到中期的流转](./memory-flow-short-to-mid-term.md)（总纲） | v0.8 | v0.8 重新设计记忆从短期到中期的流转：目标与原则、共用的代码现状、顺序与评判方式 |
-| [记忆核心：写入链路](./memory-flow-write-path.md) | v0.8 | 两条写入路径的汇合、主动写入的背景、Patchouli 作为馆长，以及生成的记忆指向交互轮次 |
-| [记忆核心：库的形状、图索引与保存形态](./memory-library-shape-and-index.md) | v0.8 | 中期库的形状、派生的时空图索引与记忆的保存形态 |
-| [记忆核心：类型体系](./memory-type-system.md) | v0.8 | 记忆类型的用途、划分与回放检验 |
-| [记忆核心：评测集](./memory-evaluation-benchmarks.md) | v0.8 | 用公开评测集与 agent 工作流数据检验记忆核心 |
-| [短期记忆：话题的进展及其维护](./short-term-memory-and-context-compaction.md) | v0.8.1 | 话题作为前台可读的进展记录：话题的进展、什么时候写一条、沉淀与退役、折叠与读回，两种模式的分工，从 V1 到 V2 的演进 |
-| [话题路由：选择与命名分开](./topic-routing-and-naming.md) | v0.8.2 | 路由只为一轮交互选择话题，新话题的标题与摘要改由 Patchouli 在话题收到交互之后写出 |
-
 已实现、被替代或不再跟踪的 Idea 登记在 [Archived Ideas](../archive/ideas/README.md)。
 
 ## 候选方向（`candidate`）
@@ -35,6 +23,8 @@ last_reviewed: 2026-11-30
 | [长时间运行 Agent 的 Turn 内上下文折叠](./long-running-agent-intra-turn-context-folding.md) | 长 turn 内的原子事件流、分段、封口与恢复 |
 | [轻量化：模型依赖、运行内存与包体](./lightweight-footprint.md) | 减少模型依赖、常驻内存与安装包体积 |
 | [记忆置信度：起始值与浮动](./memory-confidence.md) | 置信度的起始值由来源推出，并由带证据的事件推动浮动 |
+| [记忆核心：类型体系](./memory-type-system.md) | 记忆类型的用途、划分与回放检验 |
+| [短期记忆：话题的进展及其维护](./short-term-memory-and-context-compaction.md) | 话题作为前台可读的进展记录：话题的进展、什么时候写一条、沉淀与退役、折叠与读回，两种模式的分工，从 V1 到 V2 的演进 |
 
 ## 长期方向与概念（`long-term`）
 
@@ -51,7 +41,7 @@ last_reviewed: 2026-11-30
 | [Agent 轨迹与多 Agent TDA](./TDA_Agent_Research_Ideas.md) | 用拓扑数据分析解释 agent 轨迹的成功、成本与失败 |
 | [Memory-Centric Agent TDA](./TDA_Memory_Centric_Agent_Ideas.md) | 多视图记忆图能否形成优于平面检索的信号 |
 
-这里的材料均不代表路线图承诺，也不能作为当前能力引用；`current` 类中写下的 owner 决定只约束后续 Plan 的编写，不等于已经实现。
+这里的材料均不代表路线图承诺，也不能作为当前能力引用。
 
 ## 规则
 

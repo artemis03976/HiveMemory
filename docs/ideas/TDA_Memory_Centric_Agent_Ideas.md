@@ -21,7 +21,7 @@ last_reviewed: 2026-11-20
 
 “记忆不是平坦向量片段，而是带类型、来源、关系和生命周期的可演化资产”与项目愿景一致。当前 MemoryAtom 有四种在用的 `MemoryType`（`FACT`、`REFLECTION`、`USER_PROFILE`、`RESOURCE`，另有四种只作历史取值，见 [`core/models/memory.py`](../../src/hivememory/core/models/memory.py)）、identity/visibility/lifecycle 元数据、`relates_to / supersedes / depends_on` 关系预留，creation/version artifact 中的 source memory refs，以及版本记录中指向交互轮次的段引用（[记忆生成](../patchouli/generation.md#22-段标签与记忆引用)）；Retrieval 也已经产生 dense、sparse、vitality 与时间等候选信号。这些都是研究记忆结构的潜在输入。
 
-然而，关系层当前只是随 atom 保存的轻量预留，并没有图索引、关系一致性、反向边或图遍历保证；项目也没有 MemoryGraphBuilder、拓扑特征计算、共同检索历史的耐久记录、冲突边分类器或 topology-aware retrieval。下文使用的 `ProjectMemory`、`WorkflowMemory` 等名称是研究词汇，不是新的正式 `MemoryType`；`project_id`、`retrieval_count` 和 `validated_by` 等示例字段也不都是当前 schema。不能因为数据模型留有关系字段，就宣称 Memory Topology 已经部分交付。v0.8 的[库的形状 Idea](./memory-library-shape-and-index.md)第 2.2、2.4 节设计了派生的时空图索引与存成关联表的关系（候选）；它们落地之后，原子级的记忆图可以从中派生用于分析，不必存在原子上。
+然而，关系层当前只是随 atom 保存的轻量预留，并没有图索引、关系一致性、反向边或图遍历保证；项目也没有 MemoryGraphBuilder、拓扑特征计算、共同检索历史的耐久记录、冲突边分类器或 topology-aware retrieval。下文使用的 `ProjectMemory`、`WorkflowMemory` 等名称是研究词汇，不是新的正式 `MemoryType`；`project_id`、`retrieval_count` 和 `validated_by` 等示例字段也不都是当前 schema。不能因为数据模型留有关系字段，就宣称 Memory Topology 已经部分交付。v0.8 的[库的形状 Idea](../plans/memory-library-shape-and-index.md)第 2.2、2.4 节设计了派生的时空图索引与存成关联表的关系（候选）；它们落地之后，原子级的记忆图可以从中派生用于分析，不必存在原子上。
 
 本方向升级为 Plan 前，至少需要：
 

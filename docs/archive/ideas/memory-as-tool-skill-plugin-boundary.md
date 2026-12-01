@@ -17,7 +17,7 @@ last_reviewed: 2026-11-16
 
 # MaaT 与 Skill/Plugin 边界的资产消费模型
 
-> 已归档（2026-11-20）。“记忆作为工具”的对象与目标要从头考虑，退回孵化重新定型；第 3～5 节的草案建立在 CODE_SNIPPET 与 MTP RUN 之上，而 RUN 的用户工具路径已关闭、CODE_SNIPPET 已并入资源记忆。仍然有效的边界见 [ADR-0003](../../architecture/decisions/0003-memory-as-a-tool-and-mtp-run-boundary.md)，可运行这条轴见[类型体系](../../ideas/memory-type-system.md)第 6.2 节，知识与工具的区分见[写入链路](../../ideas/memory-flow-write-path.md)第 3.3 节。以下正文保留归档前的原文，链接已改为归档后的相对路径。
+> 已归档（2026-11-20）。“记忆作为工具”的对象与目标要从头考虑，退回孵化重新定型；第 3～5 节的草案建立在 CODE_SNIPPET 与 MTP RUN 之上，而 RUN 的用户工具路径已关闭、CODE_SNIPPET 已并入资源记忆。仍然有效的边界见 [ADR-0003](../../architecture/decisions/0003-memory-as-a-tool-and-mtp-run-boundary.md)，可运行这条轴见[类型体系](../../ideas/memory-type-system.md)第 6.2 节，知识与工具的区分见[写入链路](../../plans/memory-flow-write-path.md)第 3.3 节。以下正文保留归档前的原文，链接已改为归档后的相对路径。
 
 **文档状态**: Idea
 **目标阶段**: Unscheduled
@@ -25,7 +25,7 @@ last_reviewed: 2026-11-16
 
 **实现背景补充（2026-10-09）**：Alice 现在以凭据绑定的提交函数读取资源，frame 只携带观测标签；READ/RUN/CALL 共享引用自动记录 `workspace.reference_read`，不再按 `mtp.read`/`mtp.run` 区分。下文执行结果、版本证据与强沙箱仍为长期草案；准确的当前边界见 [MTP 契约](../../contracts/mtp.md)。
 
-**owner 的重新考虑（2026-11-14）**：记忆即知识，插件即工具，知识与工具不能划等号；本文的对象需要重新考虑，"记忆作为工具"要如何体现、目标是什么，或许要从头考虑。记录与初步分析见 [v0.8 记忆核心总纲](../../ideas/memory-flow-short-to-mid-term.md)第 1.2 节与[写入链路](../../ideas/memory-flow-write-path.md)第 3.3 节，下文仍是此前的草案。2026-11-15 owner 决定：可运行是一条独立的轴，不绑在类型上；其中的环境声明属于知识，宿主执行（编译方式与 HiveMemory 宿主哪些环境）留给本文重新考虑，见[类型体系](../../ideas/memory-type-system.md)第 6.2 节。
+**owner 的重新考虑（2026-11-14）**：记忆即知识，插件即工具，知识与工具不能划等号；本文的对象需要重新考虑，"记忆作为工具"要如何体现、目标是什么，或许要从头考虑。记录与初步分析见 [v0.8 记忆核心总纲](memory-flow-short-to-mid-term.md)第 1.2 节与[写入链路](../../plans/memory-flow-write-path.md)第 3.3 节，下文仍是此前的草案。2026-11-15 owner 决定：可运行是一条独立的轴，不绑在类型上；其中的环境声明属于知识，宿主执行（编译方式与 HiveMemory 宿主哪些环境）留给本文重新考虑，见[类型体系](../../ideas/memory-type-system.md)第 6.2 节。
 
 **前置条件**: 本 Idea 依赖已裁定边界 [ADR-0003](../../architecture/decisions/0003-memory-as-a-tool-and-mtp-run-boundary.md)；不在此重新定义 Workspace、身份或 Artifact 所有权
 

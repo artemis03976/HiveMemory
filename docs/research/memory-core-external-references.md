@@ -6,9 +6,9 @@ scope: external-memory-projects-and-articles-referenced-by-the-v0.8-memory-core-
 snapshot_at: 2026-11-15
 last_reviewed: 2026-11-16
 related_docs:
-  - docs/ideas/memory-flow-short-to-mid-term.md
-  - docs/ideas/memory-flow-write-path.md
-  - docs/ideas/memory-library-shape-and-index.md
+  - docs/archive/ideas/memory-flow-short-to-mid-term.md
+  - docs/plans/memory-flow-write-path.md
+  - docs/plans/memory-library-shape-and-index.md
   - docs/ideas/memory-type-system.md
 ---
 
@@ -16,7 +16,7 @@ related_docs:
 
 ## 0. 研究问题、来源与范围
 
-本文汇集 v0.8 记忆核心重新设计时参考的外部项目与文章，2026-11-16 从[记忆核心总纲](../ideas/memory-flow-short-to-mid-term.md)原第 8 节移出：外部事实与横向比较留在这里，对 HiveMemory 的启发与候选设计留在 Ideas（总纲第 3 节与各子文档）。
+本文汇集 v0.8 记忆核心重新设计时参考的外部项目与文章，2026-11-16 从[记忆核心总纲](../archive/ideas/memory-flow-short-to-mid-term.md)原第 8 节移出：外部事实与横向比较留在这里，对 HiveMemory 的启发与候选设计留在 Ideas（总纲第 3 节与各子文档）。
 
 - **研究问题**：其他记忆系统由谁决定记什么（被动提取与主动写入）、怎样保存与组织、怎样维护与评估。
 - **来源与取证**：第 1 节依据 DeeperResearch 工作区（不在本仓库）中八个项目的调研报告，不是各项目的源码；第 2、3 节依据 VCPToolBox 的调研与对其源码（基线 `73fd165`）的只读核实；第 4 至 6 节依据公开文章、仓库说明、演讲材料与论文摘要，阅读日期见各节。
@@ -113,11 +113,11 @@ VCPToolBox 是 owner 一年前开始做 HiveMemory 的启蒙，它的 Rust 记�
 
 **一份 VCP 社区讨论稿**
 
-一份 2026-07-03 的社区讨论稿设想把一个"个体"拆成多个子 Agent：每个子 Agent 只负责一个领域，有自己的记忆分区与小上下文，由一个汇总者整合它们上报的结论。其中的术语多是 VCP 检索机制的比喻（第 3 轮调研：Tag 图实际是余弦召回加 Agent 自写 Tag 的共现图，图信号只做有上限的加分），引用的代码位置也早于 VCP 的 Rust 化，因此不作为依据。与 v0.8 设计讨论直接相关的内核已经并入[写入链路](../ideas/memory-flow-write-path.md)第 2.4 节、[库的形状](../ideas/memory-library-shape-and-index.md)第 2.1、3.2 节：按领域分区让检索信号更可靠；记录使用方实际采纳了哪些检索结果；从检索命中的稀疏程度发现知识缺口；额外的信号只在候选内重排。
+一份 2026-07-03 的社区讨论稿设想把一个"个体"拆成多个子 Agent：每个子 Agent 只负责一个领域，有自己的记忆分区与小上下文，由一个汇总者整合它们上报的结论。其中的术语多是 VCP 检索机制的比喻（第 3 轮调研：Tag 图实际是余弦召回加 Agent 自写 Tag 的共现图，图信号只做有上限的加分），引用的代码位置也早于 VCP 的 Rust 化，因此不作为依据。与 v0.8 设计讨论直接相关的内核已经并入[写入链路](../plans/memory-flow-write-path.md)第 2.4 节、[库的形状](../plans/memory-library-shape-and-index.md)第 2.1、3.2 节：按领域分区让检索信号更可靠；记录使用方实际采纳了哪些检索结果；从检索命中的稀疏程度发现知识缺口；额外的信号只在候选内重排。
 
 ## 4. Anthropic：The components of agent memory（2026-11-06）
 
-Anthropic 工程团队的文章（[原文](https://www.anthropic.com/research/components-of-agent-memory)），2026-11-15 阅读。它把 agent 记忆定义为从经历中得到、跨会话保留、以可读上下文保存的知识，不含权重变化、单次对话内的学习与上下文压缩；主线是两种时机的分工：会话中由 agent 判断重要性并写笔记，离线时（文中称 dreaming，思路来自 Letta 与 UC Berkeley 的 sleep-time compute）回看日志与轨迹，修正、补充、重组与提升已有笔记。按[写入链路](../ideas/memory-flow-write-path.md)第 4 节的划分，这里只记写入一侧的要点；离线维护的要点记在[生命力分数长期演进](../ideas/VitalityScoringLongTermEvolutionIdeas.md)方向 6。
+Anthropic 工程团队的文章（[原文](https://www.anthropic.com/research/components-of-agent-memory)），2026-11-15 阅读。它把 agent 记忆定义为从经历中得到、跨会话保留、以可读上下文保存的知识，不含权重变化、单次对话内的学习与上下文压缩；主线是两种时机的分工：会话中由 agent 判断重要性并写笔记，离线时（文中称 dreaming，思路来自 Letta 与 UC Berkeley 的 sleep-time compute）回看日志与轨迹，修正、补充、重组与提升已有笔记。按[写入链路](../plans/memory-flow-write-path.md)第 4 节的划分，这里只记写入一侧的要点；离线维护的要点记在[生命力分数长期演进](../ideas/VitalityScoringLongTermEvolutionIdeas.md)方向 6。
 
 - **记忆是一种预测**：写下规则，是预测这个模式还会用到；写下验证过的事实，是预测以后的 agent 可以直接依赖、不必再查。在 CL-Bench 的数据库题上，几代模型的差别在于能否闭合学习回路：较早的模型只留下零散、未验证的猜测；之后的模型开始标出已确认与未确认、答错时写更正；Opus 5 起，每条笔记写明规则本身、怎么知道它成立，以及踩过的坑。
 - **判断什么值得记**：在 Pokémon 实验中，Sonnet 3.7 什么都记（约一万步时 413 个文件、225 个文件夹，1 枚徽章），记录随游戏状态持续过时，翻找记忆还挤占了行动；Fable 5 只写 9 个文件加一个当仪表盘用的 `global.md`（当前目标、计划、自己的记忆规则），拿到 4 枚徽章。分界是：环境每一轮都会重新告诉你的（金钱、位置）不记；只有自己推出来、不写就会消失的（策略、计划、验证过的规则）才记。

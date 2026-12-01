@@ -80,4 +80,4 @@ PendingAtom 解决所有 Actor 共有的资源问题：Actor 明确提出 WRITE/
 - 第 2、3、6 节已经实施（PR #221），当前事实见[读取视图与写入意图](../../workspace/read-view-and-write-intents.md)与 [Patchouli 生成](../../patchouli/generation.md)；没有对账恢复是 owner 的取舍，写在读取视图与写入意图的已知限制中。
 - 第 4 节：正常关闭时写盘、启动时读回已经实施（PR #213、PR #221）；崩溃时的耐久由[耐久性与故障恢复](../../governance/reliability/durability-and-recovery.md)的 Phase D1 跟踪，"恢复时不重新派发已经结算的意图"移入该工作包；"接纳后的断连或关闭不撤销已接纳的工作"已经是当前事实。
 - 第 5 节已于 2026-11-05 移入[身份与访问体系 Idea](../../ideas/identity-and-access-model.md)；第 7 节已于 2026-10-31 关闭。
-- 第 8 节主动生成时的材料仍开放，由 v0.8 [写入链路 Idea](../../ideas/memory-flow-write-path.md)第 5 节跟踪，四条约束移入该节；owner 2026-10-13 的方向见 [Turn 内上下文折叠 Idea](../../ideas/long-running-agent-intra-turn-context-folding.md)开头。
+- 第 8 节主动生成时的材料仍开放，由 v0.8 [写入链路 Idea](../../plans/memory-flow-write-path.md)第 5 节跟踪，四条约束移入该节；owner 2026-10-13 的方向见 [Turn 内上下文折叠 Idea](../../ideas/long-running-agent-intra-turn-context-folding.md)开头。

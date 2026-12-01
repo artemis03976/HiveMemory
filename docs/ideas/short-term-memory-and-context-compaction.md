@@ -1,8 +1,7 @@
 ---
 title: 短期记忆：话题的进展及其维护
 status: idea
-horizon: current
-serves_version: v0.8.1
+horizon: candidate
 owner: patchouli-workspace-system
 scope: v0.8.1-short-term-memory-topic-work-state-lifecycle-folding-and-push
 code_paths:
@@ -30,8 +29,7 @@ related_current:
   - docs/system/import-bus.md
   - docs/contracts/mcp.md
 related_ideas:
-  - docs/ideas/memory-flow-short-to-mid-term.md
-  - docs/ideas/memory-flow-write-path.md
+  - docs/plans/memory-flow-write-path.md
   - docs/ideas/long-running-agent-intra-turn-context-folding.md
   - docs/ideas/external-session-and-topic-projection.md
   - docs/ideas/PatchouliPageFoldingRawEvidenceDesign.md
@@ -48,7 +46,7 @@ last_reviewed: 2026-11-28
 
 本文是短期记忆的设计：短期记忆以话题为载体，话题的进展回答“进行到哪一步”；包括它由什么组成、什么时候写、话题的生命周期与存储、折叠，以及前台在什么时候用到它。V1 在 v0.8.1 中实现并初步成立，之后的演进见第 1.5 节。正文是已定的设计，候选设计标“候选”；已经实现的部分以当前事实文档为准，本文只链接。
 
-相邻的设计各在一处维护：一轮进行中的事件接收、封口与恢复见[长 Turn Idea](./long-running-agent-intra-turn-context-folding.md)；原始资料的保存见[全链路原始资料保存](./PatchouliPageFoldingRawEvidenceDesign.md)；沉淀时写什么、主动写入能拿到什么材料，属于短期到中期的过渡，见[写入链路](./memory-flow-write-path.md)与 [v0.8 总纲](./memory-flow-short-to-mid-term.md)；会话与话题的交接与路由见[外部会话 Idea](./external-session-and-topic-projection.md)。
+相邻的设计各在一处维护：一轮进行中的事件接收、封口与恢复见[长 Turn Idea](./long-running-agent-intra-turn-context-folding.md)；原始资料的保存见[全链路原始资料保存](./PatchouliPageFoldingRawEvidenceDesign.md)；沉淀时写什么、主动写入能拿到什么材料，属于短期到中期的过渡，见[写入链路](../plans/memory-flow-write-path.md)；会话与话题的交接与路由见[外部会话 Idea](./external-session-and-topic-projection.md)。
 
 ## 1. 目标与原则
 

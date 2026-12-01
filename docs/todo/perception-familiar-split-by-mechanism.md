@@ -9,7 +9,7 @@ code_paths:
 related_docs:
   - docs/architecture/short-term-memory.md
   - docs/patchouli/perception.md
-  - docs/ideas/topic-routing-and-naming.md
+  - docs/plans/topic-routing-and-naming.md
 last_reviewed: 2026-11-30
 ---
 
@@ -26,7 +26,7 @@ Patchouli 的感知：`PerceptionFamiliar`（`patchouli/services/perception.py`�
 
 ## 影响
 
-读一种机制要在整个类里找它的触发规则与代码；每新增一种话题的维护（例如[话题命名](../ideas/topic-routing-and-naming.md)），这个类都会继续变大。
+读一种机制要在整个类里找它的触发规则与代码；每新增一种话题的维护（例如[话题命名](../plans/topic-routing-and-naming.md)），这个类都会继续变大。
 
 ## 完成条件
 

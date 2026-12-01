@@ -1,8 +1,6 @@
 ---
 title: 记忆核心：写入链路
-status: idea
-horizon: current
-serves_version: v0.8
+status: draft
 owner: patchouli
 scope: v0.8-write-path-review-short-term-memory-timeline-value-and-the-librarian-role
 code_paths:
@@ -16,22 +14,21 @@ code_paths:
   - integrations/hivememory/
   - src/hivememory/agent_runtime/
 related_docs:
-  - docs/ideas/memory-flow-short-to-mid-term.md
-  - docs/ideas/memory-library-shape-and-index.md
+  - docs/plans/memory-library-shape-and-index.md
   - docs/ideas/memory-type-system.md
   - docs/research/memory-core-external-references.md
   - docs/patchouli/generation.md
   - docs/patchouli/perception.md
   - docs/archive/ideas/unified-interaction-memory.md
   - docs/ideas/short-term-memory-and-context-compaction.md
-last_reviewed: 2026-11-28
+last_reviewed: 2026-12-01
 ---
 
 # 记忆核心：写入链路
 
 ## 0. 文档性质
 
-本文是 v0.8 记忆核心的子文档，写入链路的设计：对照已有记忆的判断与修订、主动写入的背景与短期记忆、时间线、什么值得写、结算时 Patchouli 做什么、来源，写入与维护的边界，以及两条写入路径在哪里汇合。v0.8 的目标与各子文档见[总纲](./memory-flow-short-to-mid-term.md)，库的形状见[库的形状、图索引与保存形态](./memory-library-shape-and-index.md)，类型见[类型体系](./memory-type-system.md)，外部项目与文章的事实见[外部参考](../research/memory-core-external-references.md)。
+本文属于 v0.8 记忆核心，内容是写入链路的设计：对照已有记忆的判断与修订、主动写入的背景与短期记忆、时间线、什么值得写、结算时 Patchouli 做什么、来源，写入与维护的边界，以及两条写入路径在哪里汇合。v0.8 的目标与顺序见 [ROADMAP](../ROADMAP.md) 第 3 节，库的形状见[库的形状、图索引与保存形态](./memory-library-shape-and-index.md)，类型见[类型体系](../ideas/memory-type-system.md)，外部项目与文章的事实见[外部参考](../research/memory-core-external-references.md)。
 
 正文是已定的设计，候选设计标“候选”；已经实现的部分以当前事实文档为准，本文只链接。
 
@@ -97,25 +94,20 @@ last_reviewed: 2026-11-28
 
 **问题**：被动结算看得全，但很晚。主动写入的那一刻，生成侧只有话题中已完成的轮次与 agent 在 WRITE 中写下的内容，外部 harness 的当前一轮要等轮次结束才导入。“一句话直出”的工作流中（agent 按 skill 调研、写完报告就写入记忆），话题是新的、空的，agent 又喜欢略去背景、直接写结论，写出的记忆是“空中楼阁”。背景的缺失本质上是时序问题：拥有完整背景的前台 agent 不负责写，负责写的 Patchouli 在写入那一刻还没有背景。插件模式下 HiveMemory 是外部者，拿不到上下文，拿到也不能介入管理；第三方拿不到完整的会话记录，这一点已在项目中被证实，证据层的完整性上限在 harness。
 
-**设计**：plugin 模式下 HiveMemory 不复制、不管理前台上下文，话题不承担前台会话上下文的控制；controller 模式下记忆系统本身就是对 agent 的上下文管理，两种模式的分工见[短期记忆](./short-term-memory-and-context-compaction.md)第 1.4 节。短期记忆以话题为载体，话题的进展回答“进行到哪一步”，设计见[短期记忆](./short-term-memory-and-context-compaction.md)；本节只讨论主动写入那一刻能拿到什么背景。
+**设计**：plugin 模式下 HiveMemory 不复制、不管理前台上下文，话题不承担前台会话上下文的控制；controller 模式下记忆系统本身就是对 agent 的上下文管理，两种模式的分工见[短期记忆](../ideas/short-term-memory-and-context-compaction.md)第 1.4 节。短期记忆以话题为载体，话题的进展回答“进行到哪一步”，设计见[短期记忆](../ideas/short-term-memory-and-context-compaction.md)；本节只讨论主动写入那一刻能拿到什么背景。
 
 候选设计：
 
-- **写入就是同步点**：只有写入者需要追平到当下，所以不持续镜像上下文，只在写入发生时把轨迹追平到写入那一刻。写入前的 hook 已经在读本地会话记录，那一刻正是时机；一轮内多次写入时，每一次写入都是一个同步点。持续的流式接收作为更通用的版本，留给[长 Turn Idea](./long-running-agent-intra-turn-context-folding.md)，属于短期记忆 V2。
+- **写入就是同步点**：只有写入者需要追平到当下，所以不持续镜像上下文，只在写入发生时把轨迹追平到写入那一刻。写入前的 hook 已经在读本地会话记录，那一刻正是时机；一轮内多次写入时，每一次写入都是一个同步点。持续的流式接收作为更通用的版本，留给[长 Turn Idea](../ideas/long-running-agent-intra-turn-context-folding.md)，属于短期记忆 V2。
 - **分工**：agent 提供意图（写什么、为什么写），skill 的要求只需保证这一点；事实背景由写入者从交互记录中取，不靠 agent 复述，复述必然压缩。
 - **“空中楼阁”是两件事**：一是正文缺背景，读者看不出结论在什么情况下、为了解决什么问题得出；二是证据够不到，即使正文简短，能顺着链接找到背景就只是“地基在别处”。调研类工作流中，背景就在 agent 刚写完的报告里：记忆写一段简短背景，加上指向报告具体章节的来源链接（第 3.2 节第 2 级）。skill 的要求是下限，写入时有轨迹则由 Patchouli 补背景，结算时终态收尾者再以完整轨迹复核。
-- **两种处境**：插件模式下是外部者，记录的完整性受制于 harness，写入即同步点是为这种处境写的；在自己的 harness 中（Alice，或 owner 正在开发的 harness）是第一方，上下文透明、可以操控，事件可以按发生顺序直接交给 Patchouli，短期记忆甚至可以与上下文统一管理。设计要写明哪些机制两种处境共用，哪些只在第一方成立，不把自研 harness 才有的条件当成所有入口的前提；短期记忆的划分见[短期记忆](./short-term-memory-and-context-compaction.md)第 1.4 节，两种模式的统一是 V1 与 V2 之间的候选一步（同文第 1.5 节）。
+- **两种处境**：插件模式下是外部者，记录的完整性受制于 harness，写入即同步点是为这种处境写的；在自己的 harness 中（Alice，或 owner 正在开发的 harness）是第一方，上下文透明、可以操控，事件可以按发生顺序直接交给 Patchouli，短期记忆甚至可以与上下文统一管理。设计要写明哪些机制两种处境共用，哪些只在第一方成立，不把自研 harness 才有的条件当成所有入口的前提；短期记忆的划分见[短期记忆](../ideas/short-term-memory-and-context-compaction.md)第 1.4 节，两种模式的统一是 V1 与 V2 之间的候选一步（同文第 1.5 节）。
 
 材料的约束（候选）：先取得材料契约所选时点的全部可用材料，再按生成预算编译，不让 adapter 截取最近几条代替领域读取，已折叠且未保存的原文无法恢复；话题缺失、越权、为空与读取失败分别表达，缺失不等于空材料；生成侧只提供材料约束，不决定是否创建空话题；意图接纳后物化失败，不回滚已应用的交互，话题清理不影响已接纳任务依赖的资料。
 
-**现状**：主动写入生成时的材料是话题的折叠摘要与最近若干个已完成的轮次，话题不存在时按空材料生成；写入前的 hook 只为工具参数补上当前一轮的用户消息与之前几轮的文本，用于确定话题，不带本轮的工具事件（[总纲](./memory-flow-short-to-mid-term.md)第 2.1 节）。
+**现状**：主动写入生成时的材料是话题的折叠摘要与最近若干个已完成的轮次，话题不存在时按空材料生成；写入前的 hook 只为工具参数补上当前一轮的用户消息与之前几轮的文本，用于确定话题，不带本轮的工具事件（[生成协调](../../src/hivememory/patchouli/control/memory_generation/coordinator.py)、[Claude Code hooks](../../integrations/hivememory/connector/claude_code/hooks.py)）。
 
-**开放问题：主动写入生成时能拿到什么材料**。
-
-- 选项甲：写入即同步点，追平的轨迹作为生成材料随写入一起提交。不触碰交互的封口语义，但要截断或挑选，工具结果可能有 MB 级。
-- 选项乙：写入即同步点，未封口的部分轮次先导入话题。写入者的工作记忆真正追平，但要先回答长 Turn Idea 中开放交互、封口与迟到事件的问题。
-- 选项丙：材料保持现状，只以来源链接补够不到的背景。改动最小，不解决正文缺背景。
-- 影响：主动写入的质量、Import Bus 与 MCP 写入的契约、长 turn 的封口语义。按 v0.8 的顺序，主动写入排在被动生成之后（[总纲](./memory-flow-short-to-mid-term.md)）。
+主动写入生成时能拿到什么材料，是阻塞问题 `path-meet`（第 7 节）。
 
 ### 2.3 时间线
 
@@ -136,7 +128,7 @@ last_reviewed: 2026-11-28
 - **读回其他上下文时慎推、多拉**：把原始消息推进运行中的上下文风险很高，OneRing 为此加了很多限制；它的另一半做法 OneRingMemo（把近几天压缩成常驻的客观时间线摘要）更稳。给其他上下文提供最近的经历，以常驻的近期摘要为入口，细节按需去拉（检索交互记录、读经历节点）。
 - **“同一个它”是视图，不是存储单位**：以 Agent 为单位存账本，不同话题互相渗入，同一前端的多个窗口也分不出来；但“这个 agent 最近在各处做了什么”的需求成立。交互按话题存放，每个事件带参与者与来源，按 agent 或时间过滤出的都是视图。存储只有一份，视图可以有很多个，与[库的形状](./memory-library-shape-and-index.md)第 4.1 节“存储平铺、分层由派生索引承担”是同一个思路。
 
-**现状**：Import Bus 按外部会话串行导入、按交互标识去重；`TurnEvent` 有序号，并记下来自本轮第几次模型响应（[数据模型](../architecture/data-model.md#49-交互记录turnevent-与-interactionpayload)）；InteractionArtifact 保存全部交互原文。**差距**：“已经切过的段又来了迟到事件”的规则还没有，由[长 Turn Idea](./long-running-agent-intra-turn-context-folding.md)跟踪。
+**现状**：Import Bus 按外部会话串行导入、按交互标识去重；`TurnEvent` 有序号，并记下来自本轮第几次模型响应（[数据模型](../architecture/data-model.md#49-交互记录turnevent-与-interactionpayload)）；InteractionArtifact 保存全部交互原文。**差距**：“已经切过的段又来了迟到事件”的规则还没有，由[长 Turn Idea](../ideas/long-running-agent-intra-turn-context-folding.md)跟踪。
 
 ### 2.4 什么值得写
 
@@ -156,7 +148,7 @@ last_reviewed: 2026-11-28
 - Patchouli 内部自己定义工具与 agent 循环，不复用 Alice 的执行循环与 MTP，也不作为 Alice 的 frame 运行。`agent_runtime` 属于 Alice，工具调用只能用 MTP；记忆操作是 Patchouli 的内部操作，不是 MTP。让馆长作为 Alice 的 frame 运行，等于让 Alice 持有记忆库的写入者，与 Patchouli 的权威冲突。
 - 一次性生成与馆长并存，作为用户选项，因为馆长更慢、开销更大。一次性生成的提取按现状冻结，不再为它的重复问题修补，有更好的解决办法时再优化；它的合并是三条更新路径之一，随之改用编辑集（第 2.1 节）。
 - **馆长修订已有记忆**：按第 2.1 节的结构化判定与编辑集，修订本话题生成的记忆与库中已有的记忆，经 MemoryGenerationFamiliar 落地。修订工具对正文、标题与摘要做片段替换，对标签逐个增删；原文对不上时作为工具错误交回馆长，由它在剩余的步数内改正。
-- **按目录读取材料**：馆长不拿整段材料，而是按进展记录组成的目录与一个读取工具按需读回原文；目录超出窗口时向后滑动，更早的内容由中期记忆提供。设计、依据与混合输入的候选见[短期记忆](./short-term-memory-and-context-compaction.md#62-馆长按目录读取原文)第 6.2 节。
+- **按目录读取材料**：馆长不拿整段材料，而是按进展记录组成的目录与一个读取工具按需读回原文；目录超出窗口时向后滑动，更早的内容由中期记忆提供。设计、依据与混合输入的候选见[短期记忆](../ideas/short-term-memory-and-context-compaction.md#62-馆长按目录读取原文)第 6.2 节。
 
 候选设计：
 
@@ -189,17 +181,25 @@ last_reviewed: 2026-11-28
 
   前两级用不到并发工具调用、原生工具调用协议与沙盒。
 
-**现状**：Alice 对话中的附件在结算产出新建或更新时被提升为 DocumentArtifact，但只写元数据：`source_uri` 指向不跨重启保留的附件存储，没有内容快照，也没有挂到记忆上。外部 harness 的网页、文件等工具结果作为轮次事件完整保存在交互 Artifact 中，记忆的版本记录可以引用其中的段，但这些结果没有被识别为来源。DocumentArtifact 的模型是齐的（来源 URI、取回时间、快照地址与定位符），没有接入主流程（[总纲](./memory-flow-short-to-mid-term.md)第 2.5 节、[Artifacts 与来源追踪](../patchouli/artifacts.md)）。
+**现状**：Alice 对话中的附件在结算产出新建或更新时被提升为 DocumentArtifact，但只写元数据：`source_uri` 指向不跨重启保留的附件存储，没有内容快照，也没有挂到记忆上。外部 harness 的网页、文件等工具结果作为轮次事件完整保存在交互 Artifact 中，记忆的版本记录可以引用其中的段，但这些结果没有被识别为来源。DocumentArtifact 的模型是齐的（来源 URI、取回时间、快照地址与定位符），没有接入主流程（[Artifacts 与来源追踪](../patchouli/artifacts.md)）。
 
 ### 3.3 知识与工具
 
 **设计**：知识不等于工具。知识由模型的推理消费，改变的是 agent 怎样决定；工具由环境执行，改变外部世界或带回观察：修自行车的 skill 文档是知识，配套的脚本才是扳手。“记忆作为工具”的对象与目标因此要从头考虑，不阻塞 v0.8，在孵化中；已经作出的边界决定见 [ADR-0003](../architecture/decisions/0003-memory-as-a-tool-and-mtp-run-boundary.md)。
 
-**现状**：记忆库中像工具的成员，恰好是需要特殊路径或例外的那几个；日常使用的主路径（外部 harness 经 MCP）只开放四个记忆操作。AGENT_PROFILE 的定义已移出中期库，它的可运行只是能被 CALL 调用，与 RUN 执行记忆的内容性质不同（[类型体系](./memory-type-system.md)第 6.2、6.3 节）；关于一个 agent 的知识（擅长什么、哪些任务做得好或做砸了）仍是候选，可以作为记忆被生成、合并与维护，帮助选择委托给谁。
+**现状**：记忆库中像工具的成员，恰好是需要特殊路径或例外的那几个；日常使用的主路径（外部 harness 经 MCP）只开放四个记忆操作。AGENT_PROFILE 的定义已移出中期库，它的可运行只是能被 CALL 调用，与 RUN 执行记忆的内容性质不同（[类型体系](../ideas/memory-type-system.md)第 6.2、6.3 节）；关于一个 agent 的知识（擅长什么、哪些任务做得好或做砸了）仍是候选，可以作为记忆被生成、合并与维护，帮助选择委托给谁。
+
+### 3.4 外部调研的启发（候选）
+
+外部事实见[外部参考](../research/memory-core-external-references.md)第 4 至 6 节；落进设计的部分已写在前面各节。
+
+1. **删除记录与长期指令**：owner 删掉的流水账与 PR 记录，应作为决定被馆长尊重，不能下次又提取回来；“不为 PR 单独写工作记录”这类偏好可以作为长期指令交给馆长，而不是写死在生成提示词里。这也呼应“只说明记忆的用途，不规定写法”（Perplexity 的 Brain 与 Anthropic）。
+2. **审计是“人批准”的替代**：Obelisk 的记忆层要人批准，Nowledge Mem 的维护也要用户批准；HiveMemory 的目标是全自主维护，所以审计能力（版本加证据）更重要。
+3. **差异与保留**：这些项目多是单 agent、单用户、产品内置，写笔记与做整理的是同一个模型，没有被动提取，前提是强模型自己会判断什么该记；HiveMemory 是多个 harness、多个 agent 共用一个库，有可见范围的约束，还要兜住不主动写的 agent 与纯聊天，所以被动路径不能取消，但它的角色从“提取”转向对照已有记忆与维护。文中的数字来自它们自己的基准，只作方向参考；论文测的都是问答准确率，没有测跨 agent 的知识传递、偏好的遵守与自主维护的成本，而这些正是 HiveMemory 的目标。
 
 ## 4. 整理写入与生命周期维护的边界
 
-**设计**：整理写入与生命周期维护是两件事。Anthropic 文章中的 dreaming 属于维护；记忆的分裂与合并、冲突检测属于落库之后怎样保证演化质量，记在[生命力分数长期演进](./VitalityScoringLongTermEvolutionIdeas.md)方向 6。两者用三个问题区分：
+**设计**：整理写入与生命周期维护是两件事。Anthropic 文章中的 dreaming 属于维护；记忆的分裂与合并、冲突检测属于落库之后怎样保证演化质量，记在[生命力分数长期演进](../ideas/VitalityScoringLongTermEvolutionIdeas.md)方向 6。两者用三个问题区分：
 
 | | 整理与写入 | 生命周期维护 |
 |:---|:---|:---|
@@ -212,7 +212,7 @@ last_reviewed: 2026-11-28
 
 1. **现在的重叠是暂时的**，也印证了“写入决定维护的难度”：现在看起来重叠，是因为写入时缺少对照，质量的负担全压在落库之后，先新建，再由查重提名合并。写入时的对照做好之后，“改哪条还是新建”在落库前就已决定，写入时的查重与合并基本退场；剩下的合并是旧记忆之间随时间变得相近，属于纯粹的维护。
 2. **分属的是由谁决定，写入者仍只有一个**：维护作出的分裂、合并与纠错都经 MemoryGenerationFamiliar 提交，才有版本与来源；拆开的是决策方与触发方式，不是写入通道，否则就多了一个并行的写入者。馆长可以同时承担两种角色，只是被不同的事件唤醒。
-3. **写入时要为维护留好接口**：证据可以定位到轮次或事件（第 5 节）；修订是局部修改而不是整篇重写（第 2.1 节）；验证状态有写入方（[总纲](./memory-flow-short-to-mid-term.md)第 2.3 节）。维护对照轨迹纠错、检测冲突，都依赖这三点。
+3. **写入时要为维护留好接口**：证据可以定位到轮次或事件（第 5 节）；修订是局部修改而不是整篇重写（第 2.1 节）；验证状态有写入方（现在 `verification_status` 没有写入方，[注入渲染](../../src/hivememory/engines/memory_compiler/handlers/prompt.py)却按它显示“已验证”“已过时”）。维护对照轨迹纠错、检测冲突，都依赖这三点。
 
 ## 5. 两条写入路径在哪里汇合
 
@@ -221,7 +221,7 @@ last_reviewed: 2026-11-28
 - 两条路径在中期记忆上汇合。
 - 主动写入写下即生效。在任何修订到来之前，它的内容是 agent 当时的第一当事人判断，有效且合理，不因为话题还没有结算就被视为“旧结论”，也不加“待复核”之类的标记；修订是改进，不是纠错。
 - 被动结算是话题的终态收尾者：它知道这个话题以来发生过哪些记忆事件（写入、更新），以全局视角重新审视这个话题的信息含量，对已有记忆作出修订、补上缺少的关键记忆，或者什么都不改。
-- 结算拆成沉淀与退役之后，同一话题会被沉淀多次：空闲只触发沉淀，退役前的最后一次沉淀是终态收尾。本话题之前沉淀出的记忆记作本话题生成的记忆，下一次沉淀看得到它们（[短期记忆](./short-term-memory-and-context-compaction.md)第 5 节）。
+- 结算拆成沉淀与退役之后，同一话题会被沉淀多次：空闲只触发沉淀，退役前的最后一次沉淀是终态收尾。本话题之前沉淀出的记忆记作本话题生成的记忆，下一次沉淀看得到它们（[短期记忆](../ideas/short-term-memory-and-context-compaction.md)第 5 节）。
 - 生成的记忆指向具体的交互轮次，保证溯源清晰：原始记录中的事件记下来自本轮第几次模型响应，一次响应与供引用的段都由事件派生、不保存；切段与引用以原始交互记录为准，生成材料只是视图。这继承了最初 Thought-Tool-Observation 三元组的思想，区别是分组依据来源记下的响应边界，而不是把思考猜着归给某个调用；`TurnEvent` 仍是唯一的原子事件。
 
 不采用的汇合方式：
@@ -244,3 +244,17 @@ last_reviewed: 2026-11-28
 
 - **非目标**：用强化学习让 agent 自发使用记忆工具（对闭源模型不可行）；plugin 模式下 HiveMemory 复制或管理前台上下文；写入链路承担生命周期维护（第 4 节）；修补一次性生成的重复问题。
 - **搁置：第一当事人“没写”算不算判断**。被动结算会补回 agent 有意精简的内容；如果第一当事人对“写什么”也有权威，推断出的新细节是否要尊重它的不写。可能的处置有三种：丢弃；作为推断另立一条，与第一当事人的写入关联但不并入；挂为佐证。现在也没有办法表达“看过、决定不记”。
+- **搁置：被动记忆保留“进行中”的措辞、细节过细**。不单独打补丁，随流转的重新设计处理；数量与保留率见[被动提取数量 Todo](../todo/passive-extraction-volume-and-retention.md)。
+
+## 7. 阻塞问题
+
+### path-meet：主动写入生成时能拿到什么材料
+
+背景见第 2.2 节：写入的那一刻，外部 harness 的当前一轮还没有导入，生成侧只有话题中已完成的轮次与 agent 在 WRITE 中写下的内容。
+
+- 选项甲：写入即同步点，追平的轨迹作为生成材料随写入一起提交。不触碰交互的封口语义，但要截断或挑选，工具结果可能有 MB 级。
+- 选项乙：写入即同步点，未封口的部分轮次先导入话题。写入者的工作记忆真正追平，但要先回答长 Turn Idea 中开放交互、封口与迟到事件的问题。
+- 选项丙：材料保持现状，只以来源链接补够不到的背景。改动最小，不解决正文缺背景。
+- 影响：主动写入的质量、Import Bus 与 MCP 写入的契约、长 turn 的封口语义。按 v0.8 的顺序，主动写入排在被动生成之后（[ROADMAP](../ROADMAP.md) 第 3 节）。
+
+- storage-form：见[记忆核心：库的形状、图索引与保存形态](./memory-library-shape-and-index.md)
