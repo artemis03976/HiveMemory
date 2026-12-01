@@ -26,6 +26,12 @@ last_reviewed: 2026-11-28
 
 已收尾，计划与收尾审计见 [Archived Plans](../archive/plans/README.md#v081)。版本目标：短期记忆，摘要见 [ROADMAP](../ROADMAP.md) 第 3.4 节；设计见[短期记忆：话题的进展及其维护](../ideas/short-term-memory-and-context-compaction.md)。
 
+## v0.8.2
+
+版本目标：话题路由，摘要见 [ROADMAP](../ROADMAP.md) 第 3.5 节；设计见[话题路由：选择与命名分开](../ideas/topic-routing-and-naming.md)与[交互提交队列只管交互](../ideas/interaction-queue-only-interactions.md)。
+
+- [交互提交队列只管交互](./v0.8.2-interaction-queue-only-interactions.md)：折叠与写进展记录离开交互提交队列，交互的写入等正占着话题的折叠。
+
 ## 已发布的版本
 
 已发布版本的计划都已归档，见 [Archived Plans](../archive/plans/README.md)。
