@@ -162,6 +162,7 @@ def _make_familiar(
         ),
         fold_summary_writer=summary_writer,
         progress_writer=progress_writer,
+        naming_writer=None,
         store=store,
         working_set=working_set,
         bus=bus,

@@ -51,6 +51,7 @@ def _build_familiar(
         or MemoryPerceptionEngine(config=PerceptionEngineConfig(fold_token_threshold=999999)),
         fold_summary_writer=fold_summary_writer or Mock(),
         progress_writer=None,
+        naming_writer=None,
         store=store,
         working_set=TopicWorkingSet(max_resident=4),
         bus=Mock(request=AsyncMock(return_value=None)),

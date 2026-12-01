@@ -572,6 +572,7 @@ def _wire_process(
         engine=MemoryPerceptionEngine(config=PerceptionEngineConfig(fold_token_threshold=999999)),
         fold_summary_writer=Mock(),
         progress_writer=progress_writer,
+        naming_writer=None,
         store=store,
         working_set=TopicWorkingSet(clock=itertools.count(step=10_000).__next__),
         bus=bus,

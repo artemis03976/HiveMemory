@@ -452,6 +452,49 @@ Output only one JSON object: {"entry": "<the text of this entry>"}""",
     "folded_summaries_empty": "None",
 }
 
+# 话题命名：话题收到第一轮交互之后，以话题最先几轮的用户消息与回复写出标题与一句话摘要。
+_TOPIC_NAMING_PROMPT_TEXT_ZH = {
+    "system_prompt": """\
+你在为一个话题命名。话题是按语义内容聚合在一起的一段交互事件：可能是完成一项工作，也可能是一段讨论或闲聊。之后的每一轮交互归入哪个话题，由话题路由在候选话题中选择；路由读到的每个候选话题只有一行，写着它的标题与摘要，这一行就是路由认出这个话题的全部依据。话题列表也用标题与摘要向人展示这个话题。
+
+你会看到这个话题最先的几轮交互，每一轮有用户消息与回复，较长的正文已经截断。用户消息可能为空，例如这一轮由后台通知或另一个会话唤起，这时依据回复判断这一轮在做什么。
+
+请写出：
+- title：标题，一个简短的短语，点出这个话题的对象，例如所处理的项目、模块、文件或问题，或所讨论的主题；
+- summary：一句话摘要，说明这个话题在做什么。
+
+写法要求：
+- 沿用原文中的说法与名称，不另起名字；具体的名称照原文写（例如文件路径、命令、书名、人名）；
+- 摘要说这个话题在做什么，不逐轮复述对话的经过；
+- 只写原文里有的事，不评价，不提建议。
+
+只输出一个 JSON 对象：{"title": "<标题>", "summary": "<一句话摘要>"}""",
+    "user_prompt": """\
+[话题最先的几轮交互]
+{interactions}""",
+}
+
+_TOPIC_NAMING_PROMPT_TEXT_EN = {
+    "system_prompt": """\
+You are naming a topic. A topic is a stretch of interaction events grouped together by their semantic content: it may be getting a piece of work done, or it may be a discussion or a casual chat. Which topic each later turn belongs to is chosen by the topic router among the candidate topics; each candidate the router reads is a single line with its title and summary, and that line is all the router has to recognize the topic by. The topic list also shows the topic to people by its title and summary.
+
+You will see the first few turns of this topic, each with the user message and the reply; long text has been truncated. The user message may be empty, for example when the turn was started by a background notification or by another session; then judge what the turn is doing from the reply.
+
+Write:
+- title: a short phrase that names what the topic is about, for example the project, module, file or problem being worked on, or the subject being discussed;
+- summary: one sentence saying what the topic is doing.
+
+Writing requirements:
+- Keep the wording and names used in the transcript; do not coin new names. Write specific names exactly as in the transcript (for example file paths, commands, book titles, people's names);
+- The summary says what the topic is doing; do not retell the conversation turn by turn;
+- Write only what happened in the transcript; do not evaluate, and do not make suggestions.
+
+Output only one JSON object: {"title": "<title>", "summary": "<one-sentence summary>"}""",
+    "user_prompt": """\
+[The topic's first turns]
+{interactions}""",
+}
+
 # 会话压缩：历史轮次的结局说明、工具结果减重的线索、接力摘要指令与摘要段落。
 _COMPACTION_PROMPT_TEXT_ZH = {
     "outcome_cancelled": "[本轮已中断，回复未完成。]",
@@ -1420,6 +1463,15 @@ def get_progress_record_prompt_text(key: str, language: str | Language | None = 
     return texts[key]
 
 
+def get_topic_naming_prompt_text(key: str, language: str | Language | None = None) -> str:
+    """返回为话题命名的提示词文案片段。"""
+    resolved = resolve_language(explicit=language)
+    texts = (
+        _TOPIC_NAMING_PROMPT_TEXT_EN if resolved == Language.EN else _TOPIC_NAMING_PROMPT_TEXT_ZH
+    )
+    return texts[key]
+
+
 def get_compaction_prompt_text(key: str, language: str | Language | None = None) -> str:
     """返回会话压缩相关的文案片段。"""
     resolved = resolve_language(explicit=language)
@@ -1461,4 +1513,5 @@ __all__ = [
     "get_progress_record_prompt_text",
     "get_fold_summary_prompt_text",
     "get_system_prompt_text",
+    "get_topic_naming_prompt_text",
 ]

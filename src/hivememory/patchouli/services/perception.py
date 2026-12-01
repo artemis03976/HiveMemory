@@ -186,6 +186,7 @@ from hivememory.engines.perception.fold_summary import FoldSummaryWriter
 from hivememory.engines.perception.memory_perception_engine import MemoryPerceptionEngine
 from hivememory.engines.perception.models import TopicSettleMaterial, TriggerReason
 from hivememory.engines.perception.progress_record import ProgressRecordWriter
+from hivememory.engines.perception.topic_naming import TopicNamingWriter
 from hivememory.patchouli.contracts.errors import TopicBusyError, TopicSettleAdmissionError
 from hivememory.patchouli.contracts.local_routes import PatchouliLocalRoutes
 from hivememory.patchouli.contracts.topic_management import TopicDeleteResult, TopicSettleResult
@@ -208,8 +209,9 @@ def _elapsed_ms(started: float) -> int:
 class PerceptionFamiliar:
     """感知业务门面：编排话题的存储、驻留记录与算法，规则见模块说明的触发表。
 
-    折叠摘要与进展记录的写作者由这里直接持有；``progress_writer`` 为 ``None`` 表示没有写进展
-    记录的模型，话题不写进展记录。
+    折叠摘要、进展记录与话题命名的写作者由这里直接持有；``progress_writer`` 为 ``None`` 表示没有
+    写进展记录的模型，话题不写进展记录；``naming_writer`` 为 ``None`` 表示没有命名的模型，话题
+    保持建立时的标题与摘要。
 
     话题的建立、沉淀或退役、不沉淀的删除、写下一条折叠记录与一条进展记录各发一个 ``topic.*``
     事件，折叠与写进展记录失败时也发；事件只是旁路观测，发布失败不影响话题的存储与沉淀。
@@ -224,6 +226,7 @@ class PerceptionFamiliar:
         engine: MemoryPerceptionEngine,
         fold_summary_writer: FoldSummaryWriter,
         progress_writer: ProgressRecordWriter | None,
+        naming_writer: TopicNamingWriter | None,
         store: ShortTermMemoryStore,
         working_set: TopicWorkingSet,
         bus: PatchouliBus,
@@ -236,6 +239,7 @@ class PerceptionFamiliar:
         self._engine = engine
         self._fold_summary_writer = fold_summary_writer
         self._progress_writer = progress_writer
+        self._naming_writer = naming_writer
         self._store = store
         self._working_set = working_set
         self._bus = bus

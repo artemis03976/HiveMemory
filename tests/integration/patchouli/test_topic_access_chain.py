@@ -76,6 +76,7 @@ def _topic_boundary(tmp_path, *, max_resident_topics: int = 5, clock: _FakeClock
         engine=engine,
         fold_summary_writer=writer,
         progress_writer=None,
+        naming_writer=None,
         store=store,
         working_set=working_set,
         bus=bus,
