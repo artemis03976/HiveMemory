@@ -1,6 +1,6 @@
 ---
 title: 话题路由：选择与命名分开
-status: draft
+status: planned
 target: v0.8.2
 owner: gateway-patchouli
 scope: topic-routing-selection-and-topic-naming
@@ -13,12 +13,27 @@ code_paths:
   - src/hivememory/patchouli/control/interaction_submission.py
   - src/hivememory/patchouli/services/perception.py
   - src/hivememory/memory_library/topic_log.py
+  - src/hivememory/engines/perception/progress_record.py
+  - src/hivememory/patchouli/runtime/core.py
+  - src/hivememory/core/contracts/runtime_events.py
+  - frontend/src/stores/runs/groupRuns.ts
 related_docs:
   - docs/gateway/analysis.md
   - docs/architecture/short-term-memory.md
   - docs/research/decision-models-for-topic-routing.md
   - docs/todo/cross-conversation-topic-placement.md
   - docs/todo/empty-message-turns-open-no-topic.md
+updates:
+  - docs/gateway/analysis.md
+  - docs/gateway/workflow.md
+  - docs/architecture/short-term-memory.md
+  - docs/patchouli/perception.md
+  - docs/contracts/subsystem-contracts.md
+  - docs/contracts/routes-and-events.md
+  - docs/system/import-bus.md
+  - docs/contracts/mcp.md
+  - docs/components/observability.md
+  - docs/frontend/run-view.md
 last_reviewed: 2026-12-01
 ---
 
@@ -119,6 +134,113 @@ last_reviewed: 2026-12-01
 - 话题的标题与摘要随话题的进展改写。
 - 被另一个会话发起、或由后台通知开头的会话，第一轮仍然新建话题，不按回复路由到发起它的那个话题。导入时回复已经有了，这样的第一轮能不能按回复路由，是另一个问题。
 - 换用决策模型：分开之后可以单独试验，不在这里决定。
-- 候选菜单是否带进展记录的节选。
 - 跨会话的话题归属判断，见 [Todo](../todo/cross-conversation-topic-placement.md)。
 - 用户消息为空的一轮是否新建话题：新话题只由明确的用户请求开启，见 [Todo](../todo/empty-message-turns-open-no-topic.md)。
+
+## 6. 当前状态和缺口（2026-12-01 按代码核对）
+
+- **路由**：`TopicRouterEngine` 的提示词（中英两份）要求选新建时同时给出标题与一句话摘要；`_validate_result` 在新建缺任一项时抛 `TopicRouterError`，转入续接上一轮的兜底。结果经 `TopicRoutingResult`、workflow 的状态与投影进入 `GatewayDecision` 的 `new_topic_title` 与 `new_topic_summary`；交给查询分析的 `UserQueryAnalysisContext` 也有这两个字段，只被写入，没有读取方。
+- **交给 Patchouli 的两条路**：
+  - 提交交互：root API 的 `RootInteractionService` 在目标为新建时转交这两项，经公开路由 `INTERACTION_SUBMIT` 进入交互提交队列的载荷（`schema_version = 8`），再到 `PerceptionFamiliar.receive_interaction`；
+  - 为写入预先确定话题：`RootTopicService.determine_topic` 经公开路由 `PREPARE_TOPIC` 与本地路由 `TOPIC_PREPARE` 到 `PerceptionFamiliar.prepare_topic`。它的话题来源有两种：MCP 入口与 Import Bus 交来的 `PassiveTurnRouting`（带这一轮的用户消息 `message`），以及任务进程交来的 `GatewayDecision`（不带原始消息，任务进程的 `ProcessRequest.message` 有）。
+- **建立话题**：两条路都到 `_ensure_topic`；缺省时用字面值“新建话题”与空摘要，写进 `TopicCreatedRecord`，此后没有任何途径修改。接收交互时，`build_block` 构造的 `LogicalBlock` 带 `user_message`；预先确定话题时手上只有标题与摘要。
+- **话题的维护**：`_start_maintenance` 只认折叠与写进展记录两种，每个话题至多一件；`ProgressRecordWriter` 由 Patchouli runtime 在折叠摘要配置为模型写法时装配，时限取 `summary_timeout_seconds`（默认 60 秒），提示词经 `get_progress_record_prompt_text` 按语言取。
+- **话题日志**：七种记录，`replay_topic_log` 逐条应用；`TopicData` 没有“是否已经命名”的读取值。
+- **运行时事件与前端**：有 `topic.folded`、`topic.progress_recorded`；前端 `groupRuns` 的话题终态事件表与 `describeEvent` 认这两个。
+- **缺口**：没有命名的写作者、命名记录、命名的触发与事件；预先确定话题时拿不到这一轮的用户消息。
+
+## 7. 受影响的系统、契约和数据
+
+| 范围 | 改动 |
+|:---|:---|
+| Gateway | 路由提示词只要求选择；`TopicRoutingResult`、校验、workflow 状态与投影、`GatewayDecision`、`UserQueryAnalysisContext` 去掉新话题的标题与摘要 |
+| Workspace | `RootInteractionService` 不再转交两项；`RootTopicService.determine_topic` 转交这一轮的用户消息：`PassiveTurnRouting` 取它的 `message`，`GatewayDecision` 时由调用方传入，任务进程传 `ProcessRequest.message` |
+| Patchouli 公开与本地路由 | `INTERACTION_SUBMIT` 去掉两个参数；`PREPARE_TOPIC` 与 `TOPIC_PREPARE` 的两个参数换成 `user_message` |
+| Patchouli 内部 | 两个应用服务随路由改参数；交互提交载荷升到 `schema_version = 9`；`_ensure_topic` 以命名之前的表示建立话题；命名作为第三种话题维护；runtime 装配命名的写作者 |
+| 话题日志与读取值 | 新记录 `TopicNamedRecord`（`kind = "named"`）；`TopicData` 增加“是否已经命名”的读取值 |
+| i18n | 命名的提示词中英两份 |
+| core 契约 | 运行时事件 `TOPIC_NAMED = "topic.named"` |
+| 前端 | 事件类型、话题终态事件表、事件描述“话题命名” |
+
+MCP 入口与 Import Bus 的调用方式不变：它们构造的 `PassiveTurnRouting` 已经带着这一轮的用户消息。
+
+## 8. 兼容与迁移
+
+- **旧话题日志**：建立记录照旧读回。“是否已经命名”的判定：日志中有命名记录，或建立记录的标题不是“新建话题”。后一条只为旧日志：改动之后建立的话题标题一律是“新建话题”，命名之后以命名记录为准；改动之前由路由写了标题的话题算已经命名，不会被重新命名；改动之前没有标题的话题在下一轮交互应用之后命名。
+- **交互提交载荷**：升到 9。队列只在进程内，关机不保留排队的提交，升级时没有旧载荷要读回。
+- **降级**：旧版本读到带命名记录的日志时整个日志读不回，不支持降级。
+- **模型的旧输出**：路由模型仍给出标题或摘要时按多余字段忽略，不作为失败。
+
+## 9. 实施阶段
+
+四个阶段在同一个 PR 中依次提交，每个阶段结束时全部测试通过，可以单独审查。
+
+1. **路由只选择，新话题以命名之前的表示建立**
+   - Gateway：提示词、结果、校验、workflow 状态与投影、`GatewayDecision`、`UserQueryAnalysisContext` 去掉两项；
+   - Workspace：root API 的提交交互不再转交，确定话题转交这一轮的用户消息，任务进程传 `ProcessRequest.message`；
+   - Patchouli：两条公开路由与本地路由改参数，应用服务随之改，载荷升到 9；`_ensure_topic` 以“新建话题”与这一轮的用户消息建立话题，用户消息压成一行、截到 200 字；接收交互时取 `LogicalBlock.user_message`，预先确定话题时取传入的 `user_message`。
+   - 审查要点：两个字段在 15 个文件中删干净；这一阶段结束时新话题都带“新建话题”与首条消息，还没有命名。
+2. **话题日志的命名记录与读取值**
+   - `TopicNamedRecord` 存标题、摘要与写下的时刻；`replay_topic_log` 应用它，读回的标题与摘要以最近一条为准，建立记录不改；
+   - 短期存储增加追加命名记录的方法；
+   - `TopicData` 的“是否已经命名”按第 8 节判定。
+   - 审查要点：旧日志读回不变；已命名与未命名的判定覆盖新旧两种日志。
+3. **命名的写作者与提示词**
+   - `engines/perception` 下新增命名的写作者，形状照 `ProgressRecordWriter`：无状态，材料是话题最先 3 轮，每轮的用户消息与全部回复，每段截到 2,000 字；输出 JSON `{"title": ..., "summary": ...}`，任一项为空或形状不对时抛错；
+   - i18n 增加中英两份提示词：标题要点出对象，摘要一句话说明这个话题在做什么；
+   - Patchouli runtime 在折叠摘要配置为模型写法时装配它，与写进展记录同一个模型与时限。
+   - 审查要点：提示词全文；不合格输出不会写进日志。
+4. **命名作为话题的维护，事件与前端**
+   - 感知：`_start_maintenance` 增加命名；一轮交互追加之后，话题还没有命名时开始一次命名，交互不等它；写回之前话题已退役或删除时不写；失败只记日志与事件，下一轮交互应用之后再判断；关机时与其他维护一样取消；
+   - 运行时事件 `topic.named`：写下时 `status = completed`，失败时 `failed`、`severity = warning`、`reason = topic_naming_failed`，`data` 带 `duration_ms` 与 `error_class`；
+   - 前端：事件类型、`groupRuns` 的话题终态事件表、`describeEvent` 的“话题命名”。
+   - 审查要点：命名不占用话题、不延误交互的应用；同一话题至多一件维护的规则对命名成立。
+
+## 10. 测试和验收标准
+
+需要守住的不变量与归属层：
+
+| 不变量 | 归属层 |
+|:---|:---|
+| 路由选新建时只返回话题标识，模型多给的标题与摘要被忽略，新建不再因缺标题而失败 | `tests/unit/engines/gateway/test_topic_router.py` |
+| 新话题建立时标题是“新建话题”，摘要是这一轮的用户消息（压成一行、截到 200 字），用户消息为空时摘要为空；接收交互与预先确定话题两条路都如此 | `tests/integration/patchouli/test_perception.py` |
+| 确定话题把这一轮的用户消息交给预先确定话题的路由：被动路由取 `message`，任务进程取请求的消息 | `tests/unit/workspace/capability/root/test_topic.py`、`tests/integration/workspace/test_process_threads.py` |
+| 命名记录读回时以最近一条为准，建立记录不变；“是否已经命名”对新旧日志判定正确 | `tests/unit/memory_library/test_topic_log.py` |
+| 命名的写作者：材料取最先 3 轮、每段截到 2,000 字；输出不合格时抛错 | `tests/unit/engines/perception/` 下命名写作者的测试 |
+| 未命名的话题收到交互后命名一次，命名之后不再命名；失败不写，下一轮交互应用之后再试；话题退役或删除后不写；关机时取消；事件的结局正确；交互的应用不等命名 | `tests/integration/patchouli/test_perception.py` 的话题维护一组 |
+| 交互提交载荷版本为 9 | `tests/unit/patchouli/control/test_interaction_submission.py` |
+| `topic.named` 成一次话题运行，失败时运行为失败 | `frontend/tests/run-grouping.test.mjs` |
+
+携带两个字段的其余测试（约 19 个文件）随契约改写，不保留旧契约的测试。
+
+验证命令：
+
+```bash
+pytest tests/unit/engines/gateway tests/unit/gateway tests/unit/workspace tests/unit/patchouli tests/unit/memory_library tests/unit/engines/perception -q -m "not real_infra"
+pytest tests/integration/patchouli tests/integration/workspace tests/integration/system -q -m "not real_infra"
+pytest tests/unit tests/integration -m "not live_llm and not e2e and not slow and not real_infra" -n auto
+ruff check . && black --check .
+uv run --no-sync mypy --warn-unused-ignores src scripts/typecheck_bus_routes.py
+cd frontend && npm run lint && npm test && npm run build
+python scripts/status_map.py check
+```
+
+开发实例上的验收：导入一个首轮用户消息为空的会话，确认第一轮应用之后话题有了名字，下一轮非空的消息回到这个话题。
+
+## 11. 风险
+
+- **命名之前路由读到的是首条消息**：新话题在命名之前，候选菜单一行是“新建话题 | 首条消息”。日常数据中路由写的摘要中位 60 字，基本是首条消息的复述，信息量相近；这一点没有实测。
+- **首条消息开头是大段粘贴**：截到 200 字后可能只剩粘贴的开头，命名之后替换。
+- **模型调用增加**：每个新话题命名一次。11-12～11-29 日常实例约 150 个新话题，每天约 8 次组件模型调用。
+- **命名的质量**：没有对照，标题要点出对象的要求写在提示词里，评审时看提示词全文。
+- **不支持降级**：见第 8 节。
+
+## 12. 完成时必须更新的当前文档
+
+- [Gateway 分析](../gateway/analysis.md)第 3 节：路由只返回话题标识，不再校验标题与摘要；[Gateway 工作流](../gateway/workflow.md)：决定的字段；
+- [短期记忆](../architecture/short-term-memory.md)：话题的建立与命名之前的表示，新增命名一节，规则与观测；
+- [感知](../patchouli/perception.md)：话题维护与触发表；
+- [子系统契约](../contracts/subsystem-contracts.md)、[路由与事件](../contracts/routes-and-events.md)：两条公开路由的参数，`topic.named`；
+- [Import Bus](../system/import-bus.md)、[MCP 记忆访问](../contracts/mcp.md)：为写入确定话题时新话题怎样描述；
+- [运行时事件与可观测性](../components/observability.md)、[全局运行页](../frontend/run-view.md)：`topic.named` 与“话题命名”；
+- 其余只用一两句提到“路由写新话题的标题”的文档（例如 [架构边界](../architecture/boundaries.md)、[任务进程](../workspace/task-process.md)），收尾时按检索逐一核对。

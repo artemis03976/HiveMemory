@@ -16,11 +16,10 @@ last_reviewed: 2026-11-30
 
 ## 已成型（`planned`）
 
-当前没有。
+- [话题路由：选择与命名分开](./topic-routing-and-naming.md)：路由只为一轮交互选择话题，新话题的标题与摘要由 Patchouli 在话题收到交互之后写出
 
 ## 未成型（`draft`）
 
-- [话题路由：选择与命名分开](./topic-routing-and-naming.md)：路由只为一轮交互选择话题，新话题的标题与摘要由 Patchouli 在话题收到交互之后写出
 - [记忆核心：写入链路](./memory-flow-write-path.md)：两条写入路径的汇合、主动写入的背景、Patchouli 作为馆长与保存来源
 - [记忆核心：库的形状、图索引与保存形态](./memory-library-shape-and-index.md)：中期库的形状、派生的时空图索引与记忆的保存形态
 - [记忆核心：评测集](./memory-evaluation-benchmarks.md)：用公开评测集与 agent 工作流数据检验记忆核心，以及评判方式
