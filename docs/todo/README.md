@@ -28,6 +28,7 @@ last_reviewed: 2026-11-24
 - [丢弃话题前告知它已经生成的记忆](./topic-discard-shows-generated-memories.md)：丢弃确认写明话题已经生成的记忆，删除后不再生成后续记忆；
 - [会话 `/compact` 指令](./conversation-compact-command.md)：由 CPU 会话上下文承担的 compact 指令；
 - [Work Queue Runtime 多 lane 拓扑技术债](./work-queue-runtime-lane-topology.md)：每套业务队列各自一套 Runtime 与 Store 的拓扑；
+- [PerceptionFamiliar 按机制拆分](./perception-familiar-split-by-mechanism.md)：话题的全部机制与维护的执行都在一个类里，按接收、生命周期与整理拆开；
 - [补齐 Alice Runtime 健康探针](./alice-health-probes.md)：健康检查只返回装配状态，不验证模型端点与运行中的 frame。
 
 已完成的事项，以及升级为计划、并入计划或删除的事项，登记在 [Archived Todo](../archive/todo/README.md)。
