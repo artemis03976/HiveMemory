@@ -135,6 +135,7 @@ const TERMINAL_BY_KIND: Record<RunKind, Record<string, RunStatus>> = {
     'topic.deleted': 'completed',
     'topic.folded': 'completed',
     'topic.progress_recorded': 'completed',
+    'topic.named': 'completed',
   },
   system: {
     'system.ready': 'completed',
@@ -216,6 +217,7 @@ function describeTitle(kind: RunKind, events: RuntimeEvent[]): { title: string; 
       if (first.event_type === 'topic.created') return { title: '话题建立', subtitle: topic };
       if (first.event_type === 'topic.folded') return { title: '话题折叠', subtitle: topic };
       if (first.event_type === 'topic.progress_recorded') return { title: '写进展记录', subtitle: topic };
+      if (first.event_type === 'topic.named') return { title: '话题命名', subtitle: topic };
       return { title: first.event_type, subtitle: topic };
     }
     case 'system': {

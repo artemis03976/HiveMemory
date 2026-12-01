@@ -30,6 +30,12 @@ const GATEWAY_STEP_LABEL: Record<string, string> = {
   user_query_analysis: '查询分析',
 };
 
+const TOPIC_MAINTENANCE_LABEL: Record<string, string> = {
+  'topic.folded': '话题折叠',
+  'topic.progress_recorded': '写进展记录',
+  'topic.named': '话题命名',
+};
+
 function str(event: RuntimeEvent, field: string): string | null {
   const value = event.data?.[field];
   return typeof value === 'string' && value ? value : null;
@@ -194,8 +200,9 @@ export function describeEvent(event: RuntimeEvent): EventDescription {
     case 'topic.deleted':
       return describe('话题删除', `话题 ${shortId(event.topic_id)}`, 'key');
     case 'topic.folded':
-    case 'topic.progress_recorded': {
-      const action = event.event_type === 'topic.folded' ? '话题折叠' : '写进展记录';
+    case 'topic.progress_recorded':
+    case 'topic.named': {
+      const action = TOPIC_MAINTENANCE_LABEL[event.event_type];
       const duration = num(event, 'duration_ms');
       const durationText = duration !== null ? formatDuration(duration) : null;
       return event.status === 'failed'

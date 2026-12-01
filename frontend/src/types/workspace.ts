@@ -46,6 +46,7 @@ export type RuntimeEventType =
   | 'topic.deleted'
   | 'topic.folded'
   | 'topic.progress_recorded'
+  | 'topic.named'
   | 'memory.task.created'
   | 'memory.task.status'
   | 'memory.task.cancel_requested'
