@@ -193,6 +193,15 @@ export function describeEvent(event: RuntimeEvent): EventDescription {
     }
     case 'topic.deleted':
       return describe('话题删除', `话题 ${shortId(event.topic_id)}`, 'key');
+    case 'topic.folded':
+    case 'topic.progress_recorded': {
+      const action = event.event_type === 'topic.folded' ? '话题折叠' : '写进展记录';
+      const duration = num(event, 'duration_ms');
+      const durationText = duration !== null ? formatDuration(duration) : null;
+      return event.status === 'failed'
+        ? describe(`${action}失败`, joined(event.reason, str(event, 'error_class'), durationText), 'warn')
+        : describe(action, joined(`话题 ${shortId(event.topic_id)}`, durationText), 'key');
+    }
 
     case 'import.turn.accepted':
       return describe(

@@ -165,6 +165,26 @@ test('话题结算事件按是否退役、是否提交生成区分沉淀与退�
   assert.equal(run.title, '话题沉淀 · 空闲超时');
 });
 
+test('折叠与写进展记录各成一次话题运行，失败时运行为失败、原因取事件的 reason', () => {
+  const folded = ev('topic.folded', { topic_id: 'topic-a', status: 'completed', data: { duration_ms: 1200 } });
+  const failed = ev('topic.progress_recorded', {
+    topic_id: 'topic-a',
+    status: 'failed',
+    reason: 'progress_record_failed',
+    data: { duration_ms: 800, error_class: 'ModelProviderError' },
+  });
+
+  const runs = groupRuns([folded, failed], BASE + 1000);
+
+  assert.deepEqual(
+    runs.map((run) => [run.kind, run.title, run.status, run.reason, run.durationMs]).sort(),
+    [
+      ['topic', '写进展记录', 'failed', 'progress_record_failed', 800],
+      ['topic', '话题折叠', 'completed', null, 1200],
+    ],
+  );
+});
+
 test('事件描述只由字段拼出，不带事件 message；未知类型回退为类型名', () => {
   const failed = describeEvent(
     ev('chat.run.failed', { reason: 'task_process_failed', message: '用户消息正文', data: { error_class: 'RuntimeError' } }),
