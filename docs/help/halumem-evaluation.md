@@ -19,7 +19,7 @@ last_reviewed: 2026-11-20
 - [`trial_instance.py`](../../scripts/trial_instance.py)：建立、运行与删除试验实例；
 - [`halumem_eval.py`](../../scripts/halumem_eval.py)：取出官方评判提示词，驱动试验实例逐次会话写入记忆，判分并写出报告。
 
-评测只覆盖记忆的抽取与更新：完整度、准确度、不记干扰，以及更新的正确、幻觉与遗漏。问答与依赖日期的题不在其中，对话按轮导入，不带原始时间。选这个评测集的理由与评测结果见[评测集 Idea](../ideas/memory-evaluation-benchmarks.md)第 6 节。
+评测只覆盖记忆的抽取与更新：完整度、准确度、不记干扰，以及更新的正确、幻觉与遗漏。问答与依赖日期的题不在其中，对话按轮导入，不带原始时间。选这个评测集的理由与评测结果见[评测集 Idea](../plans/memory-evaluation-benchmarks.md)第 6 节。
 
 ## 1. 前置条件
 

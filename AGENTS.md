@@ -165,7 +165,8 @@ cd frontend && npm ci && npm run lint && npm test && npm run build
   - 保留仍然有效的问题背景、关键取舍与失败语义；
   - 自述完备，不点开链接也能读懂（[文档治理规范](docs/DOCUMENTATION.md)第 2.4、2.5、7 节，样例是[短期记忆](docs/architecture/short-term-memory.md)）。
 - 同一机制只在一份文档中完整描述。其他文档用到它时，用一两句话说明它在自己这里的作用，不复述细节；收尾只更新受影响的机制文档与代码中的 docstring。
-- Idea 写设计现在是什么，不写设计怎样形成：owner 的决定写成设计陈述，放在它约束的那一部分，不带日期、不写取代关系，不设决定一览；候选设计显式标“候选”。开放问题只列阻塞下一份计划（见 [Plans 导航](docs/plans/README.md)）的，写背景、选项与影响，一个主题只设一个问题；不阻塞的发现只记一行搁置项，或在对话中提出，owner 要求时再展开。讨论过程与搁置的想法写进 `.hivememory/fields/` 的工作笔记，不写进 Idea（[Ideas 的规则](docs/ideas/README.md)）。
+- 决定要做的方向在 `docs/plans/` 中从未成型的计划开始设计，尚未决定做的方向留在 Idea；一份计划对应一个 PR，范围在成型时冻结，计划之间不引用对方的设计（[Plans 的规则](docs/plans/README.md)）。
+- 计划与 Idea 都写设计现在是什么，不写设计怎样形成：owner 的决定写成设计陈述，放在它约束的那一部分，不带日期、不写取代关系，不设决定一览；候选设计显式标“候选”。阻塞问题只列阻塞计划成型的，按 Plans 规则的格式登记，写背景、选项与影响，一个主题只设一个问题，几份计划共有的问题只写一次；不阻塞的发现只记一行搁置项，或在对话中提出，owner 要求时再展开。讨论过程与搁置的想法写进 `.hivememory/fields/` 的工作笔记，不写进计划或 Idea（[Ideas 的规则](docs/ideas/README.md)）。
 - 新增或修改文档后，检查相对链接、状态、owner、`last_reviewed` 与相关代码入口，并运行 `git diff --check`。
 
 ## 8. 完成任务前的自检

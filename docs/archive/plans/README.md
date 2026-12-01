@@ -14,7 +14,7 @@ last_reviewed: 2026-11-30
 
 ## v0.8.2
 
-- 交互提交队列只管交互：折叠与写进展记录离开队列，由感知直接执行，交互等正占着话题的折叠：2026-11-30，提交 `43436dd0`、`a1c4fe9e`（未合并）；删除前最后版本在 `f608a099`；[短期记忆](../../architecture/short-term-memory.md#44-折叠)、[运行时机制](../../components/runtime-and-bus.md#33-interaction-submission)
+- 交互提交队列只管交互：折叠与写进展记录离开队列，由感知直接执行，交互等正占着话题的折叠：2026-11-30，PR #261；删除前最后版本在 `f608a099`；[短期记忆](../../architecture/short-term-memory.md#44-折叠)、[运行时机制](../../components/runtime-and-bus.md#33-interaction-submission)
 
 ## v0.8.1
 
@@ -35,8 +35,8 @@ last_reviewed: 2026-11-30
 ## v0.8.0
 
 - [v0.8.0 版本收尾审计](./v0.8.0-release-closeout-audit.md)：2026-11-21，PR #238；[PROJECT](../../PROJECT.md)
-- 写入时的更新：馆长修订、主动 UPDATE 与合并改用编辑集：2026-11-21，PR #236；删除前最后版本在 `dbc1e8ab`；[记忆生成](../../patchouli/generation.md#34-编辑集修订已有记忆的共同形式)、[写入链路](../../ideas/memory-flow-write-path.md#21-对照已有记忆判断与修订的形态)
-- 试验场第一版：在 HaluMem 上评测一次性生成与馆长：2026-11-20，PR #234；删除前最后版本在 `8ba22fc3`；[在 HaluMem 上评测记忆生成](../../help/halumem-evaluation.md)、[评测集](../../ideas/memory-evaluation-benchmarks.md#6-首个评测切片)
+- 写入时的更新：馆长修订、主动 UPDATE 与合并改用编辑集：2026-11-21，PR #236；删除前最后版本在 `dbc1e8ab`；[记忆生成](../../patchouli/generation.md#34-编辑集修订已有记忆的共同形式)、[写入链路](../../plans/memory-flow-write-path.md#21-对照已有记忆判断与修订的形态)
+- 试验场第一版：在 HaluMem 上评测一次性生成与馆长：2026-11-20，PR #234；删除前最后版本在 `8ba22fc3`；[在 HaluMem 上评测记忆生成](../../help/halumem-evaluation.md)、[评测集](../../plans/memory-evaluation-benchmarks.md#6-首个评测切片)
 - 馆长 agent：话题结算可选馆长，先看本话题的写入与库中相关记忆再写：2026-11-19，PR #231；删除前最后版本在 `96e7a701`；[记忆生成](../../patchouli/generation.md#31-mode-a被动观察--archive)、[System 配置](../../system/configuration.md)
 - 生成的记忆指向交互轮次：事件记下模型响应，记忆引用到段：2026-11-18，PR #228；删除前最后版本在 `84d95b22`；[记忆生成](../../patchouli/generation.md#22-段标签与记忆引用)、[感知与短期话题](../../patchouli/perception.md#2-结构化摄入)
 - [AgentProfileStore：Agent Profile 移出中期记忆库，以文件保存并热重载](./v0.8.0-agent-profile-store.md)：2026-11-18，PR #226；[MemoryLibrary 与存储层](../../patchouli/memory-library.md#15-agent-profile人偶图纸)、[任务进程](../../workspace/task-process.md#6-cpu-分配)

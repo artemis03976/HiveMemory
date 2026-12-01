@@ -1,8 +1,6 @@
 ---
 title: 记忆核心：评测集
-status: idea
-horizon: current
-serves_version: v0.8
+status: draft
 owner: patchouli
 scope: v0.8-memory-evaluation-public-benchmarks-agent-workflow-datasets-and-harness
 code_paths:
@@ -12,22 +10,21 @@ code_paths:
   - src/hivememory/system/services/import_bus/models.py
   - src/hivememory/mcp_server/server.py
 related_docs:
-  - docs/ideas/memory-flow-short-to-mid-term.md
   - docs/ideas/memory-type-system.md
   - docs/ideas/lightweight-footprint.md
-last_reviewed: 2026-11-21
+last_reviewed: 2026-12-01
 ---
 
 # 记忆核心：评测集
 
 ## 0. 文档性质
 
-本文是 v0.8 记忆核心的子文档（[总纲](./memory-flow-short-to-mid-term.md)），用公开评测集与 agent 工作流数据检验记忆核心的设计：候选评测集、接入 HiveMemory 要解决的问题，以及评测在评判分层中的位置。正文是已定的设计，候选设计标“候选”。第 3 节的外部评测集只依据论文摘要与数据页整理（检索于 2026-11-16），没有读全文，也没有复现其中的任何数字。
+本文属于 v0.8 记忆核心，用公开评测集与 agent 工作流数据检验记忆核心的设计：候选评测集、接入 HiveMemory 要解决的问题，以及评测在评判分层中的位置。正文是已定的设计，候选设计标“候选”。第 3 节的外部评测集只依据论文摘要与数据页整理（检索于 2026-11-16），没有读全文，也没有复现其中的任何数字。
 
 ## 1. 出发点
 
 - **公开评测集与 agent 工作流数据集属于 v0.8 的内容，要尽早接入**：LoCoMo、LongMemEval 这类对话评测之外，还要找专门建模 agent 工作流的数据集。
-- **理由：手上没有带标准答案的数据**。类型体系的回放（[类型体系](./memory-type-system.md)第 9 节）只能比较同一份材料多次运行是否一致：预期标签由 Claude 起草，不一定对；删除信号几乎没有用，owner 只顺手删过一部分，没有筛过全库；“类别能否引导记忆按预期用法被使用”哪一边都测不了。
+- **理由：手上没有带标准答案的数据**。类型体系的回放（[类型体系](../ideas/memory-type-system.md)第 9 节）只能比较同一份材料多次运行是否一致：预期标签由 Claude 起草，不一定对；删除信号几乎没有用，owner 只顺手删过一部分，没有筛过全库；“类别能否引导记忆按预期用法被使用”哪一边都测不了。
 - **评测结果用于验收与对比，不用来推出设计**，与“样本统计不作为设计依据”不冲突。
 
 ## 2. 现状（以代码为准）
@@ -35,7 +32,7 @@ last_reviewed: 2026-11-21
 - **回放**：[回放脚本](../../scripts/replay/mid_term.py)从一个 Workspace 的 Artifact 目录只读导出生成材料与建成的记忆，能重放被动提取、按提示词分类、统计多次运行是否一致；它没有标准答案，也不经过话题、查重与检索。
 - **导入**：外部会话经 Import Bus 按轮导入。一轮带来源、外部会话与轮次的标识、用户消息、此后的事件与结局，没有时间字段（[Import Bus 模型](../../src/hivememory/system/services/import_bus/models.py)），记忆记下的是导入的时刻。
 - **读取**：外部 harness 经 MCP 的 `memory_search` 只传一句查询（[MCP 入口](../../src/hivememory/mcp_server/server.py)）；HiveMemory 只交出记忆，不负责作答。
-- **长程**：owner 每天实际使用 HiveMemory，这是现成的长程试验场，但只能验收已建成的机制（[总纲](./memory-flow-short-to-mid-term.md)第 4.2 节）。
+- **长程**：owner 每天实际使用 HiveMemory，这是现成的长程试验场，但只能验收已建成的机制（第 7 节）。
 - **HaluMem**：[`halumem_eval.py`](../../scripts/halumem_eval.py) 在一个独立的实例（[`trial_instance.py`](../../scripts/trial_instance.py)，自己的数据根与端口、每个用户一个 Workspace）上逐次会话导入 HaluMem 的对话、结算并取出写出的记忆，按官方协议判抽取与更新，汇总成报告；用法见[在 HaluMem 上评测记忆生成](../help/halumem-evaluation.md)。问答与依赖日期的题没有接入。
 
 ## 3. 候选评测集
@@ -72,7 +69,7 @@ last_reviewed: 2026-11-21
 
 ## 5. 评测在 v0.8 中的位置（候选）
 
-按[总纲](./memory-flow-short-to-mid-term.md)第 4.2 节的评判分层：
+按第 7 节的评判分层：
 
 | 层 | 评测集 | 检验什么 |
 |:---|:---|:---|
@@ -82,7 +79,7 @@ last_reviewed: 2026-11-21
 | 长程 | owner 的日常使用 | 评测集代替不了 |
 
 - 候选顺序：HaluMem → LongMemEval S 版（分层抽样）→ MemoryArena 或 DreamBench-SWE → LoCoMo。
-- [轻量化 Idea](./lightweight-footprint.md)需要的检索评测集（更轻的嵌入与重排方案损失多少质量）也可以从这里取。
+- [轻量化 Idea](../ideas/lightweight-footprint.md)需要的检索评测集（更轻的嵌入与重排方案损失多少质量）也可以从这里取。
 
 ## 6. 首个评测切片
 
@@ -108,7 +105,21 @@ last_reviewed: 2026-11-21
 - 这次评测之后，馆长可以修订已有记忆，三条更新路径改用编辑集（[记忆生成](../patchouli/generation.md#34-编辑集修订已有记忆的共同形式)第 3.4 节）；改动之后的第二次评测没有跑完，还没有对照。
 - 运行目录、逐项数字、预注册与结论的核对、以及上面的归因在开发 checkout 的 `.hivememory/lab/`（运行目录 `runs/eval1-*` 与账本 `ledger.md`），不进仓库。
 
-## 7. 升级为计划的条件
+## 7. 评判方式（候选）
 
-- 选定的评测集已核对：确认数据格式、发布状态与许可；需要横向比较时，作为一份调研需求放进 [Research](../research/README.md)。
-- 评测壳的形态已确定。
+记忆的价值在长时间段内衡量：agent memory 的重点在可演化与动态维护；一个系统连续跑一周、一个月，它积累的内容能否有效用在未来的运行中，以及需要多少人类的介入，才是这个领域真正的价值，单轮召回只是 RAG。评判分两层：
+
+1. **单轮的底线：不交记忆税**。在同一组题目上，新流转不比“直接检索原始历史”更差（[外部参考](../research/memory-core-external-references.md)第 6 节）；可以与组件级对比合用：只开或只关某一个机制，其余不变，题目与具体证据绑定，固定题目反复回放（Perplexity 的做法）。这是必要条件，远不够。
+2. **长程的标准：演化质量与人工介入**，这是 HiveMemory 真正要证明的：
+   - 人工介入量：owner 每周手动删改的记忆数量，即“全自主维护”最直接的度量；
+   - 使用效果：记忆被用上的比例，以及用上之后是否有效，现在验证状态没有写入方、负反馈没有发出方；
+   - 库的健康走势：重复、过时与互相矛盾的记忆随时间是收敛还是累积；
+   - 维护成本：每周花在整理与维护上的 token。
+
+**样本统计不作为设计依据**：设计从底层机制出发，不从数据推出。样本以 owner 自己的 HiveMemory 开发会话为主，从中得到的特征只对 owner 现在的使用成立，不能推广。owner 每天实际使用 HiveMemory，这本身就是现成的长程试验场；这里的数据用于验收已建成的机制，不用于推出设计。在已有对话数据上回放检验 LLM 能否把握一套设计，做法与结果见[类型体系](../ideas/memory-type-system.md)第 9 节，可复用的部分在[回放脚本](../../scripts/replay/mid_term.py)。
+
+**统一的检验题**：让一个候选机制连续跑一个月，库会收敛还是退化？按相似度合并使细节漂移、整篇重写在多次修订后走样、过时的状态一直累积、索引的错误自我强化（[库的形状](./memory-library-shape-and-index.md)第 2.3 节）都属于这一类。好的机制应有这些长程性质：重复执行稳定（同一份证据再整理一遍，结果不变）、增长有界、错误能被纠正、人工介入作为一项成本记账。这也连到类型体系：事实会过时、决定会被推翻、状态会到期、偏好缓慢变化、做法越用越好，这种记忆在一个月里会发生什么、该怎样维护，是检验类型的维度之一（[类型体系](../ideas/memory-type-system.md)第 5 节）。
+
+## 8. 阻塞问题
+
+没有。
