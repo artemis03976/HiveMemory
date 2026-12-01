@@ -23,7 +23,7 @@ related_docs:
   - docs/patchouli/generation.md
   - docs/governance/reliability/durability-and-recovery.md
   - docs/archive/plans/v0.6.1-local-work-queue-runtime.md
-last_reviewed: 2026-11-26
+last_reviewed: 2026-11-30
 ---
 
 # 运行时机制：总线、调度器与 Work Queue
@@ -179,7 +179,7 @@ retry-wait 与有限终态记录均不可恢复，因此当前入口只能声称
 
 | Lane | 业务所有者 | 顺序与并发 | Retry / Cancel | 成功条件 |
 |:---|:---|:---|:---|:---|
-| `interaction_submission` | Patchouli Interaction Submission | 同 ordering key FIFO，不同 key 可并发；话题的维护项（折叠、写一条进展记录）与该话题的提交共用 key | 仅明确瞬态 apply 失败有限重试，维护项只在话题被占用时重试；默认不可取消；lane 不设统一时限，交互应用的时限由 handler 施加 | interaction 已被幂等应用；维护项结束 |
+| `interaction_submission` | Patchouli Interaction Submission | 同 ordering key FIFO，不同 key 可并发 | 仅明确瞬态 apply 失败有限重试（为新话题腾位置时池满且全部话题正被占用）；默认不可取消；lane 不设时限，应用的时限由感知施加，只算等话题以外的步骤 | interaction 已被幂等应用 |
 | `memory_generation` | Patchouli Memory Generation | 受全局低并发限制，不要求全局 FIFO | 整条含副作用数据面固定单次 attempt；支持 queued/running cancel 与 timeout | 生成数据面完成并形成领域终态 |
 
 两条 lane 不共享 payload、成功条件、retry classifier 或领域 API。通用 Runtime 虽保留多 lane registry，
@@ -194,8 +194,8 @@ retry-wait 与有限终态记录均不可恢复，因此当前入口只能声称
 同 ID 不同 canonical payload 被拒绝。应用失败（工作项终态未成功）的交互允许以同一 ID 重新提交，
 payload 可以不同，新提交以递增的尝试号区分工作项标识。为查重保留的旁路索引只存编码 payload 的摘要。
 `topic:{topic_id}` ordering key 只保证成功 apply 的 topic-local
-顺序，不代表执行时读取的 topic snapshot 或 Agent 因果顺序。应用写入话题后，话题需要折叠时由队列以同一 ordering key
-排入折叠项，交互的应用结果不等折叠；话题停下够久或积够时，话题扫描同样经队列排入写一条进展记录。折叠与进展记录的语义见[短期记忆](../architecture/short-term-memory.md#44-折叠)第 5、7 节。
+顺序，不代表执行时读取的 topic snapshot 或 Agent 因果顺序。队列只应用交互：话题的维护（折叠与写进展记录）
+由感知直接执行，不进队列；一轮写入时话题正被折叠占着，感知让它排队等折叠做完，等待不计入应用的时限。折叠与进展记录的语义见[短期记忆](../architecture/short-term-memory.md#44-折叠)第 4.3、4.4 节。
 
 提交路由在 admission 后等待 applied gate 到终态或调用方给出的时限，只有 work `SUCCEEDED` 才以成功结局交回：
 任务进程不设时限，成功后才以实际所在的话题写入会话并交付终态；Import Bus 以 `import_bus.apply_wait_seconds`

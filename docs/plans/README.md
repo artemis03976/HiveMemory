@@ -3,7 +3,7 @@ title: Plans
 status: current
 owner: project
 scope: implementation-plan-rules-and-navigation-by-version
-last_reviewed: 2026-11-28
+last_reviewed: 2026-11-30
 ---
 
 # Plans
@@ -28,9 +28,11 @@ last_reviewed: 2026-11-28
 
 ## v0.8.2
 
-版本目标：话题路由，摘要见 [ROADMAP](../ROADMAP.md) 第 3.5 节；设计见[话题路由：选择与命名分开](../ideas/topic-routing-and-naming.md)与[交互提交队列只管交互](../ideas/interaction-queue-only-interactions.md)。
+版本目标：话题路由，摘要见 [ROADMAP](../ROADMAP.md) 第 3.5 节；设计见[话题路由：选择与命名分开](../ideas/topic-routing-and-naming.md)。
 
-- [交互提交队列只管交互](./v0.8.2-interaction-queue-only-interactions.md)：折叠与写进展记录离开交互提交队列，交互的写入等正占着话题的折叠。
+当前没有活动计划。
+
+- 交互提交队列只管交互：已完成，见 [Archived Plans](../archive/plans/README.md#v082)。
 
 ## 已发布的版本
 

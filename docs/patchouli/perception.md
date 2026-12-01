@@ -16,7 +16,7 @@ related_contracts:
 related_docs:
   - docs/architecture/short-term-memory.md
   - docs/workspace/README.md
-last_reviewed: 2026-11-27
+last_reviewed: 2026-11-30
 ---
 
 # 感知：交互的接收
@@ -66,10 +66,10 @@ InteractionPayload（构造时已校验一轮的不变量）
   -> LogicalBlock
   -> ShortTermMemoryStore.append_interaction：日志追加一条 interaction 记录，
      读取值的交互记录随之追加   应用到此完成
-  -> needs_fold：提交队列排入折叠项 -> fold_topic（折叠，见短期记忆第 7 节）
+  -> needs_fold：开始一次折叠（话题的维护，这一轮不等它）-> fold_topic（折叠，见短期记忆第 4.4 节）
 ```
 
-任务进程与 Import Bus 以同一封口函数封口，经 root API 的提交交互调用同一条公开提交路由，载荷原样提交。两者先进入同一 `InteractionSubmissionQueue`，再由 `PerceptionFamiliar.receive_interaction()` 编排 `MemoryPerceptionEngine.build_block()`（纯算法）、占用检查与 Store 写入，不存在导入专用的扁平文本主链，也不存在中间感知层。应用在写入后即完成，不执行折叠；话题需要折叠时，由提交队列在这次应用之后另行排入折叠项。
+任务进程与 Import Bus 以同一封口函数封口，经 root API 的提交交互调用同一条公开提交路由，载荷原样提交。两者先进入同一 `InteractionSubmissionQueue`，再由 `PerceptionFamiliar.receive_interaction()` 编排 `MemoryPerceptionEngine.build_block()`（纯算法）、占用（话题正被折叠或沉淀占着时排队等，等待不计入应用的时限）与 Store 写入，不存在导入专用的扁平文本主链，也不存在中间感知层。应用在写入后即完成，不执行折叠；话题需要折叠时，感知在这次写入之后另行开始一次折叠，作为话题的维护直接执行，这一轮不等它。
 
 结构化摄入的边界来自外部 harness 的真实事件形态：Import Bus 接收的一轮整轮记录中，用户消息由服务端写为序号 0 的事件，其后是助手正文、思考与工具调用三类事件。两种来源写出的事件同形，来源之间真实存在的差异只体现为取值：调用 HiveMemory 能力（Alice 的 MTP 指令、外部 harness 经 HiveMemory MCP 工具的检索、读取、写入与更新）带动词与作用对象，外部工具带工具名，下游不判断来源。思考、工具调用与工具返回必须以 `TurnEvent` 保留，不能为了生成一段看似完整的 transcript 而提前丢弃。
 

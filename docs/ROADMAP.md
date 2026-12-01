@@ -10,7 +10,7 @@ updates:
   - docs/ideas/
   - docs/todo/
   - docs/archive/plans/
-last_reviewed: 2026-11-28
+last_reviewed: 2026-11-30
 ---
 
 # HiveMemory 开发路线图
@@ -92,14 +92,14 @@ last_reviewed: 2026-11-28
 
 设计与开放问题见[短期记忆：话题的进展及其维护](./ideas/short-term-memory-and-context-compaction.md)。2026-11-28 收尾，owner 决定以已经完成的方向收尾：结算拆成沉淀与退役、话题跨重启保存与存储介质、话题的进展记录、拉取当前话题与压缩后只推指针、话题折叠的重构、按量补齐生成触发、写进展记录与沉淀合成一个话题扫描、馆长改用原生工具调用与按目录读取原文，事实见[短期记忆](./architecture/short-term-memory.md)与[记忆生成](./patchouli/generation.md#馆长)，方向表见[收尾审计](./archive/plans/v0.8.1-release-closeout-audit.md#2-版本内容核对)第 2 节。未纳入的事项见同一审计第 4 节：一次性生成的重构与折叠的去留放在一起，版本未定；两种接入模式的统一（候选）与兼容长 turn 的 V2 还没有计划。
 
-### 3.5 v0.8.2：话题路由（Planned）
+### 3.5 v0.8.2：话题路由（Current Development）
 
 版本目标：话题路由的有效性与准确度。短期记忆以话题为载体之后，一轮交互归进哪个话题，决定了写进展记录与沉淀时哪些轮次在同一份材料里。离线回放与日常实例都显示，无标题的话题主要出在路由给不出标题的地方：第一轮就是空消息的会话（被另一个会话发起，或由后台通知开头），这一轮唯一的内容是回复，而回复要等这一轮结束才有。设计要点：
 
 - 路由与命名分开：路由只为一轮交互选择话题，新话题的标题与摘要由 Patchouli 在话题收到交互之后写出。
-- 交互提交队列只管交互：折叠与写进展记录离开队列，交互的写入可以等正占着话题的折叠，命名之后照同样的方式作为话题的一种维护。
+- 交互提交队列只管交互（已完成）：折叠与写进展记录离开队列，由感知直接执行，交互的写入等正占着话题的折叠；命名之后照同样的方式作为话题的一种维护。
 
-设计见[话题路由：选择与命名分开](./ideas/topic-routing-and-naming.md)与[交互提交队列只管交互](./ideas/interaction-queue-only-interactions.md)，计划见 [Plans](./plans/README.md#v082)。
+设计见[话题路由：选择与命名分开](./ideas/topic-routing-and-naming.md)；已完成的部分见[短期记忆](./architecture/short-term-memory.md#44-折叠)，计划见 [Plans](./plans/README.md#v082)。
 
 ## 4. 版本之外的工作与候选方向
 
