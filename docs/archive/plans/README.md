@@ -14,7 +14,7 @@ last_reviewed: 2026-11-30
 
 ## v0.8.2
 
-- 交互提交队列只管交互：折叠与写进展记录离开队列，由感知直接执行，交互等正占着话题的折叠：2026-11-30，提交 `43436dd0`、`a1c4fe9e`（未合并）；删除前最后版本在 `f608a099`；[短期记忆](../../architecture/short-term-memory.md#44-折叠)、[运行时机制](../../components/runtime-and-bus.md#33-interaction-submission)
+- 交互提交队列只管交互：折叠与写进展记录离开队列，由感知直接执行，交互等正占着话题的折叠：2026-11-30，PR #261；删除前最后版本在 `f608a099`；[短期记忆](../../architecture/short-term-memory.md#44-折叠)、[运行时机制](../../components/runtime-and-bus.md#33-interaction-submission)
 
 ## v0.8.1
 
