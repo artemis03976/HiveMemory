@@ -3,7 +3,7 @@ title: HiveMemory Documentation Governance
 status: current
 owner: project
 scope: documentation-governance-and-maintenance
-last_reviewed: 2026-11-27
+last_reviewed: 2026-11-30
 ---
 
 # HiveMemory 文档治理与维护规范
@@ -67,7 +67,7 @@ last_reviewed: 2026-11-27
 
 ### 2.7 开发分支设计稿晋升门禁
 
-尚未明确收尾的开发分支不构成当前事实。分支中的目标模型、候选职责、接口形状、状态机、生命周期、失败语义、命名与跨系统边界，只能写在 `docs/ideas/`（仍在探索）、`docs/plans/`（已绑定版本、正在实施和验收）或 `docs/todo/`（小范围缺陷、技术债与后续事项）中；`ROADMAP.md` 是规划层入口，写法见第 4.4 节。
+尚未明确收尾的开发分支不构成当前事实。分支中的目标模型、候选职责、接口形状、状态机、生命周期、失败语义、命名与跨系统边界，只能写在 `docs/ideas/`（尚未决定做）、`docs/plans/`（已决定要做，正在成型或实施）或 `docs/todo/`（小范围缺陷、技术债与后续事项）中；`ROADMAP.md` 是规划层入口，写法见第 4.4 节。
 
 进入最终收尾之前，这些内容不得写入或提前同步到事实性文档（根 README、`PROJECT.md`、Architecture、System、各子系统、Contracts、Governance、Help、Frontend 与 Applications）。即使代码已经出现在开发分支中，也不得用“候选设计”“计划中”“尚未实现”“未来将会”等措辞预告；Archive 也不能作为活动设计的临时存放区。设计稿同时满足以下条件后才能晋升为当前事实：
 
@@ -107,8 +107,8 @@ last_reviewed: 2026-11-27
 | Governance | 跨版本必须达到哪些质量门槛、当前成熟度和工作包是什么 | `governance/` |
 | Baseline | 某项治理判断建立在哪个时间点的调查证据上 | `governance/baselines/` |
 | Research | 外部 Memory、Agent 系统及相关技术如何设计、哪些经验可供借鉴 | `research/` |
-| Plan | 某项功能或重构准备如何落地 | `plans/` |
-| Idea | 尚未实施的设计是什么、还有哪些阻塞计划的开放问题 | `ideas/` |
+| Plan | 决定要做的工作设计成什么样、还被哪些问题阻塞、准备如何落地 | `plans/` |
+| Idea | 尚未决定做的方向：候选设计与长期假设 | `ideas/` |
 | Todo | 哪些小范围缺陷或技术债需要处理 | `todo/` |
 | Decision | 为什么形成某项长期有效的重要设计选择 | `architecture/decisions/` |
 | Archive | 哪些设计与 Idea 已经失效或被替代；此前归档的计划与 Todo | `archive/` |
@@ -149,11 +149,11 @@ last_reviewed: 2026-11-27
 
 | 状态 | 含义 |
 |:---|:---|
-| `draft` | 正在编写，尚未成为正式依据 |
+| `draft` | 正在编写，尚未成为正式依据；用于计划时表示未成型 |
 | `current` | 当前生效的规范性设计或帮助文档 |
 | `governance` | 跨版本持续维护的工程质量目标、成熟度与工作包 |
 | `baseline` | 已冻结的 point-in-time 调研证据，不持续追随实现更新 |
-| `planned` | 已形成计划，但尚未开始实施 |
+| `planned` | 计划已成型，尚未开始实施 |
 | `active` | 对应工作正在实施 |
 | `idea` | 开放设想，未形成项目承诺 |
 | `todo` | 已确认的小范围缺陷或技术债 |
@@ -184,8 +184,8 @@ last_reviewed: YYYY-MM-DD     # 最近一次按代码核对的日期
 
 其他类型另加字段：
 
-- Plan：`target`（目标版本或阶段）与 `updates`（完成时要更新的当前文档）；
-- Idea：`horizon`，`horizon: current` 时另加 `serves_version`（[Ideas](ideas/README.md)）；
+- Plan：可选的 `target`（所属的版本或里程碑）与 `depends_on`，成型起另加 `updates`（完成时要更新的当前文档）（[Plans](plans/README.md)）；
+- Idea：`horizon`（`candidate` 或 `long-term`，[Ideas](ideas/README.md)）；
 - 归档文档：`status: archived`、`archived_at`、`implemented_by` 与 `superseded_by`；
 - Governance、Baseline、Research 与 ADR：见对应目录的 README（第 8.1、8.2、9 节）。
 
@@ -247,11 +247,11 @@ last_reviewed: YYYY-MM-DD     # 最近一次按代码核对的日期
 
 ### 8.3 Plans
 
-Plan 描述一个已经绑定版本或里程碑、能够立即执行并独立验收的功能、重构或迁移，是实施的工作依据，落地之后不承担当前设计说明。内容要求、进入 `plans/` 的条件与计划之间的约束见 [Plans](plans/README.md)；完成后的去向见第 2.8、10 节。
+Plan 描述一项已经决定要做的功能、重构或迁移，范围是一个 PR，不必先确定放进哪个版本。它从未成型（`draft`）开始，在 `plans/` 中定下设计、登记并清掉阻塞问题；成型（`planned`）时补齐实施阶段、测试验收与文档更新清单，之后实施（`active`）。各计划的阻塞问题按统一格式登记，几份计划共有的问题只写一次。计划是实施的工作依据，落地之后不承担当前设计说明。状态、写法、阻塞问题的格式与计划之间的约束见 [Plans](plans/README.md)；完成后的去向见第 2.8、10 节。
 
 ### 8.4 Ideas
 
-Idea 记录尚未实施的设计：当前版本方向的设计、尚未排期的候选方向与长期假设，以及阻塞下一份计划的开放问题。它写的是设计现在是什么，不是设计怎样形成；讨论过程与搁置的想法不写进 Idea。它不代表路线图承诺。写法、`horizon` 分类、退回与升级为 Plan 的规则见 [Ideas](ideas/README.md)。
+Idea 记录尚未决定做的方向：问题具体的候选方向与长期假设。决定要做时，它移入 `plans/` 成为未成型的计划。它写的是设计现在是什么，不是设计怎样形成；讨论过程与搁置的想法不写进 Idea。它不代表路线图承诺。写法、`horizon` 分类、进入 Plans 与退回的规则见 [Ideas](ideas/README.md)。
 
 ### 8.5 Todo
 

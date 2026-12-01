@@ -43,7 +43,7 @@ last_reviewed: 2026-11-29
 | 外部系统或论文的实际调研、横向比较与实验记录 | 本目录 |
 | 独立的调研需求、取证范围与交付要求 | 本目录，与对应报告相互链接 |
 | HiveMemory 的开放假设、架构类比与候选设计 | [Ideas](../ideas/README.md) |
-| 已绑定版本、可验收的实施方案 | [Plans](../plans/README.md) |
+| 已决定要做的设计与实施方案 | [Plans](../plans/README.md) |
 | 对 HiveMemory 自身治理问题的代码调查和风险基线 | [Governance Baselines](../governance/baselines/README.md) |
 | HiveMemory 当前职责、契约与实现行为 | [项目总览](../PROJECT.md)中的当前设计入口 |
 
