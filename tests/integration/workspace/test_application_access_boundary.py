@@ -261,8 +261,6 @@ async def wired(tmp_path):
         target_topic_id,
         interaction_id=None,
         asset_refs=(),
-        new_topic_title=None,
-        new_topic_summary=None,
     ):
         return target_topic_id
 

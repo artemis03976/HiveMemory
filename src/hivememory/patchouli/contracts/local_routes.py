@@ -244,11 +244,13 @@ class PatchouliLocalRoutes:
     @route("topic.prepare")
     async def TOPIC_PREPARE(
         target_topic_id: str,
-        new_topic_title: str | None,
-        new_topic_summary: str | None,
+        user_message: str,
         belong_to: WorkspaceIdentity,
     ) -> str:
-        """确保目标短期话题存在（建新话题时池满，先让最久没用的话题退役），返回真实 topic_id。"""
+        """确保目标短期话题存在（建新话题时池满，先让最久没用的话题退役），返回真实 topic_id。
+
+        ``user_message`` 是这一轮的用户消息，建新话题时作为它的摘要。
+        """
         raise NotImplementedError  # 仅声明签名，不执行此函数。
 
     @route("topic.get")

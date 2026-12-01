@@ -256,7 +256,7 @@ def _continue_previous_topic(
 
 
 def _previous_topic_or_new(selected: TopicRoutingInput) -> TopicRoutingResult:
-    """续接上一轮所在的话题，没有可续接的话题时新建，标题与摘要都为空。
+    """续接上一轮所在的话题，没有可续接的话题时新建。
 
     同一会话的相邻轮次大多仍在同一话题上；只有上一轮的话题仍在本次的
     候选话题中才续接，已退役或被删除的话题不会被续接。会话的第一轮、
@@ -270,11 +270,7 @@ def _previous_topic_or_new(selected: TopicRoutingInput) -> TopicRoutingResult:
 
 
 def _project_topic_routing(output: TopicRoutingResult) -> dict[str, object | None]:
-    return {
-        "topic_id": output.topic_id,
-        "new_topic_title": output.new_topic_title,
-        "new_topic_summary": output.new_topic_summary,
-    }
+    return {"topic_id": output.topic_id}
 
 
 def _select_routed_topic_input(snapshot: GatewayStateSnapshot) -> RoutedTopicInput:
@@ -302,8 +298,6 @@ def _select_analysis_context(
         identity=snapshot.identity_scope.actor_identity,
         candidate_topics=snapshot.candidate_topics,
         topic_id=snapshot.topic_id,
-        new_topic_title=snapshot.new_topic_title,
-        new_topic_summary=snapshot.new_topic_summary,
         routed_topic_data=snapshot.routed_topic_data,
         session_turns=snapshot.session_turns,
     )

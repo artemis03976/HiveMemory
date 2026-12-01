@@ -197,8 +197,6 @@ class _Gateway:
         return GatewayDecisionOutcome(
             decision=GatewayDecision(
                 target_topic_id=self.target_topic_id,
-                new_topic_title="部署",
-                new_topic_summary="部署方式",
                 rewritten_query=message,
                 intent_type=IntentType.CHAT,
                 retrieval_plan=RetrievalPlan(),

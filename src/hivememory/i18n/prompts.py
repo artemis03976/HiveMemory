@@ -195,8 +195,8 @@ _GATEWAY_PROMPT_TEXT_ZH = {
 {session_context}
 
 当前会话最近轮次只用于理解用户输入中的指代与省略，不要回答其中的问题，也不要回答用户输入。
-若输入属于某个活跃话题，target_topic 必须使用列表中的 topic_id；否则使用 NEW_TOPIC，并给出简短的新话题标题和一句话摘要。
-只返回 JSON object，字段固定为 target_topic、new_topic_title、new_topic_summary、reason。""",
+若输入属于某个活跃话题，target_topic 必须使用列表中的 topic_id；否则使用 NEW_TOPIC。
+只返回 JSON object，字段固定为 target_topic、reason。""",
     "query_understanding_prompt": """你是 HiveMemory 的查询分析器。用户输入已完成话题路由，你的任务是结合所属话题的上下文，完成意图识别、查询重写和检索关键词提取。你不负责选择话题。
 
 【所属话题上下文】
@@ -243,8 +243,8 @@ Recent turns in the current session:
 {session_context}
 
 Use the recent session turns only to understand references and omissions in the user input. Do not answer them, and do not answer the user input.
-If the input belongs to an active topic, target_topic must be one of the listed topic IDs. Otherwise use NEW_TOPIC and provide a concise title and one-sentence summary.
-Return only one JSON object with target_topic, new_topic_title, new_topic_summary, and reason.""",
+If the input belongs to an active topic, target_topic must be one of the listed topic IDs. Otherwise use NEW_TOPIC.
+Return only one JSON object with target_topic and reason.""",
     "query_understanding_prompt": """You are HiveMemory's query analyzer. The user input has already been routed to a topic. Using the routed topic's context, perform intent classification, query rewriting, and retrieval keyword extraction. You do not choose the topic.
 
 [Routed Topic Context]

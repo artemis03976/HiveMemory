@@ -259,8 +259,7 @@ async def test_cross_workspace_topic_prepare_is_not_projected_to_a_new_topic(tmp
         await service.prepare_topic(
             identity_scope=isolated,
             target_topic_id=main_topic.topic_id,
-            new_topic_title="不应创建",
-            new_topic_summary="不应创建",
+            user_message="不应创建",
         )
 
     assert store.get(main.workspace_identity, main_topic.topic_id) is not None
@@ -304,8 +303,7 @@ async def test_unknown_cross_workspace_topic_does_not_retire_local_lru_before_re
         await service.prepare_topic(
             identity_scope=isolated,
             target_topic_id=main_topic.topic_id,
-            new_topic_title="不应创建",
-            new_topic_summary="不应创建",
+            user_message="不应创建",
         )
 
     # 拒绝必须发生在 LRU 处理之前；本域原有 Topic 保持可读且未被替换。
@@ -318,20 +316,17 @@ async def test_unknown_cross_workspace_topic_does_not_retire_local_lru_before_re
 
 
 @pytest.mark.asyncio
-async def test_prepare_new_topic_creates_titled_topic_in_scope_workspace(tmp_path):
-    """捕获建立新话题时归属取错 Workspace，或标题与摘要错位、丢失的缺陷。"""
+async def test_prepare_new_topic_creates_topic_in_scope_workspace_from_user_message(tmp_path):
+    """捕获建立新话题时归属取错 Workspace，或这一轮的用户消息在路由之间错位、丢失的缺陷。"""
     service, _, working_set, store = _topic_boundary(tmp_path)
     main = make_identity_scope(user_id="u1", agent_id="a1", workspace_id="main_workspace")
 
     topic_id = await service.prepare_topic(
-        identity_scope=main,
-        target_topic_id="NEW_TOPIC",
-        new_topic_title="部署贪吃蛇",
-        new_topic_summary="讨论贪吃蛇游戏的部署步骤",
+        identity_scope=main, target_topic_id="NEW_TOPIC", user_message="部署贪吃蛇"
     )
 
     topic = store.get(main.workspace_identity, topic_id)
-    assert (topic.topic_title, topic.topic_summary) == ("部署贪吃蛇", "讨论贪吃蛇游戏的部署步骤")
+    assert (topic.topic_title, topic.topic_summary) == ("新建话题", "部署贪吃蛇")
     assert working_set.select_lru_candidate(main.workspace_identity) == topic_id
 
 
@@ -344,14 +339,22 @@ async def test_prepare_new_topic_on_full_pool_retires_topic_least_recently_prepa
     clock = _FakeClock()
     service, _, _, store = _topic_boundary(tmp_path, max_resident_topics=2, clock=clock)
     main = make_identity_scope(user_id="u1", agent_id="a1", workspace_id="main_workspace")
-    first = await service.prepare_topic(identity_scope=main, target_topic_id="NEW_TOPIC")
+    first = await service.prepare_topic(
+        identity_scope=main, target_topic_id="NEW_TOPIC", user_message="第一个"
+    )
     clock.advance(10)
-    await service.prepare_topic(identity_scope=main, target_topic_id="NEW_TOPIC")
+    await service.prepare_topic(
+        identity_scope=main, target_topic_id="NEW_TOPIC", user_message="第二个"
+    )
     clock.advance(10)
 
-    confirmed = await service.prepare_topic(identity_scope=main, target_topic_id=first)
+    confirmed = await service.prepare_topic(
+        identity_scope=main, target_topic_id=first, user_message="回到第一个"
+    )
     clock.advance(10)
-    third = await service.prepare_topic(identity_scope=main, target_topic_id="NEW_TOPIC")
+    third = await service.prepare_topic(
+        identity_scope=main, target_topic_id="NEW_TOPIC", user_message="第三个"
+    )
 
     assert confirmed == first
     assert {

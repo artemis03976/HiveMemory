@@ -113,8 +113,6 @@ def _in_flight(**overrides) -> InFlightTurn:
 def _decision(**overrides) -> GatewayDecision:
     fields = {
         "target_topic_id": "NEW_TOPIC",
-        "new_topic_title": "部署",
-        "new_topic_summary": "讨论部署步骤",
         "rewritten_query": "如何部署",
         "retrieval_plan": RetrievalPlan(),
         "intent_type": IntentType.RAG,

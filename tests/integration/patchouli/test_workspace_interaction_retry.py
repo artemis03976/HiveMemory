@@ -97,8 +97,6 @@ async def test_interaction_retry_preserves_workspace_and_applies_block_once(tmp_
         target_topic_id,
         interaction_id,
         asset_refs=(),
-        new_topic_title=None,
-        new_topic_summary=None,
     ):
         attempts.append((len(attempts) + 1, belong_to))
         if len(attempts) == 1:

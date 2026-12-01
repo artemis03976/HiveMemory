@@ -48,11 +48,7 @@ ROUTING = PassiveTurnRouting(message="测试挂了")
 
 
 def _new_topic_outcome() -> GatewayDecisionOutcome:
-    return GatewayDecisionOutcome(
-        decision=make_gateway_decision(
-            target_topic_id="NEW_TOPIC", new_topic_title="部署", new_topic_summary="讨论部署"
-        )
-    )
+    return GatewayDecisionOutcome(decision=make_gateway_decision(target_topic_id="NEW_TOPIC"))
 
 
 @dataclass
@@ -164,32 +160,17 @@ async def test_system_submits_with_participant_as_initiator(harness):
 @pytest.mark.parametrize(
     ("topic", "expected"),
     [
-        ("topic-1", ("topic-1", None, None)),
-        (
-            make_gateway_decision(
-                target_topic_id="NEW_TOPIC", new_topic_title="部署", new_topic_summary="讨论部署"
-            ),
-            ("NEW_TOPIC", "部署", "讨论部署"),
-        ),
-        (
-            make_gateway_decision(
-                target_topic_id="topic-1", new_topic_title="不应使用", new_topic_summary="不应使用"
-            ),
-            ("topic-1", None, None),
-        ),
+        ("topic-1", "topic-1"),
+        (make_gateway_decision(target_topic_id="NEW_TOPIC"), "NEW_TOPIC"),
     ],
-    ids=["determined-topic", "new-topic-decision", "existing-topic-decision"],
+    ids=["determined-topic", "gateway-decision"],
 )
-async def test_topic_source_decides_requested_topic_and_new_topic_fields(harness, topic, expected):
-    """已确定的话题与 Gateway 的决定不再路由；只有新话题携带标题与摘要，已有话题的元数据不被改写。"""
+async def test_topic_source_decides_requested_topic_without_routing(harness, topic, expected):
+    """已确定的话题与 Gateway 的决定不再路由，直接作为请求的话题提交。"""
     await harness.submit(topic)
 
     [submission] = harness.applied
-    assert (
-        submission["target_topic_id"],
-        submission["new_topic_title"],
-        submission["new_topic_summary"],
-    ) == expected
+    assert submission["target_topic_id"] == expected
     assert harness.gateway_calls == []
 
 
@@ -210,7 +191,7 @@ async def test_passive_turn_is_routed_in_passive_mode_under_system_scope(harness
     )
     assert call["session_turns"] == recent
     [submission] = harness.applied
-    assert (submission["target_topic_id"], submission["new_topic_title"]) == ("NEW_TOPIC", "部署")
+    assert submission["target_topic_id"] == "NEW_TOPIC"
 
 
 @pytest.mark.asyncio

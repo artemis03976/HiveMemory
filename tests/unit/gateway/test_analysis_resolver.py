@@ -148,8 +148,7 @@ async def test_runtime_uses_topic_router_and_llm_resolver() -> None:
     bus = GlobalSystemBus()
     events = RecordingRuntimeEventSink()
     llm_service = ScriptedLLMService(
-        '{"target_topic":"NEW_TOPIC","new_topic_title":"查询分析",'
-        '"new_topic_summary":"验证查询分析解析器","reason":"无匹配话题"}',
+        '{"target_topic":"NEW_TOPIC","reason":"无匹配话题"}',
         '{"intent_type":"RAG",'
         '"rewritten_query":"标准查询的重写结果",'
         '"search_keywords":["标准查询"],'
@@ -199,8 +198,7 @@ async def test_runtime_uses_topic_router_and_llm_resolver() -> None:
 async def test_runtime_falls_back_to_conservative_result_on_analysis_error() -> None:
     bus = GlobalSystemBus()
     llm_service = ScriptedLLMService(
-        '{"target_topic":"NEW_TOPIC","new_topic_title":"查询分析",'
-        '"new_topic_summary":"验证查询分析兜底","reason":"无匹配话题"}',
+        '{"target_topic":"NEW_TOPIC","reason":"无匹配话题"}',
         '{"intent_type":"RAG","rewritten_query":"  "}',
     )
 

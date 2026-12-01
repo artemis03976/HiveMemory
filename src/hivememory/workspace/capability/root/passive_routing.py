@@ -41,7 +41,7 @@ async def route_passive_turn(
     *,
     request_timeout_ms: int,
 ) -> GatewayDecision:
-    """以 PASSIVE_MEMORY 模式取得这一轮的话题路由与新话题的标题和摘要。
+    """以 PASSIVE_MEMORY 模式取得这一轮的话题路由。
 
     Gateway 的异常原样传出，是否可恢复由调用方判断；PASSIVE_MEMORY 返回
     命令结果属于契约错误。

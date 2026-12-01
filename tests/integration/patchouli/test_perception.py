@@ -5,7 +5,8 @@
 Bus（Generation 队列）是边界之外协作者，使用 Mock，时间使用可控时钟。
 
 测试覆盖:
-- receive_interaction: 新建（含提交携带的标题与摘要）/指定话题写入、binding 幂等、话题正被占着时
+- 新话题的标题与摘要：接收交互与为写入预先确定话题都以“新建话题”与这一轮的用户消息建立
+- receive_interaction: 新建/指定话题写入、binding 幂等、话题正被占着时
   排队等且等待不计入时限、等待期间话题离开话题池时按目标不存在失败、未知目标
 - 池满时为新话题腾位置: 最久没用的话题退役、busy 候选改选、接纳失败传播
 - 折叠: 写入之后开始折叠、这一轮不等它；折叠追加只有这一次摘要的折叠记录且不移除交互记录、
@@ -248,23 +249,42 @@ class TestApplyInteraction:
         assert working_set.select_lru_candidate(scope.workspace_identity) == topic_id
 
     @pytest.mark.asyncio
-    async def test_new_topic_uses_submitted_title_and_summary(self, tmp_path):
-        """提交携带的新话题标题与摘要用于建立话题，后续路由依赖它们。"""
+    @pytest.mark.parametrize(
+        ("message", "summary"),
+        [
+            ("部署\n  贪吃蛇游戏", "部署 贪吃蛇游戏"),
+            ("长" * 250, "长" * 200 + "…"),
+            ("", ""),
+        ],
+    )
+    async def test_new_topic_is_summarized_by_the_turns_user_message(
+        self, tmp_path, message, summary
+    ):
+        """新话题的标题是“新建话题”，摘要是这一轮的用户消息，压成一行、截到 200 字；用户消息
+        为空时摘要为空。"""
         familiar, store, _, _ = _make_familiar(tmp_path)
         scope = _identity_scope()
 
         topic_id = await familiar.receive_interaction(
-            _payload(),
+            _payload(message),
             belong_to=scope.workspace_identity,
             from_actor=scope.actor_identity,
-            interaction_id="i-titled",
-            new_topic_title="部署贪吃蛇",
-            new_topic_summary="讨论贪吃蛇游戏的部署步骤",
+            interaction_id="i-new",
         )
 
         topic = store.get(scope.workspace_identity, topic_id)
-        assert topic.topic_title == "部署贪吃蛇"
-        assert topic.topic_summary == "讨论贪吃蛇游戏的部署步骤"
+        assert (topic.topic_title, topic.topic_summary) == ("新建话题", summary)
+
+    @pytest.mark.asyncio
+    async def test_prepared_new_topic_is_summarized_by_the_given_user_message(self, tmp_path):
+        """为写入预先建立的话题同样以“新建话题”与交来的这一轮用户消息建立，那时还没有交互。"""
+        familiar, store, _, _ = _make_familiar(tmp_path)
+        workspace = _identity_scope().workspace_identity
+
+        topic_id = await familiar.prepare_topic("NEW_TOPIC", "部署\n  贪吃蛇游戏", workspace)
+
+        topic = store.get(workspace, topic_id)
+        assert (topic.topic_title, topic.topic_summary) == ("新建话题", "部署 贪吃蛇游戏")
 
     @pytest.mark.asyncio
     async def test_existing_topic_appends_blocks_and_dedupes_bindings(self, tmp_path):
@@ -1005,7 +1025,7 @@ class TestMaintenance:
             tmp_path, settle_after=30, clock=clock, events=events
         )
         scope = _identity_scope()
-        topic_id = await familiar.prepare_topic("NEW_TOPIC", None, None, scope.workspace_identity)
+        topic_id = await familiar.prepare_topic("NEW_TOPIC", "", scope.workspace_identity)
 
         clock.advance(100)
         flushed = await familiar.scan_topics_once()
@@ -1036,7 +1056,7 @@ class TestMaintenance:
         bus.request.side_effect = _accept_settlement_task
         scope = _identity_scope()
         workspace = scope.workspace_identity
-        empty_id = await familiar.prepare_topic("NEW_TOPIC", None, None, workspace)
+        empty_id = await familiar.prepare_topic("NEW_TOPIC", "", workspace)
         store.create(workspace, topic_id="t1")
 
         await _apply_to_topic(familiar, scope, "t1", _medium_turn("a"))
@@ -1234,7 +1254,7 @@ class TestProgressRecord:
 
         stopped = await apply("q1")
         await apply("q2", stopped)
-        await familiar.prepare_topic("NEW_TOPIC", None, None, belong_to)  # 空话题
+        await familiar.prepare_topic("NEW_TOPIC", "", belong_to)  # 空话题
         clock.advance(100)
         fresh = await apply("fresh")
         first_scan = await familiar.scan_topics_once()

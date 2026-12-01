@@ -135,7 +135,11 @@ _ROUTED_CASES = [
         "topic",
         "determine_topic",
         PatchouliRoutes.PREPARE_TOPIC,
-        keywords=(("interaction_id", "import_1"), ("topic_source", make_gateway_decision())),
+        keywords=(
+            ("interaction_id", "import_1"),
+            ("topic_source", make_gateway_decision()),
+            ("user_message", "问题"),
+        ),
     ),
 ]
 # 存储健康与 Agent Profile 不属于任何 Workspace，路由不接收 scope。

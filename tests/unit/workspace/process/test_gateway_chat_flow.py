@@ -655,14 +655,9 @@ async def test_existing_topic_is_determined_before_cpu_and_writes_dispatch_to_it
 async def test_new_topic_without_writes_is_created_by_submission() -> None:
     """Gateway 指向新话题且本轮没有写入：PREPARE 与 Actor 都不建立话题，清单不带话题。
 
-    提交携带 ``NEW_TOPIC`` 与 Gateway 的标题、摘要；done 与会话记录的是交互应用时
-    建立的实际话题。
+    提交携带 ``NEW_TOPIC``；done 与会话记录的是交互应用时建立的实际话题。
     """
-    decision = _decision_outcome(
-        target_topic_id="NEW_TOPIC",
-        new_topic_title="部署讨论",
-        new_topic_summary="讨论部署步骤",
-    )
+    decision = _decision_outcome(target_topic_id="NEW_TOPIC")
     bus, stub = _turn_bus(PatchouliTurnStub(new_topic_id="topic-created"), decision=decision)
     sessions = ConversationSessionService(WorkspaceSessionConfig())
     cpu = ScriptedCPU(result=make_cpu_result())
@@ -673,10 +668,7 @@ async def test_new_topic_without_writes_is_created_by_submission() -> None:
 
     assert stub.prepared_topics == []
     assert cpu.calls[0].manifest.topic_id is None
-    assert [
-        (call["requested_topic_id"], call["new_topic_title"], call["new_topic_summary"])
-        for call in stub.submissions
-    ] == [("NEW_TOPIC", "部署讨论", "讨论部署步骤")]
+    assert [call["requested_topic_id"] for call in stub.submissions] == ["NEW_TOPIC"]
     assert done_data(events)["topic_id"] == "topic-created"
     turns = sessions.get(_workspace(), handle.session_id).turns
     assert [turn.topic_id for turn in turns] == ["topic-created"]
@@ -689,9 +681,7 @@ async def test_submission_waits_for_topic_determination_left_running_by_cpu() ->
     不等待时提交读到空的派发话题，以 ``NEW_TOPIC`` 另建一个话题，交互与写入分落两处。
     提交任务在交付 finalizing 之前已经开始，话题建立到这时才放行。
     """
-    decision = _decision_outcome(
-        target_topic_id="NEW_TOPIC", new_topic_title="部署讨论", new_topic_summary="讨论部署步骤"
-    )
+    decision = _decision_outcome(target_topic_id="NEW_TOPIC")
     bus, stub = _turn_bus(decision=decision)
     install_intent_admission(bus)
     entered, release = asyncio.Event(), asyncio.Event()

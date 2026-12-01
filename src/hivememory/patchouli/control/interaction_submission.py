@@ -74,9 +74,6 @@ class InteractionSubmission:
 
     ``belong_to`` 与 ``from_actor`` 分别承载归属与本轮发起者；
     ``payload`` 只承载内容与生成意图，不内嵌身份事实。
-    ``new_topic_title``/``new_topic_summary`` 是提交方（Gateway 判定新建
-    话题时）给出的新话题标题与摘要，只在 ``requested_topic_id`` 为
-    ``NEW_TOPIC`` 时允许非空；缺省时感知以默认标题建立话题。
     """
 
     belong_to: WorkspaceIdentity
@@ -87,8 +84,6 @@ class InteractionSubmission:
     ordering_key: str
     origin: InteractionOrigin
     correlation: Mapping[str, str]
-    new_topic_title: str | None = None
-    new_topic_summary: str | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.belong_to, WorkspaceIdentity):
@@ -102,16 +97,6 @@ class InteractionSubmission:
             raise ValueError("origin must be active_chat, import_bus or workspace_port")
         if not isinstance(self.correlation, Mapping):
             raise TypeError("correlation must be a mapping")
-        for field_name in ("new_topic_title", "new_topic_summary"):
-            value = getattr(self, field_name)
-            if value is not None and not isinstance(value, str):
-                raise TypeError(f"{field_name} must be a string or None")
-        if self.requested_topic_id != "NEW_TOPIC" and (
-            self.new_topic_title is not None or self.new_topic_summary is not None
-        ):
-            # 已有话题的标题与摘要由话题自身持有，提交不能借此改写它们。
-            raise ValueError("new topic title and summary require requested_topic_id NEW_TOPIC")
-
         if not all(
             isinstance(key, str) and isinstance(value, str)
             for key, value in self.correlation.items()
@@ -120,14 +105,13 @@ class InteractionSubmission:
 
 
 class InteractionSubmissionCodec:
-    """InteractionSubmission 的 v8 canonical JSON codec。
+    """InteractionSubmission 的 v9 canonical JSON codec。
 
-    携带新话题的标题与摘要；载荷的事件可以包含子 Agent 交回的消息，助手正文、
-    思考与调用可以带响应序号。
+    载荷的事件可以包含子 Agent 交回的消息，助手正文、思考与调用可以带响应序号。
     """
 
     kind = "patchouli.interaction_submission"
-    schema_version = 8
+    schema_version = 9
 
     def encode(self, submission: InteractionSubmission) -> object:
         if not isinstance(submission, InteractionSubmission):
@@ -141,8 +125,6 @@ class InteractionSubmissionCodec:
             "ordering_key": submission.ordering_key,
             "origin": submission.origin,
             "correlation": dict(submission.correlation),
-            "new_topic_title": submission.new_topic_title,
-            "new_topic_summary": submission.new_topic_summary,
         }
 
     def decode(self, payload: object) -> InteractionSubmission:
@@ -159,8 +141,6 @@ class InteractionSubmissionCodec:
                 "ordering_key",
                 "origin",
                 "correlation",
-                "new_topic_title",
-                "new_topic_summary",
             },
             field_name="interaction submission payload",
         )
@@ -185,8 +165,6 @@ class InteractionSubmissionCodec:
             ordering_key=payload["ordering_key"],
             origin=payload["origin"],
             correlation=correlation,
-            new_topic_title=payload["new_topic_title"],
-            new_topic_summary=payload["new_topic_summary"],
         )
         # 部分嵌套 Pydantic DTO 为兼容历史入口会忽略额外字段；codec 边界必须
         # 重新编码完整领域对象并要求规范等值，防止任何层级的篡改被静默吞掉。
@@ -247,8 +225,6 @@ class InteractionSubmissionHandler(
             target_topic_id=payload.requested_topic_id,
             interaction_id=payload.interaction_id,
             asset_refs=asset_refs,
-            new_topic_title=payload.new_topic_title,
-            new_topic_summary=payload.new_topic_summary,
         )
         return InteractionSubmissionResult(
             interaction_id=payload.interaction_id,

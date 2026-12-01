@@ -45,9 +45,7 @@ from tests.helpers.workspace import (
 )
 
 #: Gateway 为这一轮给出的新话题决定：派发话题要等第一次写入时建立。
-NEW_TOPIC_DECISION = make_gateway_decision(
-    target_topic_id="NEW_TOPIC", new_topic_title="新话题", new_topic_summary="新话题摘要"
-)
+NEW_TOPIC_DECISION = make_gateway_decision(target_topic_id="NEW_TOPIC")
 
 
 def profile_of(agent_id):
@@ -305,7 +303,8 @@ async def test_concurrent_dispatch_topic_requests_determine_the_topic_once_as_sy
     """主线程与子线程同时取得派发话题：这一轮只确定一次，二者得到同一个话题。
 
     话题确定是系统级操作，以进程记录的系统 root 工作 actor 执行，按 Gateway 的
-    新话题决定以其标题与摘要建立；确定之后派发话题冻结，此后的请求直接返回。
+    新话题决定建立，交给话题准备的用户消息是进程请求的消息；确定之后派发话题冻结，
+    此后的请求直接返回。
     """
     chain = await make_process_threads()
     child = chain.threads.derive_child(parent=chain.main, profile=profile_of("worker"))
@@ -326,11 +325,7 @@ async def test_concurrent_dispatch_topic_requests_determine_the_topic_once_as_sy
     )
     assert call["identity_scope"].actor_identity == system
     assert call["identity_scope"].workspace_identity == chain.access.default_workspace
-    assert (call["target_topic_id"], call["new_topic_title"], call["new_topic_summary"]) == (
-        "NEW_TOPIC",
-        "新话题",
-        "新话题摘要",
-    )
+    assert (call["target_topic_id"], call["user_message"]) == ("NEW_TOPIC", "派生")
 
 
 @pytest.mark.asyncio

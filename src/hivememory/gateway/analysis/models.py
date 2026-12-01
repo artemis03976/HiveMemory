@@ -22,8 +22,6 @@ class UserQueryAnalysisContext(BaseModel):
     identity: ActorIdentity
     candidate_topics: CandidateTopics
     topic_id: str
-    new_topic_title: str | None = None
-    new_topic_summary: str | None = None
     routed_topic_data: TopicData | None = None
     session_turns: tuple[GatewaySessionTurn, ...] = ()
 

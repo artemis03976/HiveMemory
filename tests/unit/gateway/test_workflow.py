@@ -318,7 +318,6 @@ async def test_topic_routing_failure_continues_previous_topic_while_it_is_a_cand
 
     assert result.kind == "decision"
     assert result.decision.target_topic_id == expected_target
-    assert result.decision.new_topic_title is None
 
 
 @pytest.mark.parametrize(
@@ -343,7 +342,6 @@ async def test_empty_message_continues_previous_topic_without_asking_the_router(
 
     assert result.kind == "decision"
     assert result.decision.target_topic_id == expected_target
-    assert result.decision.new_topic_title is None
     router.route.assert_not_awaited()
 
 

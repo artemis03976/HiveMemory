@@ -103,9 +103,7 @@ async def test_submitted_turns_are_saved_with_applied_topic_and_agents_can_switc
     bus = GlobalSystemBus()
 
     async def gateway(**kwargs):
-        return GatewayDecisionOutcome(
-            decision=make_gateway_decision(target_topic_id="NEW_TOPIC", new_topic_title="新话题")
-        )
+        return GatewayDecisionOutcome(decision=make_gateway_decision(target_topic_id="NEW_TOPIC"))
 
     async def profile(agent_id, **kwargs):
         return OMNI_DOLL_PROFILE

@@ -34,9 +34,9 @@
 
 接收一轮交互（``receive_interaction``，交互提交队列调用）
     看什么：目标是不是新话题；新话题时池是否已满。
-    做什么：池满时先让最久没用的话题退役（见“池满时为新话题腾位置”），建立新话题；取 lease
-        追加这一轮，话题正被占着（折叠或沉淀中）时排队等；刷新访问时间。写入之后工作视图超过
-        折叠阈值时开始一次折叠（见“折叠”），这一轮的结果不等它。
+    做什么：池满时先让最久没用的话题退役（见“池满时为新话题腾位置”），建立新话题（见“新话题的
+        标题与摘要”）；取 lease 追加这一轮，话题正被占着（折叠或沉淀中）时排队等；刷新访问时间。
+        写入之后工作视图超过折叠阈值时开始一次折叠（见“折叠”），这一轮的结果不等它。
     推进：``interaction_count``。
     失败：确定目标话题（含为新话题腾位置）超过时限时以超时失败，排队等 lease 不计入这个时限，
         等待的上限由占着话题的那件事自己的时限决定；池满且全部话题正被占用时以
@@ -128,6 +128,13 @@
     推进：日志停在上一次记下的位置。
     失败：重启后池中的话题由话题扫描重新沉淀，退役的话题在启动时重新发起最后一次沉淀。
 
+新话题的标题与摘要
+==================
+
+新话题建立时，标题是“新建话题”，摘要是这一轮的用户消息，压成一行、截到话题池节选的长度；用户
+消息为空时摘要为空。接收交互与为写入预先确定话题两条路都这样建立：路由凭候选话题的标题与摘要
+认出它，这一轮的用户消息是建立时手上对这个话题仅有的描述。
+
 lease
 =====
 
@@ -172,6 +179,7 @@ from hivememory.core.models import (
     TopicData,
     WorkspaceAssetRef,
     WorkspaceIdentity,
+    topic_excerpt,
 )
 from hivememory.core.protocol.models import InteractionPayload
 from hivememory.engines.perception.fold_summary import FoldSummaryWriter
@@ -254,31 +262,27 @@ class PerceptionFamiliar:
         target_topic_id: str = "NEW_TOPIC",
         interaction_id: str | None = None,
         asset_refs: tuple[WorkspaceAssetRef, ...] = (),
-        new_topic_title: str | None = None,
-        new_topic_summary: str | None = None,
     ) -> str:
         """把这一轮与首次使用的附件绑定追加到目标话题，返回真实 topic_id；触发规则见模块说明的
         触发表：接收一轮交互。
 
         追加必须是最后一个可能失败的步骤：提交队列只允许没有成功的交互重新提交，同一轮因此不会
-        写入两次，在追加之后加入可能失败的步骤会破坏这一点。目标为 ``NEW_TOPIC`` 时以提交携带的
-        标题与摘要建立话题（缺省时用默认标题），后续路由依赖候选话题的标题与摘要。话题正被占着时
-        排队等，写入之后需要折叠就开始一次折叠，这一轮的结果不等它。
+        写入两次，在追加之后加入可能失败的步骤会破坏这一点。目标为 ``NEW_TOPIC`` 时以这一轮的用户
+        消息建立话题。话题正被占着时排队等，写入之后需要折叠就开始一次折叠，这一轮的结果不等它。
         """
         logger.debug(
             "PerceptionFamiliar 接收一轮交互: interaction_id=%s target_topic_id=%s",
             interaction_id,
             target_topic_id,
         )
+        block = self._engine.build_block(payload, from_actor)
         async with asyncio.timeout(self._apply_timeout_seconds):
             topic_id = await self._ensure_topic(
                 belong_to,
                 target_topic_id,
                 created_by="interaction",
-                topic_title=new_topic_title,
-                topic_summary=new_topic_summary,
+                user_message=block.user_message,
             )
-        block = self._engine.build_block(payload, from_actor)
 
         # 话题正被折叠或沉淀占着时排队等它做完；等待不计入上面的时限，否则一次较长的折叠会让排在
         # 后面的交互超时失败。
@@ -317,19 +321,18 @@ class PerceptionFamiliar:
     async def prepare_topic(
         self,
         target_topic_id: str,
-        new_topic_title: str | None,
-        new_topic_summary: str | None,
+        user_message: str,
         belong_to: WorkspaceIdentity,
     ) -> str:
         """为写入预先确定话题：确保目标话题存在并刷新访问时间，返回真实 topic_id；建新话题时的
-        规则见模块说明的触发表：池满时为新话题腾位置。
+        规则见模块说明的触发表：池满时为新话题腾位置。``user_message`` 是这一轮的用户消息，
+        建新话题时用作它的摘要。
         """
         topic_id = await self._ensure_topic(
             belong_to,
             target_topic_id,
             created_by="prepare",
-            topic_title=new_topic_title,
-            topic_summary=new_topic_summary,
+            user_message=user_message,
         )
         self._working_set.touch(belong_to, topic_id)
         return topic_id
@@ -838,14 +841,13 @@ class PerceptionFamiliar:
         target_topic_id: str,
         *,
         created_by: Literal["interaction", "prepare"],
-        topic_title: str | None = None,
-        topic_summary: str | None = None,
+        user_message: str,
     ) -> str:
         """确保目标话题存在并返回真实 topic_id，接收交互与为写入预先确定话题共用。
 
         目标是已有话题时它必须在池中，不在时抛出 :class:`ResourceNotFoundError`；目标为
-        ``NEW_TOPIC`` 时池满先让最久没用的话题退役，再建立话题并登记驻留。``created_by`` 只用于
-        新建话题的事件。
+        ``NEW_TOPIC`` 时池满先让最久没用的话题退役，再建立话题并登记驻留，标题与摘要见模块说明的
+        “新话题的标题与摘要”。``created_by`` 只用于新建话题的事件。
         """
         if target_topic_id != "NEW_TOPIC":
             if self._store.get(belong_to, target_topic_id) is None:
@@ -855,9 +857,7 @@ class PerceptionFamiliar:
             return target_topic_id
         await self._retire_lru_for_new_topic(belong_to)
         topic = self._store.create(
-            belong_to,
-            topic_title=topic_title or "新建话题",
-            topic_summary=topic_summary or "",
+            belong_to, topic_summary=topic_excerpt(" ".join(user_message.split()))
         )
         # 创建即入池：避免 Store 有记录而 WorkingSet 不可见的孤儿窗口。
         self._working_set.touch(belong_to, topic.topic_id)

@@ -41,8 +41,6 @@ class GatewayStateSnapshot:
     command_parse_result: CommandParseResult | None
     routed_topic_data: TopicData | None
     topic_id: str | None
-    new_topic_title: str | None
-    new_topic_summary: str | None
     user_query_analysis: UserQueryAnalysisResult | None
     session_turns: tuple[GatewaySessionTurn, ...] = ()
     designated_topic_id: str | None = None
@@ -67,8 +65,6 @@ class GatewayExecutionState:
     command_parse_result: CommandParseResult | None = None
     flow_end_reason: str | None = None
     topic_id: str | None = None
-    new_topic_title: str | None = None
-    new_topic_summary: str | None = None
     routed_topic_data: TopicData | None = None
     user_query_analysis: UserQueryAnalysisResult | None = None
     status: ExecutionStateStatus = ExecutionStateStatus.RUNNING
@@ -82,8 +78,6 @@ class GatewayExecutionState:
             "l1_result",
             "command_parse_result",
             "topic_id",
-            "new_topic_title",
-            "new_topic_summary",
             "routed_topic_data",
             "user_query_analysis",
         }
@@ -103,8 +97,6 @@ class GatewayExecutionState:
             command_parse_result=self.command_parse_result,
             routed_topic_data=self.routed_topic_data,
             topic_id=self.topic_id,
-            new_topic_title=self.new_topic_title,
-            new_topic_summary=self.new_topic_summary,
             user_query_analysis=self.user_query_analysis,
         )
 
@@ -172,8 +164,6 @@ class GatewayExecutionState:
         outcome = GatewayDecisionOutcome(
             decision=GatewayDecision(
                 target_topic_id=self.topic_id,
-                new_topic_title=self.new_topic_title,
-                new_topic_summary=self.new_topic_summary,
                 rewritten_query=analysis.rewritten_query,
                 search_keywords=tuple(analysis.search_keywords),
                 retrieval_plan=RetrievalPlan(

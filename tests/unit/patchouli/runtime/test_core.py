@@ -223,7 +223,7 @@ class TestRuntimeTopicPool:
 
         report = await runtime.restore_topic_pool()
         topic_id = await runtime.perception_familiar.prepare_topic(
-            "NEW_TOPIC", "新话题", "", _workspace()
+            "NEW_TOPIC", "新话题", _workspace()
         )
 
         assert report.restored == 3
