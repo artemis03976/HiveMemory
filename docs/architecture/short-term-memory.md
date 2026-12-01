@@ -28,7 +28,7 @@ related_docs:
   - docs/workspace/sessions.md
   - docs/alice/agent-runtime.md
   - docs/system/import-bus.md
-last_reviewed: 2026-11-28
+last_reviewed: 2026-11-30
 ---
 
 # 短期记忆
@@ -154,7 +154,7 @@ agent 与用户的对话会越来越长。模型的上下文有上限，所以 h
 - **写不成时**：模型不可用、出错、超时或输出不合格时，这一次的摘要只有标题和代码取出的部分，并注明缺了模型写的部分；折叠照常完成，否则工作视图会一直涨。此前的摘要不受影响。
 - **原文不删**：被折叠的轮次仍留在话题里，沉淀时全部原文照样存进记忆的来源记录。只是读材料的模型在较早的部分只看得到摘要。
 - **只为材料服务**：折叠回答的是“读材料的模型需要保留什么”，与话题进行到哪一步无关。它不产出话题的进展，也不触发沉淀。折叠摘要不给前台，也不给 Gateway：话题池、话题选择器与话题路由看的是进展记录。
-- **不拖慢交互**：折叠在一轮写进话题之后单独排队进行，这一轮的提交不等它；同一话题的下一轮要等折叠结束。
+- **不拖慢交互**：折叠在一轮写进话题之后另行开始，这一轮的提交不等它。折叠在等摘要的整个期间占着话题，同一话题的下一轮排队等它做完再写入；这段等待不计入应用的时限，否则一次较长的折叠会让排在后面的交互超时失败。写进展记录不占用话题，交互不等它。同一话题同时只有一件维护（折叠或写进展记录）在做，另一件的触发留到下一次判断。
 
 ### 4.5 沉淀
 
@@ -281,7 +281,7 @@ plugin 模式下，HiveMemory 不在每一轮开头主动推送话题内容。�
 
 **关闭时**：
 
-1. 先停掉话题的维护：进行中的折叠和进展记录被取消，不留下写了一半的结果；
+1. 先停掉话题的维护：进行中的折叠和进展记录被取消，不留下写了一半的结果，正在等折叠的交互也因此写得进去；
 2. 再把已经收到的交互写完；
 3. 话题不在关闭时沉淀或退役；
 4. 记忆生成队列中，已经开始写记忆的沉淀会写完，还没开始的取消；写入、更新与合并任务保存下来，下次启动后继续。
@@ -321,7 +321,7 @@ plugin 模式下，HiveMemory 不在每一轮开头主动推送话题内容。�
   - 一次折叠的输入太大时，模型更可能超时或超出窗口，这一次只剩代码取出的部分；
   - 被折叠的轮次在记忆生成与写进展记录里只剩摘要：话题长时间连续工作时，按量写进展记录与沉淀会在折叠之前处理掉大部分交互，但折叠时还没处理的那部分只能依据摘要来写（第 4.5 节的大小关系）；
   - 折叠摘要只增长：每次折叠追加一份，不再压缩；代码取出的部分也没有总量上限。
-- **维护占用提交队列**：折叠与写进展记录各占用交互提交队列的一个执行槽（共 4 个），一次最多 60 秒；其间同一话题新到的交互要等待。
+- **折叠期间同一话题的交互要等**：折叠在等摘要的整个期间（至多 60 秒）占着话题，其间同一话题新到的交互排队等它，并占着交互提交队列 4 个执行槽中的一个；导入等待应用超过 30 秒时以 503 交回，连接器重发时继续等。
 - **并发建话题**：同时建两个新话题时，容量检查有一个短暂的竞态窗口。
 - **未覆盖的模式**：controller 模式下话题的进展还没有进入 Alice 的上下文，Alice 也不能读当前话题；Codex、pi 与 DeepSeek Harness 压缩之后不推送。
 
@@ -338,7 +338,8 @@ plugin 模式下，HiveMemory 不在每一轮开头主动推送话题内容。�
 | 话题（读取值） | `TopicData`；一条进展记录是 `TopicProgressEntry`，一次折叠是 `TopicFold`（`summary` 只存这一次的摘要，`TopicData.fold_summary` 按顺序拼接）；话题池界面读的快照是 `TopicSnapshot` |
 | 一轮交互在话题里的形式 | `LogicalBlock`（这一轮的事件集加 block id、时间与 token 估算） |
 | 编排话题的一生 | `PerceptionFamiliar`（`patchouli/services/perception.py`），模块说明里有逐个触发的处理与占用规则 |
-| 话题池、最久没用的顺序与占用 | `TopicWorkingSet`；每个驻留话题一条 `ResidentTopic`；同一话题的占用叫 lease |
+| 话题池、最久没用的顺序与占用 | `TopicWorkingSet`；每个驻留话题一条 `ResidentTopic`；同一话题的占用叫 lease，接收交互与折叠用 `acquire_waiting` 排队等（放开时直接交给排在最前的等待者），沉淀、删除与为新话题腾位置用 `acquire` 试一次 |
+| 折叠与写进展记录的执行 | `PerceptionFamiliar` 的维护任务表，每个话题至多一件；写入之后开始折叠，话题扫描开始写进展记录；关闭时 `close_maintenance` 取消进行中的 |
 | 生成的时机 | 话题扫描 `PerceptionFamiliar.scan_topics_once` 逐个检查 `TopicWorkingSet.list_unleased()` 给出的话题（没有被占用的驻留话题与各自停下的秒数），先写进展记录、再沉淀，两者共用 `_advance_reason` 判断位置该不该往前推；积了多少是位置之后各轮 `LogicalBlock.total_tokens` 之和，已经折叠的轮次也计入；沉淀的原因是 `TriggerReason`（停下为 `IDLE_TIMEOUT`，按量为 `VOLUME_THRESHOLD`），只作记录，不影响处理 |
 | 日志与存储 | `ShortTermMemoryStore`（每件事一个写入方法），套用记录的函数在 `memory_library/topic_log.py`，文件由 `JsonlShortTermStorage` 读写 |
 | 写进展记录、写折叠摘要 | `ProgressRecordWriter`；`LLMFoldSummaryWriter`（模型以 JSON 写五栏：`decisions`、`rejected`、`facts`、`preferences`、`files`）与 `RuleFoldSummaryWriter`（只有标题与代码取出的部分）；两者共用 `material.render_numbered_turn` 渲染轮次 |
@@ -387,7 +388,7 @@ plugin 模式下，HiveMemory 不在每一轮开头主动推送话题内容。�
   - 新建话题发 `topic.created`；
   - 每次沉淀或退役发 `topic.settled`，在交给记忆生成时发出，不等沉淀完成。`reason` 是 `idle_timeout`（停下）、`volume_threshold`（按量）、`manual_settle`（手动沉淀并退役）或 `lru_eviction`（池满）；按量的沉淀不退役，所以话题日志的退役记录里不会出现 `volume_threshold`；
   - 删除话题发 `topic.deleted`；
-  - 折叠与写进展记录不发话题事件，出现在工作队列的 `work.*` 事件中。
+  - 写下一条折叠记录发 `topic.folded`，写下一条进展记录发 `topic.progress_recorded`；这两件维护失败时也发同一个事件，结局在 `status`（`completed` 或 `failed`），失败时 `reason` 为 `topic_fold_failed` 或 `progress_record_failed`，`data` 带耗时与异常类名；没有可写的、关闭时被取消的不发。
 - **启动读回**：一次 `patchouli.restore_topic_pool` 操作，报告读回的话题数、待重新沉淀的退役话题数与放到一边的日志数；有日志放到一边时级别为 error。
 - **日志原因码**：`progress_record_failed`、`topic_fold_failed`、`fold_summary_no_model`、`fold_summary_model_failed`、`topic_log_partial_line`、`topic_log_unreadable`。
 - **压缩后的指针**：没有放指针时，插件日志写 `topic pointer not injected`。

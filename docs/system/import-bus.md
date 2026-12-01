@@ -45,7 +45,7 @@ related_plans:
   - docs/archive/plans/codex-plugin-integration.md
   - docs/archive/plans/pi-plugin-integration.md
   - docs/archive/plans/claude-code-wake-turns.md
-last_reviewed: 2026-11-26
+last_reviewed: 2026-11-30
 ---
 
 # Import Bus
@@ -181,7 +181,7 @@ Import Bus 只向记忆网络输入：它不检索记忆，也不向调用方返
 - 仍为 `pending`（等待超时）：返回 503（`import_bus.unavailable`，reason `apply_pending`）；重发时查到仍在应用，只继续等待；
 - `failed`：返回 500（`import_bus.apply_failed`）；重发时重新路由并再次提交。
 
-等待的代价是每次导入多等一次应用。话题折叠不在应用内：触发折叠的一轮写入后即确认；同一话题的下一轮在提交队列中等待折叠结束，超过 `apply_wait_seconds` 时以 503 `apply_pending` 交回，重发时只继续等待（[短期记忆](../architecture/short-term-memory.md#44-折叠)第 4.4 节）。已接纳的交互在等待时查不到属于契约违约，root API 以 `RuntimeError` 原样传播。
+等待的代价是每次导入多等一次应用。话题折叠不在应用内：触发折叠的一轮写入后即确认；同一话题的下一轮等折叠做完、放开话题之后才写入，超过 `apply_wait_seconds` 时以 503 `apply_pending` 交回，重发时只继续等待（[短期记忆](../architecture/short-term-memory.md#44-折叠)第 4.4 节）。已接纳的交互在等待时查不到属于契约违约，root API 以 `RuntimeError` 原样传播。
 
 ### 4.7 写入与读当前话题时确定话题
 

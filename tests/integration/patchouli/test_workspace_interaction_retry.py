@@ -2,7 +2,7 @@
 
 测试驱动 InteractionSubmissionQueue、真实 InteractionSubmissionHandler 与
 PerceptionFamiliar（Engine + WorkingSet + Store）。retry 在调用感知之前注入确定性
-的瞬态错误；折叠由折叠摘要写作者的替身控制何时返回。
+的瞬态错误；折叠由感知在写入之后开始，折叠摘要写作者的替身控制它何时返回。
 """
 
 from __future__ import annotations
@@ -145,10 +145,10 @@ async def test_interaction_retry_preserves_workspace_and_applies_block_once(tmp_
 
 
 @pytest.mark.asyncio
-async def test_fold_runs_after_apply_and_next_same_topic_submission_follows_it(
+async def test_fold_runs_after_apply_and_next_same_topic_submission_waits_for_it(
     tmp_path,
 ) -> None:
-    """交互不等折叠即完成；同一话题的下一次提交在折叠写回之后才写入话题。"""
+    """交互不等折叠即完成；同一话题的下一次提交等折叠写回、放开话题之后才写入，不失败。"""
     store = ShortTermMemoryStore(JsonlShortTermStorage(tmp_path / "topics"))
     summary_started = asyncio.Event()
     release_summary = asyncio.Event()
@@ -159,7 +159,7 @@ async def test_fold_runs_after_apply_and_next_same_topic_submission_follows_it(
         nonlocal summary_calls
         summary_calls += 1
         if summary_calls > 1:
-            # 第三次提交触发的折叠停在摘要上，由队列停止时取消，不改动话题。
+            # 第三次提交触发的折叠停在摘要上，由关闭维护取消，不改动话题。
             await asyncio.Event().wait()
         summary_started.set()
         await release_summary.wait()
@@ -178,7 +178,7 @@ async def test_fold_runs_after_apply_and_next_same_topic_submission_follows_it(
         from_actor=scope.actor_identity,
         interaction_id="i-first",
     )
-    queue = InteractionSubmissionQueue(familiar.receive_interaction, maintenance=familiar)
+    queue = InteractionSubmissionQueue(familiar.receive_interaction)
 
     def submission(interaction_id: str, message: str) -> InteractionSubmission:
         return InteractionSubmission(
@@ -202,6 +202,7 @@ async def test_fold_runs_after_apply_and_next_same_topic_submission_follows_it(
         third_outcome = await queue.wait(third, timeout=2)
     finally:
         release_summary.set()
+        await familiar.close_maintenance()
         await queue.stop()
 
     assert second_outcome.state is WorkState.SUCCEEDED

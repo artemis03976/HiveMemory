@@ -77,7 +77,7 @@ function groupPrimaryEvents(events: RuntimeEvent[]): { groups: Map<string, Group
 
 /**
  * work 事件挂到它所服务的运行：生成 work 挂到同一 task 的生成运行，交互提交挂到交互标识相同的
- * 导入或对话（对话的交互标识就是进程标识），话题折叠各自合成一次运行；挂不上的自成一次运行。
+ * 导入或对话（对话的交互标识就是进程标识）；挂不上的自成一次运行。
  */
 function attachWorkEvents(groups: Map<string, Group>, workEvents: RuntimeEvent[]): void {
   const interactionOwner = new Map<string, string>();
@@ -92,19 +92,16 @@ function attachWorkEvents(groups: Map<string, Group>, workEvents: RuntimeEvent[]
   for (const event of workEvents) {
     const workId = event.task_id ?? '';
     let key: string | undefined;
-    let kind: RunKind = 'system';
     if (workId.startsWith('memory_generation:')) {
       const taskKey = `task:${workId.slice('memory_generation:'.length)}`;
       if (groups.has(taskKey)) key = taskKey;
     } else if (workId.startsWith('interaction:')) {
       key = interactionOwner.get(workId.slice('interaction:'.length));
-    } else if (workId.startsWith('topic_fold:')) {
-      kind = 'topic';
     }
     key ??= `work:${workId || event.event_id}`;
     const group = groups.get(key);
     if (group) group.events.push(event);
-    else groups.set(key, { key, kind, events: [event] });
+    else groups.set(key, { key, kind: 'system', events: [event] });
   }
 
   for (const group of groups.values()) {
@@ -132,7 +129,13 @@ const TERMINAL_BY_KIND: Record<RunKind, Record<string, RunStatus>> = {
     'memory.task.failed': 'failed',
   },
   maintenance: { 'maintenance.task.completed': 'completed', 'maintenance.task.failed': 'failed' },
-  topic: { 'topic.created': 'completed', 'topic.settled': 'completed', 'topic.deleted': 'completed' },
+  topic: {
+    'topic.created': 'completed',
+    'topic.settled': 'completed',
+    'topic.deleted': 'completed',
+    'topic.folded': 'completed',
+    'topic.progress_recorded': 'completed',
+  },
   system: {
     'system.ready': 'completed',
     'system.start_failed': 'failed',
@@ -161,6 +164,8 @@ function findTerminal(kind: RunKind, events: RuntimeEvent[]): Terminal | null {
 
   const table = TERMINAL_BY_KIND[kind];
   const terminal = findLastEvent(events, (event) => event.event_type in table);
+  // 折叠与写进展记录失败时也发同一个事件，结局在 status。
+  if (terminal && kind === 'topic' && terminal.status === 'failed') return { status: 'failed', event: terminal };
   if (terminal) return { status: table[terminal.event_type], event: terminal };
 
   // 只有 work 事件的运行：重试排队或重新开始执行之后又回到进行中。
@@ -209,7 +214,9 @@ function describeTitle(kind: RunKind, events: RuntimeEvent[]): { title: string; 
       }
       if (first.event_type === 'topic.deleted') return { title: '话题删除', subtitle: topic };
       if (first.event_type === 'topic.created') return { title: '话题建立', subtitle: topic };
-      return { title: '话题折叠', subtitle: first.task_id ?? '' };
+      if (first.event_type === 'topic.folded') return { title: '话题折叠', subtitle: topic };
+      if (first.event_type === 'topic.progress_recorded') return { title: '写进展记录', subtitle: topic };
+      return { title: first.event_type, subtitle: topic };
     }
     case 'system': {
       if (first.event_type === 'system.starting' || first.event_type === 'system.ready') {

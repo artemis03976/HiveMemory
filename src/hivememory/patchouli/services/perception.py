@@ -35,34 +35,41 @@
 接收一轮交互（``receive_interaction``，交互提交队列调用）
     看什么：目标是不是新话题；新话题时池是否已满。
     做什么：池满时先让最久没用的话题退役（见“池满时为新话题腾位置”），建立新话题；取 lease
-        追加这一轮；刷新访问时间。提交队列在应用之后看工作视图是否超过折叠阈值，超过时排一项
-        折叠。
+        追加这一轮，话题正被占着（折叠或沉淀中）时排队等；刷新访问时间。写入之后工作视图超过
+        折叠阈值时开始一次折叠（见“折叠”），这一轮的结果不等它。
     推进：``interaction_count``。
-    失败：话题正被占用时以 ``TopicBusyError`` 失败，提交队列稍后重试（有次数上限）；目标话题
-        已不在池中时以 ``ResourceNotFoundError`` 失败，提交方可以重新路由后再交。追加这一轮是
-        最后一个可能失败的步骤，失败时这一轮没有写入；已经建立的新话题没有交互，由话题扫描退役。
+    失败：确定目标话题（含为新话题腾位置）超过时限时以超时失败，排队等 lease 不计入这个时限，
+        等待的上限由占着话题的那件事自己的时限决定；池满且全部话题正被占用时以
+        ``TopicBusyError`` 失败，提交队列稍后重试（有次数上限）；目标话题已不在池中时以
+        ``ResourceNotFoundError`` 失败，提交方可以重新路由后再交，排队期间话题被退役或删除也是
+        这样。追加这一轮是最后一个可能失败的步骤，失败时这一轮没有写入；已经建立的新话题没有
+        交互，由话题扫描退役。
 
-折叠（``fold_topic``，交互提交队列的维护项）
-    看什么：工作视图的 token 是否超过折叠阈值，轮数是否多于保留的最近几轮。
-    做什么：取 lease，为工作视图除最近几轮外的轮次写这一次的摘要，追加一条折叠记录；此前的
-        折叠记录与交互记录都不变。
+折叠（``fold_topic``，接收一轮交互之后作为话题的维护开始）
+    看什么：工作视图的 token 是否超过折叠阈值，轮数是否多于保留的最近几轮；同一话题已有一件
+        维护在做、或维护已关闭时这一次不开始。
+    做什么：取 lease（话题正被占着时排队等），在等摘要的整个期间占着它，为工作视图除最近几轮
+        外的轮次写这一次的摘要，追加一条折叠记录；此前的折叠记录与交互记录都不变。写下时发出
+        ``topic.folded``。
     推进：``folded_until``。
     失败：摘要模型超时、提供商失败或输出不合格时，这一次的摘要只有标题与规则抽取的部分，折叠
-        照常提交；其他错误使这一项失败、不折叠，下一次接收交互时重新判断。话题正被占用时提交
-        队列重试；已退役或删除时直接结束。关闭时进行中的被取消，什么也不写。
+        照常提交；其他错误使这一次失败、不折叠，记日志并发出失败的 ``topic.folded``，下一次
+        接收交互时重新判断。已退役或删除时直接结束。关闭时进行中的被取消，什么也不写。
 
-写进展记录（话题扫描排入维护项，``write_progress_entry`` 执行）
+写进展记录（话题扫描开始一件话题的维护，``write_progress_entry`` 执行）
     看什么：``progress_failed_until`` 小于 ``interaction_count``；``recorded_until`` 该往前推，
         阈值是 ``progress_record_after_seconds`` 与 ``progress_record_after_tokens``。没有写进展
         记录的模型时不写。
-    做什么：排一项维护；执行时不取 lease，以旧进展记录与 ``recorded_until`` 之后的交互写一条，
-        写完才追加；不刷新访问时间。这些交互的开头已经被折叠时（``recorded_until`` 小于
+    做什么：开始一件维护，扫描不等它写完；执行时不取 lease，交互因此不等它；以旧进展记录与
+        ``recorded_until`` 之后的交互写一条，写完才追加，追加时发出 ``topic.progress_recorded``；
+        不刷新访问时间。这些交互的开头已经被折叠时（``recorded_until`` 小于
         ``folded_until``），被折叠的部分只给覆盖它们的折叠记录的摘要，其后给原文：写进展记录
         与记忆生成读同一个工作视图，材料长度都由折叠阈值约束。
     推进：``recorded_until``，推进到生成开始时的 ``interaction_count``。
-    失败：生成失败时记下 ``progress_failed_until``，有新交互之前不再写，否则提供商故障时每一轮
-        都会再排一次；生成期间话题退役或删除时这一条不记。话题已有未结束的维护项、维护已关闭
-        或队列已满时这一轮不排。关闭时进行中的被取消，什么也不写。
+    失败：生成失败时记下 ``progress_failed_until``，记日志并发出失败的
+        ``topic.progress_recorded``，有新交互之前不再写，否则提供商故障时每一轮都会再写一次；
+        生成期间话题退役或删除时这一条不记。话题已有一件维护在做、或维护已关闭时这一轮不开始。
+        关闭时进行中的被取消，什么也不写。
 
 沉淀（话题扫描）
     看什么：``settled_until`` 与 ``settling_until`` 中较远的那个该往前推，阈值是
@@ -114,7 +121,8 @@
 
 关闭、崩溃
     看什么：无。
-    做什么：关闭时停掉话题扫描与话题维护，交互提交队列排空；生成队列中还没开始写入记忆的沉淀
+    做什么：关闭时停掉话题扫描，再关闭话题维护（进行中的取消），然后让交互提交队列排空：正在
+        等折叠的交互要等折叠被取消、放开 lease 之后才能写入；生成队列中还没开始写入记忆的沉淀
         丢弃，已经开始写入的写完并记下位置；话题不沉淀、不另外保存（日志随时落盘）。崩溃时
         进程内的一切同样丢失。
     推进：日志停在上一次记下的位置。
@@ -123,8 +131,10 @@
 lease
 =====
 
-lease 是同一话题的占用权（``TopicWorkingSet.acquire`` 与 ``release``），非阻塞：取不到时以
-``TopicBusyError`` 报告，或在扫描中跳过这个话题。它保护先读话题、跨 await 等待、再按读到的内容
+lease 是同一话题的占用权（``TopicWorkingSet``）。取得有两种方式：接收交互与折叠排队等
+（``acquire_waiting``，先来先到，放开时直接交给排在最前的等待者）；沉淀、删除与为新话题腾位置只试
+一次（``acquire``），取不到时以 ``TopicBusyError`` 报告、在扫描中跳过这个话题，或报告没有删除。
+它保护先读话题、跨 await 等待、再按读到的内容
 写回的操作，不与同一话题的另一个这类操作或一轮交互的追加交错：折叠在等待摘要期间、沉淀在等待
 接纳期间一直持有它，写回时读到的前提（折叠的前缀、冻结的交互数、退役时没有漏掉的交互）因此仍然
 成立。
@@ -145,8 +155,10 @@ lease 的三项，以及为什么不需要：
 
 from __future__ import annotations
 
+import asyncio
 import logging
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+import time
+from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Literal
 
 from hivememory.components.events.bus import NullRuntimeEventSink
@@ -181,14 +193,21 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
+def _elapsed_ms(started: float) -> int:
+    return round((time.monotonic() - started) * 1000)
+
+
 class PerceptionFamiliar:
     """感知业务门面：编排话题的存储、驻留记录与算法，规则见模块说明的触发表。
 
     折叠摘要与进展记录的写作者由这里直接持有；``progress_writer`` 为 ``None`` 表示没有写进展
     记录的模型，话题不写进展记录。
 
-    话题的建立、沉淀或退役与不沉淀的删除各发一个 ``topic.*`` 事件；事件只是旁路
-    观测，发布失败不影响话题的存储与沉淀。
+    话题的建立、沉淀或退役、不沉淀的删除、写下一条折叠记录与一条进展记录各发一个 ``topic.*``
+    事件，折叠与写进展记录失败时也发；事件只是旁路观测，发布失败不影响话题的存储与沉淀。
+
+    折叠与写进展记录作为话题的维护在这里执行：每个话题至多一件在做，关闭时由
+    :meth:`close_maintenance` 取消。
     """
 
     def __init__(
@@ -202,7 +221,10 @@ class PerceptionFamiliar:
         bus: PatchouliBus,
         config: MemoryPerceptionConfig,
         runtime_events: RuntimeEventPublisher | None = None,
+        apply_timeout_seconds: float = 30.0,
     ) -> None:
+        if apply_timeout_seconds <= 0:
+            raise ValueError("apply_timeout_seconds must be greater than 0")
         self._engine = engine
         self._fold_summary_writer = fold_summary_writer
         self._progress_writer = progress_writer
@@ -215,6 +237,11 @@ class PerceptionFamiliar:
         self._events = (runtime_events or RuntimeEventPublisher(NullRuntimeEventSink())).scoped(
             subsystem="patchouli", component="perception"
         )
+        # 接收一轮交互时，等话题以外的步骤的时限。
+        self._apply_timeout_seconds = apply_timeout_seconds
+        # 每个话题至多一件在做的维护（折叠或写一条进展记录）。
+        self._maintenance: dict[tuple[WorkspaceIdentity, str], asyncio.Task[None]] = {}
+        self._maintenance_closed = False
 
     # ========== 接收交互 ==========
 
@@ -235,25 +262,27 @@ class PerceptionFamiliar:
 
         追加必须是最后一个可能失败的步骤：提交队列只允许没有成功的交互重新提交，同一轮因此不会
         写入两次，在追加之后加入可能失败的步骤会破坏这一点。目标为 ``NEW_TOPIC`` 时以提交携带的
-        标题与摘要建立话题（缺省时用默认标题），后续路由依赖候选话题的标题与摘要。
+        标题与摘要建立话题（缺省时用默认标题），后续路由依赖候选话题的标题与摘要。话题正被占着时
+        排队等，写入之后需要折叠就开始一次折叠，这一轮的结果不等它。
         """
         logger.debug(
             "PerceptionFamiliar 接收一轮交互: interaction_id=%s target_topic_id=%s",
             interaction_id,
             target_topic_id,
         )
-        topic_id = await self._ensure_topic(
-            belong_to,
-            target_topic_id,
-            created_by="interaction",
-            topic_title=new_topic_title,
-            topic_summary=new_topic_summary,
-        )
+        async with asyncio.timeout(self._apply_timeout_seconds):
+            topic_id = await self._ensure_topic(
+                belong_to,
+                target_topic_id,
+                created_by="interaction",
+                topic_title=new_topic_title,
+                topic_summary=new_topic_summary,
+            )
         block = self._engine.build_block(payload, from_actor)
 
-        lease = self._working_set.acquire(belong_to, topic_id)
-        if lease is None:
-            raise TopicBusyError(f"topic '{topic_id}' 正忙，无法接收这一轮交互，可稍后重试")
+        # 话题正被折叠或沉淀占着时排队等它做完；等待不计入上面的时限，否则一次较长的折叠会让排在
+        # 后面的交互超时失败。
+        lease = await self._working_set.acquire_waiting(belong_to, topic_id)
         try:
             written = self._store.append_interaction(
                 belong_to,
@@ -268,7 +297,22 @@ class PerceptionFamiliar:
             self._working_set.release(lease)
 
         self._working_set.touch(belong_to, topic_id)
+        self._start_fold_if_needed(belong_to, topic_id)
         return topic_id
+
+    def _start_fold_if_needed(self, belong_to: WorkspaceIdentity, topic_id: str) -> None:
+        """一轮交互写入之后，工作视图超过折叠阈值就开始一次折叠，不等它结束。
+
+        这一轮已经写入，应用的结果是成功：判断出错只记日志，不让写入的这一轮变成失败、被提交方
+        重新提交而写入两次。
+        """
+        try:
+            needed = self.needs_fold(belong_to, topic_id)
+        except Exception:
+            logger.exception("交互写入之后判断是否需要折叠失败: topic_id=%s", topic_id)
+            return
+        if needed:
+            self._start_maintenance(belong_to, topic_id, "fold")
 
     async def prepare_topic(
         self,
@@ -416,13 +460,14 @@ class PerceptionFamiliar:
         topic = self._store.get(belong_to, topic_id)
         return topic is not None and bool(self._blocks_to_fold(topic))
 
-    async def fold_topic(self, belong_to: WorkspaceIdentity, topic_id: str) -> None:
-        """折叠话题的工作视图；触发规则见模块说明的触发表：折叠。"""
-        lease = self._working_set.acquire(belong_to, topic_id)
-        if lease is None:
-            raise TopicBusyError(f"topic '{topic_id}' 正忙，无法折叠，可稍后重试")
+    async def fold_topic(self, belong_to: WorkspaceIdentity, topic_id: str) -> bool:
+        """折叠话题的工作视图，返回是否写下了一条折叠记录；触发规则见模块说明的触发表：折叠。
+
+        话题正被占着时排队等，拿到之后在等摘要的整个期间占着它。
+        """
+        lease = await self._working_set.acquire_waiting(belong_to, topic_id)
         try:
-            await self._fold_if_needed(belong_to, topic_id)
+            return await self._fold_if_needed(belong_to, topic_id)
         finally:
             self._working_set.release(lease)
 
@@ -434,18 +479,18 @@ class PerceptionFamiliar:
         # 保留块数以 Engine 配置为单一事实源。
         return engine.select_blocks_to_fold(topic.blocks, engine.config.fold_retain_recent_blocks)
 
-    async def _fold_if_needed(self, belong_to: WorkspaceIdentity, topic_id: str) -> None:
-        """工作视图超过折叠阈值时写这一次的摘要并追加一条折叠记录。
+    async def _fold_if_needed(self, belong_to: WorkspaceIdentity, topic_id: str) -> bool:
+        """工作视图超过折叠阈值时写这一次的摘要并追加一条折叠记录，返回是否写下了。
 
         调用方持有该话题的 lease。写作者只看此前的折叠摘要，不改写它；写回在摘要返回之后一次
         完成，取消或失败时什么都不写。
         """
         topic = self._store.get(belong_to, topic_id)
         if topic is None:
-            return
+            return False
         blocks_to_fold = self._blocks_to_fold(topic)
         if not blocks_to_fold:
-            return
+            return False
         logger.info("工作视图超过折叠阈值，折叠: topic_id=%s", topic_id)
         summary = await self._fold_summary_writer.generate_summary(
             blocks_to_fold,
@@ -457,25 +502,26 @@ class PerceptionFamiliar:
             belong_to, topic_id, folded=blocks_to_fold, summary=summary
         )
         self._require_leased_topic(written, topic_id)
+        return True
 
     # ========== 进展记录 ==========
 
-    async def write_progress_entry(self, belong_to: WorkspaceIdentity, topic_id: str) -> None:
-        """写一条进展记录；触发规则见模块说明的触发表：写进展记录。
+    async def write_progress_entry(self, belong_to: WorkspaceIdentity, topic_id: str) -> bool:
+        """写一条进展记录，返回是否写下了；触发规则见模块说明的触发表：写进展记录。
 
-        生成失败时先记下失败的位置，再照常抛出，让这个维护项以失败结束。没有写进展记录的模型时
-        话题扫描不排，这里直接返回。
+        生成失败时先记下失败的位置，再照常抛出，让这次维护以失败结束。没有写进展记录的模型时
+        话题扫描不开始，这里直接返回。
         """
         writer = self._progress_writer
         if writer is None:
-            return
+            return False
         topic = self._store.get(belong_to, topic_id)
         if topic is None:
-            return
+            return False
         start = topic.recorded_until
         covered = topic.interactions[start:]
         if not covered:
-            return
+            return False
         covered_until = topic.interaction_count
         # 这一条仍然覆盖 start 之后的全部交互；写它的材料里，已经被折叠的那几轮只有摘要。
         raw_start = max(start, topic.folded_until)
@@ -498,7 +544,7 @@ class PerceptionFamiliar:
                 topic_id,
                 covered_until,
             )
-            return
+            return False
         logger.info(
             "写下一条进展记录: topic_id=%s, covered_turns=%s, covered_until=%s, chars=%s",
             topic_id,
@@ -506,6 +552,79 @@ class PerceptionFamiliar:
             covered_until,
             len(text),
         )
+        return True
+
+    # ========== 话题的维护：折叠与写进展记录的执行 ==========
+
+    def _start_maintenance(
+        self,
+        belong_to: WorkspaceIdentity,
+        topic_id: str,
+        task: Literal["fold", "progress_entry"],
+    ) -> bool:
+        """开始一件话题维护，不等它结束；返回是否开始了。
+
+        同一话题已有一件在做、或维护已关闭时不开始，留到下一次判断。
+        """
+        key = (belong_to, topic_id)
+        if self._maintenance_closed or key in self._maintenance:
+            return False
+        running = asyncio.create_task(
+            self._run_maintenance(belong_to, topic_id, task), name=f"topic_{task}:{topic_id}"
+        )
+        self._maintenance[key] = running
+        running.add_done_callback(lambda _done: self._maintenance.pop(key, None))
+        return True
+
+    async def _run_maintenance(
+        self,
+        belong_to: WorkspaceIdentity,
+        topic_id: str,
+        task: Literal["fold", "progress_entry"],
+    ) -> None:
+        """执行一件话题维护，写下了就发出对应的话题事件；失败只记日志与事件，话题保持原样。
+
+        取消（关闭维护时）照常传播，不发事件：维护只在模型返回之后才写回，取消时什么也没写。
+        """
+        if task == "fold":
+            event_type = RuntimeEventType.TOPIC_FOLDED
+            failure_reason = "topic_fold_failed"
+        else:
+            event_type = RuntimeEventType.TOPIC_PROGRESS_RECORDED
+            failure_reason = "progress_record_failed"
+        started = time.monotonic()
+        try:
+            if task == "fold":
+                written = await self.fold_topic(belong_to, topic_id)
+            else:
+                written = await self.write_progress_entry(belong_to, topic_id)
+        except Exception as error:
+            logger.warning(
+                "话题维护失败，话题保持原样: reason=%s, topic_id=%s",
+                failure_reason,
+                topic_id,
+                exc_info=error,
+            )
+            self._topic_events(belong_to, topic_id).emit(
+                event_type,
+                status="failed",
+                severity="warning",
+                reason=failure_reason,
+                data={"duration_ms": _elapsed_ms(started), "error_class": type(error).__name__},
+            )
+            return
+        if written:
+            self._topic_events(belong_to, topic_id).emit(
+                event_type, status="completed", data={"duration_ms": _elapsed_ms(started)}
+            )
+
+    async def close_maintenance(self) -> None:
+        """关闭话题维护：不再开始新的，进行中的取消并等它们结束；系统停止时在排空交互之前调用。"""
+        self._maintenance_closed = True
+        running = list(self._maintenance.values())
+        for task in running:
+            task.cancel()
+        await asyncio.gather(*running, return_exceptions=True)
 
     # ========== 本话题生成的记忆与沉淀完成 ==========
 
@@ -589,34 +708,26 @@ class PerceptionFamiliar:
 
     # ========== 扫描与启动时读回 ==========
 
-    async def scan_topics_once(
-        self, schedule_progress_entry: Callable[[WorkspaceIdentity, str], Awaitable[bool]]
-    ) -> list[str]:
-        """话题扫描，返回这一轮排入了进展记录、被沉淀或退役的话题；触发规则见模块说明的触发表：
+    async def scan_topics_once(self) -> list[str]:
+        """话题扫描，返回这一轮开始写进展记录、被沉淀或退役的话题；触发规则见模块说明的触发表：
         写进展记录、沉淀。
 
         每个没有被占用的驻留话题先看要不要写一条进展记录，再看要不要沉淀，两者都以
-        ``_advance_reason`` 判断自己的位置是否该往前推。``schedule_progress_entry`` 是交互提交
-        队列的排入函数，没有排入时返回假。
+        ``_advance_reason`` 判断自己的位置是否该往前推。写进展记录作为话题的维护开始，扫描不等它
+        写完。
         """
         touched: list[str] = []
         for belong_to, topic_id, idle_seconds in self._working_set.list_unleased():
-            scheduled = await self._schedule_progress_entry_if_due(
-                belong_to, topic_id, idle_seconds, schedule_progress_entry
-            )
+            started = self._start_progress_entry_if_due(belong_to, topic_id, idle_seconds)
             settled = await self._settle_if_due(belong_to, topic_id, idle_seconds)
-            if scheduled or settled:
+            if started or settled:
                 touched.append(topic_id)
         return touched
 
-    async def _schedule_progress_entry_if_due(
-        self,
-        belong_to: WorkspaceIdentity,
-        topic_id: str,
-        idle_seconds: float,
-        schedule_progress_entry: Callable[[WorkspaceIdentity, str], Awaitable[bool]],
+    def _start_progress_entry_if_due(
+        self, belong_to: WorkspaceIdentity, topic_id: str, idle_seconds: float
     ) -> bool:
-        """话题扫描中写进展记录的一步，返回是否排入；触发规则见模块说明的触发表：写进展记录。"""
+        """话题扫描中写进展记录的一步，返回是否开始；触发规则见模块说明的触发表：写进展记录。"""
         if self._progress_writer is None:
             return False
         topic = self._store.get(belong_to, topic_id)
@@ -633,7 +744,7 @@ class PerceptionFamiliar:
         )
         if reason is None:
             return False
-        return await schedule_progress_entry(belong_to, topic_id)
+        return self._start_maintenance(belong_to, topic_id, "progress_entry")
 
     async def _settle_if_due(
         self, belong_to: WorkspaceIdentity, topic_id: str, idle_seconds: float
@@ -807,10 +918,10 @@ class PerceptionFamiliar:
 
     @staticmethod
     def _require_leased_topic(written: TopicData | None, topic_id: str) -> None:
-        """持有 lease 时的写入必须找到话题。
+        """持有 lease 时的写入必须找到话题，找不到时以“目标话题不存在”失败。
 
-        话题只在持有 lease 时删除或退役，调用方持有它期间话题一定在池中；找不到说明占用被
-        绕过。
+        话题只在持有 lease 时删除或退役，持有期间不会离开；但排队等 lease 的期间，前一个持有者
+        可能已经让它退役或删除了它，这时写入找不到话题。
         """
         if written is None:
             raise ResourceNotFoundError(details={"resource": "topic", "topic_id": topic_id})

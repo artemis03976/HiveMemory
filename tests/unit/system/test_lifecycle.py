@@ -53,6 +53,7 @@ def _build_runtime_with_local_bus():
     runtime.perception_familiar.receive_interaction = AsyncMock()
     runtime.perception_familiar.prepare_topic = AsyncMock()
     runtime.perception_familiar.settle_and_retire_topic = AsyncMock()
+    runtime.perception_familiar.close_maintenance = AsyncMock()
     runtime.retrieval_familiar = MagicMock()
     runtime.retrieval_familiar.list_active_topics = AsyncMock()
     runtime.retrieval_familiar.get_topic = AsyncMock()
@@ -100,6 +101,7 @@ def mock_patchouli():
         side_effect=lambda: setattr(runtime, "local_routes_registered", False)
     )
     runtime.shutdown_drain = AsyncMock(return_value={"success": True})
+    runtime.perception_familiar.close_maintenance = AsyncMock()
     p.runtime = runtime
     p.register_maintenance_tasks = MagicMock()
     p.unregister_maintenance_tasks = MagicMock(return_value=1)

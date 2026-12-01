@@ -4,7 +4,7 @@ status: accepted
 owner: project
 scope: identity-uniqueness-and-concurrency-complexity
 decided_at: 2026-09-02
-last_reviewed: 2026-10-27
+last_reviewed: 2026-11-30
 related_docs:
   - docs/architecture/overview.md
   - docs/architecture/boundaries.md
@@ -86,6 +86,8 @@ HiveMemory 当前是单用户、单进程、低并发的异步系统。系统内
 Accepted。该决策适用于当前单用户、单进程、低并发实现及其代码评审。若部署拓扑、用户模型或可靠性承诺发生变化，应以新的证据和独立 ADR 重新评估，而不是在局部代码中悄然扩展保护范围。
 
 修订（2026-10-27）：决定不变，删去对 `InteractionApplyJournal` 的保留。它原先保护的是交互写入话题之后仍可能失败的步骤（同一次应用内的 token 溢出折叠）引起的重试与重放。话题折叠移出交互应用、改为提交队列中的独立工作项之后，写入成为应用中最后一个可能失败的步骤，应用未成功就没有写入，这一契约不再存在；按第 2 节，同一交互的幂等收敛到提交队列一处，journal 随之删除。当前语义见 [Patchouli 感知](../../patchouli/perception.md)与[跨子系统幂等性与重试治理](../../governance/reliability/idempotency-and-retry.md)。
+
+修订（2026-11-30）：决定不变。话题的维护（折叠与写进展记录）离开提交队列，由感知直接执行；一轮写入时话题正被折叠占着，这一轮排队等它做完，等待不计入应用的时限。写入仍是应用中最后一个可能失败的步骤；第 2 节保留的提交队列接纳、FIFO 顺序、有限重试、状态迁移与关机排空不变，关机时先关闭维护、再排空提交队列。
 
 ## Related documents
 

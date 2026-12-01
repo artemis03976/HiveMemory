@@ -63,3 +63,26 @@ async def test_start_restores_topic_pool_before_interactions_and_resettles_after
         call.resettle_retired_topics(),
         call.restore_saved_generation(),
     ]
+
+
+@pytest.mark.asyncio
+async def test_stop_closes_topic_maintenance_before_draining_interactions():
+    """停止时先关闭感知的维护（取消进行中的折叠），再排空交互提交队列：正在等折叠的交互要等折叠
+    放开话题才能写入，反过来排空会一直等下去。"""
+    system = _system_with_mocked_runtime()
+    for name in (
+        "shutdown_drain",
+        "stop_memory_generation_queue",
+        "stop_inference_workers",
+    ):
+        setattr(system.runtime, name, AsyncMock())
+    system.runtime.perception_familiar.close_maintenance = AsyncMock()
+    system._interaction_submission_queue.drain_all = AsyncMock()
+    system._interaction_submission_queue.stop = AsyncMock()
+    steps = MagicMock()
+    steps.attach_mock(system.runtime.perception_familiar.close_maintenance, "close_maintenance")
+    steps.attach_mock(system._interaction_submission_queue.drain_all, "drain_interactions")
+
+    await system.stop()
+
+    assert steps.mock_calls == [call.close_maintenance(), call.drain_interactions(timeout=None)]

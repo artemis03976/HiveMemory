@@ -3,7 +3,7 @@ title: Plans
 status: current
 owner: project
 scope: implementation-plan-rules-and-navigation-by-version
-last_reviewed: 2026-11-28
+last_reviewed: 2026-11-30
 ---
 
 # Plans
@@ -25,6 +25,14 @@ last_reviewed: 2026-11-28
 ## v0.8.1
 
 已收尾，计划与收尾审计见 [Archived Plans](../archive/plans/README.md#v081)。版本目标：短期记忆，摘要见 [ROADMAP](../ROADMAP.md) 第 3.4 节；设计见[短期记忆：话题的进展及其维护](../ideas/short-term-memory-and-context-compaction.md)。
+
+## v0.8.2
+
+版本目标：话题路由，摘要见 [ROADMAP](../ROADMAP.md) 第 3.5 节；设计见[话题路由：选择与命名分开](../ideas/topic-routing-and-naming.md)。
+
+当前没有活动计划。
+
+- 交互提交队列只管交互：已完成，见 [Archived Plans](../archive/plans/README.md#v082)。
 
 ## 已发布的版本
 
