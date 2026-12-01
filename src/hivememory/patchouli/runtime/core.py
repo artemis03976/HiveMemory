@@ -559,12 +559,12 @@ class PatchouliRuntime:
             transcript_config=self._patchouli_config.generation.transcript,
         )
 
-    def _build_progress_record_writer(self):
-        """[私有构建器] 写进展记录的写作者；折叠摘要不用模型、或没有配置模型时为 None。
+    def _build_topic_writer(self):
+        """[私有构建器] 写进展记录与命名的话题写作者；折叠摘要不用模型、或没有配置模型时为 None。
 
-        进展记录与用模型写的折叠摘要用同一个模型与时限。
+        与用模型写的折叠摘要用同一个模型与时限。
         """
-        from hivememory.engines.perception import ProgressRecordWriter
+        from hivememory.engines.perception import TopicWriter
 
         summary_writer = self._patchouli_config.perception.engine.summary_writer
         if (
@@ -573,31 +573,11 @@ class PatchouliRuntime:
             or self._llm_params is None
         ):
             return None
-        return ProgressRecordWriter(
+        return TopicWriter(
             self._llm_service,
             self._llm_params,
             timeout_seconds=summary_writer.summary_timeout_seconds,
             transcript_config=self._patchouli_config.generation.transcript,
-        )
-
-    def _build_topic_naming_writer(self):
-        """[私有构建器] 为话题命名的写作者；折叠摘要不用模型、或没有配置模型时为 None。
-
-        命名与写进展记录一样，用写折叠摘要的模型与时限。
-        """
-        from hivememory.engines.perception import TopicNamingWriter
-
-        summary_writer = self._patchouli_config.perception.engine.summary_writer
-        if (
-            not isinstance(summary_writer, LLMSummaryWriterConfig)
-            or self._llm_service is None
-            or self._llm_params is None
-        ):
-            return None
-        return TopicNamingWriter(
-            self._llm_service,
-            self._llm_params,
-            timeout_seconds=summary_writer.summary_timeout_seconds,
         )
 
     def _build_generation_engine(self):
@@ -773,8 +753,7 @@ class PatchouliRuntime:
                 self._llm_params,
                 transcript_config=self._patchouli_config.generation.transcript,
             ),
-            progress_writer=self._build_progress_record_writer(),
-            naming_writer=self._build_topic_naming_writer(),
+            topic_writer=self._build_topic_writer(),
             store=self.memory_library.short_term,
             working_set=TopicWorkingSet(max_resident=perception_config.max_resident_topics),
             bus=self._local_bus,

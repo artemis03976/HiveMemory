@@ -201,8 +201,7 @@ from hivememory.core.protocol.models import InteractionPayload
 from hivememory.engines.perception.fold_summary import FoldSummaryWriter
 from hivememory.engines.perception.memory_perception_engine import MemoryPerceptionEngine
 from hivememory.engines.perception.models import TopicSettleMaterial, TriggerReason
-from hivememory.engines.perception.progress_record import ProgressRecordWriter
-from hivememory.engines.perception.topic_naming import TopicNamingWriter
+from hivememory.engines.perception.topic_writer import TopicWriter
 from hivememory.patchouli.contracts.errors import TopicBusyError, TopicSettleAdmissionError
 from hivememory.patchouli.contracts.local_routes import PatchouliLocalRoutes
 from hivememory.patchouli.contracts.topic_management import TopicDeleteResult, TopicSettleResult
@@ -225,9 +224,8 @@ def _elapsed_ms(started: float) -> int:
 class PerceptionFamiliar:
     """感知业务门面：编排话题的存储、驻留记录与算法，规则见模块说明的触发表。
 
-    折叠摘要、进展记录与话题命名的写作者由这里直接持有；``progress_writer`` 为 ``None`` 表示没有
-    写进展记录的模型，话题不写进展记录；``naming_writer`` 为 ``None`` 表示没有命名的模型，话题
-    保持建立时的标题与摘要。
+    折叠摘要的写作者与话题的写作者（写进展记录与命名）由这里直接持有；``topic_writer`` 为
+    ``None`` 表示没有写进展记录与命名的模型，话题不写进展记录，保持建立时的标题与摘要。
 
     话题的建立、沉淀或退役、不沉淀的删除、写下一条折叠记录、一条进展记录与命名各发一个
     ``topic.*`` 事件，折叠、写进展记录与命名失败时也发；事件只是旁路观测，发布失败不影响话题的
@@ -242,8 +240,7 @@ class PerceptionFamiliar:
         *,
         engine: MemoryPerceptionEngine,
         fold_summary_writer: FoldSummaryWriter,
-        progress_writer: ProgressRecordWriter | None,
-        naming_writer: TopicNamingWriter | None,
+        topic_writer: TopicWriter | None,
         store: ShortTermMemoryStore,
         working_set: TopicWorkingSet,
         bus: PatchouliBus,
@@ -255,8 +252,7 @@ class PerceptionFamiliar:
             raise ValueError("apply_timeout_seconds must be greater than 0")
         self._engine = engine
         self._fold_summary_writer = fold_summary_writer
-        self._progress_writer = progress_writer
-        self._naming_writer = naming_writer
+        self._topic_writer = topic_writer
         self._store = store
         self._working_set = working_set
         self._bus = bus
@@ -345,7 +341,7 @@ class PerceptionFamiliar:
     def _start_naming_if_needed(self, belong_to: WorkspaceIdentity, topic_id: str) -> None:
         """一轮交互写入之后，话题还没有命名就开始一次命名，不等它；触发规则见模块说明的触发表：
         命名。"""
-        if self._naming_writer is None:
+        if self._topic_writer is None:
             return
         topic = self._store.get(belong_to, topic_id)
         if topic is not None and not topic.named:
@@ -548,7 +544,7 @@ class PerceptionFamiliar:
         生成失败时先记下失败的位置，再照常抛出，让这次维护以失败结束。没有写进展记录的模型时
         话题扫描不开始，这里直接返回。
         """
-        writer = self._progress_writer
+        writer = self._topic_writer
         if writer is None:
             return False
         topic = self._store.get(belong_to, topic_id)
@@ -562,7 +558,7 @@ class PerceptionFamiliar:
         # 这一条仍然覆盖 start 之后的全部交互；写它的材料里，已经被折叠的那几轮只有摘要。
         raw_start = max(start, topic.folded_until)
         try:
-            text = await writer.write_entry(
+            text = await writer.write_progress_entry(
                 topic.progress_record,
                 topic.interactions[raw_start:],
                 first_turn_number=raw_start + 1,
@@ -598,7 +594,7 @@ class PerceptionFamiliar:
         只读开始时已经收到的轮次，写完才追加；话题已经命名、或命名期间离开了话题池时不写。没有
         命名的模型时不开始，这里直接返回。
         """
-        writer = self._naming_writer
+        writer = self._topic_writer
         if writer is None:
             return False
         topic = self._store.get(belong_to, topic_id)
@@ -793,7 +789,7 @@ class PerceptionFamiliar:
         self, belong_to: WorkspaceIdentity, topic_id: str, idle_seconds: float
     ) -> bool:
         """话题扫描中写进展记录的一步，返回是否开始；触发规则见模块说明的触发表：写进展记录。"""
-        if self._progress_writer is None:
+        if self._topic_writer is None:
             return False
         topic = self._store.get(belong_to, topic_id)
         if topic is None:

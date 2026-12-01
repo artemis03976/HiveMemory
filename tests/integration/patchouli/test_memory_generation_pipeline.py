@@ -46,7 +46,7 @@ from hivememory.engines.generation.models import (
 )
 from hivememory.engines.perception.memory_perception_engine import MemoryPerceptionEngine
 from hivememory.engines.perception.models import TopicSettleMaterial
-from hivememory.engines.perception.progress_record import ProgressRecordWriter
+from hivememory.engines.perception.topic_writer import TopicWriter
 from hivememory.infrastructure.llm.base import LLMRequestParams
 from hivememory.memory_library.adapters.artifact import (
     FilesystemArtifactStorageAdapter,
@@ -552,14 +552,14 @@ def _wire_process(
     artifact_engine: ArtifactEngine,
     topic_dir,
     *,
-    progress_writer: ProgressRecordWriter | None = None,
+    topic_writer: TopicWriter | None = None,
     settle_reads_toc: bool = False,
 ) -> tuple[MemoryGenerationTaskController, PerceptionFamiliar, ShortTermMemoryStore]:
     """一次运行的 Patchouli：真实感知、生成控制面与数据面，话题日志写在 ``topic_dir``。
 
     中期库跨运行共用；话题池按启动顺序从同一目录的日志读回。驻留时钟每读一次前进 10000 秒，
-    超过缺省的沉淀阈值，话题在下一次话题扫描时总是停下够久。没有给出写进展记录的写作者时不写
-    进展记录；``settle_reads_toc`` 与组合根相同，装配了馆长时为真。
+    超过缺省的沉淀阈值，话题在下一次话题扫描时总是停下够久。没有给出话题的写作者时不写进展记录、
+    也不命名；``settle_reads_toc`` 与组合根相同，装配了馆长时为真。
     """
     bus = PatchouliBus()
     store = ShortTermMemoryStore(JsonlShortTermStorage(topic_dir))
@@ -571,8 +571,7 @@ def _wire_process(
     perception = PerceptionFamiliar(
         engine=MemoryPerceptionEngine(config=PerceptionEngineConfig(fold_token_threshold=999999)),
         fold_summary_writer=Mock(),
-        progress_writer=progress_writer,
-        naming_writer=None,
+        topic_writer=topic_writer,
         store=store,
         working_set=TopicWorkingSet(clock=itertools.count(step=10_000).__next__),
         bus=bus,
@@ -1148,7 +1147,7 @@ async def test_librarian_settlement_reads_an_entry_through_the_toc_and_cites_wha
         engine,
         ArtifactEngine.from_store(store, ArtifactConfig(enabled=True)),
         tmp_path / "topics",
-        progress_writer=ProgressRecordWriter(
+        topic_writer=TopicWriter(
             ScriptedLLMService('{"entry": "decided to deploy by hand"}'),
             LLMRequestParams(model="test-model"),
             timeout_seconds=60,
@@ -1157,9 +1156,12 @@ async def test_librarian_settlement_reads_an_entry_through_the_toc_and_cites_wha
         settle_reads_toc=True,
     )
     scope = _identity_scope()
+    # 已经命名的话题收到交互之后不再命名，写作者的模型只回答这一条进展记录。
+    topics.create(scope.workspace_identity, topic_id="t1")
+    topics.append_named(scope.workspace_identity, "t1", title="deploy", summary="how we deploy")
     await controller.start()
     try:
-        topic_id = await _apply(perception, "how do we deploy now")
+        topic_id = await _apply(perception, "how do we deploy now", "t1")
         await perception.write_progress_entry(scope.workspace_identity, topic_id)
         await _apply(perception, "and staging?", topic_id)
         recorded_turn = topics.get(scope.workspace_identity, topic_id).interactions[0].turn

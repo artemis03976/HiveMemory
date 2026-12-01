@@ -62,8 +62,7 @@ async def test_imported_turn_applies_once_in_target_workspace_as_a_new_topic(tmp
     perception = PerceptionFamiliar(
         engine=MemoryPerceptionEngine(config=config.patchouli.perception.engine),
         fold_summary_writer=_UnusedSummaryProvider(),
-        progress_writer=None,
-        naming_writer=None,
+        topic_writer=None,
         store=store,
         working_set=TopicWorkingSet(),
         bus=PatchouliBus(),

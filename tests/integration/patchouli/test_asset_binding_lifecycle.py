@@ -59,8 +59,7 @@ def _make_familiar_with_store(tmp_path):
     familiar = PerceptionFamiliar(
         engine=MemoryPerceptionEngine(config=PerceptionEngineConfig(fold_token_threshold=999999)),
         fold_summary_writer=Mock(),
-        progress_writer=None,
-        naming_writer=None,
+        topic_writer=None,
         store=store,
         working_set=TopicWorkingSet(),
         bus=Mock(request=AsyncMock(return_value=None)),

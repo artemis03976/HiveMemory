@@ -4,7 +4,7 @@ HiveMemory - 帕秋莉感知引擎 (Perception Engine / MMU 算法层)
 职责:
     提供无状态的短期记忆摄入纯算法（block 构造、token 估算、折叠阈值判断），
     一轮交互材料的解析与渲染（记忆生成视图、折叠摘要、进展记录与 token 统计共用），
-    折叠摘要、进展记录与话题命名的写作者，以及沉淀材料与触发原因模型。
+    折叠摘要的写作者、写进展记录与命名的话题写作者，以及沉淀材料与触发原因模型。
 
     话题路由、占用（lease）、沉淀、退役、删除与话题扫描由
     ``PerceptionFamiliar``（Patchouli 服务层）编排；本包不持有
@@ -15,8 +15,8 @@ HiveMemory - 帕秋莉感知引擎 (Perception Engine / MMU 算法层)
     - MemoryPerceptionEngine: 无状态摄入算法引擎（纯函数）
     - TriggerReason / TopicSettleMaterial: 沉淀的触发原因与交给生成的材料
     - FoldSummaryWriter: 折叠摘要的写作者
-    - ProgressRecordWriter: 以旧进展记录与还没整理的交互写出进展记录的一条
-    - TopicNamingWriter: 以话题最先几轮的用户消息与回复写出标题与一句话摘要
+    - TopicWriter: 以模型写进展记录的一条（旧进展记录与还没整理的交互），以及为话题命名
+      （话题最先几轮的用户消息与回复）
 """
 
 from hivememory.engines.perception.fold_summary import (
@@ -33,8 +33,7 @@ from hivememory.engines.perception.models import (
     TopicSettleMaterial,
     TriggerReason,
 )
-from hivememory.engines.perception.progress_record import ProgressRecordWriter
-from hivememory.engines.perception.topic_naming import TopicNamingWriter
+from hivememory.engines.perception.topic_writer import TopicWriter
 
 __all__ = [
     # 感知引擎（纯算法）
@@ -48,8 +47,6 @@ __all__ = [
     "RuleFoldSummaryWriter",
     "LLMFoldSummaryWriter",
     "create_fold_summary_writer",
-    # 进展记录
-    "ProgressRecordWriter",
-    # 话题命名
-    "TopicNamingWriter",
+    # 写进展记录与命名
+    "TopicWriter",
 ]
