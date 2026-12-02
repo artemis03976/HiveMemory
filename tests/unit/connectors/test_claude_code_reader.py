@@ -262,10 +262,13 @@ def test_connector_constants_match_plugin_declarations():
 
 
 def test_next_prompt_closes_the_previous_turn_at_its_line(tmp_path):
-    """下一条由人发出的消息关闭上一轮，两轮的位置首尾相接。"""
+    """下一条由人发出的消息关闭上一轮，两轮的位置首尾相接；每一轮的开始时间取开启它的条目，
+    不取其后的助手条目。"""
     log = TranscriptWriter(tmp_path / "s.jsonl")
-    log.turn("p1")
-    log.turn("p2")
+    log.prompt("p1", "问题", timestamp="2026-10-21T08:00:00.000Z")
+    log.assistant(text("回答"), message_id="m1", timestamp="2026-10-21T08:00:30.000Z")
+    log.prompt("p2", "问题", timestamp="2026-10-21T09:00:00.000Z")
+    log.assistant(text("回答"), message_id="m2", timestamp="2026-10-21T09:00:30.000Z")
 
     first, second = reader.read(str(log.path), 0)
 
@@ -273,6 +276,7 @@ def test_next_prompt_closes_the_previous_turn_at_its_line(tmp_path):
     assert first.start_offset == log.prompt_offsets["p1"]
     assert first.end_offset == second.start_offset == log.prompt_offsets["p2"]
     assert second.end_offset == log.path.stat().st_size
+    assert (first.started_at, second.started_at) == (1792569600.0, 1792573200.0)
 
 
 def test_non_conversation_entries_are_skipped(tmp_path):

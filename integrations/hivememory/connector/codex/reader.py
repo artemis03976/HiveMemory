@@ -6,11 +6,11 @@
 - 第一行 ``session_meta`` 的 ``payload.id`` 是线程 ID，作为外部会话标识；
   ``payload.timestamp`` 是会话开始时间。
 - 一轮以 ``event_msg`` 的 ``task_started`` 开始（``payload.turn_id`` 为轮次标识，
-  子 Agent 会话记录中另有指向派生它的那一轮的 ``root_turn_id``），以同一
-  ``turn_id`` 的 ``task_complete`` 或 ``turn_aborted`` 结束：``task_complete``
-  带 ``error`` 时这一轮失败，否则完成；``turn_aborted`` 是被中断或取代。结束
-  记录写在这一轮的最后，读到它时这一轮的内容已经写完。之后出现下一轮而没有
-  结束记录的一轮按被打断处理。
+  条目的 ``timestamp`` 为开始时间，子 Agent 会话记录中另有指向派生它的那一轮的
+  ``root_turn_id``），以同一 ``turn_id`` 的 ``task_complete`` 或 ``turn_aborted``
+  结束：``task_complete`` 带 ``error`` 时这一轮失败，否则完成；``turn_aborted``
+  是被中断或取代。结束记录写在这一轮的最后，读到它时这一轮的内容已经写完。之后
+  出现下一轮而没有结束记录的一轮按被打断处理。
 - 这一轮的内容只读 ``event_msg`` 的 ``item_completed``：每个已完成条目一行，
   带结构化的类型与字段。同一内容另有 ``response_item`` 形式的模型输入输出，
   其中工具参数是 hook 改写前的，不读取。``turn_context`` 的 ``payload.model``
@@ -37,13 +37,12 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass, field
-from datetime import datetime
 from typing import Any
 
 from connector.core.config import Harness
 from connector.core.memory_tools import MEMORY_TOOLS, tool_call_fields
 from connector.core.state import Outcome
-from connector.core.transcript import TranscriptTurn, complete_size, read_entries
+from connector.core.transcript import TranscriptTurn, complete_size, entry_time, read_entries
 from connector.core.user_message import strip_injected
 
 HARNESS = Harness(
@@ -68,6 +67,7 @@ class _TurnBuilder:
     turn_id: str
     conversation_id: str
     start_offset: int
+    started_at: float | None
     end_offset: int = 0
     user_messages: list[str] = field(default_factory=list)
     events: list[dict[str, Any]] = field(default_factory=list)
@@ -92,6 +92,7 @@ class _TurnBuilder:
             interrupted=self.outcome == "cancelled",
             looks_complete=self.outcome is not None,
             outcome=self.outcome,
+            started_at=self.started_at,
         )
 
 
@@ -118,6 +119,7 @@ class CodexReader:
                     turn_id=payload["turn_id"],
                     conversation_id=conversation_id,
                     start_offset=line_start,
+                    started_at=entry_time(entry),
                 )
             elif current is not None:
                 _apply_entry(current, entry.get("type"), kind, payload)
@@ -130,13 +132,7 @@ class CodexReader:
 
     def started_at(self, path: str) -> float | None:
         meta = _session_meta(path)
-        timestamp = meta.get("timestamp") if meta is not None else None
-        if not isinstance(timestamp, str):
-            return None
-        try:
-            return datetime.fromisoformat(timestamp.replace("Z", "+00:00")).timestamp()
-        except ValueError:
-            return None
+        return entry_time(meta) if meta is not None else None
 
     def turn_id_at(self, path: str, offset: int) -> str | None:
         try:

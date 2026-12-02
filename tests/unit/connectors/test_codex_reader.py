@@ -180,11 +180,20 @@ def test_root_turn_of_a_subagent_turn_is_the_turn_that_spawned_it(tmp_path):
 
 
 def test_started_at_and_turn_id_at_read_the_session_and_turn_start(tmp_path):
-    """会话开始时间取自会话元数据；轮次开始那一行给出轮次标识，其他行没有。"""
+    """会话开始时间取自会话元数据；每一轮的开始时间取它的开始记录，不取会话元数据或其后的
+    条目；轮次开始那一行给出轮次标识，其他行没有。"""
     rollout = RolloutWriter(tmp_path, started="2026-11-08T10:00:00.000Z")
-    rollout.turn("t1")
+    rollout.start("t1", timestamp="2026-11-08T10:05:00.000Z")
+    rollout.user("问题")
+    rollout.complete()
+    rollout.start("t2", timestamp="2026-11-08T11:00:00.000Z")
+    rollout.user("问题")
+    rollout.complete()
+
+    first, second = reader.read(str(rollout.path), 0)
 
     assert reader.started_at(str(rollout.path)) == 1794132000.0
+    assert (first.started_at, second.started_at) == (1794132300.0, 1794135600.0)
     assert reader.turn_id_at(str(rollout.path), rollout.turn_offsets["t1"]) == "t1"
     assert reader.turn_id_at(str(rollout.path), 0) is None
 

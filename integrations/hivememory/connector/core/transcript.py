@@ -11,6 +11,7 @@ import json
 import os
 from collections.abc import Iterator
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any, Protocol
 
 from connector.core.state import Outcome
@@ -30,7 +31,9 @@ class TranscriptTurn:
     消息不再等待工具结果），末尾一轮据此判断内容是否已经写完。``outcome``
     是会话记录本身写明的结局（harness 为每轮写入结束记录时），没有已保存的
     结局时采用它，不再从下一轮或静止推断。
-    ``events`` 是用户消息之后的导入事件，序号从 1 起递增。
+    ``events`` 是用户消息之后的导入事件，序号从 1 起递增。``started_at`` 是开启该轮的那个
+    条目的时间（Unix 秒），条目没有可读的时间时为 ``None``；它只供历史导入按时间排列多份
+    会话记录的轮次，不进入导入请求。
     """
 
     turn_id: str
@@ -44,6 +47,7 @@ class TranscriptTurn:
     interrupted: bool = False
     looks_complete: bool = False
     outcome: Outcome | None = None
+    started_at: float | None = None
 
 
 class TranscriptReader(Protocol):
@@ -95,6 +99,21 @@ def read_entries(
                 continue
             if isinstance(entry, dict):
                 yield line_start, position, entry
+
+
+def entry_time(entry: dict[str, Any]) -> float | None:
+    """``timestamp`` 字段（ISO 8601，``Z`` 表示 UTC）的 Unix 秒；没有或读不出时为 ``None``。
+
+    Claude Code 与 Codex 的会话记录都在每个条目的顶层写这个字段，Codex 的会话元数据
+    另在 ``payload`` 中写会话开始的时间。
+    """
+    value = entry.get("timestamp")
+    if not isinstance(value, str):
+        return None
+    try:
+        return datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
 
 
 def complete_size(path: str) -> int:
