@@ -21,7 +21,7 @@ related_contracts:
 related_docs:
   - docs/workspace/README.md
   - docs/components/runtime-and-bus.md
-last_reviewed: 2026-12-01
+last_reviewed: 2026-12-02
 ---
 
 # 运行时事件与可观测性
@@ -114,7 +114,7 @@ System start/stop 发布 `system.starting/ready/start_failed/shutting_down/stopp
 
 操作入口对它分派的每一次 actor 操作在结束时发一个 `actor.operation`：预检索、MTP 的检索、读取、RUN、写入、更新与 CALL，以及 MCP 的四个工具，都经过这一处。结局在 `status`：返回为 `completed`；领域错误为 `rejected`，`reason` 是错误码；其他异常为 `failed`。取消不发事件。预检索未获授权时任务进程照常继续，这时仍会留下一条 `rejected`。
 
-Patchouli 感知层在新建话题时发 `topic.created`，每次沉淀或退役时发 `topic.settled`（带触发原因、是否提交了生成与是否随之退役；在沉淀被生成队列接纳时发出，不等沉淀到达终态），不沉淀、直接删除时发 `topic.deleted`。接纳失败、话题保留时不发 `topic.settled`。写下一条折叠记录、一条进展记录或为话题命名时分别发 `topic.folded`、`topic.progress_recorded`、`topic.named`，失败时也发，结局在 `status`，失败的原因在 `reason`（`topic_fold_failed`、`progress_record_failed`、`topic_naming_failed`）。
+Patchouli 感知层在新建话题时发 `topic.created`，每次沉淀或退役时发 `topic.settled`（带触发原因、是否提交了生成与是否随之退役；在沉淀被生成队列接纳时发出，不等沉淀到达终态），不沉淀、直接删除时发 `topic.deleted`。接纳失败、话题保留时不发 `topic.settled`。折叠、写进展记录与命名这三件话题维护，开始时各发一次 `topic.folded`、`topic.progress_recorded` 或 `topic.named`，`status` 为 `started`；写下一条折叠记录、一条进展记录或命名时再发一次同类事件，失败时也发，结局在 `status`，失败的原因在 `reason`（`topic_fold_failed`、`progress_record_failed`、`topic_naming_failed`）。没有写下东西的维护只有开始事件，例如关闭时被取消，或维护期间话题离开了话题池。开始事件让外面知道一件维护是否还在做：历史导入据此等一轮引起的维护做完，再提交下一轮。
 
 这些事件描述状态转换，但不会驱动转换。例如 `maintenance.task.failed` 不自动重试任务，`work.retry_scheduled` 不直接修改 work record，`chat.run.cancelled` 也不由 UI event 反向取消 run；真正的业务控制分别由 scheduler、Work Queue Runtime 和 run registry 负责。
 

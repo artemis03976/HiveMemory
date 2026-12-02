@@ -21,7 +21,7 @@ related_contracts:
   - docs/architecture/boundaries.md
 related_docs:
   - docs/system/import-bus.md
-last_reviewed: 2026-11-26
+last_reviewed: 2026-12-02
 ---
 
 # HiveMemory 配置指南
@@ -55,7 +55,6 @@ HiveMemory 把配置分为三类：主配置描述系统如何装配，Model Reg
 显式构造参数
   > 进程环境变量
   > .env / configs/.env
-  > 旧环境变量 alias
   > Provider 动态凭证扫描
   > config.local.yaml（与主配置文件同目录）
   > config.yaml（或 HIVEMEMORY_CONFIG_PATH）
@@ -73,7 +72,7 @@ HIVEMEMORY__GATEWAY__WORKFLOW__DEFAULT_REQUEST_TIMEOUT_MS=8000
 HIVEMEMORY__LOGGING__LEVEL=INFO
 ```
 
-旧 `HIVEMEMORY__QDRANT__HOST` 等形式，以及 `HIVEMEMORY__LLM__GATEWAY__TEMPERATURE` 这类 Gateway、Librarian 生成参数的旧变量，仍由兼容 alias 接受，但新部署应使用当前配置树；直接指定这两个组件的模型、密钥或地址的旧变量不再生效。显式指定的 `HIVEMEMORY_CONFIG_PATH` 若不存在会阻止配置加载；默认 `configs/config.yaml` 不存在时则回退到环境变量和代码默认值。
+`HIVEMEMORY__QDRANT__HOST` 这类 Qdrant 的旧变量，以及 `HIVEMEMORY__LLM__GATEWAY__TEMPERATURE` 这类 Gateway、Librarian 生成参数的旧变量已经移除。进程环境或 `.env` 中还写着它们时，HiveMemory 拒绝启动，错误逐个列出对应的正式名字（如 `HIVEMEMORY__PATCHOULI__STORAGE__HOST`），按它改名或删掉这一行即可；直接指定这两个组件的模型、密钥或地址的更早的旧变量同样不再生效。`.env` 只由 HiveMemory 按工作目录读取，不会经 litellm 写进进程环境。显式指定的 `HIVEMEMORY_CONFIG_PATH` 若不存在会阻止配置加载；默认 `configs/config.yaml` 不存在时则回退到环境变量和代码默认值。
 
 ## 3. 配置 Provider 凭证
 

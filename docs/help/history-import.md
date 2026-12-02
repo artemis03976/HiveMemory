@@ -1,6 +1,6 @@
 ---
 title: 把历史会话记录导入试验实例的话题
-status: draft
+status: current
 owner: project
 scope: history-transcript-import-script
 code_paths:

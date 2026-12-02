@@ -3,7 +3,7 @@ title: Archived Plans
 status: current
 owner: project
 scope: completed-or-superseded-plans
-last_reviewed: 2026-12-01
+last_reviewed: 2026-12-02
 ---
 
 # Archived Plans
@@ -16,6 +16,7 @@ last_reviewed: 2026-12-01
 
 - 交互提交队列只管交互：折叠与写进展记录离开队列，由感知直接执行，交互等正占着话题的折叠：2026-11-30，PR #261；删除前最后版本在 `f608a099`；[短期记忆](../../architecture/short-term-memory.md#44-折叠)、[运行时机制](../../components/runtime-and-bus.md#33-interaction-submission)
 - 话题路由：选择与命名分开：路由只为一轮交互选择话题，新话题由 Patchouli 在收到第一轮交互之后命名：2026-12-01，PR #263；删除前最后版本在 `1cfb4ac5`；[短期记忆](../../architecture/short-term-memory.md#47-命名)、[Gateway 分析](../../gateway/analysis.md#3-topic-router只做选择)
+- 历史会话记录导入：让原始记录进入话题：原始会话记录按时间导入试验实例，话题机制照生产跑一遍；配置只由 HiveMemory 决定：2026-12-02，PR #（待填）；删除前最后版本在 `04a554e4`；[把历史会话记录导入试验实例的话题](../../help/history-import.md)、[运行时事件与可观测性](../../components/observability.md)、[配置](../../system/configuration.md#2-来源与优先级)
 
 ## v0.8.1
 

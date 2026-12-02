@@ -3,7 +3,7 @@ title: Plans
 status: current
 owner: project
 scope: plan-rules-and-navigation-by-maturity
-last_reviewed: 2026-12-01
+last_reviewed: 2026-12-02
 ---
 
 # Plans
@@ -12,7 +12,7 @@ last_reviewed: 2026-12-01
 
 ## 实施中（`active`）
 
-- [历史会话记录导入：让原始记录进入话题](./history-transcript-import.md)：把原始会话记录按时间导入试验实例，让话题机制照生产跑一遍，用来看路由的结果
+当前没有。
 
 ## 已成型（`planned`）
 

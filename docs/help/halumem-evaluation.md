@@ -9,7 +9,7 @@ code_paths:
   - scripts/replay/common.py
 related_contracts:
   - docs/system/import-bus.md
-last_reviewed: 2026-11-20
+last_reviewed: 2026-12-02
 ---
 
 # 在 HaluMem 上评测记忆生成
@@ -47,13 +47,16 @@ HaluMem 的数据与官方评测代码都是 CC BY-NC-ND 4.0 许可：只做内�
 - 有自己的配置覆盖、访问登记、Qdrant 存储、日志与端口，每次运行从空库开始；
 - 每个登记的用户有自己的默认 Workspace，记忆互不可见；
 - 对话由一个导入来源经 `POST /api/v1/import/turns` 写入，管理请求用后端首次启动时写到数据根的 `configs/management.token`；
-- 生成模型、结算方式（`one_shot` 或 `librarian`）与提示词语言写在数据根的 `configs/config.local.yaml`，Gateway 与其余配置沿用主配置。
+- 导入来源可以声明的 Agent 写在规格（运行目录的 `instance.json`）中，缺省只有 `trial-assistant`，用 `--agent-id` 换一个；评测要求实例只登记一个 Agent。建立时另有一个用于历史导入的选项（`create --history-import`），它的用法见[把历史会话记录导入试验实例的话题](./history-import.md)；
+- 生成模型、结算方式（`one_shot` 或 `librarian`）与提示词语言写在数据根的 `configs/config.local.yaml`，Gateway 与其余配置沿用主配置；
+- 后端与 Qdrant 只继承运行进程所需的系统变量，以及代理与证书设置，配置只来自数据根；后端另外只从开发 checkout 的 `.env` 取提供商凭据。
 
 隔离规则由脚本强制执行，违反时直接失败：
 
 - 端口缺省为 18769、16333、16334（后端、Qdrant HTTP、Qdrant gRPC），用 `--ports` 换另一组。端口已被占用，或者是日常实例的 8769、6333、6334，都会拒绝启动；同时运行两个实例时给它们不同的端口组。
 - 数据根的路径不能超过 100 个字符（Qdrant 的路径限制），运行目录不要放得太深。
 - 运行目录已经存在时，`create` 拒绝覆盖。
+- 旧版本脚本建立的运行目录，规格只有一个 `agent_id`，再启动时以错误拒绝；换一个运行目录重新建立。已有运行目录中的结果照常可以读。
 
 `halumem_eval.py run` 会自己建立与启停实例，通常不需要单独操作。需要手动查看时：
 

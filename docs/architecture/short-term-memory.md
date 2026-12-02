@@ -29,7 +29,7 @@ related_docs:
   - docs/workspace/sessions.md
   - docs/alice/agent-runtime.md
   - docs/system/import-bus.md
-last_reviewed: 2026-12-01
+last_reviewed: 2026-12-02
 ---
 
 # 短期记忆
@@ -418,7 +418,10 @@ plugin 模式下，HiveMemory 不在每一轮开头主动推送话题内容。�
   - 新建话题发 `topic.created`；
   - 每次沉淀或退役发 `topic.settled`，在交给记忆生成时发出，不等沉淀完成。`reason` 是 `idle_timeout`（停下）、`volume_threshold`（按量）、`manual_settle`（手动沉淀并退役）或 `lru_eviction`（池满）；按量的沉淀不退役，所以话题日志的退役记录里不会出现 `volume_threshold`；
   - 删除话题发 `topic.deleted`；
-  - 写下一条折叠记录发 `topic.folded`，写下一条进展记录发 `topic.progress_recorded`，写下命名发 `topic.named`；这三件维护失败时也发同一个事件，结局在 `status`（`completed` 或 `failed`），失败时 `reason` 为 `topic_fold_failed`、`progress_record_failed` 或 `topic_naming_failed`，`data` 带耗时与异常类名；没有可写的、关闭时被取消的不发。运行页把每个这样的事件显示为一次话题运行，命名的那一次叫“话题命名”。
+  - 折叠、写进展记录与命名这三件维护，开始时各发一次 `topic.folded`、`topic.progress_recorded` 或 `topic.named`，`status` 为 `started`；接收交互时开始的维护，开始事件先于这一轮的提交结果发出；
+  - 写下一条折叠记录、一条进展记录或命名时再发一次同类事件，失败时也发，结局在 `status`（`completed` 或 `failed`），失败时 `reason` 为 `topic_fold_failed`、`progress_record_failed` 或 `topic_naming_failed`，`data` 带耗时与异常类名；
+  - 没有写下东西的维护只有开始事件，例如没有可写的、关闭时被取消，或维护期间话题离开了话题池：没写下就不发结局，免得发出无意义的事件。外面据开始事件与结局知道一件维护是否还在做，历史导入据此等一轮引起的维护做完；
+  - 运行页不单独显示开始事件，把每个结局显示为一次话题运行，命名的那一次叫“话题命名”。
 - **启动读回**：一次 `patchouli.restore_topic_pool` 操作，报告读回的话题数、待重新沉淀的退役话题数与放到一边的日志数；有日志放到一边时级别为 error。
 - **日志原因码**：`progress_record_failed`、`topic_fold_failed`、`topic_naming_failed`、`fold_summary_no_model`、`fold_summary_model_failed`、`topic_log_partial_line`、`topic_log_unreadable`。
 - **压缩后的指针**：没有放指针时，插件日志写 `topic pointer not injected`。
