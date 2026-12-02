@@ -54,7 +54,6 @@ from pathlib import Path
 from typing import Any
 
 import httpx
-import litellm
 import openai
 from replay.common import gather_limited, read_jsonl
 from trial_instance import (
@@ -70,6 +69,9 @@ from trial_instance import (
 from hivememory.config.app import provider_credentials_from_env
 from hivememory.core.models.model_definition import ModelSelection
 from hivememory.infrastructure.llm.base import LLMRequestParams
+
+# litellm 经 HiveMemory 的服务模块导入：它在导入之前关掉 litellm 把 .env 写进进程环境的那一步。
+from hivememory.infrastructure.llm.litellm_service import litellm
 from hivememory.system.model_registry import ModelRegistry
 from hivememory.system.provider_registry import ProviderRegistry
 from hivememory.utils.json_parser import JSONParseError, parse_llm_json

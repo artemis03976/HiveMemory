@@ -75,7 +75,7 @@ python scripts/import_history.py run .hivememory/lab/history-import/<名字> --c
 ```
 
 - 运行目录里还没有试验实例时，`run` 建立一个用于历史导入的试验实例，语言、生成与话题写作的模型取主配置；已经有了就沿用，不是用于历史导入的实例会被拒绝。
-- `run` 自己启动与停止试验实例。想在导入之前核对，先用 `--limit 0` 建立实例（没有要导入的轮次时它不启动），再用 `python scripts/trial_instance.py serve <运行目录>` 启动一次，在 `<运行目录>/instance/logs/backend.log` 中找 `Initializing Qdrant client` 一行，端口应是试验实例自己的（缺省 16333），然后 `stop`。
+- `run` 自己启动与停止试验实例。试验实例的后端与 Qdrant 只继承运行进程所需的系统变量，以及代理与证书设置。配置只来自数据根，后端另外只从开发 checkout 的 `.env` 取提供商凭据，所以不会连到别的实例的存储。想在导入之前亲眼核对，先用 `--limit 0` 建立实例（没有要导入的轮次时它不启动），再用 `python scripts/trial_instance.py serve <运行目录>` 启动一次，在 `<运行目录>/instance/logs/backend.log` 中找 `Initializing Qdrant client` 一行，端口应是试验实例自己的（缺省 16333），然后 `stop`。
 - 导入到 `--user` 给出的用户（缺省 `owner`）的默认 Workspace。
 - `--limit` 限制这次最多导入几轮；`--wait-seconds` 是每轮等待话题维护的上限（缺省 300 秒）。
 

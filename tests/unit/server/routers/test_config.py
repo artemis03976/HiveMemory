@@ -56,7 +56,7 @@ def _overrides(config_dir):
 
 def test_config_responses_return_only_masked_api_keys(config_dir, system, client, monkeypatch):
     """接口对本机任何进程开放：读取、保存与默认值的响应中都不出现明文密钥。"""
-    monkeypatch.setenv("HIVEMEMORY__QDRANT__API_KEY", QDRANT_KEY)
+    monkeypatch.setenv("HIVEMEMORY__PATCHOULI__STORAGE__API_KEY", QDRANT_KEY)
     system.config = HiveMemoryConfig()
 
     read = client.get("/api/v1/config")

@@ -76,6 +76,31 @@ HISTORY_IMPORT_IDLE_SECONDS = 10 * 365 * 24 * 3600
 # 话题扫描的间隔（秒）：导入器每轮要等过一次扫描，生产的 30 秒会让每轮都等这么久。
 HISTORY_IMPORT_SCAN_SECONDS = 1.0
 
+# 后端与 Qdrant 从调用方继承的环境变量：运行进程与找到用户目录所需的系统变量，以及访问模型
+# 提供商时的代理与证书设置。名字不分大小写比较，``http_proxy`` 这类小写形式也继承。其余一概
+# 不继承，两个进程的配置只来自数据根与启动时显式传入的几项：调用方的环境里可能有别的实例的配置
+# 与无关的凭据。
+INHERITED_ENV = frozenset(
+    {
+        "PATH",
+        "SYSTEMROOT",
+        "TEMP",
+        "TMP",
+        "USERPROFILE",
+        "APPDATA",
+        "LOCALAPPDATA",
+        "HOME",
+        "TMPDIR",
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "NO_PROXY",
+        "ALL_PROXY",
+        "SSL_CERT_FILE",
+        "SSL_CERT_DIR",
+        "REQUESTS_CA_BUNDLE",
+    }
+)
+
 QDRANT_READY_SECONDS = 60
 # 后端就绪要等推理模型加载，首次启动可能要几分钟。
 BACKEND_READY_SECONDS = 600
@@ -291,6 +316,11 @@ def _provider_env() -> dict[str, str]:
     }
 
 
+def _inherited_env() -> dict[str, str]:
+    """调用方环境中名字在 ``INHERITED_ENV`` 里的变量。"""
+    return {name: value for name, value in os.environ.items() if name.upper() in INHERITED_ENV}
+
+
 def _spawn(command: list[str], *, cwd: Path, env: dict[str, str], log: Path) -> subprocess.Popen:
     flags = subprocess.CREATE_NEW_PROCESS_GROUP if sys.platform == "win32" else 0
     with log.open("ab") as output:
@@ -348,7 +378,7 @@ def run_instance(run_dir: Path) -> Iterator[InstanceEndpoints]:
     ensure_ports_free(spec)
     logs = root / "logs"
     qdrant_env = {
-        **os.environ,
+        **_inherited_env(),
         "QDRANT__STORAGE__STORAGE_PATH": str(root / "qdrant"),
         "QDRANT__SERVICE__HOST": "127.0.0.1",
         "QDRANT__SERVICE__HTTP_PORT": str(spec.qdrant_http_port),
@@ -364,7 +394,7 @@ def run_instance(run_dir: Path) -> Iterator[InstanceEndpoints]:
             QDRANT_READY_SECONDS,
         )
         backend_env = {
-            **os.environ,
+            **_inherited_env(),
             **_provider_env(),
             "HIVEMEMORY_DATA_ROOT": str(root),
             "HIVEMEMORY_SERVE_FRONTEND": "false",
