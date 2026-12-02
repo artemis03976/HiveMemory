@@ -1577,8 +1577,8 @@ class TestTopicMaintenance:
 
     @pytest.mark.asyncio
     async def test_finished_maintenance_emits_its_topic_event(self, tmp_path):
-        """写下一条折叠记录发出 topic.folded，写下一条进展记录发出 topic.progress_recorded，结局为
-        completed，带耗时。"""
+        """折叠与写进展记录开始时各发一次结局为 started 的同类事件；写下一条折叠记录发出
+        topic.folded，写下一条进展记录发出 topic.progress_recorded，结局为 completed，带耗时。"""
         clock = _FakeClock()
         events = RecordingRuntimeEventSink()
         familiar, store, _, _ = _make_familiar(
@@ -1601,7 +1601,9 @@ class TestTopicMaintenance:
         await _wait_until(lambda: store.get(workspace, "t1").progress_record != ())
 
         assert _maintenance_events(events) == [
+            ("topic.folded", "started", None, []),
             ("topic.folded", "completed", None, ["duration_ms"]),
+            ("topic.progress_recorded", "started", None, []),
             ("topic.progress_recorded", "completed", None, ["duration_ms"]),
         ]
 
@@ -1631,15 +1633,17 @@ class TestTopicMaintenance:
         workspace = scope.workspace_identity
         _named_topic(store, workspace, "t1")
         await _apply_to_topic(familiar, scope, "t1", "a", "b")
-        await _wait_until(lambda: len(_maintenance_events(events)) == 1)
+        await _wait_until(lambda: len(_maintenance_events(events)) == 2)
         clock.advance(100)
         await familiar.scan_topics_once()
-        await _wait_until(lambda: len(_maintenance_events(events)) == 2)
+        await _wait_until(lambda: len(_maintenance_events(events)) == 4)
 
         topic = store.get(workspace, "t1")
         assert (topic.folds, topic.progress_record, topic.interaction_count) == ((), (), 2)
         assert _maintenance_events(events) == [
+            ("topic.folded", "started", None, []),
             ("topic.folded", "failed", "topic_fold_failed", ["duration_ms", "error_class"]),
+            ("topic.progress_recorded", "started", None, []),
             (
                 "topic.progress_recorded",
                 "failed",
@@ -1776,7 +1780,10 @@ class TestNaming:
             "讨论贪吃蛇游戏的部署步骤",
         )
         assert len(llm.calls) == 1
-        assert _naming_events(events) == [("topic.named", "completed", None, ["duration_ms"])]
+        assert _naming_events(events) == [
+            ("topic.named", "started", None, []),
+            ("topic.named", "completed", None, ["duration_ms"]),
+        ]
 
     @pytest.mark.asyncio
     async def test_failed_naming_writes_nothing_and_is_retried_after_the_next_interaction(
@@ -1796,7 +1803,7 @@ class TestNaming:
             from_actor=scope.actor_identity,
             interaction_id="i-1",
         )
-        await _wait_until(lambda: len(_naming_events(events)) == 1)
+        await _wait_until(lambda: len(_naming_events(events)) == 2)
         after_failure = store.get(workspace, topic_id)
         await familiar.receive_interaction(
             _payload("继续"),
@@ -1814,10 +1821,13 @@ class TestNaming:
         )
         assert store.get(workspace, topic_id).topic_title == "部署贪吃蛇"
         assert _naming_events(events) == [
+            ("topic.named", "started", None, []),
             ("topic.named", "failed", "topic_naming_failed", ["duration_ms", "error_class"]),
+            ("topic.named", "started", None, []),
             ("topic.named", "completed", None, ["duration_ms"]),
         ]
-        assert events.events[-2].data["error_class"] == "JSONParseError"
+        failed = next(event for event in events.events if event.status == "failed")
+        assert failed.data["error_class"] == "JSONParseError"
         logged = [record.getMessage() for record in caplog.records]
         assert any(
             f"reason=topic_naming_failed, topic_id={topic_id}" in message for message in logged
@@ -1880,7 +1890,8 @@ class TestNaming:
 
     @pytest.mark.asyncio
     async def test_closing_maintenance_cancels_naming_and_writes_nothing(self, tmp_path):
-        """关闭话题的维护时进行中的命名被取消：话题保持建立时的标题、不发事件；之后的交互不再命名。"""
+        """关闭话题的维护时进行中的命名被取消：话题保持建立时的标题，只留下开始时的事件、不发结局；
+        之后的交互不再命名。"""
         events = RecordingRuntimeEventSink()
         llm, generating, _, cancelled, calls = _blocking_naming_llm()
         familiar, store, _, _ = _make_familiar(tmp_path, writer_llm=llm, events=events)
@@ -1902,7 +1913,7 @@ class TestNaming:
         topic = store.get(workspace, topic_id)
         assert cancelled.is_set()
         assert (topic.topic_title, topic.named, topic.interaction_count) == ("新建话题", False, 2)
-        assert _naming_events(events) == []
+        assert _naming_events(events) == [("topic.named", "started", None, [])]
         assert len(calls) == 1
 
 
