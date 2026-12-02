@@ -1,8 +1,14 @@
-"""话题路由回放的网页：选一条轨迹，按时间线逐轮看话题池、会话上下文与话题的增长。
+"""历史导入的网页：按提交的顺序逐轮看每一轮落进哪个话题、之后的话题池与会话上下文，以及话题的增长。
 
-``routing.py view`` 组装数据后调用这里写出一个独立的 html：数据写在页面里，不联网、不需要服务，
-直接用浏览器打开。页面上方切换轨迹与轮次，左边是这一轮之后的话题池，右边是这一轮与路由当时看到的
-会话上下文，下方每个话题一行，画出每一轮落进哪个话题（颜色表示会话）以及话题从建立到退役的增长。
+``import_history.py view`` 组装数据后调用这里写出一个独立的 html：数据写在页面里，不联网、不需要
+服务，直接用浏览器打开。页面上方切换轮次，左边是这一轮之后从试验实例读到的话题池，右边是这一轮、
+路由怎样确定以及交给路由的会话上下文，下方每个话题一行，画出每一轮落进哪个话题（颜色表示会话）
+以及话题从建立到离开话题池的增长。
+
+数据的形状：``turns`` 按轮次的 ``key`` 给出时间、用户消息与回复；``sequence`` 按提交的顺序，每轮有
+``key``、会话编号、Agent、会话上下文（之前几轮的 ``key``）、落进的话题编号与是否新建、导入的结局、
+路由的方式与兜底原因、等待的结果，以及之后的话题池（每个话题的编号、标题、摘要、工作视图的块数与
+进展记录条数，没有读到时为 null）；``titles`` 是每个话题最后读到的标题。
 """
 
 from __future__ import annotations
@@ -23,7 +29,7 @@ PAGE = r"""<!doctype html>
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
-<title>话题路由的轨迹回放</title>
+<title>历史导入：话题的落点与增长</title>
 <style>
   html { color-scheme: light; }
   * { box-sizing: border-box; }
@@ -43,6 +49,7 @@ PAGE = r"""<!doctype html>
   .topic .meta, .retired { color: #666; font-size: 12px; }
   .badge { display: inline-block; margin-left: 6px; padding: 0 6px; border-radius: 4px; font-size: 12px; color: #fff; background: #5b3fa8; }
   .badge.new { background: #c0392b; }
+  .badge.warn { background: #b9770e; }
   .conv { display: inline-block; padding: 0 6px; margin: 2px 4px 0 0; border-radius: 9px; color: #fff; font-size: 12px; }
   .retired { margin: 2px 0; }
   .field { margin: 6px 0; }
@@ -58,8 +65,7 @@ PAGE = r"""<!doctype html>
 </head>
 <body>
 <header>
-  <h1>话题路由的轨迹回放</h1>
-  <label>轨迹 <select id="trajectory"></select></label>
+  <h1>历史导入：话题的落点与增长</h1>
   <button id="prev">◀</button>
   <input id="slider" type="range" min="0" value="0">
   <button id="next">▶</button>
@@ -78,9 +84,10 @@ const COLORS = ["#1f77b4", "#ff7f0e", "#2ca02c", "#d62728", "#9467bd", "#8c564b"
   "#bcbd22", "#17becf", "#393b79", "#ad494a", "#637939", "#8c6d31", "#7b4173", "#3182bd", "#e6550d",
   "#31a354", "#756bb1", "#636363"];
 const SEQUENCE = DATA.sequence;
-const SEQ_OF = Object.fromEntries(SEQUENCE.map((entry, seq) => [entry.block_id, seq]));
+const SEQ_OF = Object.fromEntries(SEQUENCE.map((entry, seq) => [entry.key, seq]));
 const PATHS = {router: "模型选出", fallback: "兜底", empty_message: "空消息规则"};
-let steps = [], topics = [], current = 0;
+const WAITS = {settled: "维护都已结束", timed_out: "等待超过上限", interrupted: "等待被中断"};
+let current = 0;
 
 function el(tag, attrs = {}, ...children) {
   const node = document.createElement(tag);
@@ -97,65 +104,75 @@ function convChip(number) {
   return chip;
 }
 
-// 一条轨迹的话题：建立在第几轮、在第几轮退役（那一轮之前离开）、收到哪些轮次。
-function buildTopics(trajectory) {
-  const built = [];
-  trajectory.forEach((step, seq) => {
-    if (step.created) built.push({number: step.topic, title: step.title, summary: step.summary, created: seq, retired: null, turns: []});
-    for (const number of step.retired) built[number - 1].retired = seq;
-    built[step.topic - 1].turns.push(seq);
+// 每个话题：第一次出现在第几轮、在第几轮之后不在话题池中（那一轮读到的池里已经没有它）、收到哪些轮次。
+function buildTopics() {
+  const built = {};
+  const topic = number => built[number] ??= {number, created: null, retired: null, turns: []};
+  SEQUENCE.forEach((entry, seq) => {
+    if (entry.topic !== null) {
+      const landed = topic(entry.topic);
+      if (landed.created === null) landed.created = seq;
+      landed.turns.push(seq);
+    }
+    if (entry.pool === null) return;
+    const resident = new Set(entry.pool.map(item => item.topic));
+    for (const item of Object.values(built)) {
+      if (item.retired === null && !resident.has(item.number) && item.number !== entry.topic) item.retired = seq;
+    }
   });
-  return built;
+  return Object.values(built).sort((a, b) => a.number - b.number);
 }
 
-function summarize(trajectory) {
+const TOPICS = buildTopics();
+
+function topicName(number) { return `#${number} ${DATA.titles[number] ?? ""}`; }
+
+function summarize() {
   const previous = {};
   let switches = 0;
-  trajectory.forEach((step, seq) => {
-    const conversation = SEQUENCE[seq].conversation;
-    if (conversation in previous && previous[conversation] !== step.topic) switches += 1;
-    previous[conversation] = step.topic;
+  SEQUENCE.forEach(entry => {
+    if (entry.topic === null) return;
+    if (entry.conversation in previous && previous[entry.conversation] !== entry.topic) switches += 1;
+    previous[entry.conversation] = entry.topic;
   });
-  const untitled = topics.filter(topic => topic.title === "新建话题").length;
-  const retired = topics.filter(topic => topic.retired !== null).length;
-  const fallback = trajectory.filter(step => step.path === "fallback").length;
-  return `建了 ${topics.length} 个话题（无标题 ${untitled}），退役 ${retired} 个；会话内换话题 ${switches} 次；兜底 ${fallback} 次`;
+  const untitled = TOPICS.filter(topic => (DATA.titles[topic.number] ?? "新建话题") === "新建话题").length;
+  const retired = TOPICS.filter(topic => topic.retired !== null).length;
+  const fallback = SEQUENCE.filter(entry => entry.path === "fallback").length;
+  const timedOut = SEQUENCE.filter(entry => entry.wait.status !== "settled").length;
+  return `${SEQUENCE.length} 轮，建了 ${TOPICS.length} 个话题（无标题 ${untitled}），离开话题池 ${retired} 个；会话内换话题 ${switches} 次；兜底 ${fallback} 次；等待没有正常结束 ${timedOut} 轮`;
 }
-
-function turnsUpTo(topic, seq) { return topic.turns.filter(turn => turn <= seq); }
-
-function topicName(number) { return `#${number} ${topics[number - 1].title}`; }
 
 function renderPool() {
   const pool = document.getElementById("pool");
-  const step = steps[current];
-  const resident = topics
-    .filter(topic => topic.created <= current && (topic.retired === null || topic.retired > current))
-    .sort((a, b) => Math.max(...turnsUpTo(b, current)) - Math.max(...turnsUpTo(a, current)));
-  pool.replaceChildren(el("h2", {}, `话题池（第 ${current + 1} 轮之后，${resident.length} 个，最近写入的在前）`));
-  for (const topic of resident) {
-    const seen = turnsUpTo(topic, current);
+  const entry = SEQUENCE[current];
+  if (entry.pool === null) {
+    pool.replaceChildren(el("h2", {}, `话题池（第 ${current + 1} 轮之后没有读到）`));
+    return;
+  }
+  pool.replaceChildren(el("h2", {}, `话题池（第 ${current + 1} 轮之后，${entry.pool.length} 个）`));
+  for (const item of entry.pool) {
+    const topic = TOPICS.find(candidate => candidate.number === item.topic);
+    const seen = topic.turns.filter(seq => seq <= current);
     const counts = {};
     for (const seq of seen) counts[SEQUENCE[seq].conversation] = (counts[SEQUENCE[seq].conversation] || 0) + 1;
-    const name = el("div", {class: "name"}, topicName(topic.number));
-    if (step.topic === topic.number) name.append(el("span", {class: "badge"}, "本轮落入"));
-    if (topic.created === current) name.append(el("span", {class: "badge new"}, "本轮新建"));
+    const name = el("div", {class: "name"}, `#${item.topic} ${item.title}`);
+    if (entry.topic === item.topic) name.append(el("span", {class: "badge"}, "本轮落入"));
+    if (entry.topic === item.topic && entry.created) name.append(el("span", {class: "badge new"}, "本轮新建"));
     const conversations = el("div", {});
     for (const [conversation, count] of Object.entries(counts)) {
       conversations.append(convChip(Number(conversation)), `×${count} `);
     }
-    const createdAt = DATA.turns[SEQUENCE[topic.created].block_id].time;
-    pool.append(el("div", {class: "topic" + (step.topic === topic.number ? " hit" : "")},
+    pool.append(el("div", {class: "topic" + (entry.topic === item.topic ? " hit" : "")},
       name,
-      el("div", {class: "summary"}, topic.summary || "（无摘要）"),
-      el("div", {class: "meta"}, `已收 ${seen.length} 轮（最终 ${topic.turns.length} 轮）· 建于第 ${topic.created + 1} 轮 ${createdAt}`),
+      el("div", {class: "summary"}, item.summary || "（无摘要）"),
+      el("div", {class: "meta"}, `导入中收到 ${seen.length} 轮 · 工作视图 ${item.block_count} 块 · 进展记录 ${item.progress} 条 · 建于第 ${topic.created + 1} 轮 ${DATA.turns[SEQUENCE[topic.created].key].time}`),
       conversations));
   }
-  const gone = topics.filter(topic => topic.retired !== null && topic.retired <= current).reverse();
+  const gone = TOPICS.filter(topic => topic.retired !== null && topic.retired <= current).reverse();
   if (gone.length) {
-    pool.append(el("h2", {style: "margin-top: 12px"}, `已退役（${gone.length} 个，最近的在前）`));
+    pool.append(el("h2", {style: "margin-top: 12px"}, `已离开话题池（${gone.length} 个，最近的在前）`));
     for (const topic of gone) {
-      pool.append(el("div", {class: "retired"}, `${topicName(topic.number)} · ${topic.turns.length} 轮 · 第 ${topic.retired + 1} 轮时退役`));
+      pool.append(el("div", {class: "retired"}, `${topicName(topic.number)} · ${topic.turns.length} 轮 · 第 ${topic.retired + 1} 轮之后不在池中`));
     }
   }
 }
@@ -173,29 +190,36 @@ function sameConversation(direction) {
 
 function renderTurn() {
   const panel = document.getElementById("turn");
-  const step = steps[current];
   const entry = SEQUENCE[current];
-  const turn = DATA.turns[entry.block_id];
-  const how = step.path === "fallback" ? `兜底（${step.error}）` : PATHS[step.path];
-  const landed = el("div", {class: "field"}, el("span", {class: "label"}, "落进："), topicName(step.topic));
-  if (step.created) landed.append(el("span", {class: "badge new"}, "新建"));
-  if (step.retired.length) landed.append(el("span", {class: "label"}, `　这一步退役：${step.retired.map(topicName).join("、")}`));
+  const turn = DATA.turns[entry.key];
+  const how = entry.path === "fallback" ? `兜底（${entry.reasons.join("、")}）` : (PATHS[entry.path] ?? "（没有路由事件）");
+  const landed = el("div", {class: "field"}, el("span", {class: "label"}, "落进："),
+    entry.topic === null ? `没有落进话题（${entry.status}）` : topicName(entry.topic));
+  if (entry.created) landed.append(el("span", {class: "badge new"}, "新建"));
+  const wait = el("div", {class: "field"}, el("span", {class: "label"}, "等待："),
+    `${WAITS[entry.wait.status]}${entry.wait.seconds === undefined ? "" : `，${entry.wait.seconds} 秒`}`);
+  if (entry.wait.status !== "settled") wait.append(el("span", {class: "badge warn"}, (entry.wait.pending || []).join("、") || entry.wait.status));
   const previousButton = el("button", {}, "本会话上一轮");
   const nextButton = el("button", {}, "本会话下一轮");
   previousButton.addEventListener("click", () => sameConversation(-1));
   nextButton.addEventListener("click", () => sameConversation(1));
   panel.replaceChildren(
     el("h2", {}, `第 ${current + 1} 轮 · ${turn.time} · `, convChip(entry.conversation), ` ${entry.agent}　`, previousButton, " ", nextButton),
-    el("div", {class: "field"}, el("span", {class: "label"}, "怎样确定："), how),
+    el("div", {class: "field"}, el("span", {class: "label"}, "怎样确定："), how, el("span", {class: "label"}, `　导入：${entry.status}`)),
     landed,
+    wait,
     textBlock("用户消息", turn.user),
     textBlock("回复", turn.reply));
-  const context = el("div", {class: "context"}, el("h2", {}, `路由看到的会话上下文（同一会话之前 ${entry.context.length} 轮）`));
-  for (const blockId of entry.context) {
-    const seq = SEQ_OF[blockId];
-    const where = seq === undefined ? "窗口之前，不在这条轨迹里" : `第 ${seq + 1} 轮，在 ${topicName(steps[seq].topic)}`;
-    const item = DATA.turns[blockId];
-    context.append(el("div", {class: "field"}, el("span", {class: "label"}, `${item.time} · ${where}`),
+  const context = el("div", {class: "context"}, el("h2", {}, `交给路由的会话上下文（同一份会话记录之前 ${entry.context.length} 轮）`));
+  for (const key of entry.context) {
+    const seq = SEQ_OF[key];
+    const item = DATA.turns[key];
+    if (seq === undefined) {
+      context.append(el("div", {class: "field"}, el("span", {class: "label"}, "不在导入结果中")));
+      continue;
+    }
+    const where = SEQUENCE[seq].topic === null ? "没有落进话题" : `在 ${topicName(SEQUENCE[seq].topic)}`;
+    context.append(el("div", {class: "field"}, el("span", {class: "label"}, `${item.time} · 第 ${seq + 1} 轮，${where}`),
       el("div", {class: "text"}, item.user || "（空消息）")));
   }
   panel.append(context);
@@ -208,7 +232,7 @@ function renderChart() {
   const plot = width - labelWidth - 10;
   const slot = plot / SEQUENCE.length;
   const x = seq => labelWidth + (seq + 0.5) * slot;
-  const height = top + topics.length * lane + 8;
+  const height = top + TOPICS.length * lane + 8;
   const ns = "http://www.w3.org/2000/svg";
   const svg = document.createElementNS(ns, "svg");
   svg.setAttribute("width", width);
@@ -222,7 +246,7 @@ function renderChart() {
   };
   let day = null;
   SEQUENCE.forEach((entry, seq) => {
-    const today = DATA.turns[entry.block_id].time.slice(0, 5);
+    const today = DATA.turns[entry.key].time.slice(0, 5);
     if (today === day) return;
     day = today;
     const left = x(seq) - slot / 2;
@@ -230,7 +254,7 @@ function renderChart() {
     add(svg, "text", {x: left + 3, y: 12, fill: "#666", "font-size": 11}, day);
   });
   add(svg, "line", {x1: x(current), x2: x(current), y1: 18, y2: height, stroke: "#5b3fa8", "stroke-width": 1.5});
-  topics.forEach((topic, index) => {
+  TOPICS.forEach((topic, index) => {
     const y = top + index * lane + lane / 2;
     const end = topic.retired === null ? SEQUENCE.length - 1 : topic.retired;
     const gone = topic.retired !== null && topic.retired <= current;
@@ -253,36 +277,26 @@ function renderChart() {
 function show(seq) {
   current = Math.max(0, Math.min(SEQUENCE.length - 1, seq));
   document.getElementById("slider").value = current;
-  document.getElementById("position").textContent = `第 ${current + 1} / ${SEQUENCE.length} 轮 · ${DATA.turns[SEQUENCE[current].block_id].time}`;
+  document.getElementById("position").textContent = `第 ${current + 1} / ${SEQUENCE.length} 轮 · ${DATA.turns[SEQUENCE[current].key].time}`;
   renderPool();
   renderTurn();
   renderChart();
 }
 
-function selectTrajectory(name) {
-  steps = DATA.trajectories[name];
-  topics = buildTopics(steps);
-  document.getElementById("stats").textContent = summarize(steps);
-  show(current);
-}
-
-const select = document.getElementById("trajectory");
-for (const name of Object.keys(DATA.trajectories)) select.append(el("option", {value: name}, name));
-select.addEventListener("change", () => selectTrajectory(select.value));
 const slider = document.getElementById("slider");
 slider.max = SEQUENCE.length - 1;
 slider.addEventListener("input", () => show(Number(slider.value)));
 document.getElementById("prev").addEventListener("click", () => show(current - 1));
 document.getElementById("next").addEventListener("click", () => show(current + 1));
 document.addEventListener("keydown", event => {
-  if (event.target.tagName === "SELECT") return;
   if (event.key === "ArrowLeft") show(current - 1);
   else if (event.key === "ArrowRight") show(current + 1);
   else if (event.key === "Home") show(0);
   else if (event.key === "End") show(SEQUENCE.length - 1);
 });
 window.addEventListener("resize", renderChart);
-selectTrajectory(select.value);
+document.getElementById("stats").textContent = summarize();
+show(0);
 </script>
 </body>
 </html>
