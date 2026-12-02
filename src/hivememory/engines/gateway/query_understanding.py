@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from hivememory.config.gateway import UserQueryAnalysisConfig
 from hivememory.core.errors import ModelProviderError
-from hivememory.core.models import TopicData
+from hivememory.core.models import TopicData, truncate_text, truncate_turn_reply
 from hivememory.core.protocol.gateway import GatewaySessionTurn, IntentType
 from hivememory.engines.gateway.llm import json_analysis_params
 from hivememory.engines.gateway.models import QueryUnderstandingResult
@@ -80,7 +80,11 @@ class QueryUnderstandingEngine:
         return self._validate_result(payload)
 
     def _render_topic_context(self, topic_data: TopicData | None) -> str:
-        """话题背景：标题、话题摘要、最近一条进展记录与工作视图最近几轮，正文按同一上限截断。"""
+        """话题背景：标题、话题摘要、最近一条进展记录与工作视图最近几轮，正文按同一上限截断。
+
+        进展记录与每轮的用户消息从开头截；回复从这一轮最后一条助手正文开始往前取，最后一条通常是
+        完成的汇报，从开头截留下的往往只是过程播报。截掉了内容的地方写上截断提示。
+        """
         if topic_data is None:
             return ""
         lines: list[str] = [f"{topic_data.topic_title}"]
@@ -88,10 +92,11 @@ class QueryUnderstandingEngine:
             lines.append(topic_data.topic_summary)
         text_limit = self._config.context_text_limit
         if topic_data.progress_record:
-            lines.append(f"latest progress: {topic_data.progress_record[-1].text[:text_limit]}")
+            latest = truncate_text(topic_data.progress_record[-1].text, text_limit)
+            lines.append(f"latest progress: {latest}")
         for block in topic_data.recent_blocks(self._config.context_block_limit):
-            user_text = block.user_message[:text_limit]
-            assistant_text = block.reply_text[:text_limit]
+            user_text = truncate_text(block.user_message, text_limit)
+            assistant_text = truncate_turn_reply(block.turn_events, text_limit)
             if user_text:
                 lines.append(f"user: {user_text}")
             if assistant_text:

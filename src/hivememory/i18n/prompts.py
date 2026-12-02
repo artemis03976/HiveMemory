@@ -1472,6 +1472,11 @@ def get_topic_naming_prompt_text(key: str, language: str | Language | None = Non
     return texts[key]
 
 
+def get_truncation_marker(language: str | Language | None = None) -> str:
+    """返回截断提示：只给出一段文字的一部分时，写在截掉内容的地方。"""
+    return "(truncated)" if resolve_language(explicit=language) == Language.EN else "(已截断)"
+
+
 def get_compaction_prompt_text(key: str, language: str | Language | None = None) -> str:
     """返回会话压缩相关的文案片段。"""
     resolved = resolve_language(explicit=language)

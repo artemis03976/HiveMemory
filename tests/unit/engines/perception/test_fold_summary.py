@@ -133,7 +133,7 @@ class TestRuleFoldSummaryWriter:
             [make_logical_block("长" * 250, "好")], first_turn_number=1, earlier_summary=""
         )
 
-        assert summary == "## 第 1 轮\n### 用户消息\n- 第 1 轮：" + "长" * 200 + "…"
+        assert summary == "## 第 1 轮\n### 用户消息\n- 第 1 轮：" + "长" * 200 + "(已截断)"
 
 
 class TestLLMFoldSummaryWriter:

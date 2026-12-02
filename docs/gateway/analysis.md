@@ -50,7 +50,7 @@ Provider 负责读取和类型验证，不做决策。Patchouli 若返回非 tup
 
 这种设计避免 Gateway 缓存第二份权威话题状态，也避免把所有活跃话题的完整 transcript 送入模型。代价是路由后可能多一次读取，但失败可以局部降级为“没有 routed topic context”，而不必推翻已经完成的话题选择。
 
-调用方另传最近 `gateway.context_preparation.session_turn_limit` 轮（默认 3）的用户/助手文本，即 `session_turns`。两个调用方各自取得这些轮次：任务进程取当前会话的最近轮次，每轮附上会话中记录的所在话题；[Import Bus](../system/import-bus.md) 取请求 `recent_turns` 的最后若干轮，只有最近一轮带外部轮次标识时，才附上它写入时确定的话题，或由 root API 查询它的交互进度得到的实际所在的话题（该轮已应用成功时才有）。`GatewaySessionTurn` 不携带工具事件、身份或权限；其中的 `topic_id` 只供话题路由失败时续接上一轮（第 3 节），不渲染进模型提示词。Topic 菜单和路由后辅助背景仍按既有路径读取，会话文本才是指代消解的对话来源。该输入不进入 `GatewayDecision` 或 InteractionPayload。
+调用方另传最近 `gateway.context_preparation.session_turn_limit` 轮（默认 3）的用户/助手文本，即 `session_turns`。两个调用方各自取得这些轮次：任务进程取当前会话的最近轮次，每轮附上会话中记录的所在话题；[Import Bus](../system/import-bus.md) 取请求 `recent_turns` 的最后若干轮，只有最近一轮带外部轮次标识时，才附上它写入时确定的话题，或由 root API 查询它的交互进度得到的实际所在的话题（该轮已应用成功时才有）。每轮的用户消息与回复各截到 2000 字符：用户消息从开头截；回复从这一轮最后一条助手正文开始往前取，放得下的整条放进去，放不下的那一条从它的开头截到剩下的字数，更早的不再取，取到的各条按原来的先后以空行拼接，空行也计入字数。一轮的最后一条助手正文通常是工作完成的汇报，比之前的过程播报完整；从整段回复的开头截，留下的往往只是过程播报。截掉了内容的地方写上截断提示，让模型知道这不是全文：一段文字截掉了结尾，就写在结尾；回复前面整条不取的消息，在回复开头单独一段写一次。提示随语言设置，中文为“(已截断)”、英文为“(truncated)”，不计入字数；插件不知道 HiveMemory 的语言设置，固定写“(truncated)”。话题一侧的节选（话题池、读话题的索引、命名之前的摘要、命名写回的标题与摘要）截掉内容时写同样的提示。任务进程在取会话轮次时这样截；外部 harness 的轮次由插件在上传 `recent_turns` 时以同一规则截好，服务端不再截。`GatewaySessionTurn` 不携带工具事件、身份或权限；其中的 `topic_id` 只供话题路由失败时续接上一轮（第 3 节），不渲染进模型提示词。Topic 菜单和路由后辅助背景仍按既有路径读取，会话文本才是指代消解的对话来源。该输入不进入 `GatewayDecision` 或 InteractionPayload。
 
 ## 3. Topic Router：只做选择
 
@@ -108,7 +108,7 @@ Tier 0 只覆盖低成本、高确定性的规则，命中时覆盖模型给出�
 
 Topic Router 与 QueryUnderstanding 的模型消息都只有 system 与当前输入两条：最近会话轮次与话题菜单一样渲染为编号列表（`prompts/gateway.py` 的 `render_session_turns`，每轮一个条目，`User:` 与 `Assistant:` 各占一行，多行内容续行缩进），放在 system 提示词的“当前会话最近轮次”段落中，并注明只用于理解指代与省略、不需要回答。会话轮次不作为对话消息发送：以用户/助手消息提供时，真实模型会接着对话回答用户而不是完成分析，JSON 输出随之为空，两项分析都会降级。消息经组合根注入的共享 LLM 服务以完整调用发出。请求参数由 `gateway.llm` 经模型注册表解析得到，两个 Engine 使用同一个模型，都追加 JSON 输出要求（[System 组合根](../system/composition.md#13-llm-bundle)）。Tier 1 的 `QueryUnderstandingEngine` 共享一次 LLM 调用，同时产生意图、重写与关键词。这是第一代实现的成本/延迟取舍，不是永久规定。Engine 还能解析 `sub_intents`，但 Resolver 当前没有把它投影到公共 `UserQueryAnalysisResult`，因此没有下游消费者，也不能被描述为已支持复合意图执行。
 
-路由到已有话题时，QueryUnderstanding 的输入另带该话题的辅助背景：标题、话题摘要、最近一条进展记录（`latest progress:`），以及最近若干个逻辑块（`context_block_limit`，默认 3）的用户消息与回复正文，各截断到 `context_text_limit` 字符（默认 200）。这两段文字由逻辑块从本轮事件读取，不另存；思考与工具过程不进入 Gateway 的提示词。
+路由到已有话题时，QueryUnderstanding 的输入另带该话题的辅助背景：标题、话题摘要、最近一条进展记录（`latest progress:`），以及最近若干个逻辑块（`context_block_limit`，默认 3）的用户消息与回复正文，各截断到 `context_text_limit` 字符（默认 200），截法与上面的会话最近轮次相同：用户消息从开头截，回复从最后一条助手正文开始往前取。这两段文字由逻辑块从本轮事件读取，不另存；思考与工具过程不进入 Gateway 的提示词。
 
 Tier 2 不再调用模型。检索模式是 Gateway 根据已提交分析派生的提示，不代表 Patchouli 已经执行检索。
 

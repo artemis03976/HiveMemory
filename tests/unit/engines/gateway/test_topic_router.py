@@ -55,7 +55,8 @@ def _progress_entry(text: str, covered_until: int) -> TopicProgressEntry:
 
 @pytest.mark.asyncio
 async def test_candidate_topics_show_the_summary_and_an_excerpt_of_the_latest_progress_entry():
-    """候选话题每个一行：标题与话题摘要，写过进展记录时再加最近一条的节选（截到 200 个字符）。"""
+    """候选话题每个一行：标题与话题摘要，写过进展记录时再加最近一条的节选（截到 200 个字符，
+    截掉了内容时写上截断提示）。"""
     llm = ScriptedLLMService('{"target_topic":"topic-1","reason":"延续"}')
     router = TopicRouterEngine(
         config=TopicRouterConfig(), llm_service=llm, llm_params=DEFAULT_LLM_PARAMS
@@ -88,7 +89,8 @@ async def test_candidate_topics_show_the_summary_and_an_excerpt_of_the_latest_pr
 
     system_prompt = llm.calls[-1].messages[0]["content"]
     assert (
-        "- topic-1: Gateway | 拆分话题路由 | " + "定" * 200 + "…\n- topic-2: 部署 | 发布流程\n"
+        "- topic-1: Gateway | 拆分话题路由 | " + "定" * 200 + "(已截断)\n"
+        "- topic-2: 部署 | 发布流程\n"
     ) in system_prompt
     assert "讨论了拆分方式" not in system_prompt
 

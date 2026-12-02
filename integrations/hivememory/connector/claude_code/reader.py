@@ -40,9 +40,8 @@
   内容），工具调用与结果按调用标识去重。
 - 思考只有 Claude Code 写入本地记录的部分：较新的模型默认不返回思考正文，
   只有签名，没有正文的思考块跳过。
-- 回复正文不随轮次上传，服务端从助手消息事件得到；``assistant_final_text``
-  按顺序以空行拼接该轮全部助手正文，只作为后续轮次的最近上文。``model_used``
-  取最后一条助手条目的模型（Claude Code 为合成消息标注的 ``<synthetic>`` 除外）。
+- 回复正文不随轮次上传，服务端从助手消息事件得到。``model_used`` 取最后一条
+  助手条目的模型（Claude Code 为合成消息标注的 ``<synthetic>`` 除外）。
 - 最后一条助手条目的 ``message.stop_reason`` 不是 ``tool_use`` 时，该轮已经
   正常收尾；末尾一轮据此判断内容是否已经写完。
 - 本插件自身 MCP server 的四个记忆工具按 ``connector.core.memory_tools`` 的规则
@@ -130,17 +129,11 @@ class _TurnBuilder:
             end_offset=self.end_offset,
             user_message=self.user_message,
             events=self.events,
-            assistant_final_text=self._final_text(),
             model_used=self.model_used,
             closed_by_next_turn=closed_by_next_turn,
             interrupted=self.interrupted,
             looks_complete=self.last_stop_reason not in (None, "tool_use"),
         )
-
-    def _final_text(self) -> str | None:
-        """按顺序拼接该轮全部助手正文；没有正文时为 ``None``。"""
-        texts = [event["content"] for event in self.events if event["kind"] == "assistant_message"]
-        return "\n\n".join(texts) if texts else None
 
 
 class ClaudeCodeReader:

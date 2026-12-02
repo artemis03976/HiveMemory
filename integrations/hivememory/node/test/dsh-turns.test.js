@@ -229,6 +229,20 @@ test('recent turn texts are truncated by characters without splitting surrogate 
 
   const [recent] = turnInfo(log.id, sessionTurns(log.snapshot()), 1).recent_turns
 
-  assert.equal(Array.from(recent.user_message).length, 2000)
-  assert.equal(recent.user_message, '😀'.repeat(2000))
+  assert.equal(recent.user_message, `${'😀'.repeat(2000)}(truncated)`)
+})
+
+test('the recent reply is taken from the last assistant message backwards', () => {
+  const log = new SessionLog()
+    .startTurn(1)
+    .user('fix it')
+    .assistant([{ type: 'text', text: '播'.repeat(2500) }])
+    .assistant([{ type: 'text', text: 'done' }])
+    .endTurn(1)
+    .startTurn(2)
+    .user('next')
+
+  const [recent] = turnInfo(log.id, sessionTurns(log.snapshot()), 1).recent_turns
+
+  assert.equal(recent.assistant_text, `${'播'.repeat(1994)}(truncated)\n\ndone`)
 })

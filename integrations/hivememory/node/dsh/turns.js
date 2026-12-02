@@ -39,7 +39,7 @@
  * - 不认识的事件类型与内容块一律跳过，不报错。
  */
 
-import { RECENT_TURNS, toolCallFields, truncate } from '../core/memory-tools.js'
+import { RECENT_TURNS, toolCallFields, truncate, truncateReply } from '../core/memory-tools.js'
 
 // 导入轮次与写入时轮次信息中的来源标识。
 export const SOURCE = 'dsh'
@@ -121,7 +121,7 @@ export function turnInfo(sessionId, turns, index) {
     user_message: turn.userMessage,
     recent_turns: previous.map(earlier => ({
       user_message: truncate(earlier.userMessage),
-      assistant_text: truncate(assistantText(earlier)),
+      assistant_text: truncateReply(earlier.events),
       // 服务端据此查出上一轮实际所在的话题，话题路由失败时续接。
       external_turn_id: String(earlier.number),
     })),
@@ -201,14 +201,6 @@ class TurnBuilder {
       modelUsed: this.modelUsed,
     }
   }
-}
-
-/** 一轮的回复正文：按顺序以空行拼接全部助手正文，只作为后续轮次的最近上文。 */
-function assistantText(turn) {
-  return turn.events
-    .filter(event => event.kind === 'assistant_message')
-    .map(event => event.content)
-    .join('\n\n')
 }
 
 /** 用户消息与工具结果的正文：文本原样，图片与文件写占位。 */

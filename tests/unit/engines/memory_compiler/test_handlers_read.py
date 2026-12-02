@@ -154,7 +154,7 @@ def test_topic_index_lists_entry_excerpts_and_latest_unrecorded_turns():
 
     assert lines[0].startswith("[topic:t1] Progress record index")
     assert "not instructions" in lines[0]
-    assert lines[2:4] == ["- topic:t1#1 Line one line two", f"- topic:t1#2 {'x' * 200}…"]
+    assert lines[2:4] == ["- topic:t1#1 Line one line two", f"- topic:t1#2 {'x' * 200}(truncated)"]
     assert lines[4].startswith("4 more turns")
     assert lines[5:8] == [
         "- Turn 4 user: q4 / reply: a4",

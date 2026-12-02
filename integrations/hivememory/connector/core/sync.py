@@ -58,9 +58,11 @@ FLUSH_GRACE_SECONDS = 10.0
 FLUSH_POLL_SECONDS = 0.5
 # 等待按轮询次数封顶，不依赖时钟前进。
 MAX_FLUSH_POLLS = int(FLUSH_GRACE_SECONDS / FLUSH_POLL_SECONDS)
-# 最近轮次只供 Gateway 理解上文，每段正文截断到这个长度，避免一轮过大的
+# 最近轮次只供 Gateway 理解上文，用户消息与回复各截断到这个长度，避免一轮过大的
 # 内容拖着后续轮次一起超过服务端的请求体上限。
 RECENT_TEXT_LIMIT = 2000
+# 截掉了内容的地方写上的截断提示。连接器不知道 HiveMemory 的语言设置，固定用英文。
+TRUNCATION_MARKER = "(truncated)"
 MAX_SERVER_ERRORS = 3
 # 每轮同步结束后重新读取一次，接住同步期间新结束的轮次；有上限以免无限循环。
 MAX_ROUNDS = 10
@@ -80,14 +82,42 @@ def turn_info(source: str, turn: TranscriptTurn, previous: list[TranscriptTurn])
         "user_message": turn.user_message,
         "recent_turns": [
             {
-                "user_message": earlier.user_message[:RECENT_TEXT_LIMIT],
-                "assistant_text": (earlier.assistant_final_text or "")[:RECENT_TEXT_LIMIT],
+                "user_message": truncated_text(earlier.user_message, RECENT_TEXT_LIMIT),
+                "assistant_text": truncated_reply(earlier.events),
                 # 服务端据此查出上一轮实际所在的话题，话题路由失败时续接。
                 "external_turn_id": earlier.turn_id,
             }
             for earlier in previous
         ],
     }
+
+
+def truncated_text(text: str, limit: int) -> str:
+    """截到 ``limit`` 个字符以内，从开头截；截掉了内容时在结尾写上截断提示，提示不计入字数。"""
+    if len(text) <= limit:
+        return text
+    return text[:limit] + TRUNCATION_MARKER
+
+
+def truncated_reply(events: list[dict[str, Any]]) -> str:
+    """截到 ``RECENT_TEXT_LIMIT`` 个字符以内的回复正文，从最后一条助手正文开始往前取。
+
+    一轮的最后一条助手正文通常是工作完成的汇报，比之前的过程播报完整，从开头截会把它截掉。
+    所以从最后一条往前取：放得下的整条放进去；放不下的那一条从它的开头截到剩下的字数，结尾写上
+    截断提示；更早的不再取，这时回复开头单独一段写上截断提示。取到的各条按原来的先后以空行拼接；
+    空行计入字数，截断提示不计入。HiveMemory 截自己会话的最近轮次时用同一个规则。
+    """
+    messages = [event["content"] for event in events if event["kind"] == "assistant_message"]
+    kept: list[str] = []
+    remaining = RECENT_TEXT_LIMIT
+    for message in reversed(messages):
+        if remaining <= 0:
+            break
+        kept.append(truncated_text(message, remaining))
+        remaining -= min(len(message), remaining) + len("\n\n")
+    if len(kept) < len(messages):
+        kept.append(TRUNCATION_MARKER)
+    return "\n\n".join(reversed(kept))
 
 
 @dataclass

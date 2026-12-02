@@ -9,8 +9,10 @@ from hivememory.config.gateway import SystemGatewayConfig
 from hivememory.config.workspace import WorkspaceSessionConfig
 from hivememory.core.models import (
     OMNI_DOLL_PROFILE,
+    TURN_TEXT_MAX_CHARS,
     ActorIdentity,
     TopicSnapshot,
+    TurnEvent,
 )
 from hivememory.core.protocol.gateway import (
     GatewayDecisionOutcome,
@@ -123,6 +125,59 @@ async def test_interleaved_sessions_share_topic_but_not_cpu_or_gateway_history()
     ]
     assert manifest.topic_id == "shared-topic"
     assert manifest.compaction_checkpoint.reduced_through == "p1"
+
+
+@pytest.mark.asyncio
+async def test_gateway_receives_session_turns_truncated_like_external_recent_turns():
+    """交给 Gateway 的会话轮次截断：用户消息从开头截，回复从最后一条助手正文开始往前取。
+
+    外部 harness 上传的最近几轮由连接器这样截；HiveMemory 自己的会话不截时，一轮很长的回复会
+    整段进入路由与查询分析的提示词。
+    """
+    access = make_access_composition(
+        [make_actor_access_record(agent_id="a"), make_actor_access_record(agent_id="system")]
+    )
+    bus = GlobalSystemBus()
+    gateway_history = []
+
+    async def gateway(*, session_turns, **kwargs):
+        gateway_history.append(session_turns)
+        return GatewayDecisionOutcome(decision=make_gateway_decision(target_topic_id="topic-1"))
+
+    async def profile(agent_id, **kwargs):
+        return OMNI_DOLL_PROFILE
+
+    PatchouliTurnStub().install(bus)
+    bus.register(GatewayPublicRoutes.PROCESS, gateway)
+    bus.register(PatchouliRoutes.GET_AGENT_PROFILE, profile)
+    reply = [
+        TurnEvent(kind="assistant_message", sequence=1, content="先看测试"),
+        TurnEvent(kind="assistant_message", sequence=2, content="汇" * 2500),
+    ]
+    service = make_task_process_service(
+        bus,
+        cpu=ScriptedCPU(result=make_cpu_result(turn_events=reply)),
+        access_gateway=access.gateway,
+        operation_authorizer=access.authorizer,
+        sessions=ConversationSessionService(WorkspaceSessionConfig()),
+    )
+    session_id = None
+    for i in range(2):
+        handle = await service.register_process(
+            adapter="local",
+            principal=access.principal,
+            actor=ActorIdentity(user_id=access.default_workspace.owner_user_id, agent_id="a"),
+            workspace=access.default_workspace,
+            process_id=f"p{i}",
+            message="问" * 2500,
+            session_id=session_id,
+        )
+        session_id = handle.session_id
+        await collect_events(service, handle)
+
+    [previous] = gateway_history[-1]
+    assert previous.user_message == "问" * TURN_TEXT_MAX_CHARS + "(已截断)"
+    assert previous.assistant_text == "(已截断)\n\n" + "汇" * TURN_TEXT_MAX_CHARS + "(已截断)"
 
 
 @pytest.mark.asyncio

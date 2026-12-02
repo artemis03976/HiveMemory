@@ -8,7 +8,7 @@
   否则构造失败；
 - 判空看是否接收过交互：全部折叠、工作视图为空后仍不为空；
 - 快照带进展记录还没有覆盖到的交互中最近至多 3 轮的节选，取自交互记录（被折叠的轮次也算），
-  用户消息与回复各截到固定长度；
+  用户消息与回复各截到固定长度，回复从最后一条助手正文开始往前取；
 - 话题句柄的格式化与解析互逆，不合语法的句柄解析不出话题。
 """
 
@@ -20,6 +20,7 @@ from hivememory.core.models import (
     TopicFold,
     TopicProgressEntry,
     TopicTurnExcerpt,
+    TurnEvent,
     format_topic_handle,
     parse_topic_handle,
 )
@@ -146,16 +147,24 @@ class TestSnapshotUnrecordedTurns:
         )
 
     def test_snapshot_excerpts_cut_long_messages_and_skip_recorded_turns(self):
-        """只剩一轮没有整理时只节选这一轮；超过 200 个字符的用户消息与回复截断并加省略号。"""
+        """只剩一轮没有整理时只节选这一轮；超过 200 个字符的用户消息与回复截断，截掉了内容的地方
+        写上截断提示。回复从最后一条助手正文开始往前取，这里最后一条本身就超过 200 个字符，之前的
+        过程播报不在节选中。"""
         b1 = _block("q1")
-        b2 = make_logical_block("问" * 250, "答" * 201)
+        b2 = make_logical_block(
+            turn_events=[
+                TurnEvent(kind="user_message", sequence=0, content="问" * 250),
+                TurnEvent(kind="assistant_message", sequence=1, content="先看测试"),
+                TurnEvent(kind="assistant_message", sequence=2, content="答" * 201),
+            ]
+        )
         topic = _topic(interactions=(b1, b2), progress_record=(_entry(b1, covered_until=1),))
 
         (excerpt,) = topic.to_topic_snapshot().unrecorded_turns
 
         assert excerpt.turn_number == 2
-        assert excerpt.user == "问" * 200 + "…"
-        assert excerpt.assistant == "答" * 200 + "…"
+        assert excerpt.user == "问" * 200 + "(已截断)"
+        assert excerpt.assistant == "(已截断)\n\n" + "答" * 200 + "(已截断)"
 
 
 class TestTopicHandle:

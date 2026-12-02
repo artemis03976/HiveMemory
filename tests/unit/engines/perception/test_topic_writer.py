@@ -5,8 +5,9 @@
 - 写进展记录的输入是旧进展记录、还没整理的轮次中已经被折叠的那部分的摘要，与其后的交互原文，
   每一轮标上它在话题中的轮次号；提示词只有一份：第一条没有旧进展记录时，那一节写“暂无”；没有被
   折叠的轮次时，折叠摘要一节写“无”；
-- 命名的材料是话题最先 3 轮，每轮只给用户消息与这一轮全部的回复，各截到 2,000 个字符，不渲染工具
-  调用；交回的标题截到 50 个字符、摘要截到 200 个字符，超过时加省略号；
+- 命名的材料是话题最先 3 轮，每轮只给用户消息与这一轮的回复，各截到 2,000 个字符（回复从最后一条
+  助手正文开始往前取），不渲染工具调用；交回的标题截到 50 个字符、摘要截到 200 个字符；截掉了内容
+  的地方都写上截断提示；
 - 两件事都请求 JSON 输出：不是 JSON、形状不对或内容为空时抛出；模型调用超过时限时抛出，不回退。
 """
 
@@ -114,8 +115,9 @@ async def test_folded_part_of_the_unrecorded_turns_is_given_as_its_fold_summarie
 
 @pytest.mark.asyncio
 async def test_naming_material_is_the_first_three_turns_with_user_message_and_reply_clipped():
-    """只读最先 3 轮；每轮的用户消息与全部回复各截到 2,000 个字符，工具调用不进材料；用户消息
-    为空的一轮照样列出。标题与摘要去掉首尾空白后交回。"""
+    """只读最先 3 轮；每轮的用户消息从开头截到 2,000 个字符，回复从最后一条助手正文开始往前取，
+    这里最后一条本身就超过上限，之前的过程播报不进材料；工具调用不进材料；用户消息为空的一轮照样
+    列出。标题与摘要去掉首尾空白后交回。"""
     llm = ScriptedLLMService('{"title": " 修复失败的测试 ", "summary": " 排查并修复单元测试 "}')
     first = make_logical_block(
         turn_events=[
@@ -150,7 +152,8 @@ async def test_naming_material_is_the_first_three_turns_with_user_message_and_re
     assert system == get_topic_naming_prompt_text("system_prompt")
     assert user == (
         "[话题最先的几轮交互]\n"
-        "[Turn 1]\n[User]: " + "问" * 2000 + "\n[Assistant]: 先看测试\n\n" + "答" * 1994 + "\n\n"
+        "[Turn 1]\n[User]: " + "问" * 2000 + "(已截断)\n"
+        "[Assistant]: (已截断)\n\n" + "答" * 2000 + "(已截断)\n\n"
         "[Turn 2]\n[User]: \n[Assistant]: 后台任务完成了\n\n"
         "[Turn 3]\n[User]: 第三轮\n[Assistant]: 好"
     )
@@ -158,13 +161,13 @@ async def test_naming_material_is_the_first_three_turns_with_user_message_and_re
 
 @pytest.mark.asyncio
 async def test_long_title_and_summary_are_clipped():
-    """模型写长了：标题截到 50 个字符、摘要截到 200 个字符，各加省略号，路由菜单与话题列表不跟着
-    变长。"""
+    """模型写长了：标题截到 50 个字符、摘要截到 200 个字符，各写上截断提示，路由菜单与话题列表
+    不跟着变长。"""
     llm = ScriptedLLMService(f'{{"title": "{"题" * 60}", "summary": "{"摘" * 250}"}}')
 
     named = await _writer(llm).write_name([make_logical_block("q", "a")])
 
-    assert named == ("题" * 50 + "…", "摘" * 200 + "…")
+    assert named == ("题" * 50 + "(已截断)", "摘" * 200 + "(已截断)")
 
 
 # ========== 两件事共用的调用 ==========

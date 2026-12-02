@@ -30,11 +30,14 @@ from .execution import ExecutionLabels
 from .identity import system_actor_for_workspace
 from .immutable import FrozenDict, freeze_mapping, freeze_value
 from .interaction import (
+    TURN_TEXT_MAX_CHARS,
     ActorIdentity,
     StreamMessage,
     StreamMessageType,
     TurnEvent,
     TurnRecord,
+    truncate_text,
+    truncate_turn_reply,
     turn_reply_text,
     turn_user_message,
     validate_turn_events,
@@ -148,6 +151,9 @@ __all__ = [
     "StreamMessageType",
     "StreamMessage",
     "TurnEvent",
+    "TURN_TEXT_MAX_CHARS",
+    "truncate_text",
+    "truncate_turn_reply",
     "turn_reply_text",
     "turn_user_message",
     "validate_turn_events",
