@@ -57,7 +57,7 @@ def test_turn_carries_user_message_events_model_and_outcome(tmp_path):
         "status": "success",
         "result": "1 passed",
     }
-    assert (turn.model_used, turn.assistant_final_text) == ("gpt-5.5", "已修复")
+    assert turn.model_used == "gpt-5.5"
     assert (turn.outcome, turn.looks_complete) == ("completed", True)
     assert turn.start_offset == rollout.turn_offsets["t1"]
     assert turn.end_offset == rollout.path.stat().st_size

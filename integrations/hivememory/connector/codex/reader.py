@@ -28,8 +28,7 @@
   （回声标记）。识别只看 server 名与工具名，与 ``hooks/codex.json`` 的 matcher
   相同：用户在自己的配置中覆盖这个 server（例如改地址）时，Codex 记下的调用
   不带插件 ID，按插件 ID 识别会漏掉回声标记。
-- 回复正文不随轮次上传；``assistant_final_text`` 按顺序以空行拼接该轮全部
-  助手正文，只作为后续轮次的最近上文。
+- 回复正文不随轮次上传，服务端从助手消息事件得到。
 
 会话记录格式依据 Codex 0.167.0；不认识的条目与字段一律跳过，不报错。
 """
@@ -81,7 +80,6 @@ class _TurnBuilder:
         self.events.append(event)
 
     def build(self, *, closed_by_next_turn: bool) -> TranscriptTurn:
-        texts = [event["content"] for event in self.events if event["kind"] == "assistant_message"]
         return TranscriptTurn(
             turn_id=self.turn_id,
             conversation_id=self.conversation_id,
@@ -89,7 +87,6 @@ class _TurnBuilder:
             end_offset=self.end_offset,
             user_message="\n\n".join(self.user_messages),
             events=self.events,
-            assistant_final_text="\n\n".join(texts) if texts else None,
             model_used=self.model_used,
             closed_by_next_turn=closed_by_next_turn,
             interrupted=self.outcome == "cancelled",

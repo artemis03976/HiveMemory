@@ -93,8 +93,6 @@ def test_turn_maps_thinking_tool_calls_results_and_final_text(tmp_path):
         {"kind": "assistant_message", "sequence": 5, "content": "已修复", "response_index": 3},
         {"kind": "assistant_message", "sequence": 6, "content": "测试通过", "response_index": 3},
     ]
-    # 作为后续轮次的最近上文：按顺序拼接全部助手正文，工具调用之间的叙述也保留。
-    assert turn.assistant_final_text == "我先运行测试。\n\n已修复\n\n测试通过"
     assert turn.model_used == "claude-opus"
 
 

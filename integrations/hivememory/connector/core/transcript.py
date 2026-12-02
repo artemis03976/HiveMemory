@@ -30,8 +30,7 @@ class TranscriptTurn:
     消息不再等待工具结果），末尾一轮据此判断内容是否已经写完。``outcome``
     是会话记录本身写明的结局（harness 为每轮写入结束记录时），没有已保存的
     结局时采用它，不再从下一轮或静止推断。
-    ``events`` 是用户消息之后的导入事件，序号从 1 起递增；
-    ``assistant_final_text`` 是该轮的回复正文，只作为后续轮次的最近上文上传。
+    ``events`` 是用户消息之后的导入事件，序号从 1 起递增。
     """
 
     turn_id: str
@@ -40,7 +39,6 @@ class TranscriptTurn:
     end_offset: int
     user_message: str
     events: list[dict[str, Any]] = field(default_factory=list)
-    assistant_final_text: str | None = None
     model_used: str | None = None
     closed_by_next_turn: bool = False
     interrupted: bool = False

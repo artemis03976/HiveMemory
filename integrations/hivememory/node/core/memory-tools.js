@@ -13,9 +13,12 @@
 // 最近若干轮供 Gateway 理解上文；数量与服务端截取的最近轮数一致。
 export const RECENT_TURNS = 3
 
-// 最近轮次只供 Gateway 理解上文，每段正文截断到这个长度（按字符计），避免
+// 最近轮次只供 Gateway 理解上文，用户消息与回复各截断到这个长度（按字符计），避免
 // 一轮过大的内容拖着后续轮次一起超过服务端的请求体上限。
 const RECENT_TEXT_LIMIT = 2000
+
+// 截掉了内容的地方写上的截断提示。连接器不知道 HiveMemory 的语言设置，固定用英文。
+const TRUNCATION_MARKER = '(truncated)'
 
 // 写入、更新与读当前话题时由连接器填写的轮次信息参数，与 HiveMemory MCP server 的参数名一致。
 export const TURN_PARAM = 'turn'
@@ -70,10 +73,32 @@ export function toolCallFields(callId, name, args) {
   }
 }
 
-/** 按字符截断，不切开代理对。 */
-export function truncate(text) {
+/** 按字符从开头截，不切开代理对；截掉了内容时在结尾写上截断提示，提示不计入字数。 */
+export function truncate(text, limit = RECENT_TEXT_LIMIT) {
   const characters = Array.from(text)
-  return characters.length <= RECENT_TEXT_LIMIT ? text : characters.slice(0, RECENT_TEXT_LIMIT).join('')
+  return characters.length <= limit ? text : characters.slice(0, limit).join('') + TRUNCATION_MARKER
+}
+
+/**
+ * 截到 RECENT_TEXT_LIMIT 个字符以内的回复正文，从最后一条助手正文开始往前取。
+ *
+ * 一轮的最后一条助手正文通常是工作完成的汇报，比之前的过程播报完整，从开头截会把它截掉。
+ * 所以从最后一条往前取：放得下的整条放进去；放不下的那一条从它的开头截到剩下的字数，结尾写上
+ * 截断提示；更早的不再取，这时回复开头单独一段写上截断提示。取到的各条按原来的先后以空行拼接；
+ * 空行计入字数，截断提示不计入；按字符计，不切开代理对。HiveMemory 截自己会话的最近轮次时用
+ * 同一个规则。
+ */
+export function truncateReply(events) {
+  const messages = events.filter(event => event.kind === 'assistant_message').map(event => event.content)
+  const kept = []
+  let remaining = RECENT_TEXT_LIMIT
+  for (const message of [...messages].reverse()) {
+    if (remaining <= 0) break
+    kept.unshift(truncate(message, remaining))
+    remaining -= Math.min(Array.from(message).length, remaining) + '\n\n'.length
+  }
+  if (kept.length < messages.length) kept.unshift(TRUNCATION_MARKER)
+  return kept.join('\n\n')
 }
 
 function argumentObject(raw) {
