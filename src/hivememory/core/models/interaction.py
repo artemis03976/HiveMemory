@@ -21,6 +21,7 @@ from pydantic import (
 
 from hivememory.core.models.identity import ActorIdentity
 from hivememory.core.models.immutable import FrozenDict, freeze_mapping
+from hivememory.i18n import get_truncation_marker
 
 InteractionOutcome = Literal["completed", "cancelled", "failed"]
 
@@ -282,11 +283,52 @@ def turn_reply_text(events: Sequence[TurnEvent]) -> str:
     两种来源统一按空行拼接；执行者交给交付方的最终回复由执行者自己组装，
     不受这里影响。
     """
-    return "\n\n".join(
+    return "\n\n".join(_assistant_messages(events))
+
+
+def _assistant_messages(events: Sequence[TurnEvent]) -> list[str]:
+    """一轮全部助手正文，按序号先后。"""
+    return [
         event.content
         for event in sorted(events, key=lambda item: item.sequence)
         if event.kind == "assistant_message"
-    )
+    ]
+
+
+# 交给 Gateway 的最近轮次与话题命名的材料中，一轮的用户消息与回复各截到这么多字符。
+TURN_TEXT_MAX_CHARS = 2000
+
+
+def truncate_text(text: str, max_chars: int) -> str:
+    """截到 ``max_chars`` 个字符以内，从开头截；截掉了内容时在结尾写上截断提示。
+
+    截断提示让读到的模型与人知道这不是全文，提示本身不计入字数。
+    """
+    if len(text) <= max_chars:
+        return text
+    return text[:max_chars] + get_truncation_marker()
+
+
+def truncate_turn_reply(events: Sequence[TurnEvent], max_chars: int) -> str:
+    """截到 ``max_chars`` 个字符以内的回复正文，从最后一条助手正文开始往前取。
+
+    一轮的最后一条助手正文通常是工作完成的汇报，比之前的过程播报完整，从开头截会把它截掉。
+    所以从最后一条往前取：放得下的整条放进去；放不下的那一条从它的开头截到剩下的字数，结尾写上
+    截断提示；更早的不再取，这时回复开头单独一段写上截断提示。取到的各条按原来的先后以空行拼接，
+    与回复正文的拼法相同；空行计入字数，截断提示不计入。凡是只给模型或读者看一轮回复的一部分的
+    地方都这样截，各处只是长度不同。
+    """
+    messages = _assistant_messages(events)
+    kept: list[str] = []
+    remaining = max_chars
+    for message in reversed(messages):
+        if remaining <= 0:
+            break
+        kept.append(truncate_text(message, remaining))
+        remaining -= min(len(message), remaining) + len("\n\n")
+    if len(kept) < len(messages):
+        kept.append(get_truncation_marker())
+    return "\n\n".join(reversed(kept))
 
 
 class TurnRecord(BaseModel):

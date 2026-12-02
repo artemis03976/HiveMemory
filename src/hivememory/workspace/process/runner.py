@@ -30,14 +30,20 @@ from hivememory.components.trace_context import (
     set_trace_context,
 )
 from hivememory.core.errors import OperationDeniedError, ThreadEndedError, WorkspaceDomainError
-from hivememory.core.models import IdentityScope, MemoryAtom
+from hivememory.core.models import (
+    TURN_TEXT_MAX_CHARS,
+    IdentityScope,
+    MemoryAtom,
+    truncate_text,
+    truncate_turn_reply,
+)
 from hivememory.core.protocol.gateway import (
     GatewayDecision,
     GatewayIngressMode,
     GatewaySessionTurn,
     RetrievalMode,
 )
-from hivememory.core.protocol.models import InteractionPayload
+from hivememory.core.protocol.models import ConversationTurn, InteractionPayload
 from hivememory.core.protocol.sealing import seal_interaction
 from hivememory.gateway.contracts import GatewayPublicRoutes
 from hivememory.patchouli.contracts import PatchouliRoutes
@@ -264,11 +270,7 @@ class TaskProcessRunner:
                 identity_scope=gateway_scope,
                 ingress_mode=GatewayIngressMode.ACTIVE_CHAT,
                 session_turns=tuple(
-                    GatewaySessionTurn(
-                        user_message=t.payload.user_message,
-                        assistant_text=t.payload.reply_text,
-                        topic_id=t.topic_id,
-                    )
+                    _gateway_session_turn(t)
                     for t in self._sessions.get(request.target_workspace, request.session_id).turns[
                         -self._gateway_session_turn_limit :
                     ]
@@ -654,6 +656,15 @@ class TaskProcessRunner:
         self._allocator.release(working_set)
         # 没有提交的结局（停止、无输出、丢弃）下，写入启动的话题确定可能仍在进行。
         await working_set.settle_topic_determination()
+
+
+def _gateway_session_turn(turn: ConversationTurn) -> GatewaySessionTurn:
+    """会话的一轮交给 Gateway 时的样子：用户消息与回复截断，与外部 harness 上传的最近几轮相同。"""
+    return GatewaySessionTurn(
+        user_message=truncate_text(turn.payload.user_message, TURN_TEXT_MAX_CHARS),
+        assistant_text=truncate_turn_reply(turn.payload.turn_events, TURN_TEXT_MAX_CHARS),
+        topic_id=turn.topic_id,
+    )
 
 
 __all__ = ["TaskProcessRunner"]

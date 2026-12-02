@@ -15,6 +15,7 @@ from hivememory.core.models import (
     TopicData,
     TopicFold,
     TopicProgressEntry,
+    TurnEvent,
 )
 from hivememory.core.protocol.gateway import IntentType
 from hivememory.engines.gateway.query_understanding import (
@@ -39,11 +40,18 @@ def _progress_entry(text: str, *covered: LogicalBlock, covered_until: int) -> To
 
 
 def _build_topic_data() -> TopicData:
-    """一个折叠过、写过两条进展记录的话题：工作视图只剩最近一轮。"""
+    """一个折叠过、写过两条进展记录的话题：工作视图只剩最近一轮，它的回复有两条助手正文。"""
     now = time.time()
     identity = ActorIdentity(agent_id="omni_doll", user_id="u1")
     folded = make_logical_block("容器启动就退出", "看一下日志", identity=identity)
-    latest = make_logical_block("那个报错怎么修？", "可以增加内存限制", identity=identity)
+    latest = make_logical_block(
+        turn_events=[
+            TurnEvent(kind="user_message", sequence=0, content="那个报错怎么修？"),
+            TurnEvent(kind="assistant_message", sequence=1, content="先查一下日志"),
+            TurnEvent(kind="assistant_message", sequence=2, content="可以增加内存限制"),
+        ],
+        identity=identity,
+    )
     return TopicData(
         topic_id="topic-1",
         workspace_identity=make_identity_scope(user_id="u1").workspace_identity,
@@ -95,7 +103,8 @@ async def test_analyze_parses_shared_result_and_renders_context() -> None:
 @pytest.mark.asyncio
 async def test_topic_context_has_the_latest_progress_entry_and_no_fold_summary() -> None:
     """话题背景依次是标题、话题摘要、最近一条进展记录与工作视图最近几轮，正文都按
-    context_text_limit 截断；折叠摘要与更早的进展记录不在其中。"""
+    context_text_limit 截断，回复从最后一条助手正文开始往前取，截掉了内容的地方写上截断提示；
+    折叠摘要与更早的进展记录不在其中。"""
     llm = ScriptedLLMService('{"intent_type":"RAG","rewritten_query":"重写结果"}')
     engine = QueryUnderstandingEngine(
         config=UserQueryAnalysisConfig(context_block_limit=1, context_text_limit=6),
@@ -107,8 +116,8 @@ async def test_topic_context_has_the_latest_progress_entry_and_no_fold_summary()
 
     system_prompt = llm.calls[-1].messages[0]["content"]
     assert (
-        "Docker 部署\n排查 Docker 部署问题\nlatest progress: 决定把内存限\n"
-        "user: 那个报错怎么\nassistant: 可以增加内存"
+        "Docker 部署\n排查 Docker 部署问题\nlatest progress: 决定把内存限(已截断)\n"
+        "user: 那个报错怎么(已截断)\nassistant: (已截断)\n\n可以增加内存(已截断)"
     ) in system_prompt
     assert "已定位到内存溢出" not in system_prompt
     assert "定位到容器内存溢出" not in system_prompt

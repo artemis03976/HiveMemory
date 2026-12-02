@@ -14,12 +14,13 @@
 **为话题命名**：以话题最先几轮的用户消息与回复，写出标题与一句话摘要。话题建立时标题是“新建
 话题”，摘要是第一轮的用户消息；话题路由凭候选话题的标题与摘要认出它，用户消息为空、或只是一句
 含糊的请求时，路由认不出这个话题。命名在话题收到交互之后读回复，写出描述这个话题的标题与摘要。
-材料是话题最先 ``NAMING_TURN_LIMIT`` 轮，每轮只给用户消息与这一轮全部的回复，各截到
-``NAMING_TEXT_LIMIT`` 个字符，与连接器为话题路由补上最近几轮时的截法相同；不渲染工具调用与
-思考。标签与感知层的材料相同（``[Turn n]``、``[User]:``、``[Assistant]:``）。提示词中英两份，
-按语言设置选用。输出是 ``{"title": "...", "summary": "..."}``，交回之前截断：标题截到
-``NAMING_TITLE_MAX_CHARS`` 个字符，摘要截到话题池节选的长度，与命名之前的摘要相同，超过时都加
-省略号。路由菜单的一行与话题列表都直接展示这两项，模型写长了不能让它们跟着变长。
+材料是话题最先 ``NAMING_TURN_LIMIT`` 轮，每轮只给用户消息与这一轮的回复，各截到
+``TURN_TEXT_MAX_CHARS`` 个字符：用户消息从开头截，回复从最后一条助手正文开始往前取，与交给
+话题路由的最近几轮截法相同；不渲染工具调用与思考。标签与感知层的材料相同（``[Turn n]``、
+``[User]:``、``[Assistant]:``）。截掉了内容的地方写上截断提示。提示词中英两份，按语言设置选用。
+输出是 ``{"title": "...", "summary": "..."}``，交回之前截断：标题截到 ``NAMING_TITLE_MAX_CHARS``
+个字符，摘要截到话题池节选的长度，与命名之前的摘要相同，超过时都写上截断提示。路由菜单的一行与
+话题列表都直接展示这两项，模型写长了不能让它们跟着变长。
 """
 
 from __future__ import annotations
@@ -30,7 +31,14 @@ from typing import TYPE_CHECKING
 
 from pydantic import BaseModel
 
-from hivememory.core.models import LogicalBlock, TopicProgressEntry, topic_excerpt
+from hivememory.core.models import (
+    TURN_TEXT_MAX_CHARS,
+    LogicalBlock,
+    TopicProgressEntry,
+    topic_excerpt,
+    truncate_text,
+    truncate_turn_reply,
+)
 from hivememory.engines.perception.material import format_turn_material, render_numbered_turn
 from hivememory.i18n import get_progress_record_prompt_text, get_topic_naming_prompt_text
 from hivememory.infrastructure.llm.base import complete_with_provider_retry
@@ -42,8 +50,6 @@ if TYPE_CHECKING:
 
 # 命名读话题最先这么多轮。
 NAMING_TURN_LIMIT = 3
-# 命名的材料中，每轮的用户消息与回复各截到这么多字符。
-NAMING_TEXT_LIMIT = 2000
 # 命名写下的标题截到这么多字符。
 NAMING_TITLE_MAX_CHARS = 50
 
@@ -110,9 +116,7 @@ class TopicWriter:
         title, summary = output.title.strip(), output.summary.strip()
         if not title or not summary:
             raise ValueError("话题的标题或摘要为空")
-        if len(title) > NAMING_TITLE_MAX_CHARS:
-            title = title[:NAMING_TITLE_MAX_CHARS] + "…"
-        return title, topic_excerpt(summary)
+        return truncate_text(title, NAMING_TITLE_MAX_CHARS), topic_excerpt(summary)
 
     async def _complete_json[T: BaseModel](
         self, messages: list[dict[str, str]], output_model: type[T]
@@ -164,9 +168,9 @@ class TopicWriter:
 
 
 def _render_naming_turn(number: int, block: LogicalBlock) -> str:
-    """命名材料中的一轮：用户消息与全部回复，各截到 ``NAMING_TEXT_LIMIT`` 个字符，前面标上轮次号。"""
-    reply = f"[Assistant]: {block.reply_text[:NAMING_TEXT_LIMIT]}"
-    material = format_turn_material(block.user_message[:NAMING_TEXT_LIMIT], [reply])
+    """命名材料中的一轮：截断之后的用户消息与回复，前面标上轮次号。"""
+    reply = f"[Assistant]: {truncate_turn_reply(block.turn_events, TURN_TEXT_MAX_CHARS)}"
+    material = format_turn_material(truncate_text(block.user_message, TURN_TEXT_MAX_CHARS), [reply])
     return f"[Turn {number}]\n{material}"
 
 

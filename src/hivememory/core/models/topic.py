@@ -9,7 +9,13 @@ from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, field_serializer, model_validator
 
-from hivememory.core.models.interaction import TurnRecord, turn_reply_text, turn_user_message
+from hivememory.core.models.interaction import (
+    TurnRecord,
+    truncate_text,
+    truncate_turn_reply,
+    turn_reply_text,
+    turn_user_message,
+)
 from hivememory.core.models.workspace import WorkspaceIdentity
 from hivememory.core.models.workspace_asset import TopicAssetBinding
 
@@ -59,10 +65,8 @@ class TopicTurnExcerpt(BaseModel):
 
 
 def topic_excerpt(text: str) -> str:
-    """话题池节选的长度：超过 ``TURN_EXCERPT_MAX_CHARS`` 时截断并加省略号。"""
-    if len(text) <= TURN_EXCERPT_MAX_CHARS:
-        return text
-    return text[:TURN_EXCERPT_MAX_CHARS] + "…"
+    """话题池节选的长度：超过 ``TURN_EXCERPT_MAX_CHARS`` 时从开头截，结尾写上截断提示。"""
+    return truncate_text(text, TURN_EXCERPT_MAX_CHARS)
 
 
 class TopicSnapshot(BaseModel):
@@ -347,7 +351,7 @@ class TopicData(BaseModel):
             TopicTurnExcerpt(
                 turn_number=index + 1,
                 user=topic_excerpt(block.user_message),
-                assistant=topic_excerpt(block.reply_text),
+                assistant=truncate_turn_reply(block.turn_events, TURN_EXCERPT_MAX_CHARS),
             )
             for index, block in enumerate(self.interactions[first_excerpt:], start=first_excerpt)
         )
