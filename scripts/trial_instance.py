@@ -11,9 +11,13 @@ checkout 的 ``data/model_cache``，不重复下载。Qdrant 取 ``.hivememory/d
 
 - 每个登记的用户有自己的默认 Workspace（请求头 ``X-User-ID``），记忆互不可见；
 - 对话由一个导入来源经 ``POST /api/v1/import/turns`` 写入，凭据保存在数据根的
-  ``configs/principals.secrets.yaml``，只允许声明登记的 Agent 与用户；
+  ``configs/principals.secrets.yaml``，只允许声明登记的 Agent（一个或多个）与用户；
 - 管理请求用后端首次启动时写到数据根的 ``configs/management.token``；
 - 生成模型、结算方式与语言写在 ``configs/config.local.yaml``，Gateway 与其余配置沿用主配置。
+
+用于历史导入的实例（``create --history-import``）让原始会话记录只进入话题：配置覆盖另外关闭
+记忆提取，把停下才触发的写进展记录与沉淀的时限调到导入期间不会到达，话题扫描每秒一次；导入
+来源允许 Claude Code 与 Codex 两个缺省 Agent。
 
 子命令：
 
@@ -62,6 +66,15 @@ RESERVED_PORTS = frozenset({8769, 6333, 6334})
 DEFAULT_PORTS = (18769, 16333, 16334)
 IMPORT_PRINCIPAL_ID = "trial:importer"
 MAIN_WORKSPACE_ID = "main_workspace"
+DEFAULT_AGENT_ID = "trial-assistant"
+
+# 历史导入时导入来源声明的 Agent：Claude Code 与 Codex 连接器的缺省 Agent。
+HISTORY_IMPORT_AGENT_IDS = ("claude_code", "codex")
+# 停下才触发的写进展记录与沉淀的时限（秒，十年）：导入期间不会到达，进展记录只按积量写，
+# 结果不随导入的快慢变化。
+HISTORY_IMPORT_IDLE_SECONDS = 10 * 365 * 24 * 3600
+# 话题扫描的间隔（秒）：导入器每轮要等过一次扫描，生产的 30 秒会让每轮都等这么久。
+HISTORY_IMPORT_SCAN_SECONDS = 1.0
 
 QDRANT_READY_SECONDS = 60
 # 后端就绪要等推理模型加载，首次启动可能要几分钟。
@@ -74,10 +87,15 @@ STOP_FILE = "stop"
 
 @dataclass(frozen=True)
 class TrialSpec:
-    """一个试验实例的规格；建立时写进 ``instance.json``，之后不再改变。"""
+    """一个试验实例的规格；建立时写进 ``instance.json``，之后不再改变。
+
+    ``agent_ids`` 是导入来源允许声明的 Agent；``history_import`` 表示实例用于历史导入，配置覆盖
+    另外写历史导入的几项。
+    """
 
     users: tuple[str, ...]
-    agent_id: str
+    agent_ids: tuple[str, ...]
+    history_import: bool
     settle_mode: str
     generation_model: str
     language: str
@@ -95,7 +113,6 @@ class InstanceEndpoints:
     management_token: str
     import_token: str
     principal_id: str
-    agent_id: str
 
 
 class TrialInstanceError(RuntimeError):
@@ -107,8 +124,13 @@ def data_root(run_dir: Path) -> Path:
 
 
 def load_spec(run_dir: Path) -> TrialSpec:
-    raw = json.loads((run_dir / SPEC_FILE).read_text(encoding="utf-8"))
-    return TrialSpec(**{**raw["spec"], "users": tuple(raw["spec"]["users"])})
+    """读出规格；只登记了一个 ``agent_id`` 的旧规格拒绝，这样的实例要重新建立。"""
+    raw = json.loads((run_dir / SPEC_FILE).read_text(encoding="utf-8"))["spec"]
+    if "agent_id" in raw:
+        raise TrialInstanceError(
+            f"{run_dir / SPEC_FILE} 是旧规格（只有一个 agent_id），重新建立这个试验实例"
+        )
+    return TrialSpec(**{**raw, "users": tuple(raw["users"]), "agent_ids": tuple(raw["agent_ids"])})
 
 
 def repo_commit() -> str:
@@ -166,9 +188,19 @@ def _write_yaml(path: Path, document: object) -> None:
 
 
 def _config_overlay(root: Path, spec: TrialSpec) -> dict[str, object]:
-    """覆盖主配置中与试验有关的项；只改生成一侧，Gateway 与其余配置沿用主配置。"""
+    """覆盖主配置中与试验有关的项；只改生成一侧，Gateway 与其余配置沿用主配置。
+
+    用于历史导入时另外关闭记忆提取、调远停下才触发的两个时限，并缩短话题扫描的间隔。
+    """
     logs = root / "logs"
-    return {
+    generation: dict[str, object] = {"settle_mode": spec.settle_mode}
+    patchouli: dict[str, object] = {
+        "llm": {"model_id": spec.generation_model},
+        "storage": {"port": spec.qdrant_http_port, "grpc_port": spec.qdrant_grpc_port},
+        "generation": generation,
+        "retrieval": {"reranker": {"cache_dir": str(MODEL_CACHE)}},
+    }
+    overlay: dict[str, object] = {
         "i18n": {"language": spec.language},
         "logging": {
             "level": spec.log_level,
@@ -177,13 +209,18 @@ def _config_overlay(root: Path, spec: TrialSpec) -> dict[str, object]:
             "console_output": False,
         },
         "shared": {"embedding": {"default": {"cache_dir": str(MODEL_CACHE)}}},
-        "patchouli": {
-            "llm": {"model_id": spec.generation_model},
-            "storage": {"port": spec.qdrant_http_port, "grpc_port": spec.qdrant_grpc_port},
-            "generation": {"settle_mode": spec.settle_mode},
-            "retrieval": {"reranker": {"cache_dir": str(MODEL_CACHE)}},
-        },
+        "patchouli": patchouli,
     }
+    if spec.history_import:
+        generation["extractor"] = {"enabled": False}
+        patchouli["perception"] = {
+            "progress_record_after_seconds": HISTORY_IMPORT_IDLE_SECONDS,
+            "settle_after_seconds": HISTORY_IMPORT_IDLE_SECONDS,
+        }
+        overlay["scheduler"] = {
+            "tasks": {"perception_scan_interval_seconds": HISTORY_IMPORT_SCAN_SECONDS}
+        }
+    return overlay
 
 
 def _principals(spec: TrialSpec) -> dict[str, object]:
@@ -210,7 +247,7 @@ def _principals(spec: TrialSpec) -> dict[str, object]:
                 "enabled": True,
                 "adapters": ["import"],
                 "allowed_user_ids": list(spec.users),
-                "allowed_agent_ids": [spec.agent_id],
+                "allowed_agent_ids": list(spec.agent_ids),
             },
         ]
     }
@@ -352,7 +389,6 @@ def run_instance(run_dir: Path) -> Iterator[InstanceEndpoints]:
             management_token=(configs / "management.token").read_text(encoding="utf-8").strip(),
             import_token=credentials["credentials"][IMPORT_PRINCIPAL_ID],
             principal_id=IMPORT_PRINCIPAL_ID,
-            agent_id=spec.agent_id,
         )
     finally:
         if backend is not None:
@@ -390,11 +426,23 @@ def parse_ports(text: str) -> tuple[int, int, int]:
     return parts[0], parts[1], parts[2]
 
 
-def spec_from_args(args: argparse.Namespace, users: list[str]) -> TrialSpec:
+def spec_from_args(
+    args: argparse.Namespace, users: list[str], *, history_import: bool = False
+) -> TrialSpec:
+    """用于历史导入时 Agent 固定为 Claude Code 与 Codex 的缺省 Agent，不能另外指定。"""
+    if history_import and args.agent_id is not None:
+        raise TrialInstanceError(
+            "用于历史导入的实例固定允许 claude_code 与 codex，不接受 --agent-id"
+        )
+    if history_import:
+        agent_ids = HISTORY_IMPORT_AGENT_IDS
+    else:
+        agent_ids = (args.agent_id or DEFAULT_AGENT_ID,)
     backend, qdrant_http, qdrant_grpc = args.ports
     return TrialSpec(
         users=tuple(users),
-        agent_id=args.agent_id,
+        agent_ids=agent_ids,
+        history_import=history_import,
         settle_mode=args.settle_mode,
         generation_model=args.generation_model,
         language=args.language,
@@ -407,7 +455,9 @@ def spec_from_args(args: argparse.Namespace, users: list[str]) -> TrialSpec:
 
 def add_spec_arguments(parser: argparse.ArgumentParser) -> None:
     """试验实例规格的参数；评测脚本的 ``run`` 也用同一组参数。"""
-    parser.add_argument("--agent-id", default="trial-assistant", help="导入时声明的 Agent")
+    parser.add_argument(
+        "--agent-id", default=None, help=f"导入时声明的 Agent（缺省为 {DEFAULT_AGENT_ID}）"
+    )
     parser.add_argument("--settle-mode", choices=["one_shot", "librarian"], default="one_shot")
     parser.add_argument(
         "--generation-model", default="deepseek-chat", help="models.yaml 中的模型 id"
@@ -429,6 +479,11 @@ def build_parser() -> argparse.ArgumentParser:
     p = commands.add_parser("create", help="建立运行目录与数据根")
     p.add_argument("run_dir", type=Path)
     p.add_argument("--users", required=True, help="逗号分隔的用户 id，每个用户一个 Workspace")
+    p.add_argument(
+        "--history-import",
+        action="store_true",
+        help="用于历史导入：关闭记忆提取、不按停下写进展记录与沉淀，允许 claude_code 与 codex",
+    )
     add_spec_arguments(p)
     for name, text in (
         ("serve", "在前台运行实例"),
@@ -444,7 +499,8 @@ def main(argv: list[str] | None = None) -> None:
     args = build_parser().parse_args(argv)
     try:
         if args.command == "create":
-            create(args.run_dir, spec_from_args(args, args.users.split(",")))
+            spec = spec_from_args(args, args.users.split(","), history_import=args.history_import)
+            create(args.run_dir, spec)
             print(f"created {data_root(args.run_dir)}")
         elif args.command == "serve":
             serve(args.run_dir)
