@@ -1,6 +1,6 @@
 ---
 title: 历史会话记录导入：让原始记录进入话题
-status: planned
+status: active
 owner: system
 scope: history-transcript-import-into-topics-for-routing-evaluation
 code_paths:
@@ -12,9 +12,12 @@ code_paths:
   - src/hivememory/patchouli/services/perception.py
   - frontend/src/stores/runs/groupRuns.ts
   - scripts/trial_instance.py
-  - scripts/replay/routing.py
+  - scripts/import_history.py
   - scripts/replay/routing_page.py
+  - scripts/halumem_eval.py
   - src/hivememory/system/services/import_bus/models.py
+  - src/hivememory/config/app.py
+  - src/hivememory/infrastructure/llm/litellm_service.py
 related_docs:
   - docs/system/import-bus.md
   - docs/gateway/analysis.md
@@ -28,7 +31,9 @@ updates:
   - docs/system/import-bus.md
   - docs/help/history-import.md
   - docs/help/README.md
-last_reviewed: 2026-12-01
+  - docs/system/configuration.md
+  - docs/help/configuration.md
+last_reviewed: 2026-12-02
 ---
 
 # 历史会话记录导入：让原始记录进入话题
@@ -36,7 +41,7 @@ last_reviewed: 2026-12-01
 ## 1. 背景和问题
 
 - **话题路由需要一条建立结果、评测结果的路线**。路由的质量要持续改进：拿一段真实的使用历史，让路由从空的话题池开始跑一遍，看每一轮落进哪个话题、话题怎样增长。
-- **现在承担这件事的是[话题路由回放](../../scripts/replay/routing.py)，它的会话结构是拼出来的**：
+- **原来承担这件事的是话题路由回放（`scripts/replay/routing.py`，本计划实施时删除），它的会话结构是拼出来的**：
   - 它不读原始会话记录，而是读导出的话题交互记录，再按“同一话题、写入时间相差不到 10 秒”去运行时事件里对上导入事件，才知道一轮属于哪个外部会话；对不上的轮次丢掉。
   - 回放只调用路由，不命名、不写进展记录，所以结果不能与生产直接对比；而路由读到的候选，正是命名与进展记录写出来的。
 - **原始会话记录本身就带着会话结构**：哪个会话、轮次的先后、用户消息与全部事件都在里面。连接器的读取器已经能把它们解析成轮次，日常导入就是这样做的。
@@ -95,7 +100,7 @@ last_reviewed: 2026-12-01
 **差距**：
 
 - 没有跨会话记录按时间排序提交的入口。
-- 维护开始时没有信号。设计：三种维护开始时也发出同一类事件，`status` 为 `started`；写下或失败时照旧发出结局。运行时事件在这里只用来控制导入的节奏，不决定任何业务结果。前端运行页不单独显示开始事件，只在结局时显示一行，与现在相同。
+- 维护开始时没有信号。设计：三种维护开始时也发出同一类事件，`status` 为 `started`；写下或失败时照旧发出结局，没有写下东西时只有开始事件。运行时事件在这里只用来控制导入的节奏，不决定任何业务结果。前端运行页不单独显示开始事件，只在结局时显示一行，与现在相同。
 
 ### 4.3 目标实例
 
@@ -164,6 +169,7 @@ last_reviewed: 2026-12-01
 - **试验实例**：规格中的 Agent 改为多个；建立时可以选择历史导入的配置覆盖。`halumem_eval.py` 改为取规格中的唯一 Agent。
 - **脚本**：新增 `scripts/import_history.py`；删除 `scripts/replay/routing.py`；`routing_page.py` 改为画导入的结果。
 - **数据**：试验实例的数据根、导入结果与话题导出都在运行目录中，不碰日常实例与开发实例。
+- **配置的来源**（第 6 阶段）：进程只按 HiveMemory 自己的规则读 `.env`，litellm 不再把它找到的 `.env` 写进进程环境；环境变量的 14 个旧名字不再映射到配置树，出现时拒绝加载。这是配置契约的变更。
 - **不变的契约**：Import Bus 的导入请求与响应、MCP 的轮次信息。
 
 ## 9. 兼容与迁移
@@ -172,6 +178,7 @@ last_reviewed: 2026-12-01
 - **试验实例的规格**：已有运行目录的 `instance.json` 只写了一个 `agent_id`。改为多个之后，读到旧的规格时以明确的错误拒绝，提示重新建立；已有的 HaluMem 运行目录只读结果，不需要再启动。
 - **连接器**：轮次多出的开始时间不进入导入请求，已安装的插件不需要重新安装。
 - **删除回放脚本**：引用 `scripts/replay/routing.py` 的文档在收尾时一并改写。
+- **环境变量的旧名字**：进程环境或 `.env` 中还写着旧名字的部署，升级后启动失败，错误列出每个旧名字与它的正式名字，改名或删除之后再启动。本机的两份 `.env`（开发 checkout 与日常实例的数据根）在实施时已删去这些行。
 
 ## 10. 实施阶段
 
@@ -194,18 +201,33 @@ last_reviewed: 2026-12-01
 5. **查看页面，删除回放脚本**
    - 改动：导入脚本的 `view` 写出查看页面，`routing_page.py` 改为画导入的结果；删除 `scripts/replay/routing.py`；新增帮助文档。
    - 审查：用第 4 阶段的样本结果写出页面并打开检查。
+6. **配置只由 HiveMemory 决定**
+   - 问题：litellm 在缺省的 DEV 模式下导入时，从自己的安装目录往上找 `.env`，写进进程环境。venv 在开发 checkout 里，找到的就是 checkout 的 `.env`。其中的旧名字 `HIVEMEMORY__QDRANT__HOST/PORT` 经兼容映射盖过数据根的配置，试验实例因此把 REST 端口指向日常实例的 Qdrant。导入 litellm 的脚本把这份环境传给它启动的后端，也会这样泄漏。
+   - 改动：
+     - `litellm_service.py` 是 HiveMemory 唯一导入 litellm 的地方。导入之前，若没有设置 `LITELLM_MODE`，设为 `PRODUCTION`。HiveMemory 自己按工作目录读 `.env`，不导出到进程环境。
+     - `halumem_eval.py` 改为经这个模块导入 litellm。
+     - 删除环境变量旧名字的兼容映射，共 14 个：`HIVEMEMORY__QDRANT__*` 10 个，`HIVEMEMORY__LLM__GATEWAY__*` 与 `HIVEMEMORY__LLM__LIBRARIAN__*` 的 `TEMPERATURE`、`MAX_TOKENS` 4 个。
+     - 进程环境或 `.env` 中出现这些名字时拒绝加载，错误指出正式名字（候选默认）。
+     - `configs/.env.example` 删去 Qdrant 的地址与端口，密钥改用正式名字。
+     - 试验实例按白名单构造后端的环境：只继承运行 Python 与找到用户目录所需的系统变量，另加数据根与显式传入的提供商凭据。
+   - 审查：
+     - 导入器与 `halumem_eval.py` 的进程导入之后，环境里没有 `.env` 的项；
+     - 试验实例的后端日志写出它自己的 Qdrant 端口；
+     - 写着旧名字的 `.env` 让配置加载失败。
 
 ## 11. 测试和验收标准
 
 需要守住的不变量与归属层：
 
 - **读取器**：每一轮的开始时间是开启这一轮的条目的时间戳。归属连接器的两个读取器测试文件（`tests/unit/connectors/`）。
-- **维护事件**：每件维护开始时先发 `started`，写下或失败时再发结局，结局照旧；关闭时被取消的维护只有 `started`。归属感知层现有的维护测试。
+- **维护事件**：每件维护开始时先发 `started`，写下或失败时再发结局，结局照旧。没有写下东西的维护只有 `started`，例如关闭时被取消，或维护期间话题离开了话题池。归属感知层现有的维护测试。
 - **运行页**：开始事件不单独显示，结局的显示与现在相同。归属前端运行页的事件分组测试。
 - **导入器与试验实例**：它们是工具脚本，与 `trial_instance.py`、`halumem_eval.py` 一样不进入后端测试集，以下面的验收运行检查。
+- **环境变量的旧名字**：写在 `.env` 中的旧名字让配置加载失败，错误指出正式名字。归属配置加载的现有测试，取代原来测兼容映射的那一条。
 
 验收运行：选两三份时间上交错的会话记录，几十轮，导入一个新建的、用于历史导入的试验实例：
 
+- 导入之前，以导入器自己的进程启动一次实例，后端日志写出的 Qdrant 是试验实例自己的端口；
 - `count` 列出的轮数与时间范围与样本一致；
 - 提交的顺序与开始时间一致，不同会话的轮次交错；
 - 每一轮提交之前，前一轮开始的维护都有了结局，对照试验实例的运行时事件；
@@ -240,3 +262,142 @@ python scripts/status_map.py check
 - [运行页](../frontend/run-view.md)：开始事件不单独显示。
 - [Import Bus](../system/import-bus.md)：读取器为每一轮给出开始时间，只供历史导入排序。
 - 新增帮助文档 `docs/help/history-import.md`，并加进[帮助索引](../help/README.md)：怎样建立用于历史导入的试验实例、估规模、导入与查看结果。
+- [配置](../system/configuration.md)第 2 节与[配置帮助](../help/configuration.md)第 2 节：来源列表中的旧环境变量别名，以及讲兼容别名的那句，改为旧名字出现时拒绝加载；配置第 6 节检查清单中“旧 alias 的含义”一项随之改写；`.env` 只由 HiveMemory 按工作目录读取，litellm 不读。
+
+## 14. 实施与收尾记录
+
+实施于分支 `docs/history-transcript-import-plan`，改动留在工作区，等 owner 审查 diff 后再提交。
+
+### 14.1 各阶段的改动
+
+1. **读取器**：
+   - 会话记录的轮次加开始时间，取开启这一轮的条目的 `timestamp`。
+   - 时间解析收进 `connector/core/transcript.py` 的 `entry_time`，两个读取器共用；Claude Code 读取器原来的 `_parse_timestamp` 删除。
+   - 两个读取器的现有测试补上时间。
+2. **维护事件**：
+   - 感知开始一件维护时，同步发出 `status: started` 的同类事件。三种维护的事件类型与失败原因码收成一张表，开始、写下与失败共用。
+   - 前端运行页的事件分组跳过 `topic.*` 的开始事件。
+   - 感知层现有的维护测试与运行页的分组测试按新契约改写。
+   - 感知的类说明与 `_start_maintenance` 的说明写明：没有写下东西的维护只有开始事件，例如关闭时被取消，或维护期间话题离开了话题池。没写下就不发结局是既定语义，免得发出无意义的事件。导入器的说明一并改为一致的说法。
+3. **试验实例**：
+   - 规格的 `agent_id` 改为 `agent_ids`，另加 `history_import`；读到只有 `agent_id` 的旧规格时以错误拒绝，提示重新建立。
+   - `create --history-import` 写第 4.3 节的四项覆盖，Agent 固定为 `claude_code` 与 `codex`，同时给出 `--agent-id` 时拒绝。
+   - `InstanceEndpoints` 去掉 `agent_id`；`halumem_eval.py` 要求规格中只有一个 Agent，并以它导入。
+4. **导入器**：新增 `scripts/import_history.py` 的 `count` 与 `run`。复制轮次的取舍按开始最早的会话记录，开始时间相同时按条目的会话标识，见第 14.2 节。
+5. **查看与回放脚本**：
+   - 导入脚本的 `view` 写出查看页面；`routing_page.py` 改为画导入的结果：只有一条轨迹，话题池取每轮之后从试验实例读到的话题列表。
+   - 删除 `scripts/replay/routing.py`。
+   - 新增帮助文档 `docs/help/history-import.md`。
+6. **配置只由 HiveMemory 决定**：这是实施中发现的问题，经 owner 同意扩进本 PR，经过见第 14.2 节第一条。
+   - `litellm_service.py` 在 `import litellm` 之前 `os.environ.setdefault("LITELLM_MODE", "PRODUCTION")`，旁边一句注释写明理由。`halumem_eval.py` 去掉自己的 `import litellm`，改为从这个模块导入。
+   - `config/app.py` 删去 `LEGACY_ENV_ALIASES`、`legacy_env_alias_settings_source`，以及只为它服务的 `_set_nested_value`。换成 `_RETIRED_ENV_NAMES`（14 个旧名字与正式名字）和 `_reject_retired_env_names`：它放在原来那个来源的位置，出现旧名字时以 `ValueError` 拒绝，错误逐个列出正式名字（候选默认）。`_reject_secrets` 的提示改用 `HIVEMEMORY__PATCHOULI__STORAGE__API_KEY`。
+   - `configs/.env.example` 删去 Qdrant 的地址与端口两行，密钥改用正式名字。
+   - 测试：`test_config.py` 改用正式名字；测兼容映射的那一条改写为拒绝的测试，在临时目录的 `.env` 中写一个旧名字，断言加载失败且错误指出正式名字。
+   - `trial_instance.py` 的后端与 Qdrant 按同一份白名单 `INHERITED_ENV` 构造环境，名字不分大小写比较：
+     - 系统变量：`PATH`、`SYSTEMROOT`、`TEMP`、`TMP`、`USERPROFILE`、`APPDATA`、`LOCALAPPDATA`、`HOME`、`TMPDIR`；
+     - 代理与证书：`HTTP_PROXY`、`HTTPS_PROXY`、`NO_PROXY`、`ALL_PROXY`（小写形式也继承）、`SSL_CERT_FILE`、`SSL_CERT_DIR`、`REQUESTS_CA_BUNDLE`；
+     - 后端另加数据根与 `_provider_env()` 的提供商凭据，Qdrant 另加它自己的四项 `QDRANT__*` 设置。
+     - 不分大小写比较，是因为 Windows 的变量名不分大小写：逐个查小写名字会把同一个变量传两次。
+     - 在本机，两个进程都能就绪。GPU 相关的变量不需要：嵌入与重排模型由 fastembed 经 ONNX Runtime 的 CPU 包运行，可用的执行方式只有 CPU 与 Azure，没有 torch，代码也不选设备。帮助文档写明试验后端在 CPU 上运行。
+   - `configs/.env.example` 中注释掉的 `HIVEMEMORY__SHARED__LLM__GATEWAY__MODEL_ID` 与 `__LIBRARIAN__MODEL_ID` 改为 `HIVEMEMORY__GATEWAY__LLM__MODEL_ID` 与 `HIVEMEMORY__PATCHOULI__LLM__MODEL_ID`，说明改为模型写在 `config.yaml` 的这两段。旧写法取消注释时会让加载失败。
+   - 删去之前的补丁：试验后端环境中的 `LITELLM_MODE` 与对继承环境的剥离。端口核对没有加过。
+
+### 14.2 与计划不一致、计划没有写到的地方
+
+- **试验实例连到了日常实例 Qdrant 的 REST 端口（第 6 阶段由此而来）**：
+  - 现象：试验实例的后端日志写出 `host=localhost port=6333 grpc_port=16334`，gRPC 端口仍是试验实例的。
+  - 原因：litellm 在缺省的 `LITELLM_MODE=DEV` 下导入时调用 `load_dotenv()`，从 litellm 所在目录往上找 `.env`。venv 在开发 checkout 里，所以找到 checkout 的 `.env`，把其中的 `HIVEMEMORY__QDRANT__HOST/PORT`（localhost/6333）写进进程环境。环境变量经兼容映射盖过数据根的配置覆盖。
+  - 写进来的途径有两条：
+    - 后端自己导入 litellm；
+    - 启动后端的脚本进程（导入器经 `replay.common`，`halumem_eval.py` 直接）先导入了 litellm，后端又继承了它的环境。
+  - 经过：
+    - 第一次发现时，后端在导入之前就核对了，没有导入。
+    - 第一个修复只在试验后端的环境中设 `LITELLM_MODE=PRODUCTION`。它挡不住第二条途径，而修复后的核对用的是 `serve`，它的进程不导入 litellm，所以核对通过。
+    - 随后的 63 轮导入经 `run` 启动，REST 仍指向 6333，导完才发现。那一次的试验实例不再用作验收。
+    - owner 决定不再打补丁，改做第 6 阶段的三项。
+  - 影响：
+    - 读 qdrant-client 1.19.1 的源码判断（未经日志核实）：项目用到的 Qdrant 方法在 `prefer_grpc=True` 时都走 gRPC，落在试验实例自己的 Qdrant。经 REST 发到 6333 的只有构造客户端时的版本兼容检查，即一次 `GET /`，是只读的。
+    - 之前的试验实例（含 HaluMem 评测）也是这样。
+    - 日常 Qdrant 的日志在 INFO 级别不记访问，无法核对。
+  - 实施中曾在 `trial_instance.py` 加过一段剥离继承环境中 `HIVEMEMORY__*` 的代码，后来以“没有来源”为由删去。这个理由是错的，来源就是启动后端的脚本进程。白名单取代了它。
+  - 本机的两份 `.env`（开发 checkout 与日常实例的数据根）各有三行旧名字。拒绝旧名字之后，checkout 里的配置测试因此无法运行，由 owner 删去这些行；`API_KEY` 都是空值，删除之后取默认值 `127.0.0.1:6333`。
+- **Import Bus 的查重只在一个后端进程之内**：第 4.2 节说“中断之后可以对同一个实例从头再跑”。实际上每次 `run` 都重新启动实例，查重失效，从头再跑会重复提交。所以导入器按结果文件续跑：结果中已有的轮次跳过。Ctrl+C 中断等待时这一轮照样写下结果；提交返回之后、写下结果之前被强行结束的那一轮，再次运行时会重复一次。
+- **没有写下的维护只有开始事件**：除了关闭时取消，维护期间话题离开话题池、折叠在拿到话题之后复查发现不必折叠时，也不发结局。等待在话题退役（`topic.settled` 带 `retired`）时不再等它的维护，其余情形靠等待上限。
+- **等待的写法**：第 4.2 节写“等过一次话题扫描，再等这段时间里开始的维护都有了结局”。实现为“没有未结束的维护之后，再安静地等两次扫描（3 秒）”。这样也能接住维护结束之后、下一次扫描才开始的进展记录：话题正被维护占着时，扫描跳过它。
+- **结局**（候选默认）：历史中没有 hook 的结束记录。会话记录写明的结局照用（Codex）；有中断标记的记为 `cancelled`；助手正常收尾的记为 `completed`，代替 Claude Code 的 `Stop`；其余记为 `cancelled`。末尾没有收尾、文件 30 分钟内还有写入的一轮不导入。因 API 错误结束的 Claude Code 轮次因此可能记成 `completed`。
+- **Claude Code 复制的轮次**：
+  - 恢复会话时，Claude Code 把之前的条目复制进新的会话记录，`uuid` 与 `timestamp` 不变。不处理的话，同一轮会以两个会话各导入一次，交互标识不同，不会被查重。
+  - 读了本机全部会话记录：有 291 个轮次标识出现在不止一份会话记录里，每一份中的开始时间都相同。复制的条目带的 `sessionId` 有两种：
+    - 较新的版本改写为新会话的 `sessionId`，新会话记录的第一条在原会话的最后一条之后；
+    - 较早的版本（10 月的会话记录）保留原会话的 `sessionId`，并把复制的条目放在新会话记录的开头，两份会话记录的开始时间因此相同。
+  - 规则：同一来源、同一轮次标识只导入一次，取它最早出现的那份会话记录中的，即开始最早的那份；开始时间也相同时，取条目的 `sessionId` 就是这份会话记录的那份。
+  - 原来按路径字符串取舍时，有 73 个复制的轮次留下的是 `sessionId` 指向别的会话记录的那份。按现在的规则，本机全部 Claude Code 会话记录读出的 1873 轮，留下的那份都是条目的 `sessionId` 与文件名一致的；复制的轮次 350 轮。
+- **子 Agent 会话记录的识别**：日常连接器靠 hook 中的 `agent_id` 跳过子 Agent，导入器只能从文件本身判断：Claude Code 是 `subagents` 目录下的会话记录，Codex 是会话元数据的 `source` 写明 `subagent` 的。
+- **之前几轮的来源**：取同一份会话记录中的，与连接器同步一份会话记录时相同，不跨文件合并同一会话。Codex 同一线程的续写文件（一个会话两份文件）的第一轮因此没有之前几轮。
+- **话题的导出**：话题列表只列池中的话题，退役话题的日志在沉淀完成之后删除。所以 `topics.jsonl` 是每个话题最后一次读到的样子，退役话题是它退役之前的样子。
+- **计划没写的输出**：`runs.jsonl` 每次 `run` 记一行代码版本与输入。
+- **帮助文档以 `draft` 写成，没有加进帮助索引**：Help 属于事实文档，文档治理规范第 2.7 节要求最终收尾时才晋升。收尾时改为 `current` 并加进索引。
+- **第 9 节“其他读事件的脚本逐一检查”**：
+  - `halumem_eval.py` 只数 Gateway 与生成任务的事件；
+  - `runtime_event_timeline.py` 打印全部事件并带上 `status`，不按类型计数；
+  - 两者都不需要改。
+- **导入之前的端口核对**：没有要导入的轮次时，`run` 建立实例之后直接返回，不启动，所以 `run --limit 0` 看不到后端日志。验收时用一段一次性的脚本，在导入器自己的进程里导入 `import_history` 并调用 `started_instance`，启动一次就停，不导入。白名单之后，后端的环境不再随启动它的进程变化，所以帮助文档写的是用 `trial_instance.py serve` 核对。
+
+### 14.3 验证
+
+都在 owner 删去两份 `.env` 的旧名字之后运行，都在第 6 阶段之后：
+
+| 命令 | 结果 |
+|:---|:---|
+| `pytest tests/unit/system tests/unit/server tests/unit/config tests/unit/infrastructure tests/unit/connectors tests/unit/patchouli tests/integration/patchouli -q -m "not real_infra" -n auto` | 1289 passed，1 skipped |
+| `pytest tests/unit tests/integration -m "not live_llm and not e2e and not slow and not real_infra" -n auto` | 3670 passed，1 skipped |
+| `ruff check .`、`black --check .` | 通过 |
+| `uv run --no-sync mypy --warn-unused-ignores src scripts/typecheck_bus_routes.py` | Success，468 个文件 |
+| `cd frontend && npm run lint && npm test && npm run build` | lint 通过；95 个测试全部通过；构建通过。测试时 Vite 报 `Port 24678 is already in use`，是本机已有的 Vite 占着 HMR 端口，不影响结果 |
+| `python scripts/status_map.py check`、`git diff --check` | 通过 |
+
+另外：
+
+- 对导入器、`replay.common` 与 `halumem_eval.py` 各在新进程中导入一次，之后环境里都没有 `HIVEMEMORY__QDRANT__*`，`LITELLM_MODE` 为 `PRODUCTION`。
+- owner 删行之前，在 checkout 里运行配置的测试，有 20 个失败或报错，原因都是 `.env` 的旧名字。换到没有 `.env` 的目录运行，同样的 23 个测试全部通过。
+- 没有运行 `real_infra`、`live_llm`、`e2e` 与 `slow`。
+
+统一 review 之后又修了几处，改完重新运行：
+
+- 改动：维护说明的措辞、白名单补上代理与证书并用于 Qdrant、复制轮次的取舍、`.env.example` 的模型示例。review 指出的“维护没写下东西就不发结局”是既定语义，代码不改。
+- Patchouli、system 与架构的定向测试：834 passed。
+- 快速全集：3670 passed，1 skipped。
+- ruff、black、mypy：都通过。
+- 用新的白名单启动 `sample/run2`：Qdrant 的 `readyz` 返回 200，后端就绪，日志写出 `host=127.0.0.1 port=16333 grpc_port=16334`，之后停掉。没有重新导入。
+- `.env.example` 中两个模型示例取消注释后，配置能加载，取到的 `model_id` 正确。
+- 复制轮次的新规则：用 `read_history` 读本机全部 Claude Code 会话记录核对过，见第 14.2 节。
+
+### 14.4 验收
+
+样本：一份 Claude Code 会话记录（30 轮）与一个 Codex 会话的两份会话记录（33 轮），时间从 11-21 20:11 到 11-22 12:16，放在 `.hivememory/lab/history-import/sample/transcripts`。运行目录 `sample/run2` 是第 6 阶段之后新建的；之前那个 REST 指向 6333 的运行目录 `sample/run` 不用作验收。模型取主配置（DeepSeek）。
+
+| 验收项 | 结果 |
+|:---|:---|
+| 导入之前以导入器的进程启动一次，Qdrant 是试验实例自己的端口 | 通过。两次启动的后端日志都写出 `host=127.0.0.1 port=16333 grpc_port=16334`：一次是导入之前的核对，见第 14.2 节最后一条；一次是导入 |
+| `count` 的轮数与时间范围与样本一致 | 通过。Claude Code 1 份、30 轮，20:11 至 09:03；Codex 2 份、1 个会话、33 轮，20:20 至 12:16；合计 63 轮。结果中 63 行，轮次的 `key` 互不相同 |
+| 提交的顺序与开始时间一致，不同会话交错 | 通过。开始时间单调不减，两个来源之间切换 23 次 |
+| 每一轮提交之前，前一轮开始的维护都有了结局 | 通过。对照运行时事件，63 次提交前都没有未结束的维护。命名 2 次开始、2 次写下；进展记录 12 次开始、11 次写下、1 次失败（模型输出不是合法 JSON，话题保持原样）；折叠 3 次开始、3 次写下。63 轮的等待都是 `settled`，最长 74.0 秒 |
+| 中期记忆库为空 | 通过。`GET /api/v1/memories` 的 total 为 0，试验 Qdrant 的 `hivememory_main` 有 0 个点。按积量的沉淀发生了 7 次，各产生一个生成任务，提取都是 0 条 |
+| 再运行一次 `run` 不产生重复的交互 | 通过。输出“已导入 63 轮，这次导入 0 轮”，没有启动实例。之后读到两个话题的工作视图块数仍是 13 与 11，与最后一行结果相同 |
+| `view` 的页面能逐轮看到落点、话题池与增长 | 通过。在浏览器中打开，控制台没有错误。看了第 1 轮与第 63 轮：话题池、落进哪个话题、路由方式、等待、上下文与时间线都正确 |
+
+验收中发现并修正：结果的话题池把话题列表的 `block_count` 记成了 `turns`，页面也写成“交互 N 轮”。`block_count` 是工作视图的块数，折叠之后少于话题收到的轮数。字段已改名为 `block_count`，页面写成“工作视图 N 块”，与“导入中收到 N 轮”并列。`run2/turns.jsonl` 中已写下的这个字段用一段一次性脚本就地改名，改名前的文件备份在会话的临时目录。
+
+只记录、不评测：45 轮由模型选出，18 轮走空消息规则，没有兜底；只建了 2 个话题，两个来源各一个，标题都有。
+
+### 14.5 收尾时要做的
+
+- 按第 13 节晋升事实文档：
+  - 路由与事件契约、可观测性、短期记忆第 10.4 节；
+  - 运行页；
+  - Import Bus；
+  - 配置第 2、6 节与配置帮助第 2 节；
+  - 帮助文档 `history-import.md` 改为 `current`，加进帮助索引。
+- `docs/ideas/experiment-field.md` 第 60 行仍链接已删除的 `scripts/replay/routing.py`，改为指向导入脚本。
+- 核对 [HaluMem 评测帮助](../help/halumem-evaluation.md)第 3 节：试验实例现在允许多个 Agent，有历史导入的选项，旧规格会被拒绝。
+- 删除本计划，实施记录写进收尾提交的说明。
