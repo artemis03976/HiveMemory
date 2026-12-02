@@ -30,7 +30,7 @@ related_docs:
   - docs/workspace/authentication.md
   - docs/workspace/read-view-and-write-intents.md
   - docs/system/import-bus.md
-last_reviewed: 2026-11-26
+last_reviewed: 2026-12-01
 ---
 
 # MCP 记忆访问
@@ -100,7 +100,7 @@ plugin 模式下，外部 harness 的任务对 HiveMemory 不可见，没有任�
 
 MCP 入口与 Alice 的 MTP 适配器形态相同：都把协议调用归一为 `OperationRequest`，交给同一个操作入口，由入口分派到同一组 actor API 方法。写入、更新与带轮次信息的读取多给出一个确定话题的回调，三者共用同一个构造它的函数。
 
-- **确定话题**：回调以同一个工作 actor 调用门面取得的 `ImportBusService.place_turn(turn, actor, target_workspace)`。确定话题是系统级操作：服务以系统自身的 principal 认证参与者驻留 Workspace 的 `system`，编排器以它调用一次 root API 的为一轮确定话题（查进度、路由与确认或建立话题都在这个方法内，入口 root 授权一次），不检查参与 Agent 的操作白名单，在这一轮所属外部会话的串行门内返回这一轮的话题：已确定话题时直接返回；这一轮已经回流并应用时返回它实际所在的话题；已提交仍在应用时以 `apply_pending` 拒绝；否则路由、确认或建立话题并登记已确定的话题。规则见 [Import Bus](../system/import-bus.md#47-写入与读当前话题时确定话题) 第 4.7 节。目标 Workspace 取工作 actor 驻留的 Workspace，与导入入口相同。
+- **确定话题**：回调以同一个工作 actor 调用门面取得的 `ImportBusService.place_turn(turn, actor, target_workspace)`。确定话题是系统级操作：服务以系统自身的 principal 认证参与者驻留 Workspace 的 `system`，编排器以它调用一次 root API 的为一轮确定话题（查进度、路由与确认或建立话题都在这个方法内，入口 root 授权一次），不检查参与 Agent 的操作白名单，在这一轮所属外部会话的串行门内返回这一轮的话题：已确定话题时直接返回；这一轮已经回流并应用时返回它实际所在的话题；已提交仍在应用时以 `apply_pending` 拒绝；否则路由、确认或建立话题并登记已确定的话题。规则见 [Import Bus](../system/import-bus.md#47-写入与读当前话题时确定话题) 第 4.7 节。目标 Workspace 取工作 actor 驻留的 Workspace，与导入入口相同。这时建立的新话题以轮次信息中的用户消息作摘要、标题为“新建话题”，要到这一轮回流应用之后才由 Patchouli 命名（[短期记忆](../architecture/short-term-memory.md)第 4.7 节）：在那之前，这一轮读 `topic:current` 看到的标题是“新建话题”，别的会话的路由与这条写入的生成材料读到的是这条用户消息。
 - **请求级提交**：操作入口 `WorkspaceOperationEntry` 的 `execute_request(request, actor, dispatch_topic=None)` 与线程提交的 `execute` 共用同一分派表。`dispatch_topic` 是返回这一轮话题的异步回调：写入与更新必须给出；读取可以给出，actor API 只在引用含 `topic:current` 时调用；检索不得给出；其余请求类型、或回调与请求类型不符时，在分派前以 `TypeError` 拒绝，没有副作用。它不做存活判定：工作 actor 是入口调用链内的局部值，没有线程可判定。
 - **actor API**：以 `authorize_agent` 授权，目标取工作 actor 驻留的 Workspace，白名单照常逐次检查。写入与更新接收线程句柄或派发话题的回调，二者恰有其一：线程提交给出句柄，向线程表取得派发话题；请求级提交给出回调。两种提交的顺序相同：授权，UPDATE 解析可读的正式基础原子，取得派发话题，再在无挂起点的同步段登记意图（线程提交在这里再解析一次线程），然后派发。CPU 一侧只持有不透明的线程句柄，取不到工作 actor，因此无法经请求级提交绕过线程的存活判定与派发话题（架构测试守护）。给出回调时不解析线程，意图登记的进程与线程关联为空；派发、ACK、拒绝与结果未知的语义与线程路径相同，派发开始后调用方断开或取消不撤回写入（[读取视图与写入意图](../workspace/read-view-and-write-intents.md)）。读取不登记意图：给出回调时，`resolve_references` 在 `memory.read` 授权之后、引用含 `topic:current` 时调用它一次，换成真实句柄再解析（[短期记忆](../architecture/short-term-memory.md#61-拉取按句柄读话题)第 6.1 节）。请求级提交到不了 RUN 与 CALL：`execute_request` 的类型表拒绝它们，`execute` 只接收线程句柄。
 - **门面**：以 `operation_entry` 交出组合根装配的同一个操作入口，只供 MCP 入口调用 `execute_request`；以 `import_bus_service` 交出 Import Bus 服务。门面不暴露 actor API。

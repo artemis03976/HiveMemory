@@ -8,6 +8,8 @@
 - 沉淀进度只往前，不改写入时间；本话题生成的记忆只改这份记录，合并改指按话题此刻的记录判断；
 - 进展记录只往后追加，各条依次覆盖相邻的区间，不改写入时间；从错误的位置开始或覆盖超过交互数时
   构造失败；
+- 命名替换标题与摘要、不改写入时间；读回时以最近一条命名为准；话题是否已经命名看有没有命名记录，
+  旧日志中建立时标题不是“新建话题”的话题也算已经命名；
 - 套用函数以完整构造产生新值，``TopicData`` 的构造校验照常生效；
 - 日志必须以唯一的 ``created`` 开头，退役记录由重放单独交出。
 """
@@ -22,12 +24,14 @@ from hivememory.memory_library.topic_log import (
     TopicFoldRecord,
     TopicGeneratedMemoriesRecord,
     TopicInteractionRecord,
+    TopicNamedRecord,
     TopicProgressEntryRecord,
     TopicRetiredRecord,
     TopicSettledRecord,
     apply_fold,
     apply_generated_memories,
     apply_interaction,
+    apply_named,
     apply_progress_entry,
     apply_settled,
     decode_topic_record,
@@ -225,6 +229,21 @@ class TestApplyFunctions:
         assert second.to_topic_snapshot().unrecorded_turn_count == 1
         assert second.last_update == topic.last_update
 
+    def test_naming_replaces_title_and_summary_without_touching_the_write_time(self):
+        """命名之后标题与摘要是命名写下的，话题算已经命名；命名不是一次写入，写入时间不变。"""
+        topic = _topic(interactions=(_block("q1"),))
+
+        named = apply_named(
+            topic, TopicNamedRecord(at=9.0, topic_title="部署贪吃蛇", topic_summary="讨论部署步骤")
+        )
+
+        assert (named.topic_title, named.topic_summary, named.named) == (
+            "部署贪吃蛇",
+            "讨论部署步骤",
+            True,
+        )
+        assert named.last_update == topic.last_update
+
     @pytest.mark.parametrize(
         ("covered", "covered_until"),
         [((2,), 3), ((1, 2), 4)],
@@ -263,8 +282,11 @@ class TestApplyFunctions:
             lambda topic, block: apply_progress_entry(
                 topic, _progress_entry(block, covered_until=1)
             ),
+            lambda topic, block: apply_named(
+                topic, TopicNamedRecord(at=1.0, topic_title="t", topic_summary="s")
+            ),
         ],
-        ids=["interaction", "fold", "settled", "generated_memories", "progress_entry"],
+        ids=["interaction", "fold", "settled", "generated_memories", "progress_entry", "named"],
     )
     def test_apply_functions_validate_the_new_value(self, apply):
         """套用函数以完整构造产生读取值：错误构造的折叠在下一次套用时被挡住。"""
@@ -315,6 +337,39 @@ class TestReplay:
         assert [(entry.covered_until, entry.written_at) for entry in topic.progress_record] == [
             (1, 5.5)
         ]
+
+    @pytest.mark.parametrize(
+        ("created_title", "named_titles", "expected"),
+        [
+            ("新建话题", (), ("新建话题", "首条消息", False)),
+            ("新建话题", ("部署", "部署贪吃蛇"), ("部署贪吃蛇", "讲部署贪吃蛇", True)),
+            ("部署贪吃蛇", (), ("部署贪吃蛇", "首条消息", True)),
+        ],
+        ids=["not_named", "latest_naming_wins", "titled_when_created"],
+    )
+    def test_replay_reads_the_latest_naming_and_whether_the_topic_is_named(
+        self, created_title, named_titles, expected
+    ):
+        """读回的标题与摘要以最近一条命名为准；话题是否已经命名看有没有命名记录。旧日志中建立时
+        已有标题（不是“新建话题”）的话题也算已经命名，不再命名。"""
+        records = [
+            TopicCreatedRecord(
+                at=1.0,
+                workspace_identity=_WORKSPACE,
+                topic_title=created_title,
+                topic_summary="首条消息",
+            ),
+            *(
+                TopicNamedRecord(at=2.0 + index, topic_title=title, topic_summary=f"讲{title}")
+                for index, title in enumerate(named_titles)
+            ),
+        ]
+
+        topic, _ = replay_topic_log(
+            "t1", [decode_topic_record(encode_topic_record(record)) for record in records]
+        )
+
+        assert (topic.topic_title, topic.topic_summary, topic.named) == expected
 
     @pytest.mark.parametrize(
         "records",

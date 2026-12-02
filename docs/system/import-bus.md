@@ -45,7 +45,7 @@ related_plans:
   - docs/archive/plans/codex-plugin-integration.md
   - docs/archive/plans/pi-plugin-integration.md
   - docs/archive/plans/claude-code-wake-turns.md
-last_reviewed: 2026-11-30
+last_reviewed: 2026-12-01
 ---
 
 # Import Bus
@@ -168,9 +168,9 @@ Import Bus 只向记忆网络输入：它不检索记忆，也不向调用方返
 
 ### 4.5 Gateway 路由、封口与提交
 
-- **Gateway**：编排器交给 root API 一轮待路由的导入（`PassiveTurnRouting`），由 root API 在方法内以 `PASSIVE_MEMORY` 模式调用 `gateway.public.process`，消息为该轮的用户消息，时限为 `gateway.workflow.default_request_timeout_ms`。`session_turns` 取请求中 `recent_turns` 的最后 `gateway.context_preparation.session_turn_limit` 轮；最近一轮带 `external_turn_id` 时，编排器推导它的 `interaction_id`，它在写入或读当前话题时已确定话题、尚未回流时直接取该话题，否则把这个交互标识交给 root API，由方法在路由前查它的进度，取得它应用成功后实际所在的话题，写入该轮的 `topic_id`。连接器的回流可能晚于下一轮的写入到达，此时上一轮只有已确定的话题。话题路由失败，或这一轮的用户消息为空（外部 harness 中被后台通知、子 Agent 交回等唤醒的续作）时，Gateway 不交给模型判断，续接上一轮仍在候选中的话题，否则新建话题（[Gateway 分析](../gateway/analysis.md#3-topic-router只做选择)）。Import Bus 只使用决定中的 `target_topic_id`、`new_topic_title` 与 `new_topic_summary`，三者都来自话题路由；Gateway 在这一模式下不运行查询分析，每个导入轮次至多只有话题路由一次模型调用，决定中的意图与检索计划是不检索的默认值，Import Bus 不调用检索。导入一侧不在入口作任何价值判断，交互记录不因入口判断被丢弃。
+- **Gateway**：编排器交给 root API 一轮待路由的导入（`PassiveTurnRouting`），由 root API 在方法内以 `PASSIVE_MEMORY` 模式调用 `gateway.public.process`，消息为该轮的用户消息，时限为 `gateway.workflow.default_request_timeout_ms`。`session_turns` 取请求中 `recent_turns` 的最后 `gateway.context_preparation.session_turn_limit` 轮；最近一轮带 `external_turn_id` 时，编排器推导它的 `interaction_id`，它在写入或读当前话题时已确定话题、尚未回流时直接取该话题，否则把这个交互标识交给 root API，由方法在路由前查它的进度，取得它应用成功后实际所在的话题，写入该轮的 `topic_id`。连接器的回流可能晚于下一轮的写入到达，此时上一轮只有已确定的话题。话题路由失败，或这一轮的用户消息为空（外部 harness 中被后台通知、子 Agent 交回等唤醒的续作）时，Gateway 不交给模型判断，续接上一轮仍在候选中的话题，否则新建话题（[Gateway 分析](../gateway/analysis.md#3-topic-router只做选择)）。Import Bus 只使用决定中的 `target_topic_id`，它来自话题路由；Gateway 在这一模式下不运行查询分析，每个导入轮次至多只有话题路由一次模型调用，决定中的意图与检索计划是不检索的默认值，Import Bus 不调用检索。导入一侧不在入口作任何价值判断，交互记录不因入口判断被丢弃。
 - **封口**：以补上序号 0 用户消息事件后的轮次事件、`outcome` 与 `model_used` 调用 `seal_interaction`；Import Bus 不携带附件，`used_attachments` 为空。Gateway 决定不进入交互记录。
-- **提交**：root API 的提交交互调用 `patchouli.public.interaction.submit`，`origin` 为 `import_bus`，参与者为请求认证通过的 Agent；目标为 `NEW_TOPIC` 时附上 Gateway 给出的 `new_topic_title` 与 `new_topic_summary`，感知以它们建立新话题。后续路由依赖候选话题的标题与摘要，缺少它们的“新建话题”会让持续导入的路由质量下降。已确定话题的轮次以该话题的真实 id 提交，不再携带标题与摘要：新话题在确定话题时就已经以它们建立。提交按话题生成排序键，导入与主动链路落到同一话题时由同一个排序键保证先后。
+- **提交**：root API 的提交交互调用 `patchouli.public.interaction.submit`，`origin` 为 `import_bus`，参与者为请求认证通过的 Agent；目标为 `NEW_TOPIC` 时，感知以这一轮的用户消息建立新话题（标题“新建话题”，摘要是这条消息），这一轮应用之后由 Patchouli 读回复为它命名，后续路由凭命名写下的标题与摘要认出它（[短期记忆](../architecture/short-term-memory.md)第 4.7 节）。用户消息为空的续作新建的话题，在命名之前没有描述。已确定话题的轮次以该话题的真实 id 提交：新话题在确定话题时已经以这一轮的用户消息建立，回流应用之后同样命名。提交按话题生成排序键，导入与主动链路落到同一话题时由同一个排序键保证先后。
 
 ### 4.6 等待应用与确认
 
@@ -185,7 +185,7 @@ Import Bus 只向记忆网络输入：它不检索记忆，也不向调用方返
 
 ### 4.7 写入与读当前话题时确定话题
 
-外部 harness 经 MCP 写入、更新与读 `topic:current` 时，一轮还在进行，这一轮所在的话题在 Import Bus 中提前确定：MCP 入口在 actor API 授权之后经回调调用 `ImportBusService.place_turn`，它与导入共用串行门和交互标识的推导，经 root API 的为一轮确定话题确认或建立话题，并按交互标识登记；这一轮回流时以登记的话题提交、不再路由。流程、登记、迟到的写入与失败见[短期记忆](../architecture/short-term-memory.md#5-一轮交互属于哪个话题)第 5 节。
+外部 harness 经 MCP 写入、更新与读 `topic:current` 时，一轮还在进行，这一轮所在的话题在 Import Bus 中提前确定：MCP 入口在 actor API 授权之后经回调调用 `ImportBusService.place_turn`，它与导入共用串行门和交互标识的推导，经 root API 的为一轮确定话题确认或建立话题，并按交互标识登记；这一轮回流时以登记的话题提交、不再路由。这时建立的新话题以这一轮的用户消息作摘要，要到这一轮回流应用之后才命名，在那之前别的会话的路由与这条写入的材料读到的都是这条消息。流程、登记、迟到的写入与失败见[短期记忆](../architecture/short-term-memory.md#5-一轮交互属于哪个话题)第 5 节。
 
 ## 5. 失败分类与 HTTP 映射
 
@@ -559,7 +559,7 @@ pi 的会话记录是一棵树：条目以 `id` 与 `parentId` 相连，`/tree` 
 - 后台运行的子代理在会话开启下一轮之后（用户发出下一条消息，或 agent 被唤醒）才写入时，写入落在那时的当前一轮：`PreToolUse` 的输入只给出会话当时的当前一轮。dsh 的子 Agent 同样落在顶层会话那时最近的一轮。
 - 第一次写入要等一次 Gateway 路由；同一外部会话的上一轮仍持有串行门等待应用时，还要等它完成。
 - 压缩之后的指针只指向会话最近一轮所在的话题，一个会话交替在两个话题上时，压缩之后只看到最近的那个；话题已退役或被删除时读指针得到的是过期说明，下一轮导入后话题标识才更新。注入只保证交到模型手里，不保证模型会去读。只有 Claude Code 的连接器在压缩之后注入：Codex、pi 与 dsh 的连接器不注入，它们的 agent 只能拉取（读 `topic:current` 或话题句柄）。
-- Claude Code 中一次 Monitor 调用可能多次唤醒 agent，每次唤醒都是一轮，续接在同一话题中，交互数随之增加。后台任务运行很久、上一轮的话题已经退役或被删除时，唤醒之后的续作新开一个没有标题的话题。派生会话的第一轮只凭交接说明路由，可能落进别的会话的话题。
+- Claude Code 中一次 Monitor 调用可能多次唤醒 agent，每次唤醒都是一轮，续接在同一话题中，交互数随之增加。后台任务运行很久、上一轮的话题已经退役或被删除时，唤醒之后的续作新开一个话题，它的第一轮没有用户消息，命名之前没有描述，这一轮应用之后由 Patchouli 读回复为它命名。派生会话的第一轮只凭交接说明路由，可能落进别的会话的话题。
 - 宿主附加的块只按连接器的表去掉：宿主新附加、尚未加入表的块随用户消息导入，进入话题路由与生成材料；表更新之前已经导入的轮次不改写。
 - Claude Code 的会话记录有时只记下同一条消息并行发出的多个调用中最后一个的结果，其余调用以没有结局的形式导入，生成材料中缺少这些结果；连接器无法补回会话记录没有保存的内容。
 - 连接器依赖 Claude Code 未公开承诺的会话记录格式；本地记录中的思考多数只有签名，连接器只能转交有正文的部分。唤醒条目的识别依赖 `turnOrigin` 的取值与子 Agent 交回的 `origin.handbackReportText`，字段变化或旧版本不写 `turnOrigin` 时，唤醒之后的续作不再单独成轮、不会导入。30 分钟无新条目即按中断结束的规则，会把等待权限确认超过 30 分钟、恰逢其他会话唤醒补发的一轮按中断提交，之后写入的内容不再导入。连接器在 Linux（WSL）与 Windows 原生上实际运行过，Windows 上的文件锁以持续重试取得。

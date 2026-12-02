@@ -285,6 +285,7 @@ class ProcessThreads:
             target_workspace=process.request.target_workspace,
             interaction_id=process.record.process_id,
             topic_source=decision,
+            user_message=process.request.message,
             actor=process.record.system_actor,
         )
         working_set.dispatch_topic_id = determined.topic_id

@@ -66,9 +66,7 @@ pytestmark = pytest.mark.integration
 
 ACTOR = ActorIdentity(user_id="u1", agent_id="omni_doll")
 #: Gateway 为这一轮给出的新话题决定：话题在第一次写入或交互应用时才建立。
-NEW_TOPIC_DECISION = make_gateway_decision(
-    target_topic_id="NEW_TOPIC", new_topic_title="新话题", new_topic_summary="新话题摘要"
-)
+NEW_TOPIC_DECISION = make_gateway_decision(target_topic_id="NEW_TOPIC")
 
 
 @dataclass

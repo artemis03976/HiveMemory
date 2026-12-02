@@ -1,9 +1,9 @@
 """话题日志的记录与套用函数。
 
 每个话题是一条只追加的日志，话题上发生的事各记一条：建立、接收一轮交互、一次折叠、一次沉淀
-完成、本话题生成的记忆、进展记录的一条与退役。``TopicData`` 是由这些记录依次套用得到的读取值，
-不是存储的单位。运行时的每次写入与启动时的重放用同一组套用函数，重放得到的读取值因此与写入时
-内存中的相同。
+完成、本话题生成的记忆、进展记录的一条、命名与退役。``TopicData`` 是由这些记录依次套用得到的
+读取值，不是存储的单位。运行时的每次写入与启动时的重放用同一组套用函数，重放得到的读取值因此
+与写入时内存中的相同。
 
 套用函数是纯的：时间取记录的 ``at``，不取当前时间；以完整构造产生新值，``TopicData`` 的构造
 校验（折叠覆盖交互记录的前缀、沉淀进度不超过交互数、进展记录依次覆盖相邻的区间）照常生效。
@@ -36,10 +36,14 @@ from hivememory.core.models import (
 )
 from hivememory.engines.perception.models import TriggerReason
 
+# 话题建立时的标题：话题被命名之前都叫这个名字。
+UNNAMED_TOPIC_TITLE = "新建话题"
+
 
 class TopicCreatedRecord(BaseModel):
     """话题的第一条记录：格式版本、Workspace 归属、标题与展示摘要。
 
+    标题与摘要是话题命名之前的；有命名记录时读回的标题与摘要以命名记录为准，这条记录不改。
     话题 ID 是日志的文件名，不重复写在记录里。日志的格式改变时递增 ``format_version``；
     读回时不认识的版本使整个日志读不回。
     """
@@ -138,6 +142,20 @@ class TopicProgressEntryRecord(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
 
+class TopicNamedRecord(BaseModel):
+    """话题的命名：标题与一句话摘要；写下的时间取记录的 ``at``。
+
+    话题只命名一次，一条日志通常至多一条；读回时以最近一条为准。
+    """
+
+    kind: Literal["named"] = "named"
+    at: float = Field(description="写下命名的 Unix 时间戳（秒）")
+    topic_title: str
+    topic_summary: str
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+
 class TopicRetiredRecord(BaseModel):
     """话题退役，离开话题池。
 
@@ -159,6 +177,7 @@ type TopicLogRecord = Annotated[
     | TopicSettledRecord
     | TopicGeneratedMemoriesRecord
     | TopicProgressEntryRecord
+    | TopicNamedRecord
     | TopicRetiredRecord,
     Field(discriminator="kind"),
 ]
@@ -180,12 +199,18 @@ def decode_topic_record(line: bytes) -> TopicLogRecord:
 
 
 def topic_from_created(topic_id: str, record: TopicCreatedRecord) -> TopicData:
-    """由第一条记录建立话题的读取值：没有交互、折叠与写入。"""
+    """由第一条记录建立话题的读取值：没有交互、折叠与写入。
+
+    标题不是 ``UNNAMED_TOPIC_TITLE`` 的话题算已经命名：旧版本建立话题时，标题由话题路由写下，
+    这样的话题不再命名。现在建立的话题标题一律是 ``UNNAMED_TOPIC_TITLE``，是否命名只看有没有
+    命名记录。
+    """
     return TopicData(
         topic_id=topic_id,
         workspace_identity=record.workspace_identity,
         topic_title=record.topic_title,
         topic_summary=record.topic_summary,
+        named=record.topic_title != UNNAMED_TOPIC_TITLE,
         last_update=record.at,
     )
 
@@ -289,6 +314,21 @@ def apply_progress_entry(topic: TopicData, record: TopicProgressEntryRecord) -> 
     )
 
 
+def apply_named(topic: TopicData, record: TopicNamedRecord) -> TopicData:
+    """以命名替换话题的标题与摘要，话题从此算已经命名。
+
+    不改最近写入时间：命名描述的是话题已经接收的交互，不是话题接收的一次写入。
+    """
+    return TopicData.model_validate(
+        {
+            **dict(topic),
+            "topic_title": record.topic_title,
+            "topic_summary": record.topic_summary,
+            "named": True,
+        }
+    )
+
+
 def replay_topic_log(
     topic_id: str, records: Sequence[TopicLogRecord]
 ) -> tuple[TopicData, TopicRetiredRecord | None]:
@@ -315,6 +355,8 @@ def replay_topic_log(
                 topic = apply_generated_memories(topic, record)
             case TopicProgressEntryRecord():
                 topic = apply_progress_entry(topic, record)
+            case TopicNamedRecord():
+                topic = apply_named(topic, record)
             case TopicRetiredRecord():
                 retired = record
     return topic, retired
@@ -325,12 +367,15 @@ __all__ = [
     "TopicFoldRecord",
     "TopicInteractionRecord",
     "TopicLogRecord",
+    "TopicNamedRecord",
     "TopicProgressEntryRecord",
     "TopicRetiredRecord",
     "TopicSettledRecord",
     "TopicGeneratedMemoriesRecord",
+    "UNNAMED_TOPIC_TITLE",
     "apply_fold",
     "apply_interaction",
+    "apply_named",
     "apply_progress_entry",
     "apply_settled",
     "apply_generated_memories",

@@ -29,8 +29,6 @@ if TYPE_CHECKING:
     from hivememory.patchouli.contracts.interaction_submission import InteractionOrigin
     from hivememory.workspace.authorization import WorkspaceOperationAuthorizer
 
-_NEW_TOPIC = "NEW_TOPIC"
-
 
 class RootInteractionService:
     """只向保留的 system actor 提供的交互提交入口；接纳、等待与结局归类由 Patchouli 负责。"""
@@ -61,9 +59,9 @@ class RootInteractionService:
         """以 root 授权提交一轮已封口的交互并等待它应用，返回结局。
 
         ``topic`` 是话题来源：已确定的真实话题标识；Gateway 的决定，目标为
-        ``NEW_TOPIC`` 时携带新话题的标题与摘要，话题在交互应用时建立；或一轮
-        待路由的外部交互，由本方法以 PASSIVE_MEMORY 路由。``participant`` 是
-        交互中的 Agent，scope 只提供归属。
+        ``NEW_TOPIC`` 时话题在交互应用时建立；或一轮待路由的外部交互，由本方法
+        以 PASSIVE_MEMORY 路由。``participant`` 是交互中的 Agent，scope 只提供
+        归属。
 
         提交前先按 ``interaction_id`` 查进度：已应用或超出保留窗口的直接返回
         “此前已接纳”的结局；仍在应用的等待到终态或时限，等待的结果作为结局
@@ -100,14 +98,7 @@ class RootInteractionService:
                 topic,
                 request_timeout_ms=self._gateway_request_timeout_ms,
             )
-        if isinstance(topic, str):
-            requested_topic_id, new_topic_title, new_topic_summary = topic, None, None
-        else:
-            requested_topic_id = topic.target_topic_id
-            # 新话题以 Gateway 给出的标题与摘要建立，后续路由依赖它们。
-            is_new_topic = requested_topic_id == _NEW_TOPIC
-            new_topic_title = topic.new_topic_title if is_new_topic else None
-            new_topic_summary = topic.new_topic_summary if is_new_topic else None
+        requested_topic_id = topic if isinstance(topic, str) else topic.target_topic_id
         return await self._global_bus.request(
             PatchouliRoutes.INTERACTION_SUBMIT,
             identity_scope=scope,
@@ -116,8 +107,6 @@ class RootInteractionService:
             requested_topic_id=requested_topic_id,
             interaction_id=interaction_id,
             origin=origin,
-            new_topic_title=new_topic_title,
-            new_topic_summary=new_topic_summary,
             timeout_seconds=timeout_seconds,
         )
 

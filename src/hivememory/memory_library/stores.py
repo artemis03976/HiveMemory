@@ -42,17 +42,20 @@ from hivememory.memory_library.ports import (
     ShortTermStoragePort,
 )
 from hivememory.memory_library.topic_log import (
+    UNNAMED_TOPIC_TITLE,
     TopicCreatedRecord,
     TopicFoldRecord,
     TopicGeneratedMemoriesRecord,
     TopicInteractionRecord,
     TopicLogRecord,
+    TopicNamedRecord,
     TopicProgressEntryRecord,
     TopicRetiredRecord,
     TopicSettledRecord,
     apply_fold,
     apply_generated_memories,
     apply_interaction,
+    apply_named,
     apply_progress_entry,
     apply_settled,
     decode_topic_record,
@@ -131,7 +134,7 @@ class ShortTermMemoryStore:
     def create(
         self,
         belong_to: WorkspaceIdentity,
-        topic_title: str = "新建话题",
+        topic_title: str = UNNAMED_TOPIC_TITLE,
         topic_summary: str = "",
         *,
         topic_id: str | None = None,
@@ -249,6 +252,16 @@ class ShortTermMemoryStore:
             covered_until=covered_until,
         )
         return self._append(belong_to, topic_id, record, apply_progress_entry)
+
+    def append_named(
+        self, belong_to: WorkspaceIdentity, topic_id: str, *, title: str, summary: str
+    ) -> TopicData | None:
+        """为话题写下命名：读回的标题与摘要从此是这两项，话题算已经命名。
+
+        只记到池中的话题：退役的话题不再被路由读到，找不到时什么都不写。
+        """
+        record = TopicNamedRecord(at=_now(), topic_title=title, topic_summary=summary)
+        return self._append(belong_to, topic_id, record, apply_named)
 
     def retire(
         self, belong_to: WorkspaceIdentity, topic_id: str, *, reason: TriggerReason

@@ -103,6 +103,7 @@ class RootTopicService:
         target_workspace: WorkspaceIdentity,
         interaction_id: str,
         topic_source: GatewayDecision,
+        user_message: str,
         actor: WorkingActor,
     ) -> DeterminedTopic: ...
 
@@ -123,6 +124,7 @@ class RootTopicService:
         interaction_id: str,
         topic_source: GatewayDecision | PassiveTurnRouting,
         actor: WorkingActor,
+        user_message: str = "",
     ) -> DeterminedTopic | None:
         """以 root 授权为一轮确认或建立话题，返回真实话题；不检索。
 
@@ -131,9 +133,10 @@ class RootTopicService:
         仍在应用的不返回话题（返回 ``None``），所在的话题要等应用完成才确定，
         此时重新路由会让写入与这一轮落在不同的话题；否则以 PASSIVE_MEMORY 路由。
 
-        目标是已有话题时确认它存在并刷新驻留，是 ``NEW_TOPIC`` 时以决定中的
-        标题与摘要建立（池满时先让最久没用的话题退役）。Gateway 与话题准备的异常原样
-        传出。
+        目标是已有话题时确认它存在并刷新驻留，是 ``NEW_TOPIC`` 时建立（池满时先让
+        最久没用的话题退役），这一轮的用户消息作为新话题的摘要：外部交互取它
+        自己的 ``message``，Gateway 的决定不带原始消息，由调用方以 ``user_message``
+        给出。Gateway 与话题准备的异常原样传出。
         """
         scope = self._authorizer.authorize_root(actor, target_workspace)
         if isinstance(topic_source, PassiveTurnRouting):
@@ -153,6 +156,7 @@ class RootTopicService:
                 topic_source,
                 request_timeout_ms=self._gateway_request_timeout_ms,
             )
+            user_message = topic_source.message
         else:
             decision = topic_source
         is_new = decision.target_topic_id == _NEW_TOPIC
@@ -160,8 +164,7 @@ class RootTopicService:
             PatchouliRoutes.PREPARE_TOPIC,
             identity_scope=scope,
             target_topic_id=decision.target_topic_id,
-            new_topic_title=decision.new_topic_title if is_new else None,
-            new_topic_summary=decision.new_topic_summary if is_new else None,
+            user_message=user_message,
         )
         return DeterminedTopic(topic_id=topic_id, is_new=is_new)
 

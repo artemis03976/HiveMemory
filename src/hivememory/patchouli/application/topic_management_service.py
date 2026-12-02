@@ -98,20 +98,19 @@ class TopicManagementService:
         *,
         identity_scope: IdentityScope,
         target_topic_id: str,
-        new_topic_title: str | None = None,
-        new_topic_summary: str | None = None,
+        user_message: str,
     ) -> str:
         """确认或建立目标话题（建新话题时池满，先让最久没用的话题退役），返回真实话题标识。
 
         ``target_topic_id`` 为已有话题时确认它存在并刷新驻留；为 ``NEW_TOPIC``
-        时以给出的标题与摘要建立新话题。归属取 scope 的 Workspace。
+        时建立新话题，``user_message`` 是这一轮的用户消息，作为新话题的摘要。
+        归属取 scope 的 Workspace。
         """
         scope = require_identity_scope(identity_scope)
         return await self._bus.request(
             PatchouliLocalRoutes.TOPIC_PREPARE,
             target_topic_id,
-            new_topic_title,
-            new_topic_summary,
+            user_message,
             scope.workspace_identity,
         )
 

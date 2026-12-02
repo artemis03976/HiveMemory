@@ -5,7 +5,8 @@
 Bus（Generation 队列）是边界之外协作者，使用 Mock，时间使用可控时钟。
 
 测试覆盖:
-- receive_interaction: 新建（含提交携带的标题与摘要）/指定话题写入、binding 幂等、话题正被占着时
+- 新话题的标题与摘要：接收交互与为写入预先确定话题都以“新建话题”与这一轮的用户消息建立
+- receive_interaction: 新建/指定话题写入、binding 幂等、话题正被占着时
   排队等且等待不计入时限、等待期间话题离开话题池时按目标不存在失败、未知目标
 - 池满时为新话题腾位置: 最久没用的话题退役、busy 候选改选、接纳失败传播
 - 折叠: 写入之后开始折叠、这一轮不等它；折叠追加只有这一次摘要的折叠记录且不移除交互记录、
@@ -27,6 +28,8 @@ Bus（Generation 队列）是边界之外协作者，使用 Mock，时间使用�
   话题退役时这一条不记；两件事都到了时，同一次话题扫描既开始写一条、又沉淀
 - 话题的维护：交互不等写进展记录；同一话题同时至多一件；写下与失败各发出话题事件，失败只记日志与
   事件、话题不变；关闭维护取消进行中的、之后不再开始；写入之后判断折叠出错时这一轮仍然写入成功
+- 命名：第一轮交互应用之后命名一次，之后不再命名；失败不写、发出失败的事件，下一轮交互应用之后再
+  做；交互不等命名；命名期间话题退役时不记；关闭维护时取消进行中的命名
 """
 
 import asyncio
@@ -46,7 +49,7 @@ from hivememory.core.protocol.models import InteractionPayload
 from hivememory.engines.perception.fold_summary import RuleFoldSummaryWriter
 from hivememory.engines.perception.memory_perception_engine import MemoryPerceptionEngine
 from hivememory.engines.perception.models import TriggerReason
-from hivememory.engines.perception.progress_record import ProgressRecordWriter
+from hivememory.engines.perception.topic_writer import TopicWriter
 from hivememory.memory_library.adapters.short_term import JsonlShortTermStorage
 from hivememory.memory_library.stores import ShortTermMemoryStore
 from hivememory.patchouli.contracts.errors import TopicBusyError, TopicSettleAdmissionError
@@ -130,13 +133,15 @@ def _make_familiar(
     progress_record_after=30,
     progress_record_after_tokens=999999,
     settle_after_tokens=999999,
-    progress_llm=None,
+    writer_llm=None,
     apply_timeout_seconds=30.0,
 ):
     """构造 (familiar, store, working_set, bus) 测试组合。
 
-    Engine、写进展记录的 ProgressRecordWriter、Store、WorkingSet 与日志为真实对象；折叠摘要的
-    写作者与模型是边界外的替身，没有给出 ``progress_llm`` 时不写进展记录；时间使用可控时钟。
+    Engine、写进展记录与命名的 TopicWriter、Store、WorkingSet 与日志为真实对象；折叠摘要的
+    写作者与模型是边界外的替身，没有给出 ``writer_llm`` 时不写进展记录、也不命名；时间使用可控
+    时钟。给出 ``writer_llm`` 时，还没有命名的话题收到交互之后也会命名，只测写进展记录的测试因此
+    从已经命名的话题开始（``_named_topic``）。
     按量的两个阈值缺省足够大，只看停下多久的测试不受它们影响。
     """
     clock = clock or _FakeClock()
@@ -147,10 +152,10 @@ def _make_familiar(
         summary_writer.generate_summary = AsyncMock(return_value="test summary")
     bus = bus or Mock()
     bus.request = AsyncMock(return_value=None)
-    progress_writer = None
-    if progress_llm is not None:
-        progress_writer = ProgressRecordWriter(
-            progress_llm,
+    topic_writer = None
+    if writer_llm is not None:
+        topic_writer = TopicWriter(
+            writer_llm,
             DEFAULT_LLM_PARAMS,
             timeout_seconds=60,
             transcript_config=GenerationTranscriptConfig(),
@@ -160,7 +165,7 @@ def _make_familiar(
             config=engine_config or PerceptionEngineConfig(fold_token_threshold=999999)
         ),
         fold_summary_writer=summary_writer,
-        progress_writer=progress_writer,
+        topic_writer=topic_writer,
         store=store,
         working_set=working_set,
         bus=bus,
@@ -211,6 +216,12 @@ def _append_to_topic(store, working_set, scope, topic_id: str, *messages: str) -
     working_set.touch(scope.workspace_identity, topic_id)
 
 
+def _named_topic(store, belong_to, topic_id: str) -> None:
+    """建立一个已经命名的话题：它收到交互之后不再命名，只测写进展记录或折叠时用它。"""
+    store.create(belong_to, topic_id=topic_id)
+    store.append_named(belong_to, topic_id, title="发布", summary="讨论发布流程")
+
+
 def _log_exists(tmp_path, topic_id: str) -> bool:
     return (tmp_path / "topics" / f"{topic_id}.jsonl").exists()
 
@@ -248,23 +259,42 @@ class TestApplyInteraction:
         assert working_set.select_lru_candidate(scope.workspace_identity) == topic_id
 
     @pytest.mark.asyncio
-    async def test_new_topic_uses_submitted_title_and_summary(self, tmp_path):
-        """提交携带的新话题标题与摘要用于建立话题，后续路由依赖它们。"""
+    @pytest.mark.parametrize(
+        ("message", "summary"),
+        [
+            ("部署\n  贪吃蛇游戏", "部署 贪吃蛇游戏"),
+            ("长" * 250, "长" * 200 + "…"),
+            ("", ""),
+        ],
+    )
+    async def test_new_topic_is_summarized_by_the_turns_user_message(
+        self, tmp_path, message, summary
+    ):
+        """新话题的标题是“新建话题”，摘要是这一轮的用户消息，压成一行、截到 200 字；用户消息
+        为空时摘要为空。"""
         familiar, store, _, _ = _make_familiar(tmp_path)
         scope = _identity_scope()
 
         topic_id = await familiar.receive_interaction(
-            _payload(),
+            _payload(message),
             belong_to=scope.workspace_identity,
             from_actor=scope.actor_identity,
-            interaction_id="i-titled",
-            new_topic_title="部署贪吃蛇",
-            new_topic_summary="讨论贪吃蛇游戏的部署步骤",
+            interaction_id="i-new",
         )
 
         topic = store.get(scope.workspace_identity, topic_id)
-        assert topic.topic_title == "部署贪吃蛇"
-        assert topic.topic_summary == "讨论贪吃蛇游戏的部署步骤"
+        assert (topic.topic_title, topic.topic_summary) == ("新建话题", summary)
+
+    @pytest.mark.asyncio
+    async def test_prepared_new_topic_is_summarized_by_the_given_user_message(self, tmp_path):
+        """为写入预先建立的话题同样以“新建话题”与交来的这一轮用户消息建立，那时还没有交互。"""
+        familiar, store, _, _ = _make_familiar(tmp_path)
+        workspace = _identity_scope().workspace_identity
+
+        topic_id = await familiar.prepare_topic("NEW_TOPIC", "部署\n  贪吃蛇游戏", workspace)
+
+        topic = store.get(workspace, topic_id)
+        assert (topic.topic_title, topic.topic_summary) == ("新建话题", "部署 贪吃蛇游戏")
 
     @pytest.mark.asyncio
     async def test_existing_topic_appends_blocks_and_dedupes_bindings(self, tmp_path):
@@ -1005,7 +1035,7 @@ class TestMaintenance:
             tmp_path, settle_after=30, clock=clock, events=events
         )
         scope = _identity_scope()
-        topic_id = await familiar.prepare_topic("NEW_TOPIC", None, None, scope.workspace_identity)
+        topic_id = await familiar.prepare_topic("NEW_TOPIC", "", scope.workspace_identity)
 
         clock.advance(100)
         flushed = await familiar.scan_topics_once()
@@ -1036,7 +1066,7 @@ class TestMaintenance:
         bus.request.side_effect = _accept_settlement_task
         scope = _identity_scope()
         workspace = scope.workspace_identity
-        empty_id = await familiar.prepare_topic("NEW_TOPIC", None, None, workspace)
+        empty_id = await familiar.prepare_topic("NEW_TOPIC", "", workspace)
         store.create(workspace, topic_id="t1")
 
         await _apply_to_topic(familiar, scope, "t1", _medium_turn("a"))
@@ -1215,12 +1245,12 @@ class TestProgressRecord:
         clock = _FakeClock()
         llm = ScriptedLLMService('{"entry": "讨论了发布顺序"}', '{"entry": "定下先发 staging"}')
         familiar, store, _, _ = _make_familiar(
-            tmp_path, clock=clock, settle_after=999999, progress_record_after=30, progress_llm=llm
+            tmp_path, clock=clock, settle_after=999999, progress_record_after=30, writer_llm=llm
         )
         scope = _identity_scope()
         belong_to = scope.workspace_identity
 
-        async def apply(message, topic_id="NEW_TOPIC"):
+        async def apply(message, topic_id):
             return await familiar.receive_interaction(
                 _payload(message),
                 belong_to=belong_to,
@@ -1232,11 +1262,13 @@ class TestProgressRecord:
         def entries():
             return store.get(belong_to, stopped).progress_record
 
-        stopped = await apply("q1")
+        _named_topic(store, belong_to, "stopped")
+        _named_topic(store, belong_to, "fresh")
+        stopped = await apply("q1", "stopped")
         await apply("q2", stopped)
-        await familiar.prepare_topic("NEW_TOPIC", None, None, belong_to)  # 空话题
+        await familiar.prepare_topic("NEW_TOPIC", "", belong_to)  # 空话题
         clock.advance(100)
-        fresh = await apply("fresh")
+        fresh = await apply("fresh", "fresh")
         first_scan = await familiar.scan_topics_once()
         await _wait_until(lambda: len(entries()) == 1)
         # 刚写入的话题只用来说明没停下够久的话题不开始，之后删掉，免得它停下够久时也写一条。
@@ -1267,14 +1299,16 @@ class TestProgressRecord:
         clock = _FakeClock()
         llm = ScriptedLLMService('{"entry": "讨论了发布顺序"}')
         familiar, store, _, _ = _make_familiar(
-            tmp_path, clock=clock, settle_after=60, progress_record_after=30, progress_llm=llm
+            tmp_path, clock=clock, settle_after=60, progress_record_after=30, writer_llm=llm
         )
         scope = _identity_scope()
         belong_to = scope.workspace_identity
+        _named_topic(store, belong_to, "t1")
         topic_id = await familiar.receive_interaction(
             _payload("q1"),
             belong_to=belong_to,
             from_actor=scope.actor_identity,
+            target_topic_id="t1",
             interaction_id="i-1",
         )
         clock.advance(100)
@@ -1295,11 +1329,11 @@ class TestProgressRecord:
             settle_after=999999,
             progress_record_after=30,
             progress_record_after_tokens=_VOLUME_TOKENS,
-            progress_llm=llm,
+            writer_llm=llm,
         )
         scope = _identity_scope()
         belong_to = scope.workspace_identity
-        store.create(belong_to, topic_id="t1")
+        _named_topic(store, belong_to, "t1")
 
         await _apply_to_topic(familiar, scope, "t1", _medium_turn("a"))
         below = await familiar.scan_topics_once()
@@ -1325,7 +1359,7 @@ class TestProgressRecord:
             tmp_path,
             engine_config=_fold_every_block_config(),
             summary_writer=RuleFoldSummaryWriter(),
-            progress_llm=llm,
+            writer_llm=llm,
         )
         scope = _identity_scope()
         belong_to = scope.workspace_identity
@@ -1370,14 +1404,16 @@ class TestProgressRecord:
             '{"entry": "讨论了发布顺序"}',
         )
         familiar, store, working_set, _ = _make_familiar(
-            tmp_path, clock=clock, settle_after=999999, progress_record_after=30, progress_llm=llm
+            tmp_path, clock=clock, settle_after=999999, progress_record_after=30, writer_llm=llm
         )
         scope = _identity_scope()
         belong_to = scope.workspace_identity
+        _named_topic(store, belong_to, "t1")
         topic_id = await familiar.receive_interaction(
             _payload("q1"),
             belong_to=belong_to,
             from_actor=scope.actor_identity,
+            target_topic_id="t1",
             interaction_id="i-1",
         )
         clock.advance(100)
@@ -1416,15 +1452,17 @@ class TestProgressRecord:
 
         bus = Mock()
         familiar, store, _, bus = _make_familiar(
-            tmp_path, bus=bus, progress_llm=CallbackLLMService(complete=slow_entry)
+            tmp_path, bus=bus, writer_llm=CallbackLLMService(complete=slow_entry)
         )
         bus.request = AsyncMock(side_effect=_accept_settlement_task)
         scope = _identity_scope()
         belong_to = scope.workspace_identity
+        _named_topic(store, belong_to, "t1")
         topic_id = await familiar.receive_interaction(
             _payload("q1"),
             belong_to=belong_to,
             from_actor=scope.actor_identity,
+            target_topic_id="t1",
             interaction_id="i-1",
         )
 
@@ -1476,12 +1514,16 @@ class TestTopicMaintenance:
         clock = _FakeClock()
         llm, generating, release, _ = _blocking_entry_writer()
         familiar, store, _, _ = _make_familiar(
-            tmp_path, clock=clock, settle_after=999999, progress_record_after=30, progress_llm=llm
+            tmp_path, clock=clock, settle_after=999999, progress_record_after=30, writer_llm=llm
         )
         scope = _identity_scope()
         belong_to = scope.workspace_identity
+        _named_topic(store, belong_to, "t1")
         topic_id = await familiar.receive_interaction(
-            _payload("q1"), belong_to=belong_to, from_actor=scope.actor_identity
+            _payload("q1"),
+            belong_to=belong_to,
+            from_actor=scope.actor_identity,
+            target_topic_id="t1",
         )
         clock.advance(100)
         await familiar.scan_topics_once()
@@ -1511,12 +1553,16 @@ class TestTopicMaintenance:
         clock = _FakeClock()
         llm, generating, release, calls = _blocking_entry_writer()
         familiar, store, _, _ = _make_familiar(
-            tmp_path, clock=clock, settle_after=999999, progress_record_after=30, progress_llm=llm
+            tmp_path, clock=clock, settle_after=999999, progress_record_after=30, writer_llm=llm
         )
         scope = _identity_scope()
         belong_to = scope.workspace_identity
+        _named_topic(store, belong_to, "t1")
         topic_id = await familiar.receive_interaction(
-            _payload("q1"), belong_to=belong_to, from_actor=scope.actor_identity
+            _payload("q1"),
+            belong_to=belong_to,
+            from_actor=scope.actor_identity,
+            target_topic_id="t1",
         )
         clock.advance(100)
 
@@ -1542,12 +1588,12 @@ class TestTopicMaintenance:
             progress_record_after=30,
             engine_config=_fold_every_block_config(),
             summary_writer=_folding_writer(),
-            progress_llm=ScriptedLLMService('{"entry": "讨论了发布顺序"}'),
+            writer_llm=ScriptedLLMService('{"entry": "讨论了发布顺序"}'),
             events=events,
         )
         scope = _identity_scope()
         workspace = scope.workspace_identity
-        store.create(workspace, topic_id="t1")
+        _named_topic(store, workspace, "t1")
         await _apply_to_topic(familiar, scope, "t1", "a", "b")
         await _wait_until(lambda: store.get(workspace, "t1").folds != ())
         clock.advance(100)
@@ -1576,14 +1622,14 @@ class TestTopicMaintenance:
             progress_record_after=30,
             engine_config=_fold_every_block_config(),
             summary_writer=writer,
-            progress_llm=ScriptedLLMService(
+            writer_llm=ScriptedLLMService(
                 ModelProviderError("provider down"), ModelProviderError("provider down")
             ),
             events=events,
         )
         scope = _identity_scope()
         workspace = scope.workspace_identity
-        store.create(workspace, topic_id="t1")
+        _named_topic(store, workspace, "t1")
         await _apply_to_topic(familiar, scope, "t1", "a", "b")
         await _wait_until(lambda: len(_maintenance_events(events)) == 1)
         clock.advance(100)
@@ -1661,6 +1707,203 @@ class TestTopicMaintenance:
 
         assert topic_id == "t1"
         assert store.get(workspace, "t1").block_count == 1
+
+
+# ========== 命名 ==========
+
+_NAMING_OUTPUT = '{"title": "部署贪吃蛇", "summary": "讨论贪吃蛇游戏的部署步骤"}'
+
+
+def _blocking_naming_llm():
+    """命名的模型替身：停在生成上，直到测试放行；记下被调用了几次与是否被取消。"""
+    generating = asyncio.Event()
+    release = asyncio.Event()
+    cancelled = asyncio.Event()
+    calls: list[int] = []
+
+    async def complete(messages, params):
+        calls.append(1)
+        generating.set()
+        try:
+            await release.wait()
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+        return _NAMING_OUTPUT
+
+    return CallbackLLMService(complete=complete), generating, release, cancelled, calls
+
+
+def _naming_events(events: RecordingRuntimeEventSink) -> list[tuple]:
+    """命名的话题事件：类型、结局、原因与 data 的字段，按发出顺序。"""
+    return [
+        (event.event_type, event.status, event.reason, sorted(event.data))
+        for event in events.events
+        if event.event_type == "topic.named"
+    ]
+
+
+class TestNaming:
+    @pytest.mark.asyncio
+    async def test_unnamed_topic_is_named_once_after_its_first_interaction(self, tmp_path):
+        """第一轮交互应用之后命名：标题与摘要换成命名写下的，发出 topic.named；话题已经命名之后，
+        后来的交互不再命名。"""
+        events = RecordingRuntimeEventSink()
+        llm = ScriptedLLMService(_NAMING_OUTPUT)
+        familiar, store, _, _ = _make_familiar(tmp_path, writer_llm=llm, events=events)
+        scope = _identity_scope()
+        workspace = scope.workspace_identity
+
+        topic_id = await familiar.receive_interaction(
+            _payload("贪吃蛇怎么部署"),
+            belong_to=workspace,
+            from_actor=scope.actor_identity,
+            interaction_id="i-1",
+        )
+        await _wait_until(lambda: store.get(workspace, topic_id).named)
+        await familiar.receive_interaction(
+            _payload("继续"),
+            belong_to=workspace,
+            from_actor=scope.actor_identity,
+            target_topic_id=topic_id,
+            interaction_id="i-2",
+        )
+
+        assert await familiar.name_topic(workspace, topic_id) is False
+        topic = store.get(workspace, topic_id)
+        assert (topic.topic_title, topic.topic_summary) == (
+            "部署贪吃蛇",
+            "讨论贪吃蛇游戏的部署步骤",
+        )
+        assert len(llm.calls) == 1
+        assert _naming_events(events) == [("topic.named", "completed", None, ["duration_ms"])]
+
+    @pytest.mark.asyncio
+    async def test_failed_naming_writes_nothing_and_is_retried_after_the_next_interaction(
+        self, tmp_path, caplog
+    ):
+        """命名的输出不合格时不写，话题保持建立时的标题与摘要；记一条带原因码的日志，发出结局为
+        failed 的 topic.named。下一轮交互应用之后话题仍未命名，再做一次。"""
+        events = RecordingRuntimeEventSink()
+        llm = ScriptedLLMService("不是 JSON", _NAMING_OUTPUT)
+        familiar, store, _, _ = _make_familiar(tmp_path, writer_llm=llm, events=events)
+        scope = _identity_scope()
+        workspace = scope.workspace_identity
+
+        topic_id = await familiar.receive_interaction(
+            _payload("贪吃蛇怎么部署"),
+            belong_to=workspace,
+            from_actor=scope.actor_identity,
+            interaction_id="i-1",
+        )
+        await _wait_until(lambda: len(_naming_events(events)) == 1)
+        after_failure = store.get(workspace, topic_id)
+        await familiar.receive_interaction(
+            _payload("继续"),
+            belong_to=workspace,
+            from_actor=scope.actor_identity,
+            target_topic_id=topic_id,
+            interaction_id="i-2",
+        )
+        await _wait_until(lambda: store.get(workspace, topic_id).named)
+
+        assert (after_failure.topic_title, after_failure.topic_summary, after_failure.named) == (
+            "新建话题",
+            "贪吃蛇怎么部署",
+            False,
+        )
+        assert store.get(workspace, topic_id).topic_title == "部署贪吃蛇"
+        assert _naming_events(events) == [
+            ("topic.named", "failed", "topic_naming_failed", ["duration_ms", "error_class"]),
+            ("topic.named", "completed", None, ["duration_ms"]),
+        ]
+        assert events.events[-2].data["error_class"] == "JSONParseError"
+        logged = [record.getMessage() for record in caplog.records]
+        assert any(
+            f"reason=topic_naming_failed, topic_id={topic_id}" in message for message in logged
+        )
+
+    @pytest.mark.asyncio
+    async def test_interactions_do_not_wait_for_naming(self, tmp_path):
+        """命名不占用话题：第一轮在命名之前返回，命名期间到达的一轮照常写入；命名还在做时，这一轮
+        不再开始一次命名。"""
+        llm, generating, release, _, calls = _blocking_naming_llm()
+        familiar, store, _, _ = _make_familiar(tmp_path, writer_llm=llm)
+        scope = _identity_scope()
+        workspace = scope.workspace_identity
+
+        topic_id = await asyncio.wait_for(
+            familiar.receive_interaction(
+                _payload("贪吃蛇怎么部署"), belong_to=workspace, from_actor=scope.actor_identity
+            ),
+            timeout=1,
+        )
+        await asyncio.wait_for(generating.wait(), timeout=1)
+        await asyncio.wait_for(
+            familiar.receive_interaction(
+                _payload("继续"),
+                belong_to=workspace,
+                from_actor=scope.actor_identity,
+                target_topic_id=topic_id,
+            ),
+            timeout=1,
+        )
+        written_while_naming = store.get(workspace, topic_id).interaction_count
+        release.set()
+        await _wait_until(lambda: store.get(workspace, topic_id).named)
+
+        assert written_while_naming == 2
+        assert len(calls) == 1
+
+    @pytest.mark.asyncio
+    async def test_topic_retired_while_naming_keeps_no_naming(self, tmp_path):
+        """命名期间手动沉淀并退役照常让话题退役，命名写完后不记到退役话题的日志。"""
+        llm, generating, release, _, _ = _blocking_naming_llm()
+        familiar, store, working_set, bus = _make_familiar(tmp_path, writer_llm=llm)
+        bus.request = AsyncMock(side_effect=_accept_settlement_task)
+        scope = _identity_scope()
+        workspace = scope.workspace_identity
+        store.create(workspace, topic_id="t1")
+        _append_to_topic(store, working_set, scope, "t1", "q1")
+
+        naming = asyncio.create_task(familiar.name_topic(workspace, "t1"))
+        await asyncio.wait_for(generating.wait(), timeout=1)
+        await familiar.settle_and_retire_topic(workspace, "t1")
+        release.set()
+        written = await asyncio.wait_for(naming, timeout=1)
+
+        [(retired, _)] = (
+            ShortTermMemoryStore(JsonlShortTermStorage(tmp_path / "topics")).load().retired
+        )
+        assert written is False
+        assert (retired.topic_id, retired.topic_title, retired.named) == ("t1", "新建话题", False)
+
+    @pytest.mark.asyncio
+    async def test_closing_maintenance_cancels_naming_and_writes_nothing(self, tmp_path):
+        """关闭话题的维护时进行中的命名被取消：话题保持建立时的标题、不发事件；之后的交互不再命名。"""
+        events = RecordingRuntimeEventSink()
+        llm, generating, _, cancelled, calls = _blocking_naming_llm()
+        familiar, store, _, _ = _make_familiar(tmp_path, writer_llm=llm, events=events)
+        scope = _identity_scope()
+        workspace = scope.workspace_identity
+        topic_id = await familiar.receive_interaction(
+            _payload("贪吃蛇怎么部署"), belong_to=workspace, from_actor=scope.actor_identity
+        )
+        await asyncio.wait_for(generating.wait(), timeout=1)
+
+        await familiar.close_maintenance()
+        await familiar.receive_interaction(
+            _payload("继续"),
+            belong_to=workspace,
+            from_actor=scope.actor_identity,
+            target_topic_id=topic_id,
+        )
+
+        topic = store.get(workspace, topic_id)
+        assert cancelled.is_set()
+        assert (topic.topic_title, topic.named, topic.interaction_count) == ("新建话题", False, 2)
+        assert _naming_events(events) == []
+        assert len(calls) == 1
 
 
 @pytest.mark.asyncio

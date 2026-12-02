@@ -247,7 +247,7 @@ async def test_settle_scan_persists_public_memory_without_merging_similar_privat
     perception = PerceptionFamiliar(
         engine=MemoryPerceptionEngine(PerceptionEngineConfig(fold_token_threshold=999999)),
         fold_summary_writer=_SummaryWriter(),
-        progress_writer=None,
+        topic_writer=None,
         store=store,
         working_set=TopicWorkingSet(clock=clock),
         bus=bus,

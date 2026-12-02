@@ -22,8 +22,10 @@
   会话之前最近几轮的用户消息与全部助手正文，各截到 2000 字（与连接器补进调用的相同），最近一轮带它
   在这条轨迹里所在的话题。
 - 路由出错或超过 30 秒时按生产的兜底；不施加生产的 3 秒时限，只记下耗时。
-- 选了新建就建一个话题，标题与摘要取路由给出的；兜底与空消息规则新建的话题标题为“新建话题”。池满时
-  最久没有写入的话题退役。
+- 新建的话题以生产命名之前的表示建立：标题为“新建话题”，摘要是这一轮的用户消息，压成一行、截到
+  话题池节选的长度；不论是路由选新建、兜底还是空消息规则新建的。池满时最久没有写入的话题退役。
+- 不模拟命名：生产中话题收到第一轮交互之后由 Patchouli 命名，标题与摘要换成命名写下的；回放里的
+  话题一直保持命名之前的标题与摘要。结果相当于每个话题都还没有命名时的路由，不能与生产直接对比。
 - ``M1`` 在当前会话上一轮所在的话题那一行末尾加标记，其余与 ``M0`` 相同。
 - 不写进展记录、不折叠，不模拟重启与沉淀。
 - 一条轨迹不能从中途续跑：输出不完整的轨迹整条重跑，已经跑完的跳过。
@@ -85,7 +87,7 @@ from common import (
 from routing_page import write_view_page
 
 from hivememory.config.app import load_app_config
-from hivememory.core.models import TopicSnapshot
+from hivememory.core.models import TopicSnapshot, topic_excerpt
 from hivememory.core.protocol.gateway import GatewaySessionTurn
 from hivememory.engines.gateway.topic_router import TopicRouterEngine, TopicRouterError
 from hivememory.gateway.workflow.topology import TopicRoutingInput, _previous_topic_or_new
@@ -100,7 +102,7 @@ RECENT_TEXT_LIMIT = 2000
 # 回放等模型答案的上限；生产的 3 秒时限不施加，只记下耗时。
 ROUTE_TIMEOUT_SECONDS = 30.0
 NEW_TOPIC = "NEW_TOPIC"
-# 兜底或空消息规则新建的话题没有标题，生产写成这个默认标题。
+# 生产新建话题时的标题。
 UNTITLED = "新建话题"
 # M1 在当前会话上一轮所在的话题那一行末尾加的标记。
 PREVIOUS_TOPIC_MARK = " | 当前会话上一轮所在的话题"
@@ -417,9 +419,7 @@ class Trajectory:
             )
         return tuple(session)
 
-    def place(
-        self, block_id: str, at: float, topic_id: str, title: str | None, summary: str | None
-    ) -> tuple[str, list[str]]:
+    def place(self, block_id: str, at: float, topic_id: str, message: str) -> tuple[str, list[str]]:
         """把一轮放进话题，返回它所在的话题与这一步退役的话题；新建时池满先让最久没写入的退役。"""
         retired = []
         if topic_id == NEW_TOPIC:
@@ -427,7 +427,8 @@ class Trajectory:
                 oldest = min(self.pool.values(), key=lambda topic: topic.last_write)
                 del self.pool[oldest.topic_id]
                 retired.append(oldest.topic_id)
-            topic = TrajectoryTopic(str(uuid.uuid4()), title or UNTITLED, summary or "")
+            summary = topic_excerpt(" ".join(message.split()))
+            topic = TrajectoryTopic(str(uuid.uuid4()), UNTITLED, summary)
             self.pool[topic.topic_id] = topic
         else:
             topic = self.pool[topic_id]
@@ -479,16 +480,11 @@ async def run_trajectory(
     for seq, row in enumerate(rows):
         snapshots = trajectory.candidates()
         session = trajectory.session(turns, row["session_block_ids"])
-        decided = await decide(
-            make_engine(session), user_message(turns[row["block_id"]]), snapshots, session
-        )
+        message = user_message(turns[row["block_id"]])
+        decided = await decide(make_engine(session), message, snapshots, session)
         result = decided["result"]
         topic_id, retired = trajectory.place(
-            row["block_id"],
-            row["created_at"],
-            result.topic_id,
-            result.new_topic_title,
-            result.new_topic_summary,
+            row["block_id"], row["created_at"], result.topic_id, message
         )
         created = result.topic_id == NEW_TOPIC
         append_jsonl(

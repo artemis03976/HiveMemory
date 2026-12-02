@@ -17,7 +17,7 @@ related_docs:
   - docs/workspace/README.md
   - docs/contracts/subsystem-contracts.md
   - docs/patchouli/artifacts.md
-last_reviewed: 2026-11-07
+last_reviewed: 2026-12-01
 ---
 
 # 跨子系统幂等性与重试治理
@@ -83,7 +83,7 @@ at-least-once delivery
 
 幂等 key 需要根据业务包含 user、team、workspace、topic、memory、ordering key 或 source scope。这里的作用域由业务操作定义：操作 scope 只到公开资源边界，后台 payload 独立保存归属与发起者；共享 Work Queue、registry 和 cache 不因携带这些字段就自动按 Workspace 分区。一个全局短字符串可能把两个用户的合法操作错误合并；把随机 task id 当作幂等 key 又无法识别重试。
 
-同一交互的幂等只由提交队列负责：队列以 `interaction_id` 定位，等待中与已成功的交互以相同载荷重交时复用原收据，载荷不同或同一标识属于另一个 Workspace 时冲突，只有应用未成功的交互可以重新提交。感知的 apply 在写入 block 之后不再有可能失败的步骤，话题折叠作为独立工作项在应用之后排入，因此“未成功”就意味着没有写入。原先在感知一侧按摘要判断重放的 apply journal 已随折叠移出应用而删除（2026-10-27）。代码与回归见 [提交队列](../../../src/hivememory/patchouli/control/interaction_submission.py) 与 [提交队列测试](../../../tests/unit/patchouli/control/test_interaction_submission.py)。Interaction Submission codec 为 v6，Memory Generation codec 的 `schema_version` 为字符串 `"1.1"`；旧 codec 不注册，旧版本解码显式拒绝。当前 Store 只有 `InMemoryWorkStore`，重启后无旧队列 payload，故此轮不提供旧载荷读升级；这不扩大跨重启恢复承诺。
+同一交互的幂等只由提交队列负责：队列以 `interaction_id` 定位，等待中与已成功的交互以相同载荷重交时复用原收据，载荷不同或同一标识属于另一个 Workspace 时冲突，只有应用未成功的交互可以重新提交。感知的 apply 在写入 block 之后不再有可能失败的步骤，话题折叠作为独立工作项在应用之后排入，因此“未成功”就意味着没有写入。原先在感知一侧按摘要判断重放的 apply journal 已随折叠移出应用而删除（2026-10-27）。代码与回归见 [提交队列](../../../src/hivememory/patchouli/control/interaction_submission.py) 与 [提交队列测试](../../../tests/unit/patchouli/control/test_interaction_submission.py)。Interaction Submission codec 为 v9，Memory Generation codec 的 `schema_version` 为字符串 `"1.1"`；旧 codec 不注册，旧版本解码显式拒绝。当前 Store 只有 `InMemoryWorkStore`，重启后无旧队列 payload，故此轮不提供旧载荷读升级；这不扩大跨重启恢复承诺。
 
 ## 3. 初步幂等键目录
 

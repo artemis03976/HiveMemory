@@ -53,17 +53,14 @@ class InteractionSubmissionService:
         requested_topic_id: str = _NEW_TOPIC,
         interaction_id: str | None = None,
         origin: InteractionOrigin = "workspace_port",
-        new_topic_title: str | None = None,
-        new_topic_summary: str | None = None,
         timeout_seconds: float | None = None,
     ) -> InteractionSubmitResult:
         """提交一份已发生的交互载荷并等待它应用，返回结局。
 
         ``identity_scope`` 由调用方的授权点组装后传入，只提供归属；
-        ``participant`` 是交互中的 Agent，记为发起者。新话题的标题与摘要
-        只在目标为 ``NEW_TOPIC`` 时允许非空。队列按 interaction_id 幂等接纳：
-        同一交互仍在应用或已应用时不重复入队，只等待已有的工作项；应用失败
-        后允许以同一标识换载荷重新提交。
+        ``participant`` 是交互中的 Agent，记为发起者。队列按 interaction_id
+        幂等接纳：同一交互仍在应用或已应用时不重复入队，只等待已有的工作项；
+        应用失败后允许以同一标识换载荷重新提交。
 
         ``timeout_seconds`` 为空时等到终态，上限由队列自身的应用时限与重试
         决定；到时限仍未应用完成时结局为 ``pending``，调用方可用同一标识稍后
@@ -87,8 +84,6 @@ class InteractionSubmissionService:
             ordering_key=topic_ordering_key(requested_topic_id),
             origin=origin,
             correlation={},
-            new_topic_title=new_topic_title,
-            new_topic_summary=new_topic_summary,
         )
         try:
             receipt = await self._queue.submit(submission)

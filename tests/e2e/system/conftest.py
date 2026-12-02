@@ -211,7 +211,7 @@ async def patchouli_chat_stack(tmp_path) -> AsyncIterator[PatchouliChatStack]:
     perception = PerceptionFamiliar(
         engine=MemoryPerceptionEngine(PerceptionEngineConfig(fold_token_threshold=999999)),
         fold_summary_writer=_SummaryWriter(),
-        progress_writer=None,
+        topic_writer=None,
         store=short_term,
         # 为多轮会话样本预留话题容量；LRU 退役由资源归属层单独验证。
         working_set=TopicWorkingSet(max_resident=16),

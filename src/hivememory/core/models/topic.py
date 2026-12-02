@@ -192,6 +192,9 @@ class TopicData(BaseModel):
     ``progress_record`` 是话题的进展记录，只往后追加，各条依次覆盖交互记录中相邻的区间；最后
     一条覆盖到的位置之后的交互是还没有整理的原始交互记录。二者合起来回答话题进行到哪一步。
 
+    ``named`` 表示话题是否已经命名：话题只命名一次，命名之后 ``topic_title`` 与 ``topic_summary``
+    是命名写下的，之前是话题建立时的。
+
     话题经短期存储的写入方法写入：每条记录以完整构造产生新的读取值，构造时的校验不会被绕过。执行
     占用不建模为记录字段，跨 await 的占用权由 ``TopicWorkingSet`` 的 lease 表管理。不携带
     话题级 Agent 身份：来源 provenance 由每个 block 的 ``turn.identity`` 记录，资源授权使用
@@ -222,6 +225,7 @@ class TopicData(BaseModel):
         ),
     )
     progress_record: tuple[TopicProgressEntry, ...] = Field(default_factory=tuple)
+    named: bool = Field(default=False, description="话题是否已经命名，由话题的日志推出")
 
     model_config = ConfigDict(frozen=True, use_enum_values=False, extra="forbid")
 

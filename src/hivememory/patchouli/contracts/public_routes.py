@@ -191,17 +191,15 @@ class PatchouliRoutes:
         requested_topic_id: str = "NEW_TOPIC",
         interaction_id: str | None = None,
         origin: InteractionOrigin = "workspace_port",
-        new_topic_title: str | None = None,
-        new_topic_summary: str | None = None,
         timeout_seconds: float | None = None,
     ) -> InteractionSubmitResult:
         """提交一份已发生的交互载荷并等待它应用，返回结局；队列按 interaction_id 幂等接纳。
 
         ``identity_scope`` 只提供归属，``participant`` 是交互中的 Agent，记为
-        交互的发起者。目标为 ``NEW_TOPIC`` 时可携带新话题的标题与摘要。时限
-        为空时等到终态，到时限仍未应用完成时结局为 ``pending``；队列容量已满
-        或已停止以 ``InteractionAdmissionUnavailableError`` 拒绝，可用同一标识
-        重试。
+        交互的发起者。目标为 ``NEW_TOPIC`` 时话题在应用时建立，这一轮的用户消息
+        作为它的摘要。时限为空时等到终态，到时限仍未应用完成时结局为
+        ``pending``；队列容量已满或已停止以 ``InteractionAdmissionUnavailableError``
+        拒绝，可用同一标识重试。
         """
         raise NotImplementedError  # 仅声明签名，不执行此函数。
 
@@ -237,12 +235,12 @@ class PatchouliRoutes:
         *,
         identity_scope: IdentityScope,
         target_topic_id: str,
-        new_topic_title: str | None = None,
-        new_topic_summary: str | None = None,
+        user_message: str,
     ) -> str:
         """确认或建立一轮的目标话题（建新话题时池满，先让最久没用的话题退役），返回真实话题标识。
 
-        已有话题确认存在并刷新驻留；``NEW_TOPIC`` 以给出的标题与摘要建立。
+        已有话题确认存在并刷新驻留；``NEW_TOPIC`` 时建立话题，``user_message`` 是这一轮的
+        用户消息，作为新话题的摘要。
         """
         raise NotImplementedError  # 仅声明签名，不执行此函数。
 

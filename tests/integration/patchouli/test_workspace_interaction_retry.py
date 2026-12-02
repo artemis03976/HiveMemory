@@ -50,7 +50,7 @@ def _build_familiar(
         engine=engine
         or MemoryPerceptionEngine(config=PerceptionEngineConfig(fold_token_threshold=999999)),
         fold_summary_writer=fold_summary_writer or Mock(),
-        progress_writer=None,
+        topic_writer=None,
         store=store,
         working_set=TopicWorkingSet(max_resident=4),
         bus=Mock(request=AsyncMock(return_value=None)),
@@ -97,8 +97,6 @@ async def test_interaction_retry_preserves_workspace_and_applies_block_once(tmp_
         target_topic_id,
         interaction_id,
         asset_refs=(),
-        new_topic_title=None,
-        new_topic_summary=None,
     ):
         attempts.append((len(attempts) + 1, belong_to))
         if len(attempts) == 1:

@@ -90,6 +90,7 @@ class TopicRouterEngine:
         payload: object,
         topic_snapshots: Sequence[TopicSnapshot],
     ) -> TopicRoutingResult:
+        """只读 ``target_topic`` 与 ``reason``；模型多给的字段（例如新话题的标题）忽略。"""
         if not isinstance(payload, dict):
             raise TopicRouterError("Topic Router 未返回 JSON object")
         topic_id = payload.get("target_topic")
@@ -98,21 +99,7 @@ class TopicRouterEngine:
         allowed_ids = {snapshot.topic_id for snapshot in topic_snapshots}
         if topic_id != "NEW_TOPIC" and topic_id not in allowed_ids:
             raise TopicRouterError("Topic Router 返回了候选列表之外的话题")
-        new_topic_title = payload.get("new_topic_title")
-        new_topic_summary = payload.get("new_topic_summary")
-        if topic_id == "NEW_TOPIC" and (
-            not isinstance(new_topic_title, str)
-            or not new_topic_title.strip()
-            or not isinstance(new_topic_summary, str)
-            or not new_topic_summary.strip()
-        ):
-            raise TopicRouterError("NEW_TOPIC 缺少标题或摘要")
-        return TopicRoutingResult(
-            topic_id=topic_id,
-            new_topic_title=new_topic_title if topic_id == "NEW_TOPIC" else None,
-            new_topic_summary=new_topic_summary if topic_id == "NEW_TOPIC" else None,
-            reason=str(payload.get("reason") or ""),
-        )
+        return TopicRoutingResult(topic_id=topic_id, reason=str(payload.get("reason") or ""))
 
 
 __all__ = ["TopicRouterEngine", "TopicRouterError"]

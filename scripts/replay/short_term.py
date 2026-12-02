@@ -84,7 +84,7 @@ from hivememory.core.models import (
 )
 from hivememory.engines.perception import progress_record as progress_record_module
 from hivememory.engines.perception.material import render_turn_text
-from hivememory.engines.perception.progress_record import ProgressRecordWriter
+from hivememory.engines.perception.topic_writer import TopicWriter
 from hivememory.i18n import get_progress_record_prompt_text, set_language
 from hivememory.memory_library.topic_log import (
     TopicCreatedRecord,
@@ -437,7 +437,7 @@ async def write(args: argparse.Namespace) -> None:
     rows = rows[: args.limit or None]
     llm, params = resolve_model(config.patchouli.llm)
     metered = MeteredLLM(llm, args.out.with_suffix(".usage.jsonl"), stop_tokens=args.stop_tokens)
-    writer = ProgressRecordWriter(
+    writer = TopicWriter(
         metered,
         params,
         timeout_seconds=summary_writer.summary_timeout_seconds,
@@ -474,7 +474,7 @@ async def write(args: argparse.Namespace) -> None:
     async def write_entry(
         previous: Sequence[TopicProgressEntry], blocks: Sequence[LogicalBlock], first_turn: int
     ) -> str:
-        return await writer.write_entry(previous, blocks, first_turn_number=first_turn)
+        return await writer.write_progress_entry(previous, blocks, first_turn_number=first_turn)
 
     def job(row: dict[str, Any], run: int) -> Callable[[], Awaitable[None]]:
         async def go() -> None:

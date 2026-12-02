@@ -83,7 +83,6 @@ def _decision_outcome(target_topic_id: str) -> GatewayDecisionOutcome:
     return GatewayDecisionOutcome(
         decision=GatewayDecision(
             target_topic_id=target_topic_id,
-            new_topic_title="新话题" if target_topic_id == "NEW_TOPIC" else None,
             rewritten_query="问题",
             retrieval_plan=RetrievalPlan(),
             intent_type=IntentType.RAG,

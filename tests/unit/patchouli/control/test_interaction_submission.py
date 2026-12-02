@@ -38,8 +38,6 @@ def _submission(
     message: str | None = None,
     ordering_key: str = "conversation-1",
     payload: InteractionPayload | None = None,
-    new_topic_title: str | None = None,
-    new_topic_summary: str | None = None,
 ) -> InteractionSubmission:
     return InteractionSubmission(
         belong_to=make_identity_scope(user_id="u1", agent_id="a1").workspace_identity,
@@ -50,8 +48,6 @@ def _submission(
         ordering_key=ordering_key,
         origin="import_bus",
         correlation={"turn_id": interaction_id},
-        new_topic_title=new_topic_title,
-        new_topic_summary=new_topic_summary,
     )
 
 
@@ -68,8 +64,6 @@ async def test_enqueue_uses_payload_snapshot_and_each_retry_gets_fresh_dto() -> 
         target_topic_id,
         interaction_id,
         asset_refs=(),
-        new_topic_title=None,
-        new_topic_summary=None,
     ):
         attempts.append(payload)
         attempt_scopes.append(belong_to)
@@ -123,8 +117,6 @@ async def test_same_ordering_key_keeps_fifo_during_retry() -> None:
         target_topic_id,
         interaction_id,
         asset_refs=(),
-        new_topic_title=None,
-        new_topic_summary=None,
     ):
         nonlocal first_attempt
         calls.append(payload.user_message)
@@ -162,8 +154,6 @@ async def test_different_ordering_keys_can_execute_concurrently() -> None:
         target_topic_id,
         interaction_id,
         asset_refs=(),
-        new_topic_title=None,
-        new_topic_summary=None,
     ):
         if payload.user_message == "first":
             first_started.set()
@@ -291,8 +281,7 @@ async def test_same_interaction_id_different_scope_is_one_conflicting_work() -> 
 
 
 def test_codec_roundtrip_preserves_split_identity_and_attachment_order() -> None:
-    """编码或解码丢失发起者、归属、结局、事件（含响应序号）、附件顺序或新话题标题与摘要时
-    必须失败。"""
+    """编码或解码丢失发起者、归属、结局、事件（含响应序号）或附件顺序时必须失败。"""
     attachments = [
         WorkspaceAssetRef(asset_id="asset-a", token="ref-a"),
         WorkspaceAssetRef(asset_id="asset-b", token="ref-b"),
@@ -319,8 +308,6 @@ def test_codec_roundtrip_preserves_split_identity_and_attachment_order() -> None
                 TurnEvent(kind="subagent_message", sequence=2, content="子 Agent 的报告"),
             ],
         ),
-        new_topic_title="附件整理",
-        new_topic_summary="整理两份附件",
     )
     codec = InteractionSubmissionCodec()
 
@@ -331,56 +318,18 @@ def test_codec_roundtrip_preserves_split_identity_and_attachment_order() -> None
     assert decoded.payload.used_attachments == attachments
     assert decoded.belong_to == submission.belong_to
     assert decoded.from_actor == submission.from_actor
-    assert (decoded.new_topic_title, decoded.new_topic_summary) == ("附件整理", "整理两份附件")
 
 
 def test_codec_rejects_previous_schema_key_set() -> None:
-    """缺少新话题标题与摘要的旧版本键集不能被当作当前版本静默补默认值。"""
+    """载荷格式为第 9 版，不再带新话题的标题与摘要；带着这两个键的第 8 版键集不能被当作当前
+    版本、静默丢掉多出的键。"""
     codec = InteractionSubmissionCodec()
     encoded = codec.encode(_submission("interaction-previous-schema"))
-    del encoded["new_topic_title"]
-    del encoded["new_topic_summary"]
+    encoded.update(new_topic_title="部署", new_topic_summary="讨论部署")
 
+    assert codec.schema_version == 9
     with pytest.raises(ValueError, match="schema mismatch"):
         codec.decode(encoded)
-
-
-def test_new_topic_title_and_summary_require_new_topic_target() -> None:
-    """已有话题的标题与摘要由话题持有，提交不能借新话题字段改写它们。"""
-    with pytest.raises(ValueError, match="NEW_TOPIC"):
-        replace(
-            _submission("interaction-existing"),
-            requested_topic_id="topic-1",
-            new_topic_title="改写标题",
-        )
-
-
-@pytest.mark.asyncio
-async def test_new_topic_title_and_summary_reach_apply() -> None:
-    """handler 把提交携带的新话题标题与摘要原样交给感知应用。"""
-    received: dict[str, object] = {}
-
-    async def submit(payload, *, new_topic_title=None, new_topic_summary=None, **_kwargs):
-        received.update(title=new_topic_title, summary=new_topic_summary)
-        return "topic-new"
-
-    queue = InteractionSubmissionQueue(submit)
-    try:
-        await queue.start()
-        receipt = await queue.submit(
-            _submission(
-                "interaction-titled",
-                new_topic_title="部署贪吃蛇",
-                new_topic_summary="讨论部署步骤",
-            )
-        )
-        outcome = await queue.wait(receipt, timeout=2)
-    finally:
-        await queue.stop()
-
-    assert outcome is not None
-    assert outcome.state == WorkState.SUCCEEDED
-    assert received == {"title": "部署贪吃蛇", "summary": "讨论部署步骤"}
 
 
 @pytest.mark.asyncio

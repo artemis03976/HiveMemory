@@ -165,7 +165,7 @@ test('话题结算事件按是否退役、是否提交生成区分沉淀与退�
   assert.equal(run.title, '话题沉淀 · 空闲超时');
 });
 
-test('折叠与写进展记录各成一次话题运行，失败时运行为失败、原因取事件的 reason', () => {
+test('折叠、写进展记录与命名各成一次话题运行，失败时运行为失败、原因取事件的 reason', () => {
   const folded = ev('topic.folded', { topic_id: 'topic-a', status: 'completed', data: { duration_ms: 1200 } });
   const failed = ev('topic.progress_recorded', {
     topic_id: 'topic-a',
@@ -173,15 +173,28 @@ test('折叠与写进展记录各成一次话题运行，失败时运行为失�
     reason: 'progress_record_failed',
     data: { duration_ms: 800, error_class: 'ModelProviderError' },
   });
+  const named = ev('topic.named', { topic_id: 'topic-b', status: 'completed', data: { duration_ms: 600 } });
+  const namingFailed = ev('topic.named', {
+    topic_id: 'topic-c',
+    status: 'failed',
+    reason: 'topic_naming_failed',
+    data: { duration_ms: 400, error_class: 'TimeoutError' },
+  });
 
-  const runs = groupRuns([folded, failed], BASE + 1000);
+  const runs = groupRuns([folded, failed, named, namingFailed], BASE + 1000);
 
   assert.deepEqual(
     runs.map((run) => [run.kind, run.title, run.status, run.reason, run.durationMs]).sort(),
     [
       ['topic', '写进展记录', 'failed', 'progress_record_failed', 800],
+      ['topic', '话题命名', 'completed', null, 600],
+      ['topic', '话题命名', 'failed', 'topic_naming_failed', 400],
       ['topic', '话题折叠', 'completed', null, 1200],
     ],
+  );
+  assert.deepEqual(
+    [named, namingFailed].map((event) => describeEvent(event).text),
+    ['话题命名', '话题命名失败'],
   );
 });
 

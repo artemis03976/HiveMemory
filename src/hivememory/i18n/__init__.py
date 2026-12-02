@@ -22,6 +22,7 @@ from hivememory.i18n.prompts import (
     get_mtp_verb_text,
     get_progress_record_prompt_text,
     get_system_prompt_text,
+    get_topic_naming_prompt_text,
 )
 from hivememory.i18n.resolver import (
     get_language,
@@ -57,6 +58,7 @@ __all__ = [
     "get_fold_summary_prompt_text",
     "get_system_prompt_text",
     "get_time_formatter_text",
+    "get_topic_naming_prompt_text",
     "get_mtp_error_text",
     "get_mtp_info_text",
     "get_mtp_warning_text",

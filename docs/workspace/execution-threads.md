@@ -20,7 +20,7 @@ related_docs:
   - docs/workspace/authentication.md
   - docs/workspace/capability.md
   - docs/alice/orchestration.md
-last_reviewed: 2026-11-18
+last_reviewed: 2026-12-01
 ---
 
 # 执行线程
@@ -113,7 +113,7 @@ WRITE/UPDATE 由入口带着句柄交给 actor API，依次：以线程的工作
 
 派发话题是进程这一轮唯一的话题，保存在工作集（`ProcessWorkingSet.dispatch_topic_id`）中，主线程与 CALL 子线程共享，请求与 CPU 不能指定派发目标。只有写入用到它：`resolve` 不涉及派发话题，写入经线程表的 `dispatch_topic(thread)` 取得——先做存活判定，派发话题已冻结时直接返回，否则加入正在进行的话题确定（没有、或上一次已失败时启动一次），等待它的结果。
 
-话题确定由进程持有，任务保存在工作集中：线程表以进程记录的系统 root 工作 actor 调用 root API 的“为一轮确定话题”（`RootTopicService.determine_topic`），传入工作集保存的 Gateway 决定，指向已有话题时确认它并刷新驻留，指向新话题时以 Gateway 给出的标题与摘要建立。确定话题是系统级操作，授权在 root API 的方法入口；线程表只判定存活与取得派发话题，不授权。成功时冻结派发话题，此后的 `chat.run.*` 事件带这个话题；失败时不冻结，错误交回等待它的写入，下一次写入重新确定，一次暂时的失败不会让整轮无法写入。每个写入以 `join_shielded` 各自等待：一个写入被取消，不会取消话题确定，也不影响其他线程的写入；并发的写入只确定一次。
+话题确定由进程持有，任务保存在工作集中：线程表以进程记录的系统 root 工作 actor 调用 root API 的“为一轮确定话题”（`RootTopicService.determine_topic`），传入工作集保存的 Gateway 决定，指向已有话题时确认它并刷新驻留，指向新话题时建立它；Gateway 的决定不带原始消息，线程表同时交出进程请求的消息，作为新话题命名之前的摘要。确定话题是系统级操作，授权在 root API 的方法入口；线程表只判定存活与取得派发话题，不授权。成功时冻结派发话题，此后的 `chat.run.*` 事件带这个话题；失败时不冻结，错误交回等待它的写入，下一次写入重新确定，一次暂时的失败不会让整轮无法写入。每个写入以 `join_shielded` 各自等待：一个写入被取消，不会取消话题确定，也不影响其他线程的写入；并发的写入只确定一次。
 
 Gateway 指向已有话题时，执行器在 PREPARE 以主线程调用同一个方法，派发话题从 Actor 阶段开始即已冻结；指向新话题时由第一次写入建立，本轮没有写入时话题在交互应用时建立（[任务进程](./task-process.md#53-话题何时确定)）。提交任务与关闭流程都先等待进行中的话题确定结束。
 

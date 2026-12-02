@@ -133,8 +133,6 @@ class GatewayDecision(BaseModel):
     """普通 Gateway flow 面向下游的稳定决策。"""
 
     target_topic_id: str
-    new_topic_title: str | None = None
-    new_topic_summary: str | None = None
     rewritten_query: str
     search_keywords: tuple[str, ...] = ()
     retrieval_plan: RetrievalPlan

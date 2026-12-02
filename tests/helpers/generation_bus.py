@@ -77,7 +77,7 @@ def register_topic_routes(bus: PatchouliBus, store: ShortTermMemoryStore) -> Non
     perception = PerceptionFamiliar(
         engine=MemoryPerceptionEngine(PerceptionEngineConfig()),
         fold_summary_writer=RuleFoldSummaryWriter(),
-        progress_writer=None,
+        topic_writer=None,
         store=store,
         working_set=TopicWorkingSet(),
         bus=bus,

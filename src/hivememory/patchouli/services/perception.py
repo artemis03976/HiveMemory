@@ -34,9 +34,10 @@
 
 接收一轮交互（``receive_interaction``，交互提交队列调用）
     看什么：目标是不是新话题；新话题时池是否已满。
-    做什么：池满时先让最久没用的话题退役（见“池满时为新话题腾位置”），建立新话题；取 lease
-        追加这一轮，话题正被占着（折叠或沉淀中）时排队等；刷新访问时间。写入之后工作视图超过
-        折叠阈值时开始一次折叠（见“折叠”），这一轮的结果不等它。
+    做什么：池满时先让最久没用的话题退役（见“池满时为新话题腾位置”），建立新话题（见“新话题的
+        标题与摘要”）；取 lease 追加这一轮，话题正被占着（折叠或沉淀中）时排队等；刷新访问时间。
+        写入之后工作视图超过折叠阈值时开始一次折叠（见“折叠”），否则话题还没有命名时开始一次
+        命名（见“命名”）；这一轮的结果不等它们。
     推进：``interaction_count``。
     失败：确定目标话题（含为新话题腾位置）超过时限时以超时失败，排队等 lease 不计入这个时限，
         等待的上限由占着话题的那件事自己的时限决定；池满且全部话题正被占用时以
@@ -70,6 +71,17 @@
         ``topic.progress_recorded``，有新交互之前不再写，否则提供商故障时每一轮都会再写一次；
         生成期间话题退役或删除时这一条不记。话题已有一件维护在做、或维护已关闭时这一轮不开始。
         关闭时进行中的被取消，什么也不写。
+
+命名（``name_topic``，接收一轮交互之后作为话题的维护开始）
+    看什么：话题还没有命名（``TopicData.named`` 为假）；同一话题已有一件维护在做（含这一轮刚开始
+        的折叠）、或维护已关闭时这一次不开始。没有命名的模型时不命名。
+    做什么：不取 lease，交互因此不等它；以话题最先几轮的用户消息与回复写出标题与一句话摘要，写完
+        才追加一条命名记录，读回的标题与摘要从此是命名写下的；追加时发出 ``topic.named``。不刷新
+        访问时间。话题只命名一次，之后不随进展改写。
+    推进：没有位置，话题从此算已经命名。
+    失败：模型失败或输出不合格时不写，记日志并发出失败的 ``topic.named``，话题保持建立时的标题与
+        摘要；下一轮交互应用之后它仍未命名，再做一次，不另做重试，话题扫描也不补做。命名期间话题
+        退役或删除时不记。关闭时进行中的被取消，什么也不写。
 
 沉淀（话题扫描）
     看什么：``settled_until`` 与 ``settling_until`` 中较远的那个该往前推，阈值是
@@ -128,6 +140,15 @@
     推进：日志停在上一次记下的位置。
     失败：重启后池中的话题由话题扫描重新沉淀，退役的话题在启动时重新发起最后一次沉淀。
 
+新话题的标题与摘要
+==================
+
+新话题建立时，标题是“新建话题”，摘要是这一轮的用户消息，压成一行、截到话题池节选的长度；用户
+消息为空时摘要为空。接收交互与为写入预先确定话题两条路都这样建立：路由凭候选话题的标题与摘要
+认出它，这一轮的用户消息是建立时手上对这个话题仅有的描述。话题收到第一轮交互之后由命名替换
+这两项（见“命名”）。为写入预先建立的话题要到这一轮的交互应用之后才命名，这段时间里其他会话的
+路由、这条写入的材料与来源记录读到的都是建立时的这两项。
+
 lease
 =====
 
@@ -140,11 +161,13 @@ lease 是同一话题的占用权（``TopicWorkingSet``）。取得有两种方�
 成立。
 
 取 lease 的是接收交互（追加这一轮时）、折叠、沉淀（整个接纳期间，含随后的退役）与删除。不取
-lease 的三项，以及为什么不需要：
+lease 的四项，以及为什么不需要：
 
 - 写进展记录：只往后追加。这一条必须从 ``recorded_until`` 开始，只有写进展记录会推进它，同一
   话题同时至多一项维护，存储在追加时校验这一点；生成期间话题退役或删除时存储找不到它，这一条
   不记。
+- 命名：只往后追加一条命名记录，只读已经收到的轮次，不改交互、折叠与沉淀；同一话题同时至多一项
+  维护，两次命名不会交错；命名期间话题退役或删除时存储找不到它，这一次不记。
 - 记下本话题生成的记忆：只往一个与交互、折叠和沉淀位置都不相交的集合里加。
 - 记下沉淀完成：``settled_until`` 只往前推进。
 
@@ -172,12 +195,13 @@ from hivememory.core.models import (
     TopicData,
     WorkspaceAssetRef,
     WorkspaceIdentity,
+    topic_excerpt,
 )
 from hivememory.core.protocol.models import InteractionPayload
 from hivememory.engines.perception.fold_summary import FoldSummaryWriter
 from hivememory.engines.perception.memory_perception_engine import MemoryPerceptionEngine
 from hivememory.engines.perception.models import TopicSettleMaterial, TriggerReason
-from hivememory.engines.perception.progress_record import ProgressRecordWriter
+from hivememory.engines.perception.topic_writer import TopicWriter
 from hivememory.patchouli.contracts.errors import TopicBusyError, TopicSettleAdmissionError
 from hivememory.patchouli.contracts.local_routes import PatchouliLocalRoutes
 from hivememory.patchouli.contracts.topic_management import TopicDeleteResult, TopicSettleResult
@@ -200,13 +224,14 @@ def _elapsed_ms(started: float) -> int:
 class PerceptionFamiliar:
     """感知业务门面：编排话题的存储、驻留记录与算法，规则见模块说明的触发表。
 
-    折叠摘要与进展记录的写作者由这里直接持有；``progress_writer`` 为 ``None`` 表示没有写进展
-    记录的模型，话题不写进展记录。
+    折叠摘要的写作者与话题的写作者（写进展记录与命名）由这里直接持有；``topic_writer`` 为
+    ``None`` 表示没有写进展记录与命名的模型，话题不写进展记录，保持建立时的标题与摘要。
 
-    话题的建立、沉淀或退役、不沉淀的删除、写下一条折叠记录与一条进展记录各发一个 ``topic.*``
-    事件，折叠与写进展记录失败时也发；事件只是旁路观测，发布失败不影响话题的存储与沉淀。
+    话题的建立、沉淀或退役、不沉淀的删除、写下一条折叠记录、一条进展记录与命名各发一个
+    ``topic.*`` 事件，折叠、写进展记录与命名失败时也发；事件只是旁路观测，发布失败不影响话题的
+    存储与沉淀。
 
-    折叠与写进展记录作为话题的维护在这里执行：每个话题至多一件在做，关闭时由
+    折叠、写进展记录与命名作为话题的维护在这里执行：每个话题至多一件在做，关闭时由
     :meth:`close_maintenance` 取消。
     """
 
@@ -215,7 +240,7 @@ class PerceptionFamiliar:
         *,
         engine: MemoryPerceptionEngine,
         fold_summary_writer: FoldSummaryWriter,
-        progress_writer: ProgressRecordWriter | None,
+        topic_writer: TopicWriter | None,
         store: ShortTermMemoryStore,
         working_set: TopicWorkingSet,
         bus: PatchouliBus,
@@ -227,7 +252,7 @@ class PerceptionFamiliar:
             raise ValueError("apply_timeout_seconds must be greater than 0")
         self._engine = engine
         self._fold_summary_writer = fold_summary_writer
-        self._progress_writer = progress_writer
+        self._topic_writer = topic_writer
         self._store = store
         self._working_set = working_set
         self._bus = bus
@@ -239,7 +264,7 @@ class PerceptionFamiliar:
         )
         # 接收一轮交互时，等话题以外的步骤的时限。
         self._apply_timeout_seconds = apply_timeout_seconds
-        # 每个话题至多一件在做的维护（折叠或写一条进展记录）。
+        # 每个话题至多一件在做的维护（折叠、写一条进展记录或命名）。
         self._maintenance: dict[tuple[WorkspaceIdentity, str], asyncio.Task[None]] = {}
         self._maintenance_closed = False
 
@@ -254,31 +279,28 @@ class PerceptionFamiliar:
         target_topic_id: str = "NEW_TOPIC",
         interaction_id: str | None = None,
         asset_refs: tuple[WorkspaceAssetRef, ...] = (),
-        new_topic_title: str | None = None,
-        new_topic_summary: str | None = None,
     ) -> str:
         """把这一轮与首次使用的附件绑定追加到目标话题，返回真实 topic_id；触发规则见模块说明的
         触发表：接收一轮交互。
 
         追加必须是最后一个可能失败的步骤：提交队列只允许没有成功的交互重新提交，同一轮因此不会
-        写入两次，在追加之后加入可能失败的步骤会破坏这一点。目标为 ``NEW_TOPIC`` 时以提交携带的
-        标题与摘要建立话题（缺省时用默认标题），后续路由依赖候选话题的标题与摘要。话题正被占着时
-        排队等，写入之后需要折叠就开始一次折叠，这一轮的结果不等它。
+        写入两次，在追加之后加入可能失败的步骤会破坏这一点。目标为 ``NEW_TOPIC`` 时以这一轮的用户
+        消息建立话题。话题正被占着时排队等；写入之后需要折叠就开始一次折叠，否则话题还没有命名就
+        开始一次命名，这一轮的结果不等它们。
         """
         logger.debug(
             "PerceptionFamiliar 接收一轮交互: interaction_id=%s target_topic_id=%s",
             interaction_id,
             target_topic_id,
         )
+        block = self._engine.build_block(payload, from_actor)
         async with asyncio.timeout(self._apply_timeout_seconds):
             topic_id = await self._ensure_topic(
                 belong_to,
                 target_topic_id,
                 created_by="interaction",
-                topic_title=new_topic_title,
-                topic_summary=new_topic_summary,
+                user_message=block.user_message,
             )
-        block = self._engine.build_block(payload, from_actor)
 
         # 话题正被折叠或沉淀占着时排队等它做完；等待不计入上面的时限，否则一次较长的折叠会让排在
         # 后面的交互超时失败。
@@ -298,6 +320,8 @@ class PerceptionFamiliar:
 
         self._working_set.touch(belong_to, topic_id)
         self._start_fold_if_needed(belong_to, topic_id)
+        # 刚开始了折叠时，同一话题至多一件维护，这次命名不开始，留到下一轮交互之后。
+        self._start_naming_if_needed(belong_to, topic_id)
         return topic_id
 
     def _start_fold_if_needed(self, belong_to: WorkspaceIdentity, topic_id: str) -> None:
@@ -314,22 +338,30 @@ class PerceptionFamiliar:
         if needed:
             self._start_maintenance(belong_to, topic_id, "fold")
 
+    def _start_naming_if_needed(self, belong_to: WorkspaceIdentity, topic_id: str) -> None:
+        """一轮交互写入之后，话题还没有命名就开始一次命名，不等它；触发规则见模块说明的触发表：
+        命名。"""
+        if self._topic_writer is None:
+            return
+        topic = self._store.get(belong_to, topic_id)
+        if topic is not None and not topic.named:
+            self._start_maintenance(belong_to, topic_id, "naming")
+
     async def prepare_topic(
         self,
         target_topic_id: str,
-        new_topic_title: str | None,
-        new_topic_summary: str | None,
+        user_message: str,
         belong_to: WorkspaceIdentity,
     ) -> str:
         """为写入预先确定话题：确保目标话题存在并刷新访问时间，返回真实 topic_id；建新话题时的
-        规则见模块说明的触发表：池满时为新话题腾位置。
+        规则见模块说明的触发表：池满时为新话题腾位置。``user_message`` 是这一轮的用户消息，
+        建新话题时用作它的摘要。
         """
         topic_id = await self._ensure_topic(
             belong_to,
             target_topic_id,
             created_by="prepare",
-            topic_title=new_topic_title,
-            topic_summary=new_topic_summary,
+            user_message=user_message,
         )
         self._working_set.touch(belong_to, topic_id)
         return topic_id
@@ -512,7 +544,7 @@ class PerceptionFamiliar:
         生成失败时先记下失败的位置，再照常抛出，让这次维护以失败结束。没有写进展记录的模型时
         话题扫描不开始，这里直接返回。
         """
-        writer = self._progress_writer
+        writer = self._topic_writer
         if writer is None:
             return False
         topic = self._store.get(belong_to, topic_id)
@@ -526,7 +558,7 @@ class PerceptionFamiliar:
         # 这一条仍然覆盖 start 之后的全部交互；写它的材料里，已经被折叠的那几轮只有摘要。
         raw_start = max(start, topic.folded_until)
         try:
-            text = await writer.write_entry(
+            text = await writer.write_progress_entry(
                 topic.progress_record,
                 topic.interactions[raw_start:],
                 first_turn_number=raw_start + 1,
@@ -554,13 +586,37 @@ class PerceptionFamiliar:
         )
         return True
 
-    # ========== 话题的维护：折叠与写进展记录的执行 ==========
+    # ========== 命名 ==========
+
+    async def name_topic(self, belong_to: WorkspaceIdentity, topic_id: str) -> bool:
+        """为话题命名，返回是否写下了；触发规则见模块说明的触发表：命名。
+
+        只读开始时已经收到的轮次，写完才追加；话题已经命名、或命名期间离开了话题池时不写。没有
+        命名的模型时不开始，这里直接返回。
+        """
+        writer = self._topic_writer
+        if writer is None:
+            return False
+        topic = self._store.get(belong_to, topic_id)
+        if topic is None or topic.named:
+            return False
+        title, summary = await writer.write_name(topic.interactions)
+        written = self._store.append_named(belong_to, topic_id, title=title, summary=summary)
+        if written is None:
+            logger.info("话题在命名期间离开了话题池，命名不记: topic_id=%s", topic_id)
+            return False
+        logger.info(
+            "话题已命名: topic_id=%s, interaction_count=%s", topic_id, topic.interaction_count
+        )
+        return True
+
+    # ========== 话题的维护：折叠、写进展记录与命名的执行 ==========
 
     def _start_maintenance(
         self,
         belong_to: WorkspaceIdentity,
         topic_id: str,
-        task: Literal["fold", "progress_entry"],
+        task: Literal["fold", "progress_entry", "naming"],
     ) -> bool:
         """开始一件话题维护，不等它结束；返回是否开始了。
 
@@ -580,7 +636,7 @@ class PerceptionFamiliar:
         self,
         belong_to: WorkspaceIdentity,
         topic_id: str,
-        task: Literal["fold", "progress_entry"],
+        task: Literal["fold", "progress_entry", "naming"],
     ) -> None:
         """执行一件话题维护，写下了就发出对应的话题事件；失败只记日志与事件，话题保持原样。
 
@@ -589,15 +645,20 @@ class PerceptionFamiliar:
         if task == "fold":
             event_type = RuntimeEventType.TOPIC_FOLDED
             failure_reason = "topic_fold_failed"
-        else:
+        elif task == "progress_entry":
             event_type = RuntimeEventType.TOPIC_PROGRESS_RECORDED
             failure_reason = "progress_record_failed"
+        else:
+            event_type = RuntimeEventType.TOPIC_NAMED
+            failure_reason = "topic_naming_failed"
         started = time.monotonic()
         try:
             if task == "fold":
                 written = await self.fold_topic(belong_to, topic_id)
-            else:
+            elif task == "progress_entry":
                 written = await self.write_progress_entry(belong_to, topic_id)
+            else:
+                written = await self.name_topic(belong_to, topic_id)
         except Exception as error:
             logger.warning(
                 "话题维护失败，话题保持原样: reason=%s, topic_id=%s",
@@ -728,7 +789,7 @@ class PerceptionFamiliar:
         self, belong_to: WorkspaceIdentity, topic_id: str, idle_seconds: float
     ) -> bool:
         """话题扫描中写进展记录的一步，返回是否开始；触发规则见模块说明的触发表：写进展记录。"""
-        if self._progress_writer is None:
+        if self._topic_writer is None:
             return False
         topic = self._store.get(belong_to, topic_id)
         if topic is None:
@@ -838,14 +899,13 @@ class PerceptionFamiliar:
         target_topic_id: str,
         *,
         created_by: Literal["interaction", "prepare"],
-        topic_title: str | None = None,
-        topic_summary: str | None = None,
+        user_message: str,
     ) -> str:
         """确保目标话题存在并返回真实 topic_id，接收交互与为写入预先确定话题共用。
 
         目标是已有话题时它必须在池中，不在时抛出 :class:`ResourceNotFoundError`；目标为
-        ``NEW_TOPIC`` 时池满先让最久没用的话题退役，再建立话题并登记驻留。``created_by`` 只用于
-        新建话题的事件。
+        ``NEW_TOPIC`` 时池满先让最久没用的话题退役，再建立话题并登记驻留，标题与摘要见模块说明的
+        “新话题的标题与摘要”。``created_by`` 只用于新建话题的事件。
         """
         if target_topic_id != "NEW_TOPIC":
             if self._store.get(belong_to, target_topic_id) is None:
@@ -855,9 +915,7 @@ class PerceptionFamiliar:
             return target_topic_id
         await self._retire_lru_for_new_topic(belong_to)
         topic = self._store.create(
-            belong_to,
-            topic_title=topic_title or "新建话题",
-            topic_summary=topic_summary or "",
+            belong_to, topic_summary=topic_excerpt(" ".join(user_message.split()))
         )
         # 创建即入池：避免 Store 有记录而 WorkingSet 不可见的孤儿窗口。
         self._working_set.touch(belong_to, topic.topic_id)

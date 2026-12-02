@@ -21,7 +21,7 @@ code_paths:
 related_contracts:
   - docs/contracts/routes-and-events.md
   - docs/contracts/mtp.md
-last_reviewed: 2026-11-26
+last_reviewed: 2026-12-01
 ---
 
 # 前端管理页面
@@ -70,7 +70,7 @@ last_reviewed: 2026-11-26
 
 短期话题是 Patchouli 中还没有退役的话题：对话与导入中相关的几轮聚成一个话题暂存。话题停下一段时间后，新的内容沉淀为长期记忆，话题仍留在池中；池满或手动结算（沉淀并退役）时，话题沉淀之后退役、离开话题池；话题随时落盘，后端关闭或崩溃之后，下次启动时话题池照旧。话题的建立、折叠、沉淀与退役都由 Patchouli 负责（[短期记忆](../architecture/short-term-memory.md#4-话题的一生)）；话题池只读取快照、发起手动结算与丢弃，并把自动沉淀的规则写给人看，不自行推断话题的生命周期。
 
-**读取**：进入记忆图书馆与点工具栏的刷新时，以 `GET /api/v1/topics` 经 root API 读取当前 Workspace 的驻留话题，其他时候不自动刷新。每个话题带标题、话题摘要（`topic_summary`）、最近一轮的用户消息与回复（`last_turn`）、片段数、tokens、所用模型、最近一次写入的时间、是否有还没沉淀的交互（`has_unsettled_interactions`），以及话题的进展：进展记录（`progress_record`，每一条的正文、覆盖到第几轮与覆盖的轮数、写下的时间）、还没有整理的轮数（`unrecorded_turn_count`）与其中最近至多 3 轮的节选（`unrecorded_turns`，轮次号、用户消息与回复，后端各截到 200 个字符）。读取失败时显示原因，连接类的原因由页面顶部的连接状态条说明。
+**读取**：进入记忆图书馆与点工具栏的刷新时，以 `GET /api/v1/topics` 经 root API 读取当前 Workspace 的驻留话题，其他时候不自动刷新。每个话题带标题、话题摘要（`topic_summary`）、最近一轮的用户消息与回复（`last_turn`）、片段数、tokens、所用模型、最近一次写入的时间、是否有还没沉淀的交互（`has_unsettled_interactions`），以及话题的进展：进展记录（`progress_record`，每一条的正文、覆盖到第几轮与覆盖的轮数、写下的时间）、还没有整理的轮数（`unrecorded_turn_count`）与其中最近至多 3 轮的节选（`unrecorded_turns`，轮次号、用户消息与回复，后端各截到 200 个字符）。还没有命名的话题，标题是“新建话题”、话题摘要是它的第一条用户消息，第一轮交互应用之后由 Patchouli 换成命名写下的（[短期记忆](../architecture/short-term-memory.md)第 4.7 节）。读取失败时显示原因，连接类的原因由页面顶部的连接状态条说明。
 
 **规则**：容量、话题停下多久后沉淀、折叠阈值与话题停下多久后写进展记录经 `GET /api/v1/config` 从主配置读取，分别是 `patchouli.perception.max_resident_topics`、`patchouli.perception.settle_after_seconds`、`patchouli.perception.engine.fold_token_threshold` 与 `fold_retain_recent_blocks`、`patchouli.perception.progress_record_after_seconds`。任一项读不到时，页面只显示话题本身，工具栏、上下文、自动沉淀与进展记录的说明都不写具体数值。
 

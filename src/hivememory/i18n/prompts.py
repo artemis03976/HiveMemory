@@ -195,8 +195,8 @@ _GATEWAY_PROMPT_TEXT_ZH = {
 {session_context}
 
 当前会话最近轮次只用于理解用户输入中的指代与省略，不要回答其中的问题，也不要回答用户输入。
-若输入属于某个活跃话题，target_topic 必须使用列表中的 topic_id；否则使用 NEW_TOPIC，并给出简短的新话题标题和一句话摘要。
-只返回 JSON object，字段固定为 target_topic、new_topic_title、new_topic_summary、reason。""",
+若输入属于某个活跃话题，target_topic 必须使用列表中的 topic_id；否则使用 NEW_TOPIC。
+只返回 JSON object，字段固定为 target_topic、reason。""",
     "query_understanding_prompt": """你是 HiveMemory 的查询分析器。用户输入已完成话题路由，你的任务是结合所属话题的上下文，完成意图识别、查询重写和检索关键词提取。你不负责选择话题。
 
 【所属话题上下文】
@@ -243,8 +243,8 @@ Recent turns in the current session:
 {session_context}
 
 Use the recent session turns only to understand references and omissions in the user input. Do not answer them, and do not answer the user input.
-If the input belongs to an active topic, target_topic must be one of the listed topic IDs. Otherwise use NEW_TOPIC and provide a concise title and one-sentence summary.
-Return only one JSON object with target_topic, new_topic_title, new_topic_summary, and reason.""",
+If the input belongs to an active topic, target_topic must be one of the listed topic IDs. Otherwise use NEW_TOPIC.
+Return only one JSON object with target_topic and reason.""",
     "query_understanding_prompt": """You are HiveMemory's query analyzer. The user input has already been routed to a topic. Using the routed topic's context, perform intent classification, query rewriting, and retrieval keyword extraction. You do not choose the topic.
 
 [Routed Topic Context]
@@ -450,6 +450,49 @@ Output only one JSON object: {"entry": "<the text of this entry>"}""",
     "previous_record_empty": "None",
     # 还没整理的轮次都没有被折叠时，[Summaries of folded turns] 一节写这一句。
     "folded_summaries_empty": "None",
+}
+
+# 话题命名：话题收到第一轮交互之后，以话题最先几轮的用户消息与回复写出标题与一句话摘要。
+_TOPIC_NAMING_PROMPT_TEXT_ZH = {
+    "system_prompt": """\
+你在为一个话题命名。话题是按语义内容聚合在一起的一段交互事件：可能是完成一项工作，也可能是一段讨论或闲聊。之后的每一轮交互归入哪个话题，由话题路由在候选话题中选择；路由读到的每个候选话题只有一行，写着它的标题与摘要，这一行就是路由认出这个话题的全部依据。话题列表也用标题与摘要向人展示这个话题。
+
+你会看到这个话题最先的几轮交互，每一轮有用户消息与回复，较长的正文已经截断。用户消息可能为空，例如这一轮由后台通知或另一个会话唤起，这时依据回复判断这一轮在做什么。
+
+请写出：
+- title：标题，一个简短的短语，点出这个话题的对象，例如所处理的项目、模块、文件或问题，或所讨论的主题；
+- summary：一句话摘要，说明这个话题在做什么。
+
+写法要求：
+- 沿用原文中的说法与名称，不另起名字；具体的名称照原文写（例如文件路径、命令、书名、人名）；
+- 摘要说这个话题在做什么，不逐轮复述对话的经过；
+- 只写原文里有的事，不评价，不提建议。
+
+只输出一个 JSON 对象：{"title": "<标题>", "summary": "<一句话摘要>"}""",
+    "user_prompt": """\
+[话题最先的几轮交互]
+{interactions}""",
+}
+
+_TOPIC_NAMING_PROMPT_TEXT_EN = {
+    "system_prompt": """\
+You are naming a topic. A topic is a stretch of interaction events grouped together by their semantic content: it may be getting a piece of work done, or it may be a discussion or a casual chat. Which topic each later turn belongs to is chosen by the topic router among the candidate topics; each candidate the router reads is a single line with its title and summary, and that line is all the router has to recognize the topic by. The topic list also shows the topic to people by its title and summary.
+
+You will see the first few turns of this topic, each with the user message and the reply; long text has been truncated. The user message may be empty, for example when the turn was started by a background notification or by another session; then judge what the turn is doing from the reply.
+
+Write:
+- title: a short phrase that names what the topic is about, for example the project, module, file or problem being worked on, or the subject being discussed;
+- summary: one sentence saying what the topic is doing.
+
+Writing requirements:
+- Keep the wording and names used in the transcript; do not coin new names. Write specific names exactly as in the transcript (for example file paths, commands, book titles, people's names);
+- The summary says what the topic is doing; do not retell the conversation turn by turn;
+- Write only what happened in the transcript; do not evaluate, and do not make suggestions.
+
+Output only one JSON object: {"title": "<title>", "summary": "<one-sentence summary>"}""",
+    "user_prompt": """\
+[The topic's first turns]
+{interactions}""",
 }
 
 # 会话压缩：历史轮次的结局说明、工具结果减重的线索、接力摘要指令与摘要段落。
@@ -1420,6 +1463,15 @@ def get_progress_record_prompt_text(key: str, language: str | Language | None = 
     return texts[key]
 
 
+def get_topic_naming_prompt_text(key: str, language: str | Language | None = None) -> str:
+    """返回为话题命名的提示词文案片段。"""
+    resolved = resolve_language(explicit=language)
+    texts = (
+        _TOPIC_NAMING_PROMPT_TEXT_EN if resolved == Language.EN else _TOPIC_NAMING_PROMPT_TEXT_ZH
+    )
+    return texts[key]
+
+
 def get_compaction_prompt_text(key: str, language: str | Language | None = None) -> str:
     """返回会话压缩相关的文案片段。"""
     resolved = resolve_language(explicit=language)
@@ -1461,4 +1513,5 @@ __all__ = [
     "get_progress_record_prompt_text",
     "get_fold_summary_prompt_text",
     "get_system_prompt_text",
+    "get_topic_naming_prompt_text",
 ]

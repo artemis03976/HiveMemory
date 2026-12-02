@@ -53,15 +53,16 @@ class _UnusedSummaryProvider:
 
 
 @pytest.mark.asyncio
-async def test_imported_turn_applies_once_in_target_workspace_with_gateway_title(tmp_path):
-    """空白名单的 Agent 导入一轮：真实感知只应用一次，保留归属与发起者及新话题标题。"""
+async def test_imported_turn_applies_once_in_target_workspace_as_a_new_topic(tmp_path):
+    """空白名单的 Agent 导入一轮：真实感知只应用一次，保留归属与发起者；新话题以这一轮的
+    用户消息作摘要。"""
     config = HiveMemoryConfig()
     config.patchouli.perception.engine.fold_token_threshold = 999999
     store = ShortTermMemoryStore(JsonlShortTermStorage(tmp_path / "topics"))
     perception = PerceptionFamiliar(
         engine=MemoryPerceptionEngine(config=config.patchouli.perception.engine),
         fold_summary_writer=_UnusedSummaryProvider(),
-        progress_writer=None,
+        topic_writer=None,
         store=store,
         working_set=TopicWorkingSet(),
         bus=PatchouliBus(),
@@ -78,8 +79,6 @@ async def test_imported_turn_applies_once_in_target_workspace_with_gateway_title
         return GatewayDecisionOutcome(
             decision=GatewayDecision(
                 target_topic_id="NEW_TOPIC",
-                new_topic_title="测试修复",
-                new_topic_summary="修复失败的单元测试",
                 rewritten_query="修复失败的测试",
                 intent_type=IntentType.CHAT,
                 retrieval_plan=RetrievalPlan(),
@@ -151,8 +150,7 @@ async def test_imported_turn_applies_once_in_target_workspace_with_gateway_title
 
     assert (first.status, resent.status) == ("accepted", "duplicate")
     [topic] = store.list_by_workspace(workspace)
-    assert topic.topic_title == "测试修复"
-    assert topic.topic_summary == "修复失败的单元测试"
+    assert (topic.topic_title, topic.topic_summary) == ("新建话题", "测试挂了")
     [block] = topic.blocks
     # 交互由 system 提交，记下的发起者仍是参与导入的 Agent。
     assert block.turn.identity == ActorIdentity(user_id="u1", agent_id="claude_code")

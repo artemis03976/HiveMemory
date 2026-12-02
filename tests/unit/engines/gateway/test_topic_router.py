@@ -9,6 +9,7 @@ import pytest
 from hivememory.config.gateway import TopicRouterConfig
 from hivememory.core.errors import ModelProviderError
 from hivememory.core.models import TopicProgressEntry, TopicSnapshot
+from hivememory.engines.gateway.models import TopicRoutingResult
 from hivememory.engines.gateway.topic_router import (
     TopicRouterEngine,
     TopicRouterError,
@@ -18,11 +19,8 @@ from tests.helpers.workspace import make_identity_scope
 
 
 @pytest.mark.asyncio
-async def test_topic_router_only_returns_topic_routing_fields() -> None:
-    llm = ScriptedLLMService(
-        '{"target_topic":"topic-1","new_topic_title":"ignored",'
-        '"new_topic_summary":"ignored","reason":"延续现有话题"}'
-    )
+async def test_topic_router_selects_a_listed_topic() -> None:
+    llm = ScriptedLLMService('{"target_topic":"topic-1","reason":"延续现有话题"}')
     router = TopicRouterEngine(
         config=TopicRouterConfig(), llm_service=llm, llm_params=DEFAULT_LLM_PARAMS
     )
@@ -39,15 +37,7 @@ async def test_topic_router_only_returns_topic_routing_fields() -> None:
         ),
     )
 
-    assert result.topic_id == "topic-1"
-    assert result.new_topic_title is None
-    assert result.new_topic_summary is None
-    assert set(result.model_dump()) == {
-        "topic_id",
-        "new_topic_title",
-        "new_topic_summary",
-        "reason",
-    }
+    assert result == TopicRoutingResult(topic_id="topic-1", reason="延续现有话题")
     # 组件参数原样沿用，只追加 JSON 输出要求。
     assert llm.calls[-1].params == DEFAULT_LLM_PARAMS.model_copy(update={"json_output": True})
 
@@ -104,20 +94,25 @@ async def test_candidate_topics_show_the_summary_and_an_excerpt_of_the_latest_pr
 
 
 @pytest.mark.asyncio
-async def test_topic_router_accepts_new_topic_metadata() -> None:
-    llm = ScriptedLLMService(
+@pytest.mark.parametrize(
+    "payload",
+    [
+        '{"target_topic":"NEW_TOPIC","reason":"无候选匹配"}',
+        # 模型仍按旧的输出写出新话题的标题与摘要时，多余的字段忽略，不算路由失败。
         '{"target_topic":"NEW_TOPIC","new_topic_title":"新问题",'
-        '"new_topic_summary":"讨论新的问题","reason":"无候选匹配"}'
-    )
+        '"new_topic_summary":"讨论新的问题","reason":"无候选匹配"}',
+    ],
+)
+async def test_topic_router_new_topic_returns_only_the_choice(payload: str) -> None:
+    """选新建时只交出这个选择：新话题的标题与摘要不由路由写。"""
+    llm = ScriptedLLMService(payload)
     router = TopicRouterEngine(
         config=TopicRouterConfig(), llm_service=llm, llm_params=DEFAULT_LLM_PARAMS
     )
 
     result = await router.route("新问题", topic_snapshots=())
 
-    assert result.topic_id == "NEW_TOPIC"
-    assert result.new_topic_title == "新问题"
-    assert result.new_topic_summary == "讨论新的问题"
+    assert result == TopicRoutingResult(topic_id="NEW_TOPIC", reason="无候选匹配")
 
 
 @pytest.mark.asyncio
@@ -125,7 +120,6 @@ async def test_topic_router_accepts_new_topic_metadata() -> None:
     "payload",
     [
         '{"target_topic":"not-visible","reason":"非法候选"}',
-        '{"target_topic":"NEW_TOPIC","reason":"缺少元数据"}',
         "not-json",
         "[]",
     ],

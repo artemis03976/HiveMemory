@@ -18,7 +18,7 @@ related_contracts:
 related_docs:
   - docs/workspace/README.md
   - docs/system/import-bus.md
-last_reviewed: 2026-11-30
+last_reviewed: 2026-12-01
 ---
 
 # 子系统公共契约
@@ -81,8 +81,7 @@ Gateway 只解析命令，不执行命令：`CommandParseResult` 与 `CommandPar
 
 | 字段 | 语义 |
 |:---|:---|
-| `target_topic_id` | 已有 topic id 或 `NEW_TOPIC` |
-| `new_topic_title` / `new_topic_summary` | 新话题的可选初始元数据 |
+| `target_topic_id` | 已有 topic id 或 `NEW_TOPIC`；决定不带新话题的标题与摘要，新话题由 Patchouli 以这一轮的用户消息建立、收到交互之后命名 |
 | `rewritten_query` | 下游检索使用的完整查询 |
 | `search_keywords` | 稀疏检索关键词元组 |
 | `retrieval_plan` | 检索模式和 dense/sparse 权重；不携带条数 |
@@ -129,14 +128,13 @@ topic.prepare(
     *,
     identity_scope: IdentityScope,
     target_topic_id: str,
-    new_topic_title: str | None = None,
-    new_topic_summary: str | None = None,
+    user_message: str,
 ) -> str
 ```
 
-为一轮确认或建立目标话题，返回真实话题标识；不检索、不读取记忆。`target_topic_id` 为已有话题时确认它存在并刷新驻留，话题不存在时以 `ResourceNotFoundError` 拒绝；为 `NEW_TOPIC` 时以给出的标题与摘要建立新话题（缺省时使用默认标题），活跃池已满时先按 LRU 结算一个未被占用的话题，候选都被占用时抛 `TopicBusyError`。归属取 scope 的 Workspace。
+为一轮确认或建立目标话题，返回真实话题标识；不检索、不读取记忆。`target_topic_id` 为已有话题时确认它存在并刷新驻留，话题不存在时以 `ResourceNotFoundError` 拒绝；为 `NEW_TOPIC` 时以命名之前的样子建立新话题：标题“新建话题”，摘要是 `user_message`（这一轮的用户消息）压成一行、截到 200 字，话题在这一轮的交互应用之后命名（[短期记忆](../architecture/short-term-memory.md)第 4.7 节）；活跃池已满时先按 LRU 结算一个未被占用的话题，候选都被占用时抛 `TopicBusyError`。归属取 scope 的 Workspace。
 
-唯一的生产调用方是 root API 的为一轮确定话题（`RootTopicService.determine_topic`）：任务进程在 PREPARE 确认 Gateway 指向的已有话题，在本轮第一次写入时建立 Gateway 指向的新话题；Import Bus 为外部 harness 写入与读当前话题时的一轮确定话题（第 6 节）。写入需要一个已存在的话题作为派发话题，交互本身不需要：没有写入的轮次以 `NEW_TOPIC` 提交，话题在交互应用时建立（第 3.6 节）。新话题因此只在第一次写入或交互应用时进入话题池，池满时的退役随之发生在这两个时点；建立之后没有接收交互的话题不另行补偿，停下超过沉淀阈值时直接退役，或在池满时退役，都不生成（[短期记忆](../architecture/short-term-memory.md#41-建立)）。
+唯一的生产调用方是 root API 的为一轮确定话题（`RootTopicService.determine_topic`）：任务进程在 PREPARE 确认 Gateway 指向的已有话题，在本轮第一次写入时建立 Gateway 指向的新话题，Gateway 的决定不带原始消息，`user_message` 由任务进程以请求的消息给出；Import Bus 为外部 harness 写入与读当前话题时的一轮确定话题，`user_message` 取这一轮待路由交互的用户消息（第 6 节）。写入需要一个已存在的话题作为派发话题，交互本身不需要：没有写入的轮次以 `NEW_TOPIC` 提交，话题在交互应用时建立（第 3.6 节）。新话题因此只在第一次写入或交互应用时进入话题池，池满时的退役随之发生在这两个时点；建立之后没有接收交互的话题不另行补偿，停下超过沉淀阈值时直接退役，或在池满时退役，都不生成（[短期记忆](../architecture/short-term-memory.md#41-建立)）。
 
 ### 3.3 检索命中与存储健康
 
@@ -152,7 +150,7 @@ storage.available() -> bool
 
 | 能力组 | 当前公开行为 |
 |:---|:---|
-| Interaction | 提交 `InteractionPayload` 到指定或新话题（新话题可附标题与摘要）并等待应用，查询交互进度与等待应用（第 3.6 节）；提交接收 scope（归属）与显式的参与者（发起者），进入 submission lane 时由 `InteractionSubmission.belong_to/from_actor` 独立携带 |
+| Interaction | 提交 `InteractionPayload` 到指定或新话题并等待应用，查询交互进度与等待应用（第 3.6 节）；提交接收 scope（归属）与显式的参与者（发起者），进入 submission lane 时由 `InteractionSubmission.belong_to/from_actor` 独立携带 |
 | Memory | 携带 `IdentityScope` 的 create/list/get/update/delete、feedback、retrieve、retrieve_by_aliases；create/update 在提交边界生成完整版本记录（无历史不成功），无变化的编辑不创建版本 |
 | Memory Task | 携带 `IdentityScope` 的 list/get/cancel；按 task 的 `belong_to` 检查归属，get/cancel 对越域与不存在统一抛 `ResourceNotFoundError` |
 | Agent Profile | create/update/delete/list/get，读写 AgentProfileStore 中的文件；Profile 是全局的、没有可见性，路由不接收 `IdentityScope`，授权在调用方一侧的 root API 或 actor API 完成；get 解析可以执行的 Profile（[检索](../patchouli/retrieval.md#24-agent-profile-解析)第 2.4 节） |
@@ -189,8 +187,6 @@ interaction.submit(
     requested_topic_id: str = "NEW_TOPIC",
     interaction_id: str | None = None,
     origin: InteractionOrigin = "workspace_port",
-    new_topic_title: str | None = None,
-    new_topic_summary: str | None = None,
     timeout_seconds: float | None = None,
 ) -> InteractionSubmitResult
 
@@ -198,7 +194,7 @@ interaction.status(*, identity_scope, interaction_id) -> InteractionStatus | Non
 interaction.wait(*, identity_scope, interaction_id, timeout_seconds: float | None) -> InteractionStatus | None
 ```
 
-- **提交并等待应用**：调用方给出 scope 与显式的 `participant`；公共 handler 以 scope 的 Workspace 作 `InteractionSubmission.belong_to`、以参与者作 `from_actor`，按 `interaction_id` 幂等接纳，然后等待交互应用到终态或时限，返回结局。`timeout_seconds` 为空时等到终态，上限由队列自身的应用时限与重试决定。省略 `interaction_id` 时每次生成新标识，需要重发语义的调用方必须给出稳定标识。`new_topic_title`/`new_topic_summary` 只在 `requested_topic_id` 为 `NEW_TOPIC` 时允许非空（已有话题的标题与摘要由话题自身持有，提交不能借此改写），感知建立新话题时使用，缺省时使用默认标题。`origin` 为 `active_chat`、`import_bus` 或 `workspace_port`，只是观测标签，不驱动任何分支。队列容量已满或已停止表示这次提交没有被接管，以 `InteractionAdmissionUnavailableError`（`patchouli.interaction.admission_unavailable`，reason `capacity_rejected` / `queue_stopped`）拒绝，调用方可用同一标识重发。接纳失败、应用失败与超时只在这里归类：接纳失败以异常拒绝，应用失败与超时以结局交回。调用方取消等待不撤回已接纳的交互，它照常应用。
+- **提交并等待应用**：调用方给出 scope 与显式的 `participant`；公共 handler 以 scope 的 Workspace 作 `InteractionSubmission.belong_to`、以参与者作 `from_actor`，按 `interaction_id` 幂等接纳，然后等待交互应用到终态或时限，返回结局。`timeout_seconds` 为空时等到终态，上限由队列自身的应用时限与重试决定。省略 `interaction_id` 时每次生成新标识，需要重发语义的调用方必须给出稳定标识。提交不携带话题的标题与摘要：`requested_topic_id` 为 `NEW_TOPIC` 时，感知以载荷中这一轮的用户消息建立新话题，标题与摘要由话题自身持有。`origin` 为 `active_chat`、`import_bus` 或 `workspace_port`，只是观测标签，不驱动任何分支。队列容量已满或已停止表示这次提交没有被接管，以 `InteractionAdmissionUnavailableError`（`patchouli.interaction.admission_unavailable`，reason `capacity_rejected` / `queue_stopped`）拒绝，调用方可用同一标识重发。接纳失败、应用失败与超时只在这里归类：接纳失败以异常拒绝，应用失败与超时以结局交回。调用方取消等待不撤回已接纳的交互，它照常应用。
 - **结局**：`InteractionSubmitResult` 携带 `interaction_id` 与等待结束时的进度 `state`：`succeeded` 带实际所在的话题 `topic_id`（`NEW_TOPIC` 已解析），`failed` 带应用失败的异常类名 `error_class`，`pending` 表示等到时限仍未应用完成（不设时限时只在队列停止时出现），`unknown` 只出现在此前接纳、结局已超出保留窗口的交互上。`previously_accepted` 表示这一交互在本次调用之前已被接纳，本次没有再提交；`new_topic` 表示本次提交以 `NEW_TOPIC` 请求建立新话题。
 - **进度**：`InteractionStatus` 的 `state` 为 `pending`（尚未应用完成）、`succeeded`（已应用，`topic_id` 给出实际所在的话题，`NEW_TOPIC` 已解析）、`failed`（到达终态但没有成功，不再重试）或 `unknown`（接纳过，但工作记录已超出队列的终态保留窗口）；未被接纳，或旁路索引与工作记录都已裁剪时返回 `None`。归属是硬边界：同名交互由另一个 Workspace 提交时以 `WorkspaceMismatchError` 拒绝，不把其他 Workspace 的接纳当作重复。
 - **等待**：`interaction.wait` 先按状态查询校验归属；仍为 `pending` 时等待交互应用到终态或时限，返回此时的进度，超时仍为 `pending`，时限为空时等到终态，队列停止时返回停止那一刻的进度。状态查询与等待只在 root API 的方法内部调用：查重、续接上一轮所在的话题，以及等待仍在应用的交互。
@@ -207,12 +203,12 @@ interaction.wait(*, identity_scope, interaction_id, timeout_seconds: float | Non
 root API 的提交交互 `submit_interaction(*, target_workspace, participant, payload, interaction_id, origin, topic, timeout_seconds=None, actor)` 在入口 root 授权一次，目标不是 `system` 驻留的 Workspace 时在任何查询、路由与提交之前拒绝。方法内依次：
 
 1. 按 `interaction_id` 查进度：已应用或超出保留窗口的直接返回此前已接纳的结局；仍在应用的等待到终态或时限，等待的结果（包括应用失败）作为这次的结局交回。两者都不再路由与提交：重新路由可能选中另一个话题，让同一交互的再次提交被队列判为冲突。
-2. 只有未接纳或应用失败的交互才确定目标并提交。话题来源 `topic` 三选一：已确定的真实话题标识（任务进程冻结的派发话题，或 Import Bus 写入时确定的话题）；Gateway 的决定，目标为 `NEW_TOPIC` 时携带新话题的标题与摘要，话题在交互应用时建立；一轮待路由的外部交互（`PassiveTurnRouting`：用户消息、最近几轮，以及上一轮所在的话题或上一轮的交互标识），由方法以 Gateway 的 `PASSIVE_MEMORY` 模式路由，只给出上一轮的交互标识时先查它的进度，取得它应用后实际所在的话题。
+2. 只有未接纳或应用失败的交互才确定目标并提交。话题来源 `topic` 三选一：已确定的真实话题标识（任务进程冻结的派发话题，或 Import Bus 写入时确定的话题）；Gateway 的决定，目标为 `NEW_TOPIC` 时话题在交互应用时建立；一轮待路由的外部交互（`PassiveTurnRouting`：用户消息、最近几轮，以及上一轮所在的话题或上一轮的交互标识），由方法以 Gateway 的 `PASSIVE_MEMORY` 模式路由，只给出上一轮的交互标识时先查它的进度，取得它应用后实际所在的话题。
 3. 交给 `interaction.submit` 提交并等待应用，返回结局。
 
 Gateway 的异常原样传出，可恢复与否由调用方判断；`PASSIVE_MEMORY` 返回命令结果、已接纳的交互在等待时查不到都是契约违约，以 `RuntimeError` 传播。
 
-Interaction codec 为 v7，编码新话题的标题与摘要，载荷的事件可以包含子 Agent 交回的消息；当前进程内队列不注册旧版本。查重与进度都只覆盖进程内的保留窗口，不跨重启。
+Interaction codec 为 v9，不编码话题的标题与摘要，载荷的事件可以包含子 Agent 交回的消息，助手正文、思考与调用可以带响应序号；当前进程内队列不注册旧版本。查重与进度都只覆盖进程内的保留窗口，不跨重启。
 
 ## 4. CPU 端口与 Alice 实现
 
@@ -371,11 +367,11 @@ Gateway decision outcome
        -> CPU 分配：附件租借、附件、记忆与可用 agent 列表编译、组装输入清单
   -> Actor 执行：把主线程的描述与线程句柄交给 CPU 端口（当前为 Alice）并等待返回
        -> CALL：经操作入口派生子线程（被调用方准入），线程表登记
-       -> WRITE/UPDATE：授权后取得派发话题；还没有时，进程经 root API 以 Gateway 的标题与摘要建立话题并冻结
+       -> WRITE/UPDATE：授权后取得派发话题；还没有时，进程经 root API 以请求的消息建立话题并冻结
        -> CPU 返回终态结果后，同步结束全部线程
   -> 有输出的 completed/cancelled/failed：封口交互记录（含结局和实际使用附件）
        -> 进入 FINALIZE，持有提交任务：等待进行中的话题确定
-          -> 经 root API 提交交互并等待应用（参与者为执行者；有派发话题时提交到它，否则提交 NEW_TOPIC 与 Gateway 的标题、摘要）
+          -> 经 root API 提交交互并等待应用（参与者为执行者；有派发话题时提交到它，否则提交 NEW_TOPIC）
           -> 写入会话（话题取交互实际所在的话题，没有应用成功时为空）
   -> 无输出/exception/进入 FINALIZE 前交付方离开：不提交
   -> 进程结束（在进程 task 中）：同步结束仍在运行的线程（兜底）、释放附件租借，等待进行中的话题确定
@@ -398,7 +394,7 @@ Import Bus 由 System 拥有：`ImportBusService` 只认证系统的 root 工作
 
 - **交互标识**：`import_` 加上对（principal、user、Agent、来源、外部会话、外部轮次）规范化序列取 SHA-256 的前 32 位十六进制。同一轮重发得到同一标识，队列据此幂等；纳入认证通过的 actor，使代表不同用户或 Agent 的连接器不会撞号。
 - **串行与查重**：同一（user、Agent、来源、外部会话）在单进程内按到达顺序串行，串行范围包含封口与那一次 root 提交（其中依次是进度查询、Gateway、提交与等待应用）；不同会话可以并发。没有输出的轮次在门内直接跳过，不查进度。其余轮次由 root API 的提交交互先查询进度：已应用（`succeeded`）或接纳过但结局已超出保留窗口（`unknown`）时返回 `duplicate`；仍在应用（`pending`）只继续等待，不再路由与提交——Gateway 的路由结果随提交写入，重新路由可能得到不同的提交而被队列判为冲突；未提交或应用失败的轮次才调用 Gateway 并（再次）提交。该契约不扩展为跨进程排序或持久化 mailbox。
-- **话题路由**：`session_turns` 取请求中最近若干轮的最后 `gateway.context_preparation.session_turn_limit` 轮；最近一轮带外部标识时，Import Bus 推导它的交互标识，取它写入时确定的话题，否则把交互标识交给 root API，由方法查询它应用成功后实际所在的话题，作为该轮的 `topic_id`。新话题以 Gateway 给出的标题与摘要提交。
+- **话题路由**：`session_turns` 取请求中最近若干轮的最后 `gateway.context_preparation.session_turn_limit` 轮；最近一轮带外部标识时，Import Bus 推导它的交互标识，取它写入时确定的话题，否则把交互标识交给 root API，由方法查询它应用成功后实际所在的话题，作为该轮的 `topic_id`。新话题以这一轮的用户消息建立，应用之后由 Patchouli 命名。
 - **写入与读当前话题时确定话题**：`ImportBusService.place_turn(turn, *, actor, target_workspace) -> str` 为仍在进行的一轮（`InFlightTurn`：来源、外部会话与外部轮次、用户消息、最近几轮）确定话题并返回该话题的真实 id，供 MCP 写入与更新作为派发话题，也供 MCP 读 `topic:current` 时换成真实句柄。它与导入一样由系统经 root API 以 root 授权执行，使用同一交互标识推导与同一串行门：已确定话题时直接返回；否则经 root API 的为一轮确定话题，这一轮已应用时返回它所在的话题，已提交仍在应用时不返回话题、Import Bus 以 `apply_pending` 拒绝，其余以 `PASSIVE_MEMORY` 路由、经 `patchouli.public.topic.prepare` 确认或建立话题，Import Bus 登记已确定的话题。MCP 入口在 actor API 授权写入、更新或读取之后才请求确定话题。已确定话题的轮次回流时以该话题提交、不调用 Gateway，提交被接纳后取走登记（[Import Bus](../system/import-bus.md#47-写入与读当前话题时确定话题)）。
 - **事件**：导入的事件与 `TurnEvent` 同形（[数据模型](../architecture/data-model.md#49-交互记录turnevent-与-interactionpayload)），请求校验阶段执行同样的事件规则与一轮的不变量。助手正文、思考与调用可以带响应序号 `response_index`，原样转写，harness 没有记下响应边界时不带；旧服务端不认识这个字段，服务端须先于连接器升级。`verb` 只接受 `SEARCH`、`READ`、`WRITE`、`UPDATE`，只标在 HiveMemory 自身 MCP 工具的调用上，`READ` 与 `UPDATE` 必须带作用对象；生成视图对检索与读取只留一行摘要、不再渲染取回的记忆，写入与更新不渲染；其他外部工具调用只带 `tool_name`。用户消息由服务端写成序号为 0 的事件。
 
@@ -408,7 +404,7 @@ Import Bus 由 System 拥有：`ImportBusService` 只认证系统的 root 工作
 
 主动链路与 Import Bus 的消息来源和入口流程不同，但二者最终都向 Topic 追加 Interaction，因此共享同一组时序职责：
 
-`InteractionSubmission` 是进入 Patchouli submission lane 的稳定交接包：必需的 `belong_to` 与 `from_actor` 独立保存归属与发起者，`interaction_id` 负责幂等关联，`InteractionPayload` 只承载本轮内容，不嵌入操作 scope。Interaction codec v7 与 `schema_version="1.1"`（字符串）的 generation codec 分别 round-trip 两种身份；当前进程内队列不注册旧 codec，retry 恢复相同字段，不重跑身份解析、不重新组装 scope。同一 `interaction_id` 的幂等只由提交队列负责：等待中与已成功的提交以相同载荷重交时复用原收据、载荷不同时冲突，只有应用未成功的交互可以重新提交；应用把 block 写入话题是它最后一个可能失败的步骤，未成功的应用没有写入，重新提交因此不会重复写入。`TopicAssetBinding` 只有在该 Interaction 成功应用且用户明确使用 asset ref 时才成立；上传或 UI 选择不会单独产生 binding。
+`InteractionSubmission` 是进入 Patchouli submission lane 的稳定交接包：必需的 `belong_to` 与 `from_actor` 独立保存归属与发起者，`interaction_id` 负责幂等关联，`InteractionPayload` 只承载本轮内容，不嵌入操作 scope。Interaction codec v9 与 `schema_version="1.1"`（字符串）的 generation codec 分别 round-trip 两种身份；当前进程内队列不注册旧 codec，retry 恢复相同字段，不重跑身份解析、不重新组装 scope。同一 `interaction_id` 的幂等只由提交队列负责：等待中与已成功的提交以相同载荷重交时复用原收据、载荷不同时冲突，只有应用未成功的交互可以重新提交；应用把 block 写入话题是它最后一个可能失败的步骤，未成功的应用没有写入，重新提交因此不会重复写入。`TopicAssetBinding` 只有在该 Interaction 成功应用且用户明确使用 asset ref 时才成立；上传或 UI 选择不会单独产生 binding。
 
 `InteractionPayload.used_attachments` 携带任务进程的 `AttachmentCompiler` 确认实际进入上下文的 bound ref 快照（由任务进程封口时写入）：submission handler 把这份快照以 `asset_refs` 形参一次性传给感知的 `receive_interaction`，不回查原始选择、asset 列表或当前 UI 状态。retry 重放同一份快照，不能替换 ref。
 

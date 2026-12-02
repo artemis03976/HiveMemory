@@ -140,9 +140,7 @@ class TestRootTopicService:
         assert result.removed is True
 
 
-_NEW_TOPIC_DECISION = make_gateway_decision(
-    target_topic_id="NEW_TOPIC", new_topic_title="部署", new_topic_summary="讨论部署"
-)
+_NEW_TOPIC_DECISION = make_gateway_decision(target_topic_id="NEW_TOPIC")
 _SYSTEM_SCOPE = IdentityScope(
     actor_identity=ActorIdentity(user_id="u1", agent_id=SYSTEM_AGENT_ID),
     workspace_identity=make_workspace_identity(owner_user_id="u1", workspace_id="main_workspace"),
@@ -167,12 +165,13 @@ class _DetermineHarness:
     apply_failures: list[Exception] = field(default_factory=list)
     apply_gate: asyncio.Event = field(default_factory=asyncio.Event)
 
-    async def determine(self, topic_source):
+    async def determine(self, topic_source, **kwargs):
         return await self.service.determine_topic(
             target_workspace=_SYSTEM_SCOPE.workspace_identity,
             interaction_id="import_1",
             topic_source=topic_source,
             actor=self.actor,
+            **kwargs,
         )
 
     async def submit(self, requested_topic_id, *, timeout_seconds=2.0):
@@ -239,42 +238,37 @@ async def determine_harness() -> AsyncIterator[_DetermineHarness]:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("decision", "expected_prepare", "expected"),
+    ("decision", "expected"),
     [
         (
-            make_gateway_decision(target_topic_id="topic-1", new_topic_title="不应使用"),
-            ("topic-1", None, None),
+            make_gateway_decision(target_topic_id="topic-1"),
             DeterminedTopic(topic_id="topic-1", is_new=False),
         ),
-        (
-            _NEW_TOPIC_DECISION,
-            ("NEW_TOPIC", "部署", "讨论部署"),
-            DeterminedTopic(topic_id="topic-new", is_new=True),
-        ),
+        (_NEW_TOPIC_DECISION, DeterminedTopic(topic_id="topic-new", is_new=True)),
     ],
     ids=["existing-topic", "new-topic"],
 )
 async def test_gateway_decision_confirms_or_creates_its_topic_without_routing(
-    determine_harness, decision, expected_prepare, expected
+    determine_harness, decision, expected
 ):
-    """任务进程给出的决定直接交给话题准备：已有话题确认，新话题以标题与摘要建立；不路由。"""
-    determined = await determine_harness.determine(decision)
+    """任务进程给出的决定直接交给话题准备，连同调用方给出的这一轮用户消息：已有话题确认，
+    新话题以这条消息建立；不路由。"""
+    determined = await determine_harness.determine(decision, user_message="部署到服务器")
 
     assert determined == expected
     [prepared] = determine_harness.prepared
     assert prepared["identity_scope"] == _SYSTEM_SCOPE
-    assert (
-        prepared["target_topic_id"],
-        prepared["new_topic_title"],
-        prepared["new_topic_summary"],
-    ) == expected_prepare
+    assert (prepared["target_topic_id"], prepared["user_message"]) == (
+        decision.target_topic_id,
+        "部署到服务器",
+    )
     assert determine_harness.gateway_calls == []
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("apply_failed", [False, True], ids=["not-submitted", "apply-failed"])
 async def test_unsubmitted_or_failed_turn_is_routed_then_prepared(determine_harness, apply_failed):
-    """未提交或应用失败的一轮以 PASSIVE_MEMORY 路由，再按路由结果建立话题。"""
+    """未提交或应用失败的一轮以 PASSIVE_MEMORY 路由，再按路由结果以这一轮的用户消息建立话题。"""
     if apply_failed:
         determine_harness.apply_failures.append(RuntimeError("topic evicted"))
         assert (await determine_harness.submit("topic-old")).state == "failed"
@@ -286,7 +280,7 @@ async def test_unsubmitted_or_failed_turn_is_routed_then_prepared(determine_harn
     assert call["ingress_mode"] is GatewayIngressMode.PASSIVE_MEMORY
     assert call["identity_scope"] == _SYSTEM_SCOPE
     [prepared] = determine_harness.prepared
-    assert (prepared["target_topic_id"], prepared["new_topic_title"]) == ("NEW_TOPIC", "部署")
+    assert (prepared["target_topic_id"], prepared["user_message"]) == ("NEW_TOPIC", "测试挂了")
 
 
 @pytest.mark.asyncio

@@ -163,7 +163,7 @@ def _runtime_with_topic_logs(tmp_path, *, max_resident=5):
     runtime._services["perception"] = PerceptionFamiliar(
         engine=Mock(build_block=Mock()),
         fold_summary_writer=Mock(),
-        progress_writer=None,
+        topic_writer=None,
         store=store,
         working_set=working_set,
         bus=runtime.local_bus,
@@ -223,7 +223,7 @@ class TestRuntimeTopicPool:
 
         report = await runtime.restore_topic_pool()
         topic_id = await runtime.perception_familiar.prepare_topic(
-            "NEW_TOPIC", "新话题", "", _workspace()
+            "NEW_TOPIC", "新话题", _workspace()
         )
 
         assert report.restored == 3
