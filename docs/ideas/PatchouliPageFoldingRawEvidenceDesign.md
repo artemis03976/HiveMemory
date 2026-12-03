@@ -20,7 +20,7 @@ related_ideas:
 related_docs:
   - docs/archive/plans/v0.7.2-generation-material-and-raw-evidence.md
   - docs/archive/todo/generation-material-filtering-and-truncation.md
-last_reviewed: 2026-11-26
+last_reviewed: 2026-12-01
 ---
 
 # 从 ConversationSession 到 Topic 与 Memory Artifact 的原始资料保存
@@ -130,6 +130,14 @@ Alice compact 和 Topic folding 可以复用 token 计算、分段与摘要校�
 Memory 关联来源 Artifact，不把原始对话嵌入每条知识正文。一份来源可以支撑多条 Memory，也可以在后续修订中被再次读取；生成任务的身份与原始交互身份不互相替代。
 
 没有产生 Memory 的资料，也需要明确释放规则。TOUCH、DISCARD、生成失败或取消，不应隐含地决定是否保留证据。话题结算中这一点已经实现：来源 InteractionArtifact 在生成之前捕获，提取失败、没有产出或结果为 TOUCH 时原文仍保存在其中，只是没有记忆引用它（[记忆生成](../patchouli/generation.md)第 5 节）。不同结果的挂载行为见 [Artifacts](../patchouli/artifacts.md)；后续计划要明确完整资料链在这些结果下的承诺。
+
+### 5.4 导入轮次的原始时间（候选）
+
+外部 harness 的一轮经 Import Bus 交到 HiveMemory 时，不带它发生的时间：导入的一轮没有时间字段（[Import Bus 模型](../../src/hivememory/system/services/import_bus/models.py)），Patchouli 按收到的时刻为话题计时，记忆记下的也是导入的时刻。实时导入时两者只差几秒；导入一批历史会话记录时，几周的使用会在几十分钟里依次到达，原始时间就丢了。停下才触发的话题规则（停下 30 分钟写一条进展记录、停下一小时沉淀）因此不会像当时那样发生。
+
+候选设计：导入的一轮带上它的开始时间（Claude Code 与 Codex 的会话记录每个条目都带时间戳）；Patchouli 为导入的轮次计时用这个时间，下一轮到达时按两轮之间原始的间隔判断停下才触发的规则。
+
+影响：这是 Import Bus 公开契约的变更，Patchouli 的话题计时也要区分收到的时刻与发生的时刻；实时导入的行为不变，因为两个时间几乎相同。历史导入，以及需要原始时间的评测，都依赖它。
 
 ## 6. 材料消费
 

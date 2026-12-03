@@ -11,11 +11,16 @@ from __future__ import annotations
 import asyncio
 import inspect
 import logging
+import os
 from collections.abc import AsyncGenerator, Iterator
 from contextlib import contextmanager
 from typing import Any
 
-import litellm
+# litellm 在缺省的 DEV 模式下导入时，会把它从安装目录往上找到的 .env 写进进程环境；HiveMemory
+# 自己按工作目录读 .env，不导出到进程环境，所以在导入之前关掉这一步。
+os.environ.setdefault("LITELLM_MODE", "PRODUCTION")
+
+import litellm  # noqa: E402
 
 from hivememory.core.errors import ModelContextWindowExceededError, ModelProviderError
 from hivememory.infrastructure.llm.base import (

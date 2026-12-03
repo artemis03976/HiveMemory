@@ -16,7 +16,8 @@
   ``turnOrigin``（只有 ``origin``），并入进行中的一轮；没有该字段的其他文本
   用户条目是 Claude Code 注入的内容（技能说明、中断标记等），都不开启新轮。
   轮次标识取开启它的条目的 ``uuid``，外部会话标识取它的 ``sessionId``（缺失时
-  取会话记录文件名，Claude Code 以会话标识命名会话记录）。
+  取会话记录文件名，Claude Code 以会话标识命名会话记录），开始时间取它的
+  ``timestamp``。
 - 用户消息：由人发出的消息取正文；派生会话的第一条交接说明（``sdk`` 条目，
   没有 ``parentUuid``）作为用户消息，它就是这个会话要做的事；两者都去掉宿主
   附加的块（``connector.core.user_message``）。其他唤醒没有用户消息。
@@ -59,13 +60,12 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass, field
-from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 from connector.core.config import Harness
 from connector.core.memory_tools import MEMORY_TOOLS, tool_call_fields
-from connector.core.transcript import TranscriptTurn, complete_size, read_entries
+from connector.core.transcript import TranscriptTurn, complete_size, entry_time, read_entries
 from connector.core.user_message import strip_injected
 
 HARNESS = Harness(
@@ -103,6 +103,7 @@ class _TurnBuilder:
     conversation_id: str
     start_offset: int
     user_message: str
+    started_at: float | None
     end_offset: int = 0
     events: list[dict[str, Any]] = field(default_factory=list)
     model_used: str | None = None
@@ -133,6 +134,7 @@ class _TurnBuilder:
             closed_by_next_turn=closed_by_next_turn,
             interrupted=self.interrupted,
             looks_complete=self.last_stop_reason not in (None, "tool_use"),
+            started_at=self.started_at,
         )
 
 
@@ -153,6 +155,7 @@ class ClaudeCodeReader:
                     conversation_id=str(entry.get("sessionId") or Path(path).stem),
                     start_offset=line_start,
                     user_message=_opening_message(entry),
+                    started_at=entry_time(entry),
                 )
                 _add_peer_message(current, entry)
             elif current is not None:
@@ -167,11 +170,9 @@ class ClaudeCodeReader:
     def started_at(self, path: str) -> float | None:
         # 逐行读取，取到第一个带时间的条目即停止，不读取整份会话记录。
         for _, _, entry in read_entries(path, 0):
-            timestamp = entry.get("timestamp")
-            if isinstance(timestamp, str):
-                parsed = _parse_timestamp(timestamp)
-                if parsed is not None:
-                    return parsed
+            timestamp = entry_time(entry)
+            if timestamp is not None:
+                return timestamp
         return None
 
     def turn_id_at(self, path: str, offset: int) -> str | None:
@@ -387,10 +388,3 @@ def _tool_result_text(content: Any) -> str:
         elif isinstance(item, dict) and item.get("type") == "image":
             parts.append("[image]")
     return "\n".join(parts)
-
-
-def _parse_timestamp(value: str) -> float | None:
-    try:
-        return datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
-    except ValueError:
-        return None

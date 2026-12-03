@@ -8,6 +8,7 @@ code_paths:
   - scripts/replay/
   - scripts/trial_instance.py
   - scripts/halumem_eval.py
+  - scripts/import_history.py
   - src/hivememory/config/files.py
   - src/hivememory/config/patchouli.py
   - src/hivememory/engines/artifacts/
@@ -21,7 +22,7 @@ related_docs:
   - docs/frontend/desktop-client.md
   - docs/contracts/mcp.md
   - docs/patchouli/artifacts.md
-last_reviewed: 2026-11-28
+last_reviewed: 2026-12-02
 ---
 
 # 孵化场、试验场与垃圾回收场：低成本地定型、验证与搁置想法
@@ -57,7 +58,9 @@ last_reviewed: 2026-11-28
 
   短期记忆的回放 [`short_term.py`](../../scripts/replay/short_term.py) 导出按话题合并的交互记录，在上面按生产的规则与写作者重新写出每个话题的进展记录；`plan` 不调用模型，只列出会在哪些位置写、因为停下还是积量。
 
-  话题路由的回放 [`routing.py`](../../scripts/replay/routing.py) 的 `timeline` 把这份交互记录与实例的运行时事件对上，重建每一轮属于哪个外部会话、话题是由模型选出还是按规则续接或兜底，以及路由时池中有哪些候选话题，它不调用模型；`trajectory` 让一种路由机制在一段原始交互轨迹上从空话题池开始逐轮跑完，自己建话题、维护话题池，得到全部轮次的路由结果；`view` 把几条轨迹写成一个独立的网页，按时间线逐轮看每一轮落进哪个话题、当时的话题池与会话上下文，以及每个话题怎样增长。调用模型的回放都记下每次调用的用量，累计到停止线时停下；路由的回放中断后，跑完的轨迹保留，没跑完的整条重跑。
+  短期记忆的回放调用模型时记下每次调用的用量，累计到停止线时停下。
+
+  话题路由的结果由历史导入得到：[`import_history.py`](../../scripts/import_history.py) 把本机 Claude Code 与 Codex 的原始会话记录按发生的先后，逐轮导入一个用于历史导入的试验实例，让路由、命名、进展记录与折叠照生产跑一遍；每一轮记下落进哪个话题、由模型选出还是按规则续接或兜底，以及之后的话题池；`view` 写成一个独立的网页，按时间线逐轮看每一轮的落点、当时的话题池与会话上下文，以及每个话题怎样增长（[把历史会话记录导入试验实例的话题](../help/history-import.md)）。
 - **两套实例**（[桌面客户端](../frontend/desktop-client.md)第 1、5 节）：
 
   | | 安装版（日常，插件接入） | 用 checkout 运行（开发） |

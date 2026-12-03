@@ -43,21 +43,25 @@ HIVEMEMORY_ENV_PREFIX = "HIVEMEMORY__"
 # 与 Provider 设置，不写入受版本控制的配置文件。
 SECRET_FIELD = "api_key"
 
-LEGACY_ENV_ALIASES: dict[str, tuple[str, ...]] = {
-    "LLM__GATEWAY__TEMPERATURE": ("gateway", "llm", "temperature"),
-    "LLM__GATEWAY__MAX_TOKENS": ("gateway", "llm", "max_tokens"),
-    "LLM__LIBRARIAN__TEMPERATURE": ("patchouli", "llm", "temperature"),
-    "LLM__LIBRARIAN__MAX_TOKENS": ("patchouli", "llm", "max_tokens"),
-    "QDRANT__HOST": ("patchouli", "storage", "host"),
-    "QDRANT__PORT": ("patchouli", "storage", "port"),
-    "QDRANT__GRPC_PORT": ("patchouli", "storage", "grpc_port"),
-    "QDRANT__PREFER_GRPC": ("patchouli", "storage", "prefer_grpc"),
-    "QDRANT__TIMEOUT": ("patchouli", "storage", "timeout"),
-    "QDRANT__STARTUP_TIMEOUT_SECONDS": ("patchouli", "storage", "startup_timeout_seconds"),
-    "QDRANT__API_KEY": ("patchouli", "storage", "api_key"),
-    "QDRANT__COLLECTION_NAME": ("patchouli", "storage", "collection_name"),
-    "QDRANT__DISTANCE_METRIC": ("patchouli", "storage", "distance_metric"),
-    "QDRANT__ON_DISK_PAYLOAD": ("patchouli", "storage", "on_disk_payload"),
+# 已移除的旧式环境变量名与对应的正式名字。旧名字不在配置树中，按根配置对环境变量的宽松规则
+# 会被静默忽略，设置随之丢失；所以出现时拒绝加载，并指出正式名字。
+_RETIRED_ENV_NAMES: dict[str, str] = {
+    "HIVEMEMORY__LLM__GATEWAY__TEMPERATURE": "HIVEMEMORY__GATEWAY__LLM__TEMPERATURE",
+    "HIVEMEMORY__LLM__GATEWAY__MAX_TOKENS": "HIVEMEMORY__GATEWAY__LLM__MAX_TOKENS",
+    "HIVEMEMORY__LLM__LIBRARIAN__TEMPERATURE": "HIVEMEMORY__PATCHOULI__LLM__TEMPERATURE",
+    "HIVEMEMORY__LLM__LIBRARIAN__MAX_TOKENS": "HIVEMEMORY__PATCHOULI__LLM__MAX_TOKENS",
+    "HIVEMEMORY__QDRANT__HOST": "HIVEMEMORY__PATCHOULI__STORAGE__HOST",
+    "HIVEMEMORY__QDRANT__PORT": "HIVEMEMORY__PATCHOULI__STORAGE__PORT",
+    "HIVEMEMORY__QDRANT__GRPC_PORT": "HIVEMEMORY__PATCHOULI__STORAGE__GRPC_PORT",
+    "HIVEMEMORY__QDRANT__PREFER_GRPC": "HIVEMEMORY__PATCHOULI__STORAGE__PREFER_GRPC",
+    "HIVEMEMORY__QDRANT__TIMEOUT": "HIVEMEMORY__PATCHOULI__STORAGE__TIMEOUT",
+    "HIVEMEMORY__QDRANT__STARTUP_TIMEOUT_SECONDS": (
+        "HIVEMEMORY__PATCHOULI__STORAGE__STARTUP_TIMEOUT_SECONDS"
+    ),
+    "HIVEMEMORY__QDRANT__API_KEY": "HIVEMEMORY__PATCHOULI__STORAGE__API_KEY",
+    "HIVEMEMORY__QDRANT__COLLECTION_NAME": "HIVEMEMORY__PATCHOULI__STORAGE__COLLECTION_NAME",
+    "HIVEMEMORY__QDRANT__DISTANCE_METRIC": "HIVEMEMORY__PATCHOULI__STORAGE__DISTANCE_METRIC",
+    "HIVEMEMORY__QDRANT__ON_DISK_PAYLOAD": "HIVEMEMORY__PATCHOULI__STORAGE__ON_DISK_PAYLOAD",
 }
 
 
@@ -84,17 +88,6 @@ def get_local_config_file_path() -> Path:
 _include_local_overrides: ContextVar[bool] = ContextVar("include_local_overrides", default=True)
 
 
-def _set_nested_value(data: dict[str, Any], path: tuple[str, ...], value: Any) -> None:
-    target = data
-    for part in path[:-1]:
-        next_target = target.get(part)
-        if not isinstance(next_target, dict):
-            next_target = {}
-            target[part] = next_target
-        target = next_target
-    target[path[-1]] = value
-
-
 def _load_dotenv_sources() -> dict[str, str]:
     values: dict[str, str] = {}
     for env_file in (".env", "configs/.env", "configs\\.env"):
@@ -117,18 +110,14 @@ def environment_value(name: str) -> str | None:
     return value if value is not None else _load_dotenv_sources().get(name)
 
 
-def legacy_env_alias_settings_source() -> dict[str, Any]:
-    """把 ``LEGACY_ENV_ALIASES`` 中的扁平环境变量名映射到嵌套配置结构，已有部署无需改名。"""
-    raw_values = _load_dotenv_sources()
-    raw_values.update(os.environ)
-    normalized = {key.upper(): value for key, value in raw_values.items()}
-
-    aliased: dict[str, Any] = {}
-    for legacy_key, target_path in LEGACY_ENV_ALIASES.items():
-        value = normalized.get(f"{HIVEMEMORY_ENV_PREFIX}{legacy_key}")
-        if value is not None:
-            _set_nested_value(aliased, target_path, value)
-    return aliased
+def _reject_retired_env_names() -> dict[str, Any]:
+    """进程环境变量或 ``.env`` 中出现已移除的旧名字时拒绝加载；本身不提供配置值。"""
+    present = {key.upper() for key in (*_load_dotenv_sources(), *os.environ)}
+    found = sorted(present & _RETIRED_ENV_NAMES.keys())
+    if found:
+        renames = "；".join(f"{name} 改为 {_RETIRED_ENV_NAMES[name]}" for name in found)
+        raise ValueError(f"环境变量或 .env 中有已移除的旧名字：{renames}")
+    return {}
 
 
 def provider_credentials_from_env() -> dict[str, ProviderCredentials]:
@@ -217,7 +206,7 @@ def _reject_secrets(yaml_content: Any, path: Path) -> None:
         raise ValueError(
             f"配置文件不保存密钥，以下字段写入了值 {found}: {path}；"
             "提供商密钥写入 .env 的 HIVEMEMORY__PROVIDERS__<名称>__API_KEY 或在 Provider 设置中保存，"
-            "Qdrant 密钥写入 .env 的 HIVEMEMORY__QDRANT__API_KEY"
+            "Qdrant 密钥写入 .env 的 HIVEMEMORY__PATCHOULI__STORAGE__API_KEY"
         )
 
 
@@ -349,7 +338,7 @@ class HiveMemoryConfig(BaseSettings):
             init_settings,
             env_settings,
             dotenv_settings,
-            _LoaderSettingsSource(settings_cls, legacy_env_alias_settings_source),
+            _LoaderSettingsSource(settings_cls, _reject_retired_env_names),
             _LoaderSettingsSource(settings_cls, local_config_settings_source),
             _LoaderSettingsSource(settings_cls, yaml_config_settings_source),
             file_secret_settings,
@@ -432,12 +421,10 @@ __all__ = [
     "config_differences",
     "get_local_config_file_path",
     "HIVEMEMORY_ENV_PREFIX",
-    "LEGACY_ENV_ALIASES",
     "environment_value",
     "get_config_file_path",
     "get_default_config_file_path",
     "yaml_config_settings_source",
-    "legacy_env_alias_settings_source",
     "provider_credentials_from_env",
     "SECRET_FIELD",
 ]

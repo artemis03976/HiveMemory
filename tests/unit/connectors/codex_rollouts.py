@@ -47,9 +47,9 @@ class RolloutWriter:
             meta["source"] = {"subagent": {"thread_spawn": {"parent_thread_id": parent_thread_id}}}
         self.raw("session_meta", meta)
 
-    def raw(self, entry_type: str, payload: dict[str, Any]) -> None:
+    def raw(self, entry_type: str, payload: dict[str, Any], *, timestamp: str = STARTED) -> None:
         with self.path.open("a", encoding="utf-8", newline="\n") as stream:
-            entry = {"timestamp": STARTED, "type": entry_type, "payload": payload}
+            entry = {"timestamp": timestamp, "type": entry_type, "payload": payload}
             stream.write(json.dumps(entry, ensure_ascii=False) + "\n")
 
     def _id(self, prefix: str) -> str:
@@ -57,7 +57,12 @@ class RolloutWriter:
         return f"{prefix}-{self._counter}"
 
     def start(
-        self, turn_id: str, *, root_turn_id: str | None = None, model: str = "gpt-test"
+        self,
+        turn_id: str,
+        *,
+        root_turn_id: str | None = None,
+        model: str = "gpt-test",
+        timestamp: str = STARTED,
     ) -> None:
         self.turn_offsets[turn_id] = self.path.stat().st_size
         self._current = turn_id
@@ -74,6 +79,7 @@ class RolloutWriter:
                     "root_turn_id": root,
                 },
             },
+            timestamp=timestamp,
         )
         self.raw("turn_context", {"turn_id": turn_id, "root_turn_id": root, "model": model})
 

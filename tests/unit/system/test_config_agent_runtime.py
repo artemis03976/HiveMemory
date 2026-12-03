@@ -201,16 +201,13 @@ def test_memory_compiler_config_accepts_cascade_strategy():
     assert strategy.type == "cascade"
 
 
-def test_nested_env_vars_override_legacy_aliases(monkeypatch):
-    """旧式别名映射到组件配置的新位置，同名的嵌套环境变量优先。"""
-    monkeypatch.setenv("HIVEMEMORY__LLM__LIBRARIAN__MAX_TOKENS", "4096")
-    monkeypatch.setenv("HIVEMEMORY__LLM__GATEWAY__TEMPERATURE", "0.5")
-    monkeypatch.setenv("HIVEMEMORY__GATEWAY__LLM__TEMPERATURE", "0.2")
+def test_retired_env_name_in_dotenv_fails_loading_with_its_replacement(tmp_path, monkeypatch):
+    """已移除的旧式环境变量名不在配置树中，不拒绝就会被静默忽略；错误指出正式名字。"""
+    (tmp_path / ".env").write_text("HIVEMEMORY__QDRANT__PORT=16333\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
 
-    config = HiveMemoryConfig()
-
-    assert config.patchouli.llm.max_tokens == 4096
-    assert config.gateway.llm.temperature == 0.2
+    with pytest.raises(ValueError, match="HIVEMEMORY__PATCHOULI__STORAGE__PORT"):
+        HiveMemoryConfig()
 
 
 def test_runtime_budget_fields_are_loaded_from_configuration(tmp_path, monkeypatch):

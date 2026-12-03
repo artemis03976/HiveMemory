@@ -221,6 +221,14 @@ def _elapsed_ms(started: float) -> int:
     return round((time.monotonic() - started) * 1000)
 
 
+# 每种话题维护的事件类型与失败时的原因码；开始、写下与失败发的是同一类事件，结局在 status。
+_MAINTENANCE_EVENTS: dict[str, tuple[RuntimeEventType, str]] = {
+    "fold": (RuntimeEventType.TOPIC_FOLDED, "topic_fold_failed"),
+    "progress_entry": (RuntimeEventType.TOPIC_PROGRESS_RECORDED, "progress_record_failed"),
+    "naming": (RuntimeEventType.TOPIC_NAMED, "topic_naming_failed"),
+}
+
+
 class PerceptionFamiliar:
     """感知业务门面：编排话题的存储、驻留记录与算法，规则见模块说明的触发表。
 
@@ -228,8 +236,9 @@ class PerceptionFamiliar:
     ``None`` 表示没有写进展记录与命名的模型，话题不写进展记录，保持建立时的标题与摘要。
 
     话题的建立、沉淀或退役、不沉淀的删除、写下一条折叠记录、一条进展记录与命名各发一个
-    ``topic.*`` 事件，折叠、写进展记录与命名失败时也发；事件只是旁路观测，发布失败不影响话题的
-    存储与沉淀。
+    ``topic.*`` 事件，折叠、写进展记录与命名失败时也发；这三种维护开始时还先发一次同类事件，
+    结局为 ``started``。没有写下东西的维护只有这一个，例如关闭时被取消，或维护期间话题离开了
+    话题池。外面据此知道一件维护是否还在做。事件只是旁路观测，发布失败不影响话题的存储与沉淀。
 
     折叠、写进展记录与命名作为话题的维护在这里执行：每个话题至多一件在做，关闭时由
     :meth:`close_maintenance` 取消。
@@ -620,7 +629,10 @@ class PerceptionFamiliar:
     ) -> bool:
         """开始一件话题维护，不等它结束；返回是否开始了。
 
-        同一话题已有一件在做、或维护已关闭时不开始，留到下一次判断。
+        同一话题已有一件在做、或维护已关闭时不开始，留到下一次判断。开始时同步发出结局为
+        ``started`` 的话题事件：接收交互时开始的维护，它的开始事件因此先于这一轮的结果发出。
+        维护没有写下东西时不再发结局，只有这个开始事件，例如关闭时被取消，或维护期间话题离开了
+        话题池。
         """
         key = (belong_to, topic_id)
         if self._maintenance_closed or key in self._maintenance:
@@ -630,6 +642,8 @@ class PerceptionFamiliar:
         )
         self._maintenance[key] = running
         running.add_done_callback(lambda _done: self._maintenance.pop(key, None))
+        event_type, _ = _MAINTENANCE_EVENTS[task]
+        self._topic_events(belong_to, topic_id).emit(event_type, status="started")
         return True
 
     async def _run_maintenance(
@@ -640,17 +654,9 @@ class PerceptionFamiliar:
     ) -> None:
         """执行一件话题维护，写下了就发出对应的话题事件；失败只记日志与事件，话题保持原样。
 
-        取消（关闭维护时）照常传播，不发事件：维护只在模型返回之后才写回，取消时什么也没写。
+        取消（关闭维护时）照常传播，不发结局事件：维护只在模型返回之后才写回，取消时什么也没写。
         """
-        if task == "fold":
-            event_type = RuntimeEventType.TOPIC_FOLDED
-            failure_reason = "topic_fold_failed"
-        elif task == "progress_entry":
-            event_type = RuntimeEventType.TOPIC_PROGRESS_RECORDED
-            failure_reason = "progress_record_failed"
-        else:
-            event_type = RuntimeEventType.TOPIC_NAMED
-            failure_reason = "topic_naming_failed"
+        event_type, failure_reason = _MAINTENANCE_EVENTS[task]
         started = time.monotonic()
         try:
             if task == "fold":

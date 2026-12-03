@@ -14,13 +14,15 @@ code_paths:
   - configs/models.example.yaml
   - configs/system_principals.yaml
   - configs/workspace_actors.yaml
+  - configs/.env.example
+  - src/hivememory/infrastructure/llm/litellm_service.py
 related_contracts:
   - docs/architecture/boundaries.md
   - docs/contracts/subsystem-contracts.md
 related_docs:
   - docs/workspace/README.md
   - docs/system/import-bus.md
-last_reviewed: 2026-11-28
+last_reviewed: 2026-12-02
 ---
 
 # System 配置与注册表
@@ -168,7 +170,6 @@ last_reviewed: 2026-11-28
 显式构造参数
   > HIVEMEMORY__* 环境变量
   > .env / configs/.env
-  > 旧环境变量别名映射
   > provider 动态凭证扫描
   > 个人覆盖文件 config.local.yaml（与主配置文件同目录）
   > configs/config.yaml（或 HIVEMEMORY_CONFIG_PATH 指定文件）
@@ -187,7 +188,11 @@ HIVEMEMORY__GATEWAY__WORKFLOW__DEFAULT_REQUEST_TIMEOUT_MS=8000
 HIVEMEMORY__PROVIDERS__DEEPSEEK__API_KEY=...
 ```
 
-旧的 `QDRANT__...` 形式，以及 `LLM__GATEWAY__` / `LLM__LIBRARIAN__` 下的 `TEMPERATURE`、`MAX_TOKENS`（映射到 `gateway.llm` 与 `patchouli.llm`），仍通过显式 alias 映射兼容；直接指定模型、密钥或地址的旧变量不再接受。提供商凭证 `HIVEMEMORY__PROVIDERS__<NAME>__API_KEY` / `__API_BASE` 不属于主配置：动态 provider 名不能由静态 alias 枚举，由 `provider_credentials_from_env()` 单独扫描（进程环境变量优先，其次是 `.env`），结果直接交给 `ProviderRegistry` 作为只读的环境层，不进入 `HiveMemoryConfig`。
+环境变量的旧名字已经移除：`HIVEMEMORY__QDRANT__` 下的十项（对应 `patchouli.storage`），以及 `HIVEMEMORY__LLM__GATEWAY__` / `HIVEMEMORY__LLM__LIBRARIAN__` 下的 `TEMPERATURE`、`MAX_TOKENS`（对应 `gateway.llm` 与 `patchouli.llm`）。它们不在配置树中，按根配置对环境变量的宽松规则会被静默忽略，设置随之丢失；所以进程环境或 `.env` 中出现时以 `ValueError` 加载失败，错误逐个列出对应的正式名字，例如 `HIVEMEMORY__QDRANT__PORT` 改为 `HIVEMEMORY__PATCHOULI__STORAGE__PORT`。直接指定模型、密钥或地址的更早的旧变量同样不再接受。
+
+`.env` 只由 HiveMemory 读取，不导出到进程环境。litellm 在缺省模式下导入时，会把它从自己的安装目录往上找到的 `.env` 写进进程环境：开发时 venv 在 checkout 里，找到的就是 checkout 的 `.env`，以别处为工作目录的进程（如以数据根为工作目录的试验实例）因此会读到不属于它的配置。HiveMemory 在导入 litellm 之前，若没有设置 `LITELLM_MODE`，把它设为 `PRODUCTION`，关掉这一步。
+
+提供商凭证 `HIVEMEMORY__PROVIDERS__<NAME>__API_KEY` / `__API_BASE` 不属于主配置：动态 provider 名不能由静态 alias 枚举，由 `provider_credentials_from_env()` 单独扫描（进程环境变量优先，其次是 `.env`），结果直接交给 `ProviderRegistry` 作为只读的环境层，不进入 `HiveMemoryConfig`。
 
 默认配置文件不存在时使用默认值和环境变量；显式指定的 `HIVEMEMORY_CONFIG_PATH` 不存在会抛 `FileNotFoundError`。YAML 解析失败当前记录 error 并返回空配置源，最终由 Pydantic 默认值和其他来源继续构造。解析成功后，配置文件的顶层键必须是 `HiveMemoryConfig` 已声明的配置段：出现写错或已删除的段（例如 `passive_ingress`）时以 `ValueError` 加载失败，并指出段名与文件路径，而不是被根配置的宽松规则静默丢弃。配置文件受版本控制，不保存密钥：任何非空的 `api_key` 同样让加载失败，错误指出字段路径与密钥应在的位置，不包含密钥本身。主配置中的 `api_key` 只能来自环境变量与 `.env`。
 
@@ -278,7 +283,7 @@ HIVEMEMORY__PROVIDERS__DEEPSEEK__API_KEY=...
 ## 6. 配置变更检查
 
 1. 新字段是否有唯一所有者和唯一真相源？
-2. 是否改变了来源优先级或旧 alias 的含义？
+2. 是否改变了来源优先级？删除或改名的环境变量，出现时是否明确拒绝并指出新名字？
 3. 凭证是否仍只通过环境变量/secret 进入，而不会写入配置文件或覆盖文件？
 4. 该字段是装配期事实还是请求期控制？是否被错误地在两处同时读取？要加入立即生效的字段，先确认每个使用方都持有运行配置中的同一个对象并在用到时读取，没有抄写或缓存。
 5. 配置失败是应该阻止装配，还是允许明确的保守默认？是否有测试证明？

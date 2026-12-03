@@ -54,7 +54,6 @@ from pathlib import Path
 from typing import Any
 
 import httpx
-import litellm
 import openai
 from replay.common import gather_limited, read_jsonl
 from trial_instance import (
@@ -70,6 +69,9 @@ from trial_instance import (
 from hivememory.config.app import provider_credentials_from_env
 from hivememory.core.models.model_definition import ModelSelection
 from hivememory.infrastructure.llm.base import LLMRequestParams
+
+# litellm 经 HiveMemory 的服务模块导入：它在导入之前关掉 litellm 把 .env 写进进程环境的那一步。
+from hivememory.infrastructure.llm.litellm_service import litellm
 from hivememory.system.model_registry import ModelRegistry
 from hivememory.system.provider_registry import ProviderRegistry
 from hivememory.utils.json_parser import JSONParseError, parse_llm_json
@@ -160,10 +162,12 @@ class DriverError(RuntimeError):
 
 @dataclass(frozen=True)
 class Client:
-    """试验实例的 HTTP 接口：导入以导入来源认证，其余以管理凭据、按用户的 Workspace。"""
+    """试验实例的 HTTP 接口：导入以导入来源认证、声明规格中唯一的 Agent，其余以管理凭据、按用户的
+    Workspace。"""
 
     http: httpx.AsyncClient
     endpoints: InstanceEndpoints
+    agent_id: str
 
     def management(self, user: str) -> dict[str, str]:
         return {"Authorization": f"Bearer {self.endpoints.management_token}", "X-User-ID": user}
@@ -280,7 +284,7 @@ async def import_session(
             "recent_turns": recent,
             "outcome": "completed",
             "events": [{"kind": "assistant_message", "sequence": 1, "content": reply}],
-            "agent_id": client.endpoints.agent_id,
+            "agent_id": client.agent_id,
         }
         result = await client.import_turn(user, body)
         if result["status"] == "rejected":
@@ -395,11 +399,13 @@ async def drive(args: argparse.Namespace) -> None:
     missing = [user_id(i) for i in indexes if user_id(i) not in spec.users]
     if missing:
         raise SystemExit(f"试验实例没有登记这些用户：{', '.join(missing)}")
+    if len(spec.agent_ids) != 1:
+        raise SystemExit(f"评测的试验实例只登记一个 Agent，这个实例登记了 {list(spec.agent_ids)}")
     with run_instance(run_dir) as endpoints:
         async with httpx.AsyncClient(
             base_url=endpoints.base_url, trust_env=False, timeout=600
         ) as http:
-            client = Client(http=http, endpoints=endpoints)
+            client = Client(http=http, endpoints=endpoints, agent_id=spec.agent_ids[0])
             jobs = [
                 lambda i=i: drive_user(client, run_dir, i, users[i], args.sessions) for i in indexes
             ]

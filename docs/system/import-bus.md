@@ -45,7 +45,7 @@ related_plans:
   - docs/archive/plans/codex-plugin-integration.md
   - docs/archive/plans/pi-plugin-integration.md
   - docs/archive/plans/claude-code-wake-turns.md
-last_reviewed: 2026-12-01
+last_reviewed: 2026-12-02
 ---
 
 # Import Bus
@@ -294,7 +294,7 @@ hook 同步运行但只做本地工作（登记会话记录、写结束记录、
 会话记录的格式不是 Claude Code 公开承诺的接口，解析只集中在读取器中，不认识的条目、块与字段一律跳过：
 
 - 只读取 `user` 与 `assistant` 条目，跳过 `isSidechain`（子代理）、`isMeta`、`isCompactSummary` 条目与 `system` 条目（压缩边界、API 错误等）；只读完整的行。下面的唤醒条目与子 Agent 交回的消息例外。
-- 一轮从一条开启模型运行的用户条目开始，到下一条这样的条目之前为止，`turnOrigin` 标明是谁开启的：`human` 是由人发出、内容不是工具结果的消息；`task_notification`（后台命令完成、Monitor 事件）、`peer`（后台子 Agent 交回报告或其他会话发来的消息，条目标为 `isMeta`）与 `sdk`（宿主注入的消息：派生会话的第一条交接说明，以及之后的宿主事件，如 side session 的汇报、CI 监视事件）是在 agent 空闲时唤醒它的消息，唤醒之后的工作同样是一轮。上一轮在 agent 停下时已经提交，唤醒开启的续作若不自成一轮，就会落在游标之前、永远不会提交。agent 正在工作时插入的同类消息不带 `turnOrigin`（只有 `origin`），并入进行中的一轮。轮次标识取开启它的条目的 `uuid`，外部会话标识取它的 `sessionId`（缺失时取会话记录的文件名）。`[Request interrupted by user...]` 标记立即结束一轮（结局 `cancelled`）。
+- 一轮从一条开启模型运行的用户条目开始，到下一条这样的条目之前为止，`turnOrigin` 标明是谁开启的：`human` 是由人发出、内容不是工具结果的消息；`task_notification`（后台命令完成、Monitor 事件）、`peer`（后台子 Agent 交回报告或其他会话发来的消息，条目标为 `isMeta`）与 `sdk`（宿主注入的消息：派生会话的第一条交接说明，以及之后的宿主事件，如 side session 的汇报、CI 监视事件）是在 agent 空闲时唤醒它的消息，唤醒之后的工作同样是一轮。上一轮在 agent 停下时已经提交，唤醒开启的续作若不自成一轮，就会落在游标之前、永远不会提交。agent 正在工作时插入的同类消息不带 `turnOrigin`（只有 `origin`），并入进行中的一轮。轮次标识取开启它的条目的 `uuid`，外部会话标识取它的 `sessionId`（缺失时取会话记录的文件名）。`[Request interrupted by user...]` 标记立即结束一轮（结局 `cancelled`）。一轮的开始时间取开启它的条目的时间戳。开始时间不进入导入请求，日常同步不用它，只供历史导入把几份会话记录的轮次按发生的先后排成一列（[把历史会话记录导入试验实例的话题](../help/history-import.md)）。
 - 用户消息：由人发出的消息取正文；派生会话的第一条交接说明（`sdk` 条目，没有 `parentUuid`）作为用户消息，它就是这个会话要做的事。两者都先去掉宿主附加的块：Claude 桌面端等宿主会把关联会话的状态、画布的视图状态、最近的项目文件夹等以标签块附加在用户消息里，它们不是用户说的话，而话题路由读取用户消息全文，记忆生成也以它为材料。去掉哪些块由连接器的一张共用表决定（`connector/core/user_message.py`：`system-reminder`、`artifact-view-context`、`recent-project-folders`），Codex 的用户消息使用同一张表（第 10.3 节）。只去掉从行首开始的完整块；代码块与用户粘贴的内容（`<pasted_content>`，保留标签以区分粘贴与本人的话）中的同名标签原样保留，行内提到的标签与表外的标签也不动，那是用户自己的内容。表外的标签不猜测：`scripts/transcript_stats.py` 列出导入的用户消息中出现过的行首标签，宿主新附加的块以 `kept` 出现，确认是宿主附加的再加入表中。其他唤醒的用户消息为空，服务端为这样的一轮续接上一轮的话题（[Gateway 分析](../gateway/analysis.md#3-topic-router只做选择)第 3 节）。子 Agent 交回的报告或其他会话发来的消息（`origin.kind` 为 `peer`，不论是否开启新轮）在出现位置写为 `subagent_message`，正文取 `origin` 中的报告原文（`handbackReportText`，其次 `body`）；它不并入用户消息，因为话题路由读取用户消息全文，而报告可能很长。后台通知与宿主事件只是状态提示，不读取。
 - 助手内容块 `text` → `assistant_message`，`thinking` → `thought`（没有正文的跳过：较新的模型默认只在本地记录签名），`tool_use` → `tool_call`（`action_id` 为调用标识，`tool_args` 为输入；本插件自身 MCP 工具的四种调用名归一化为 `SEARCH`、`READ`、`WRITE`、`UPDATE` 能力调用，不上传调用名，读取的 `aliases` 与更新的 `alias` 移出参数作为 `targets`，写入与更新的 `turn` 去掉；调用名由插件名与 server 名两个常量按 Claude Code 的规则拼出，其他工具写 `tool_name`）。`aliases` 不是非空的字符串列表、`alias` 不是非空字符串时（模型传错了参数，MCP server 已以工具错误拒绝），读取与更新按普通工具写出，否则服务端会因缺少作用对象拒绝整轮。用户条目中的 `tool_result` 按 `tool_use_id` 补全到同一轮的调用上，作为它的结局（`is_error` 为真时 `status` 为 `error`，否则为 `success`；`result` 为结果正文），找不到调用的结果跳过。同一条消息并行发出多个调用时，Claude Code 有时只记下最后一个的结果，其余调用因此没有结局，模型其实收到了它们的结果。同一条 API 消息按内容块分条增量写入，重复的块按消息标识与块位置去重，工具调用与结果按调用标识去重。
 - 响应序号：一条 API 消息是一次模型响应，助手正文、思考与调用的 `response_index` 按消息标识（`message.id`，缺失时取条目的 `uuid`）在本轮第一次写出事件的顺序从 1 编号，同一条消息分成的多个条目共用一个序号，没有写出事件的消息（例如只有思考签名）不占序号。在 owner 本机 1,218 轮会话记录上，同一消息的块从不出现在后一条消息之后，序号因此总是单调不减。
@@ -436,7 +436,7 @@ hook 只做本地工作，网络提交交给后台同步进程，规则与第 8.
 会话记录是 `CODEX_HOME/sessions/<年>/<月>/<日>/rollout-<时间>-<线程ID>.jsonl`，每行为 `{type, payload}`：
 
 - 第一行 `session_meta` 的 `id` 是线程 ID，作为外部会话标识；它的时间是会话开始时间。
-- 一轮从 `event_msg` 的 `task_started` 开始（`turn_id` 为外部轮次标识），到同一 `turn_id` 的 `task_complete` 或 `turn_aborted` 为止。之后出现下一轮而没有结束记录的一轮按被打断处理。
+- 一轮从 `event_msg` 的 `task_started` 开始（`turn_id` 为外部轮次标识），到同一 `turn_id` 的 `task_complete` 或 `turn_aborted` 为止。之后出现下一轮而没有结束记录的一轮按被打断处理。一轮的开始时间取 `task_started` 条目的时间戳，用途与第 8.3 节相同。
 - 内容只读 `event_msg` 中的 `item_completed` 条目；同一内容另有 `response_item` 形式的模型输入输出，其中工具参数是 hook 改写前的，不读取。`turn_context` 的 `model` 是 `model_used`。
 - `UserMessage` 的文本是用户消息，一轮中有多条时按顺序以空行拼接，图片写占位；每条先按 Claude Code 连接器的同一张表去掉宿主附加的块（第 8.3 节），去掉后为空的不计入。模型输入中注入的环境上下文不在其中；提问工具的回答 `<send_user_message_question_reply>` 不在表中，原样保留。`AgentMessage` → `assistant_message`；`Reasoning` → `thought`（有原文取原文，否则取摘要，都没有时跳过）；`McpToolCall`、`CommandExecution`、`DynamicToolCall`、`FileChange`、`WebSearch` → `tool_call`（结局取条目状态，MCP 结果带 `isError` 时为 `error`）；等待子 Agent 的 `CollabAgentToolCall` 中已完成的子 Agent 消息 → `subagent_message`，其他子 Agent 调用 → `tool_call`。其他类型的条目不读取。
 - 不写响应序号：`item_completed` 条目只带自身的标识，没有每次模型请求的边界，并行调用按完成顺序写出，Codex 的轮次因此整轮一段。
