@@ -87,8 +87,8 @@ class ActiveTopicResponse(BaseModel):
     topic_title: str
     topic_summary: str = ""
     last_turn: TopicLastTurnResponse | None = None
-    block_count: int = 0
-    total_tokens: int = 0
+    block_count: int = Field(default=0, description="话题收到的交互轮数")
+    total_tokens: int = Field(default=0, description="话题全部交互的 token 估算之和")
     model_used: str = Field(
         default="",
         description="最近 run 使用的模型展示名，空字符串表示尚未运行",

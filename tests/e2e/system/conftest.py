@@ -74,6 +74,7 @@ from hivememory.patchouli.services.memory_generation import MemoryGenerationFami
 from hivememory.patchouli.services.perception import PerceptionFamiliar
 from hivememory.patchouli.services.retrieval import RetrievalFamiliar
 from hivememory.patchouli.services.topic_working_set import TopicWorkingSet
+from tests.helpers.generation_bus import make_request_preparer
 
 
 class _VectorStore:
@@ -155,13 +156,6 @@ class _Extractor:
         ).model_dump_json()
 
 
-class _SummaryWriter:
-    """本轮不会达到折叠阈值；意外调用模型边界时直接令测试失败。"""
-
-    async def generate_summary(self, *_args: Any, **_context: Any) -> str:
-        raise AssertionError("this chat must not fold")
-
-
 @dataclass
 class PatchouliChatStack:
     """供公开 HTTP 验收使用的真实组件与外部存储替身。"""
@@ -210,7 +204,6 @@ async def patchouli_chat_stack(tmp_path) -> AsyncIterator[PatchouliChatStack]:
     )
     perception = PerceptionFamiliar(
         engine=MemoryPerceptionEngine(PerceptionEngineConfig(fold_token_threshold=999999)),
-        fold_summary_writer=_SummaryWriter(),
         topic_writer=None,
         store=short_term,
         # 为多轮会话样本预留话题容量；LRU 退役由资源归属层单独验证。
@@ -240,7 +233,9 @@ async def patchouli_chat_stack(tmp_path) -> AsyncIterator[PatchouliChatStack]:
     )
     events = RecordingRuntimeEventSink()
     controller = MemoryGenerationTaskController(
-        bus=local_bus, runtime_events=RuntimeEventPublisher(events)
+        bus=local_bus,
+        request_preparer=make_request_preparer(local_bus),
+        runtime_events=RuntimeEventPublisher(events),
     )
     coordinator = MemoryGenerationCoordinator(bus=local_bus, recent_block_limit=5)
 

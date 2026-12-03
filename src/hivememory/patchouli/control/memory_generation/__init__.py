@@ -14,12 +14,16 @@ from hivememory.patchouli.control.memory_generation.queue import (
     MemoryGenerationHandler,
     MemoryGenerationQueue,
 )
+from hivememory.patchouli.control.memory_generation.request_preparer import (
+    MemoryGenerationRequestPreparer,
+)
 
 __all__ = [
     "MemoryGenerationCoordinator",
     "MemoryGenerationHandle",
     "MemoryGenerationHandler",
     "MemoryGenerationQueue",
+    "MemoryGenerationRequestPreparer",
     "MemoryGenerationTaskController",
     "MemoryTaskEventEmitter",
 ]

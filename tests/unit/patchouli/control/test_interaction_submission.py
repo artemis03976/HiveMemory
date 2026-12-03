@@ -475,7 +475,7 @@ def test_codec_rejects_nested_noncanonical_payload(mutation: str) -> None:
 
 
 def test_default_lane_policy_leaves_the_time_limit_to_the_applying_side() -> None:
-    """lane 不设时限：应用的时限由应用的一方施加，等话题正在做的折叠不被截断。"""
+    """lane 不设时限：应用的时限由应用的一方施加，等占着话题的沉淀不被截断。"""
     queue = InteractionSubmissionQueue(AsyncMock(return_value="topic-1"))
 
     policy = queue.runtime.lanes[0].policy

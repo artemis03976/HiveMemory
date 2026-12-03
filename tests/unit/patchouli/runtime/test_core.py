@@ -10,6 +10,7 @@ from hivememory.config.patchouli import PatchouliConfig
 from hivememory.config.shared import SharedConfig
 from hivememory.core.contracts.runtime_events import RuntimeEventType
 from hivememory.core.models import WorkspaceIdentity
+from hivememory.engines.perception.fold_summary import FoldSummaryWriter
 from hivememory.engines.perception.models import TriggerReason
 from hivememory.infrastructure.model_service import ModelLoadState
 from hivememory.memory_library.adapters.short_term import JsonlShortTermStorage
@@ -30,6 +31,7 @@ from hivememory.patchouli.runtime.bus import PatchouliBus
 from hivememory.patchouli.runtime.core import PatchouliRuntime
 from hivememory.patchouli.services.perception import PerceptionFamiliar
 from hivememory.patchouli.services.topic_working_set import TopicWorkingSet
+from tests.helpers.llm import DEFAULT_LLM_PARAMS
 from tests.helpers.sessions import make_logical_block
 from tests.helpers.workspace import make_identity_scope
 
@@ -162,7 +164,6 @@ def _runtime_with_topic_logs(tmp_path, *, max_resident=5):
     runtime.memory_library.short_term = store
     runtime._services["perception"] = PerceptionFamiliar(
         engine=Mock(build_block=Mock()),
-        fold_summary_writer=Mock(),
         topic_writer=None,
         store=store,
         working_set=working_set,
@@ -377,6 +378,62 @@ class TestRuntimeRerankerAssembly:
 
         assert runtime.reranker_service is None
         reranker_factory.assert_not_called()
+
+
+class TestRuntimeSettlementFoldingAssembly:
+    """一次性沉淀的折叠由感知引擎提供：只在一次性生成且提取器开着时，折叠摘要的写作者交给感知引擎、
+    准备请求的组件要折叠；馆长按目录读原文，提取器关闭时一次性生成不读材料，两者都不折叠。"""
+
+    @staticmethod
+    def _assembly_kwargs(patchouli: dict) -> tuple[dict, dict]:
+        """组合根交给感知引擎与准备请求的组件的构造参数。"""
+        engine_cls = Mock()
+        preparer_cls = Mock()
+        with (
+            patch("hivememory.infrastructure.storage.QdrantMemoryStore"),
+            patch.object(PatchouliRuntime, "_build_memory_library", return_value=Mock()),
+            patch("hivememory.engines.perception.MemoryPerceptionEngine", engine_cls),
+            patch(
+                "hivememory.patchouli.control.memory_generation.MemoryGenerationRequestPreparer",
+                preparer_cls,
+            ),
+        ):
+            PatchouliRuntime(
+                patchouli_config=PatchouliConfig.model_validate(
+                    {**patchouli, "retrieval": {"reranker": {"enabled": False}}}
+                ),
+                shared_config=SharedConfig(),
+                llm_service=Mock(),
+                llm_params=DEFAULT_LLM_PARAMS,
+            )
+        return engine_cls.call_args.kwargs, preparer_cls.call_args.kwargs
+
+    def test_one_shot_settlement_with_extraction_folds_with_the_perception_fold_settings(self):
+        engine, preparer = self._assembly_kwargs(
+            {"perception": {"engine": {"fold_token_threshold": 65536}}}
+        )
+
+        assert isinstance(engine["fold_summary_writer"], FoldSummaryWriter)
+        assert engine["config"].fold_token_threshold == 65536
+        assert (preparer["settle_reads_toc"], preparer["settlement_folds"]) == (False, True)
+
+    @pytest.mark.parametrize(
+        "patchouli",
+        [
+            pytest.param(
+                {
+                    "generation": {"settle_mode": "librarian"},
+                    "perception": {"engine": {"summary_writer": {"type": "llm"}}},
+                },
+                id="librarian",
+            ),
+            pytest.param({"generation": {"extractor": {"enabled": False}}}, id="extractor-off"),
+        ],
+    )
+    def test_settlement_without_a_one_shot_reader_does_not_fold(self, patchouli):
+        engine, preparer = self._assembly_kwargs(patchouli)
+
+        assert (engine["fold_summary_writer"], preparer["settlement_folds"]) == (None, False)
 
 
 class TestRuntimeModelReadiness:

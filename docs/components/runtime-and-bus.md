@@ -23,7 +23,7 @@ related_docs:
   - docs/patchouli/generation.md
   - docs/governance/reliability/durability-and-recovery.md
   - docs/archive/plans/v0.6.1-local-work-queue-runtime.md
-last_reviewed: 2026-11-30
+last_reviewed: 2026-12-03
 ---
 
 # 运行时机制：总线、调度器与 Work Queue
@@ -194,8 +194,8 @@ retry-wait 与有限终态记录均不可恢复，因此当前入口只能声称
 同 ID 不同 canonical payload 被拒绝。应用失败（工作项终态未成功）的交互允许以同一 ID 重新提交，
 payload 可以不同，新提交以递增的尝试号区分工作项标识。为查重保留的旁路索引只存编码 payload 的摘要。
 `topic:{topic_id}` ordering key 只保证成功 apply 的 topic-local
-顺序，不代表执行时读取的 topic snapshot 或 Agent 因果顺序。队列只应用交互：话题的维护（折叠与写进展记录）
-由感知直接执行，不进队列；一轮写入时话题正被折叠占着，感知让它排队等折叠做完，等待不计入应用的时限。折叠与进展记录的语义见[短期记忆](../architecture/short-term-memory.md#44-折叠)第 4.3、4.4 节。
+顺序，不代表执行时读取的 topic snapshot 或 Agent 因果顺序。队列只应用交互：话题的维护（写进展记录与命名）
+由感知直接执行，不进队列，也不占用话题；一轮写入时话题正被沉淀（等待生成队列接纳）或删除占着，感知让它排队等它做完，等待不计入应用的时限。折叠只在一次性生成沉淀时、在生成任务里进行。进展记录与折叠的语义见[短期记忆](../architecture/short-term-memory.md#44-折叠)第 4.3、4.4 节。
 
 提交路由在 admission 后等待 applied gate 到终态或调用方给出的时限，只有 work `SUCCEEDED` 才以成功结局交回：
 任务进程不设时限，成功后才以实际所在的话题写入会话并交付终态；Import Bus 以 `import_bus.apply_wait_seconds`

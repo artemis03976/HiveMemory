@@ -142,6 +142,7 @@ def build_patchouli_route_bindings(
             PatchouliLocalRoutes.TOPIC_RECORD_GENERATED_MEMORIES,
             runtime.perception_familiar.record_generated_memories,
         ),
+        RouteBinding.of(PatchouliLocalRoutes.TOPIC_FOLD, runtime.perception_familiar.fold),
         RouteBinding.of(
             PatchouliLocalRoutes.TOPIC_RECORD_SETTLED, runtime.perception_familiar.record_settled
         ),

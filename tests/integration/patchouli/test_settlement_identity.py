@@ -5,6 +5,7 @@ import pytest
 from hivememory.config.patchouli import (
     ArtifactConfig,
     DeduplicatorConfig,
+    GenerationTranscriptConfig,
     MemoryPerceptionConfig,
     PerceptionEngineConfig,
 )
@@ -30,6 +31,7 @@ from hivememory.engines.generation.models import (
     GenerationRequest,
     GenerationTurn,
 )
+from hivememory.engines.perception.fold_summary import RuleFoldSummaryWriter
 from hivememory.engines.perception.memory_perception_engine import MemoryPerceptionEngine
 from hivememory.memory_library.adapters.artifact import FilesystemArtifactStorageAdapter
 from hivememory.memory_library.adapters.long_term import FileBasedStorageAdapter
@@ -47,6 +49,9 @@ from hivememory.patchouli.contracts.local_routes import PatchouliLocalRoutes
 from hivememory.patchouli.contracts.memory_tasks import MemoryGenerationTaskStatus
 from hivememory.patchouli.control.memory_generation.controller import MemoryGenerationTaskController
 from hivememory.patchouli.control.memory_generation.coordinator import MemoryGenerationCoordinator
+from hivememory.patchouli.control.memory_generation.request_preparer import (
+    MemoryGenerationRequestPreparer,
+)
 from hivememory.patchouli.runtime.bus import PatchouliBus
 from hivememory.patchouli.services.memory_generation import MemoryGenerationFamiliar
 from hivememory.patchouli.services.perception import PerceptionFamiliar
@@ -63,13 +68,6 @@ class _Clock:
 
     def __call__(self) -> float:
         return self.value
-
-
-class _SummaryWriter:
-    """LLM 折叠端口替身；本测试的阈值不触发折叠。"""
-
-    async def generate_summary(self, _blocks, **_context):
-        raise AssertionError("settlement identity test must not fold")
 
 
 class _Extractor:
@@ -228,8 +226,21 @@ async def test_settle_scan_persists_public_memory_without_merging_similar_privat
         artifact_store=artifacts,
     )
     bus = PatchouliBus()
+    # 与组合根相同：一次性生成、提取器开着，准备请求的组件要折叠，感知引擎持有折叠摘要的写作者。
+    perception_engine = MemoryPerceptionEngine(
+        PerceptionEngineConfig(fold_token_threshold=999999),
+        fold_summary_writer=RuleFoldSummaryWriter(),
+    )
     coordinator = MemoryGenerationCoordinator(bus=bus, recent_block_limit=5)
-    controller = MemoryGenerationTaskController(bus=bus)
+    controller = MemoryGenerationTaskController(
+        bus=bus,
+        request_preparer=MemoryGenerationRequestPreparer(
+            bus=bus,
+            transcript_config=GenerationTranscriptConfig(),
+            settle_reads_toc=False,
+            settlement_folds=True,
+        ),
+    )
     generation = MemoryGenerationFamiliar(
         generation_engine=MemoryGenerationEngine(
             mid_term=mid_term,
@@ -242,11 +253,10 @@ async def test_settle_scan_persists_public_memory_without_merging_similar_privat
     bus.register(PatchouliLocalRoutes.GENERATION_SUBMIT_SETTLEMENT, coordinator.submit_settlement)
     bus.register(PatchouliLocalRoutes.MEMORY_TASK_SUBMIT_GENERATION, controller.submit_generation)
     bus.register(PatchouliLocalRoutes.GENERATION_EXECUTE_SPEC, generation.execute)
-    register_topic_routes(bus, store)
+    register_topic_routes(bus, store, engine=perception_engine)
     clock = _Clock()
     perception = PerceptionFamiliar(
-        engine=MemoryPerceptionEngine(PerceptionEngineConfig(fold_token_threshold=999999)),
-        fold_summary_writer=_SummaryWriter(),
+        engine=perception_engine,
         topic_writer=None,
         store=store,
         working_set=TopicWorkingSet(clock=clock),

@@ -161,7 +161,7 @@ async def test_http_read_search_agent_rejects_model_write_without_registering_in
         assert "sys_write_file" in prompt
         # 结构化权限错误在真实交互记录中验收，不能只依赖自然语言回复。
         topic = stack.short_term.get(workspace, done["topic_id"])
-        (block,) = topic.blocks
+        (block,) = topic.interactions
         (call,) = [event for event in block.turn.turn_events if event.kind == "tool_call"]
         assert call.status == "error"
         assert '<error code="mtp.permission.denied"' in call.result
@@ -351,7 +351,7 @@ async def test_http_chat_with_only_search_completes_with_executor_visible_inputs
 
         # finalize 由 system 执行，真实话题记录的发起者仍是本轮的执行者。
         topic = stack.short_term.get(workspace, done["topic_id"])
-        (block,) = topic.blocks
+        (block,) = topic.interactions
         assert block.turn.identity == actor
         assert block.user_message == message
         assert block.reply_text == "系统阶段验收完成"

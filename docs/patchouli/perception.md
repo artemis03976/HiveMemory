@@ -16,7 +16,7 @@ related_contracts:
 related_docs:
   - docs/architecture/short-term-memory.md
   - docs/workspace/README.md
-last_reviewed: 2026-12-01
+last_reviewed: 2026-12-03
 ---
 
 # 感知：交互的接收
@@ -66,12 +66,11 @@ InteractionPayload（构造时已校验一轮的不变量）
   -> LogicalBlock
   -> ShortTermMemoryStore.append_interaction：日志追加一条 interaction 记录，
      读取值的交互记录随之追加   应用到此完成
-  -> needs_fold：开始一次折叠（话题的维护，这一轮不等它）-> fold_topic（折叠，见短期记忆第 4.4 节）
-  -> 不需要折叠、话题还没有命名：开始一次命名（话题的维护，这一轮不等它）
+  -> 话题还没有命名：开始一次命名（话题的维护，这一轮不等它）
      -> name_topic（命名，见短期记忆第 4.7 节）
 ```
 
-任务进程与 Import Bus 以同一封口函数封口，经 root API 的提交交互调用同一条公开提交路由，载荷原样提交。两者先进入同一 `InteractionSubmissionQueue`，再由 `PerceptionFamiliar.receive_interaction()` 编排 `MemoryPerceptionEngine.build_block()`（纯算法）、占用（话题正被折叠或沉淀占着时排队等，等待不计入应用的时限）与 Store 写入，不存在导入专用的扁平文本主链，也不存在中间感知层。应用在写入后即完成，不执行折叠，也不命名；话题需要折叠时，感知在这次写入之后另行开始一次折叠，否则话题还没有命名时开始一次命名，两者都作为话题的维护直接执行，同一话题同时至多一件，这一轮不等它们。
+任务进程与 Import Bus 以同一封口函数封口，经 root API 的提交交互调用同一条公开提交路由，载荷原样提交。两者先进入同一 `InteractionSubmissionQueue`，再由 `PerceptionFamiliar.receive_interaction()` 编排 `MemoryPerceptionEngine.build_block()`（纯算法）、占用（话题正被沉淀或删除占着时排队等，等待不计入应用的时限）与 Store 写入，不存在导入专用的扁平文本主链，也不存在中间感知层。应用在写入后即完成，不命名；话题还没有命名时，感知在这次写入之后另行开始一次命名，作为话题的维护直接执行，与写进展记录一样不占用话题，同一话题同时至多一件维护，这一轮不等它。感知自己从不触发折叠：折叠只在一次性生成沉淀时、由生成任务准备请求时经本地路由 `topic.fold` 请求，感知先读话题当前的折叠记录（同一话题排在前面的沉淀在冻结之后可能已经折过），感知引擎判断要不要再折叠并写好这一次的摘要，感知把它写回话题（退役话题在日志删除之前同样写回），并交回这次生成要用的全部折叠记录（`fold`，见[短期记忆](../architecture/short-term-memory.md#44-折叠)第 4.4 节）。
 
 结构化摄入的边界来自外部 harness 的真实事件形态：Import Bus 接收的一轮整轮记录中，用户消息由服务端写为序号 0 的事件，其后是助手正文、思考与工具调用三类事件。两种来源写出的事件同形，来源之间真实存在的差异只体现为取值：调用 HiveMemory 能力（Alice 的 MTP 指令、外部 harness 经 HiveMemory MCP 工具的检索、读取、写入与更新）带动词与作用对象，外部工具带工具名，下游不判断来源。思考、工具调用与工具返回必须以 `TurnEvent` 保留，不能为了生成一段看似完整的 transcript 而提前丢弃。
 
@@ -90,18 +89,17 @@ InteractionPayload（构造时已校验一轮的不变量）
 
 ## 3. MemoryPerceptionEngine
 
-`MemoryPerceptionEngine` 是无状态的摄入与折叠算法引擎，职责只有三项：
+`MemoryPerceptionEngine` 是短期记忆的摄入与折叠引擎，职责只有两项：
 
 - `build_block`: 把 `InteractionPayload` 转化为不可变 `LogicalBlock` 并估算 token。块的 `total_tokens` 是对整轮渲染材料的估算：用户消息、助手正文、思考、能力调用的一行摘要与外部工具步骤，只有外部工具结果按 `patchouli.generation.transcript.max_result_chars` 截断，折叠阈值因此直接反映生成实际看到的材料；能力调用读回的记忆不渲染，也不计入；
-- `should_fold`: 判断话题工作视图的 token 是否超过折叠阈值；
-- `select_blocks_to_fold`: 选择待折叠的旧 blocks 前缀（保留最近 N 个）。
+- `fold`: 为一次性沉淀折叠。输入冻结的交互与感知读到的话题当前的折叠记录：最后一次折叠之后的原文的 token 严格超过 `fold_token_threshold` 时，把其中除最近 `fold_retain_recent_blocks` 轮之外的轮次交给它持有的折叠摘要写作者写摘要，返回这一次的 `TopicFold`；不超过、或都在保留的轮次里时返回 `None`。写作者只在一次性生成且提取器开着时由组合根交给引擎，没有时引擎不提供折叠。感知只在生成任务经 `topic.fold` 请求时调用它。
 
-什么时候折叠与命名、折叠摘要的写作者与话题的写作者（写进展记录与命名），见[短期记忆](../architecture/short-term-memory.md#44-折叠)第 4.4、4.7 与 10.1 节。
+什么时候折叠与命名、折叠摘要的写作者（由感知引擎持有）与话题的写作者（写进展记录与命名，由感知持有），见[短期记忆](../architecture/short-term-memory.md#44-折叠)第 4.4、4.7 与 10.1 节。
 
-引擎总是建立，感知没有关闭开关。Engine 不持有 Store / Queue 与写作者，也不导入 `hivememory.patchouli.*`，可被其他 runtime 复用、可纯单元测试。
+引擎总是建立，感知没有关闭开关。Engine 不持有 Store / Queue 与话题的写作者，也不导入 `hivememory.patchouli.*`，可被其他 runtime 复用、可单元测试。
 
 ## 4. 当前限制
 
 - token 统计是对整轮材料（只截断工具结果）的估算，不是模型级精确 tokenizer 预算；
-- 块的 token 统计计入完整的思考、工具参数与截断后的工具结果，工具密集的轮次会更早触发折叠；单个轮次没有总量上限，用模型写折叠摘要时的近期事件同样包含这些材料，输入越大越可能触及 `summary_timeout_seconds` 或超出模型窗口，这一次的折叠摘要只剩代码从原文取出的部分；
+- 块的 token 统计计入完整的思考、工具参数与截断后的工具结果，工具密集的轮次会更早触发按量写进展记录、按量沉淀与一次性沉淀的折叠；单个轮次没有总量上限，写进展记录与用模型写折叠摘要时的输入同样包含这些材料，输入越大越可能触及 `summary_timeout_seconds` 或超出模型窗口：进展记录这一次写不成，折叠摘要只剩代码从原文取出的部分；
 - 旧文档中的 `assistant_message` fallback、扁平 `context_messages` 和 Perception 私有 `InteractionPayload` 均已退出主路径。

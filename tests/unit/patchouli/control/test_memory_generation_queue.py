@@ -57,7 +57,7 @@ from hivememory.patchouli.control.memory_generation.queue import (
     memory_generation_failure_reason,
 )
 from hivememory.prompts.transcript import GenerationTranscriptBuilder
-from tests.helpers.generation_bus import make_generation_bus
+from tests.helpers.generation_bus import make_generation_bus, make_request_preparer
 from tests.helpers.memory import make_memory_identity_scope, make_memory_metadata
 from tests.helpers.sessions import make_logical_block
 
@@ -108,6 +108,7 @@ def _controller(
 ) -> MemoryGenerationTaskController:
     return MemoryGenerationTaskController(
         bus=bus,
+        request_preparer=make_request_preparer(bus),
         queue_policy=QueuePolicy(
             capacity=16,
             max_concurrency=max_concurrency,
@@ -627,6 +628,7 @@ def test_memory_generation_rejects_multiple_attempt_policy() -> None:
     with pytest.raises(ValueError, match="requires max_attempts=1"):
         MemoryGenerationTaskController(
             bus=bus,
+            request_preparer=make_request_preparer(bus),
             queue_policy=QueuePolicy(
                 capacity=16,
                 max_concurrency=1,
@@ -637,7 +639,10 @@ def test_memory_generation_rejects_multiple_attempt_policy() -> None:
 
 @pytest.mark.asyncio
 async def test_memory_generation_submit_requires_explicit_start() -> None:
-    controller = MemoryGenerationTaskController(bus=Mock(request=AsyncMock(), publish=AsyncMock()))
+    bus = Mock(request=AsyncMock(), publish=AsyncMock())
+    controller = MemoryGenerationTaskController(
+        bus=bus, request_preparer=make_request_preparer(bus)
+    )
 
     with pytest.raises(WorkQueueStoppedError, match="must be started"):
         await controller.submit_generation(_spec())
@@ -648,7 +653,10 @@ async def test_default_policy_does_not_retry_generation_side_effects() -> None:
     execute = AsyncMock(
         side_effect=ConnectionError("generation may already have written partial results")
     )
-    controller = MemoryGenerationTaskController(bus=make_generation_bus(execute))
+    bus = make_generation_bus(execute)
+    controller = MemoryGenerationTaskController(
+        bus=bus, request_preparer=make_request_preparer(bus)
+    )
     await controller.start()
 
     try:

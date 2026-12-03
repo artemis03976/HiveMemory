@@ -21,9 +21,8 @@
   在停满阈值的时刻再看一次；最后一轮之后视为话题停下，这样写下的一条标出 ``after_last_turn``。是否
   该写由生产的判定规则决定；同一话题的各条按顺序写，第 k 条的输入含前 k−1 条。
 - 写失败时与生产相同：这一段记下失败，有新的一轮之前不再写。
-- 不模拟折叠：还没整理的轮次全部以原文交给写作者。话题文件中的折叠记录出自当时的配置与当时的摘要
-  写法，不代表现在的折叠；``exceeds_fold_threshold_at`` 是按现在的折叠阈值、工作视图第一次超过它的
-  轮次号，从这一轮起，生产中写作者看到的是折叠摘要加之后的原文，与回放不同。
+- 写作者读上一条覆盖到的位置之后的全部原文，与生产相同。话题文件中的折叠记录出自当时的配置与当时的
+  摘要写法，回放不用它们。
 - 不模拟话题池、为写入或读当前话题确定话题时的重新计时与重启：话题按导出时的归属与各轮写入时间回放。
   解码不了旧轮次的话题（``skipped_turns`` 不为 0）交互记录不完整，不回放。
 
@@ -37,10 +36,9 @@
 ``write`` 另有正文 ``text`` 与指回原文的 ``from_turn_id``、``to_turn_id``、``to_event_seq``，失败的
 一条 ``text`` 为 null 并带错误类名。
 
-替换提示词：``--prompts`` 给出一个目录，其中 ``system_prompt.txt``、``user_prompt.txt``、
-``previous_record_empty.txt`` 与 ``folded_summaries_empty.txt`` 有哪个就替换哪个，其余沿用代码中
-当前语言的版本；``user_prompt`` 的占位必须正好是 ``{previous_record}``、``{folded_summaries}`` 与
-``{interactions}``。
+替换提示词：``--prompts`` 给出一个目录，其中 ``system_prompt.txt``、``user_prompt.txt`` 与
+``previous_record_empty.txt`` 有哪个就替换哪个，其余沿用代码中当前语言的版本；``user_prompt`` 的
+占位必须正好是 ``{previous_record}`` 与 ``{interactions}``。
 """
 
 from __future__ import annotations
@@ -82,7 +80,7 @@ from hivememory.core.models import (
     TurnRecord,
     validate_turn_events,
 )
-from hivememory.engines.perception import progress_record as progress_record_module
+from hivememory.engines.perception import topic_writer as topic_writer_module
 from hivememory.engines.perception.material import render_turn_text
 from hivememory.engines.perception.topic_writer import TopicWriter
 from hivememory.i18n import get_progress_record_prompt_text, set_language
@@ -98,8 +96,8 @@ from hivememory.patchouli.services.perception import PerceptionFamiliar
 from hivememory.utils.json_parser import JSONParseError
 from hivememory.utils.token_estimator import estimate_tokens
 
-PROMPT_KEYS = ("system_prompt", "user_prompt", "previous_record_empty", "folded_summaries_empty")
-USER_PROMPT_FIELDS = {"previous_record", "folded_summaries", "interactions"}
+PROMPT_KEYS = ("system_prompt", "user_prompt", "previous_record_empty")
+USER_PROMPT_FIELDS = {"previous_record", "interactions"}
 
 # 写作者的预期失败：超时、提供商失败与不合格的输出（含输出不合模型时的校验错误）；其余异常是程序
 # 错误，照常抛出。
@@ -210,16 +208,6 @@ def topic_blocks(
     return blocks
 
 
-def exceeds_fold_threshold_at(blocks: Sequence[LogicalBlock], threshold: int) -> int | None:
-    """不折叠时，工作视图第一次超过折叠阈值的轮次号（从 1 数起）；从不超过时为 None。"""
-    total = 0
-    for number, block in enumerate(blocks, start=1):
-        total += block.total_tokens
-        if total > threshold:
-            return number
-    return None
-
-
 async def replay_topic(
     row: dict[str, Any],
     blocks: Sequence[LogicalBlock],
@@ -304,16 +292,13 @@ async def replay_topic(
     return entries
 
 
-def topic_row(
-    row: dict[str, Any], blocks: Sequence[LogicalBlock], fold_threshold: int
-) -> dict[str, Any]:
+def topic_row(row: dict[str, Any], blocks: Sequence[LogicalBlock]) -> dict[str, Any]:
     """一个话题的输出行中不随这次回放变化的部分。"""
     return {
         "topic_id": row["topic_id"],
         "topic_title": row["topic_title"],
         "turns": len(blocks),
         "total_tokens": sum(block.total_tokens for block in blocks),
-        "exceeds_fold_threshold_at": exceeds_fold_threshold_at(blocks, fold_threshold),
     }
 
 
@@ -344,7 +329,7 @@ async def plan(args: argparse.Namespace) -> None:
         )
         results.append(
             {
-                **topic_row(row, blocks, perception.engine.fold_token_threshold),
+                **topic_row(row, blocks),
                 "entries": [
                     {key: value for key, value in entry.items() if key != "text"}
                     for entry in entries
@@ -357,8 +342,7 @@ async def plan(args: argparse.Namespace) -> None:
     print(
         f"topics={len(results)} incomplete_skipped={incomplete} entries={len(entries)} "
         f"by_reason={dict(reasons)} after_last_turn={sum(e['after_last_turn'] for e in entries)} "
-        f"covered_tokens={sum(e['covered_tokens'] for e in entries)} "
-        f"exceeds_fold_threshold={sum(r['exceeds_fold_threshold_at'] is not None for r in results)}"
+        f"covered_tokens={sum(e['covered_tokens'] for e in entries)}"
     )
 
 
@@ -397,12 +381,12 @@ def prompts_replaced(overrides: dict[str, str]) -> Iterator[None]:
             overrides[key] if key in overrides else get_progress_record_prompt_text(key, language)
         )
 
-    setattr(progress_record_module, "get_progress_record_prompt_text", read)
+    setattr(topic_writer_module, "get_progress_record_prompt_text", read)
     try:
         yield
     finally:
         setattr(
-            progress_record_module,
+            topic_writer_module,
             "get_progress_record_prompt_text",
             get_progress_record_prompt_text,
         )
@@ -489,7 +473,7 @@ async def write(args: argparse.Namespace) -> None:
             append_jsonl(
                 args.out,
                 {
-                    **topic_row(row, blocks, perception.engine.fold_token_threshold),
+                    **topic_row(row, blocks),
                     "run": run,
                     "entries": entries,
                 },

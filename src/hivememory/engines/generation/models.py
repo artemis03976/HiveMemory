@@ -403,8 +403,10 @@ class GenerationRequest(BaseModel):
     progress_record: tuple[TopicProgressEntry, ...] = Field(
         default_factory=tuple,
         description=(
-            "馆长按目录读取时的目录：冻结材料时话题的进展记录，这时 context 是话题的全部交互。"
-            "为空时馆长的材料就是 context 本身"
+            "话题的进展记录。馆长沉淀时是目录：冻结材料时话题的进展记录，这时 context 是话题的"
+            "全部交互，为空时馆长的材料就是 context 本身。主动写入（WRITE/UPDATE）时是背景："
+            "提交时话题的进展记录，在材料中作为一节放在 context 的各轮之前，不可引用。一次性"
+            "沉淀不带"
         ),
     )
 

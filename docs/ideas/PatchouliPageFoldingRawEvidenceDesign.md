@@ -31,16 +31,16 @@ last_reviewed: 2026-12-01
 
 ## 0. Topic 之后的原始证据保存与生成材料
 
-从 Topic 往后的链路已经实现：Topic 保存全部交互记录与折叠记录，折叠只推进工作视图；结算冻结全部记录，来源 InteractionArtifact 覆盖已折叠的轮次并带折叠记录（[短期记忆](../architecture/short-term-memory.md)、[Artifacts](../patchouli/artifacts.md)）。交到 Topic 之前的环节（Session 侧的保存、进程与入口的交接、会话持久化）与第 7 节的保存承诺，是本文仍开放的范围。
+从 Topic 往后的链路已经实现：Topic 保存全部交互记录与折叠记录，折叠只推进折叠位置、不丢弃原文；结算冻结全部记录，来源 InteractionArtifact 覆盖已折叠的轮次并带折叠记录（[短期记忆](../architecture/short-term-memory.md)、[Artifacts](../patchouli/artifacts.md)）。交到 Topic 之前的环节（Session 侧的保存、进程与入口的交接、会话持久化）与第 7 节的保存承诺，是本文仍开放的范围。
 
 ### 0.1 已定的设计
 
 - **不截断一轮交互**：一轮交互的内容不被任何一个上限数字截断，最多只限制单次工具调用的结果（`max_result_chars`）。工具输出可能是整份文件或日志，其余内容是对话与推理本身，任何一个单轮或单条的上限数字都会截掉一轮的过程。
 - **价值不由入口判定**：结算不按入口的价值标记筛选材料，`worth_saving` 已移除；价值体系另行重新设计，不在现有信号上增补。
-- **R-1 不分片**：完整材料超出提取模型的窗口时，不按范围分片生成。话题本来就是用来聚合同一语义的片段，再按范围分片生成，相当于人为打散这一结构；按范围分片、再由后台异步 refinement 的做法同样不采用。单个超大轮次照常接收、照常触发话题折叠；生成继续读取话题的工作视图（`fold_summary` 与未折叠的 blocks），完整资料只做保存。
-- **R-2 Topic 完整资料的保全**：Topic 在原始数据上按顺序保存全部接收到的交互记录，以及一份话题折叠的记录，作为之后来源 Artifact 的数据。折叠因此只推进工作视图，不丢弃原文。
+- **R-1 不分片**：完整材料超出提取模型的窗口时，不按范围分片生成。话题本来就是用来聚合同一语义的片段，再按范围分片生成，相当于人为打散这一结构；按范围分片、再由后台异步 refinement 的做法同样不采用。单个超大轮次照常接收；一次性生成在沉淀时照常折叠，读各次折叠的摘要与最后一次折叠之后的原文，完整资料只做保存。
+- **R-2 Topic 完整资料的保全**：Topic 在原始数据上按顺序保存全部接收到的交互记录，以及一份话题折叠的记录，作为之后来源 Artifact 的数据。折叠因此只推进折叠位置，不丢弃原文。
 
-现状中的一个缺口：工作视图在单轮上百次工具调用这类情况下仍可能超出提取模型的窗口，任务以 `model_context_window_exceeded` 失败，原文留在来源 InteractionArtifact 中但没有记忆引用它（[记忆生成](../patchouli/generation.md#8-当前限制)第 8 节）；这类材料怎样消费，随[长 Turn Idea](./long-running-agent-intra-turn-context-folding.md)的分段一起考虑，属于短期记忆 V2。
+现状中的一个缺口：一次性生成的材料在单轮上百次工具调用这类情况下仍可能超出提取模型的窗口，任务以 `model_context_window_exceeded` 失败，原文留在来源 InteractionArtifact 中但没有记忆引用它（[记忆生成](../patchouli/generation.md#8-当前限制)第 8 节）；这类材料怎样消费，随[长 Turn Idea](./long-running-agent-intra-turn-context-folding.md)的分段一起考虑，属于短期记忆 V2。
 
 ## 1. 问题与范围
 
@@ -62,8 +62,8 @@ last_reviewed: 2026-12-01
 |:---|:---|:---|
 | Session | [ConversationSessionService](../../src/hivememory/workspace/sessions/service.py)按封口顺序保存 `ConversationTurn` 与 payload 深拷贝；有容量限制，同会话只允许一个进程认领；删除不级联 Topic/Memory，关闭时清空（[会话资源](../workspace/sessions.md)） | 进程内记录，没有编辑、回退、分支或会话持久化；保存范围受 payload 与生产者实际输出约束 |
 | 主动交接 | [交互封口](../../src/hivememory/core/protocol/sealing.py)组装 `InteractionPayload`；任务进程对有输出的 completed/cancelled/failed 封口、写入会话并提交交互 | 只在轮次封口时交接；Session 写入与 Patchouli 应用不是跨系统原子事务 |
-| Topic | [PerceptionFamiliar](../../src/hivememory/patchouli/services/perception.py)按顺序保存全部交互记录与折叠记录，工作视图由二者派生，折叠只推进工作视图 | 每个话题一条只追加的日志，发生时落盘，正常关闭与进程崩溃之后都读回（不 fsync，断电可能丢失最后几行）；退役前保存全部记录，没有容量上限以外的背压（[短期记忆](../architecture/short-term-memory.md#7-保存与重启)） |
-| 沉淀与生成 | [TopicSettleMaterial](../../src/hivememory/engines/perception/models.py)冻结全部记录，不按入口价值标记筛选；[生成协调器](../../src/hivememory/patchouli/control/memory_generation/coordinator.py)构建模型视图与 `InteractionArtifactInput`；主动写入取话题的折叠摘要与最近几个 block | 生成读取工作视图，不读取已折叠的原文；模型选择不能证明全部资料已保存 |
+| Topic | [PerceptionFamiliar](../../src/hivememory/patchouli/services/perception.py)按顺序保存全部交互记录与折叠记录，折叠只推进折叠位置；一次性生成的材料在沉淀任务里由二者推出 | 每个话题一条只追加的日志，发生时落盘，正常关闭与进程崩溃之后都读回（不 fsync，断电可能丢失最后几行）；退役前保存全部记录，没有容量上限以外的背压（[短期记忆](../architecture/short-term-memory.md#7-保存与重启)） |
+| 沉淀与生成 | [TopicSettleMaterial](../../src/hivememory/engines/perception/models.py)冻结全部记录，不按入口价值标记筛选；[生成协调器](../../src/hivememory/patchouli/control/memory_generation/coordinator.py)构建模型视图与 `InteractionArtifactInput`；主动写入取话题的进展记录与最近几轮 | 一次性生成读折叠摘要，不读取已折叠的原文；模型选择不能证明全部资料已保存 |
 | 来源 Artifact | [InteractionArtifactBuilder](../../src/hivememory/engines/artifacts/interaction.py)冻结交到它的全部记录，覆盖已折叠的轮次；来源 InteractionArtifact 在生成之前捕获 | 捕获是 best-effort，不能据此宣称完整证据必然保存；强制写入的 Memory version artifact 是另一项承诺 |
 
 Session 是进程内资源，不跨重启恢复；Topic 的日志跨重启读回，Artifact 已有文件保存能力。
@@ -97,11 +97,11 @@ flowchart TD
 
 不要求每层再建一份独立物理副本。共享正文、快照或引用的取舍，以各自生命周期内可兑现的读取保障为准；引用若依赖 Session 不被删除，就还没有完成向 Topic 的独立资料交接。
 
-## 4. 完整资料与有界工作视图
+## 4. 完整资料与一次性生成的材料
 
-Topic 完整资料保存“有哪些来源材料”；`fold_summary + recent_blocks` 等派生视图回答“当前分析或生成看什么”。两者独立演进：page folding 只推进后者，既不决定原文是否值得保存，也不自动宣告该段材料已被物化为正式记忆。
+Topic 完整资料保存“有哪些来源材料”；一次性生成的材料（折叠摘要加折叠位置之后的原文）回答“这一次生成看什么”。两者独立演进：page folding 只推进折叠位置，既不决定原文是否值得保存，也不自动宣告该段材料已被物化为正式记忆。
 
-这不要求 active blocks 始终保留全部历史：把所有正文留在同一个活跃输入中，Perception 就要同时管理模型窗口和资料保全，settlement extractor 仍可能超出上下文窗口。在 Topic 所有权下分开完整资料与工作窗口已经实现：Topic 按顺序保存全部交互记录与折叠记录，工作视图由它们派生（[短期记忆](../architecture/short-term-memory.md)）。
+这不要求 active blocks 始终保留全部历史：把所有正文留在同一个活跃输入中，Perception 就要同时管理模型窗口和资料保全，settlement extractor 仍可能超出上下文窗口。在 Topic 所有权下分开完整资料与工作窗口已经实现：Topic 按顺序保存全部交互记录与折叠记录，折叠只推进折叠位置，一次性生成的材料在沉淀任务里由二者推出（[短期记忆](../architecture/short-term-memory.md)）。
 
 Alice compact 和 Topic folding 可以复用 token 计算、分段与摘要校验等机制，但拥有独立覆盖范围、检查点和保留策略。Alice 已压缩的进度不能证明 Patchouli 已接收资料，Topic 已折叠也不能证明 Memory 已生成。详细设计由[压缩 Idea](./short-term-memory-and-context-compaction.md)维护。
 

@@ -112,7 +112,7 @@ async def test_http_import_turn_forms_interaction_in_patchouli(patchouli_chat_st
         "interaction_id": accepted.json()["interaction_id"],
     }
     [topic] = stack.short_term.list_by_workspace(workspace)
-    [block] = topic.blocks
+    [block] = topic.interactions
     assert block.turn.identity.agent_id == "claude_code"
     assert block.user_message == "为什么部署脚本失败了"
     assert block.reply_text == "脚本缺少执行权限"

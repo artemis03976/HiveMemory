@@ -105,7 +105,7 @@ last_reviewed: 2026-12-01
 
 材料的约束（候选）：先取得材料契约所选时点的全部可用材料，再按生成预算编译，不让 adapter 截取最近几条代替领域读取，已折叠且未保存的原文无法恢复；话题缺失、越权、为空与读取失败分别表达，缺失不等于空材料；生成侧只提供材料约束，不决定是否创建空话题；意图接纳后物化失败，不回滚已应用的交互，话题清理不影响已接纳任务依赖的资料。
 
-**现状**：主动写入生成时的材料是话题的折叠摘要与最近若干个已完成的轮次，话题不存在时按空材料生成；写入前的 hook 只为工具参数补上当前一轮的用户消息与之前几轮的文本，用于确定话题，不带本轮的工具事件（[生成协调](../../src/hivememory/patchouli/control/memory_generation/coordinator.py)、[Claude Code hooks](../../integrations/hivememory/connector/claude_code/hooks.py)）。
+**现状**：主动写入生成时的材料是话题的进展记录与交互记录中最近若干轮的原文，话题不存在时按空材料生成；写入前的 hook 只为工具参数补上当前一轮的用户消息与之前几轮的文本，用于确定话题，不带本轮的工具事件（[生成协调](../../src/hivememory/patchouli/control/memory_generation/coordinator.py)、[Claude Code hooks](../../integrations/hivememory/connector/claude_code/hooks.py)）。
 
 主动写入生成时能拿到什么材料，是阻塞问题 `path-meet`（第 7 节）。
 

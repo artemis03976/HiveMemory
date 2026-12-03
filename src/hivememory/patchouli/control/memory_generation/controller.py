@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import dataclasses
 import logging
 import uuid
 from collections import Counter, OrderedDict
@@ -47,6 +46,9 @@ from hivememory.patchouli.control.memory_generation.queue import (
     MemoryGenerationHandle,
     MemoryGenerationQueue,
     MemoryGenerationResults,
+)
+from hivememory.patchouli.control.memory_generation.request_preparer import (
+    MemoryGenerationRequestPreparer,
 )
 from hivememory.patchouli.control.memory_generation.saved_work import (
     RestoredWorkReport,
@@ -114,12 +116,14 @@ class MemoryGenerationTaskController:
         self,
         *,
         bus: PatchouliBus,
+        request_preparer: MemoryGenerationRequestPreparer,
         runtime_events: RuntimeEventPublisher | None = None,
         memory_queue: MemoryGenerationQueue | None = None,
         queue_policy: QueuePolicy | None = None,
         pending_atom_settler: PendingAtomSettler | None = None,
     ) -> None:
         self._bus = bus
+        self._request_preparer = request_preparer
         self._pending_atom_settler = pending_atom_settler or PendingAtomSettler(bus)
         events = runtime_events or RuntimeEventPublisher(NullRuntimeEventSink())
         self._task_events = MemoryTaskEventEmitter(events)
@@ -294,28 +298,15 @@ class MemoryGenerationTaskController:
         spec: MemoryGenerationTaskSpec,
         on_commit_started: Callable[[], None],
     ) -> list[MemoryGenerationResult]:
-        """由队列 handler 调用现有的记忆生成数据面。
+        """队列 handler：每个任务不论来源都按同样三步执行，来源之间的差别都收在第一步。
 
-        本话题生成的记忆记在话题上。WRITE 与 SETTLE 执行时经 ``topic.get_generated_memories`` 读取话题当前的
-        记录并入请求，话题已经退役、日志还在时同样读得到；沉淀的请求另带着冻结材料时的那份，
-        升级之前保存的沉淀的话题不在话题池里，只有这一份。在执行时而不是接纳时读取：同一话题
-        先后派发的写入，前一条完成后，后一条执行时才能看到它。生成 lane 只让同一话题的沉淀
-        依次执行，写入不按话题排序：沉淀开始时仍在执行的同话题写入不在记录中，它与被动草稿
-        之间照旧按查重处理。数据面返回后，本话题新生成的记忆与合并改指经 ``topic.record_generated_memories``
-        记回话题，仍在这个 handler 内：同一话题的下一次沉淀开始时，话题上的记录已经包含它们。
+        1. 准备请求（:class:`MemoryGenerationRequestPreparer`），一次性沉淀需要的折叠也在这一步；
+        2. ``generation.execute_spec``：数据面提取、查重与提交；
+        3. 数据面返回后，本话题新生成的记忆与合并改指经 ``topic.record_generated_memories`` 记回
+           话题，仍在这个 handler 内：同一话题的下一次沉淀开始时，话题上的记录已经包含它们。
         """
 
-        if spec.source in {MemoryGenerationSource.SETTLE, MemoryGenerationSource.WRITE}:
-            # 同一话题的沉淀按话题顺序键依次执行，前一次在自己的 handler 里记下生成的记忆之后才轮到
-            # 后一次；退役话题的日志只在最后一次沉淀完成、没有未沉淀的交互时才删除，重启时随
-            # 日志重放，所以随退役执行的最后一次沉淀一定读得到排在它前面的沉淀写下的记忆。
-            recorded = await self._bus.request(
-                PatchouliLocalRoutes.TOPIC_GET_GENERATED_MEMORIES,
-                spec.topic_id,
-                belong_to=spec.belong_to,
-            )
-            if recorded:
-                spec = _with_topic_generated_memories(spec, recorded)
+        spec = await self._request_preparer.prepare(spec)
         results: list[MemoryGenerationResult] = await self._bus.request(
             PatchouliLocalRoutes.GENERATION_EXECUTE_SPEC,
             spec,
@@ -892,16 +883,6 @@ def _shutdown_cancel_reason(spec: MemoryGenerationTaskSpec) -> str:
 def _finished_at(task: MemoryGenerationTask) -> datetime:
     """已结束任务的结束时间；领域终态总带结束时间，缺少时以创建时间排序。"""
     return task.finished_at or task.created_at
-
-
-def _with_topic_generated_memories(
-    spec: MemoryGenerationTaskSpec, generated: frozenset[str]
-) -> MemoryGenerationTaskSpec:
-    """把本话题当前生成的记忆并入任务规范；沉淀任务已带有冻结材料时的记录。"""
-
-    ids = spec.request.topic_generated_memory_ids | generated
-    request = spec.request.model_copy(update={"topic_generated_memory_ids": ids})
-    return dataclasses.replace(spec, request=request)
 
 
 def _generated_memories_of(

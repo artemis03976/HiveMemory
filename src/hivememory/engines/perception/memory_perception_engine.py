@@ -1,74 +1,91 @@
-"""无状态的短期记忆摄入算法引擎。
-
-``MemoryPerceptionEngine`` 只承载纯算法：把 ``InteractionPayload`` 归并为不可变
-``LogicalBlock``、按本轮渲染出的材料估算 token、判断折叠阈值、选择要折叠的前缀。它不持有
-Store / Journal / Queue，不写折叠摘要与进展记录（写作者由 ``PerceptionFamiliar`` 持有），不实现
-话题路由与沉淀用例（那是 ``PerceptionFamiliar`` 的编排职责），也不导入 ``hivememory.patchouli.*``，
-可被其他 runtime 复用、可纯单元测试。
-"""
+"""短期记忆的摄入与折叠引擎。"""
 
 from __future__ import annotations
 
+import time
+from collections.abc import Sequence
+
 from hivememory.config.patchouli import GenerationTranscriptConfig, PerceptionEngineConfig
-from hivememory.core.models import ActorIdentity, LogicalBlock, TurnRecord
+from hivememory.core.models import (
+    ActorIdentity,
+    LogicalBlock,
+    TopicFold,
+    TurnRecord,
+    topic_fold_summary,
+)
+from hivememory.core.models.topic import topic_folded_until
 from hivememory.core.protocol.models import InteractionPayload
+from hivememory.engines.perception.fold_summary import FoldSummaryWriter
 from hivememory.engines.perception.material import render_turn_text
 from hivememory.utils.token_estimator import estimate_tokens
 
 
 class MemoryPerceptionEngine:
-    """无状态的短期记忆摄入与折叠算法。
+    """把交互载荷归并为逻辑块并估算 token，为一次性沉淀判断并写出折叠。
 
-    职责：``InteractionPayload`` → ``LogicalBlock`` 的纯函数构造、token 估算、
-    折叠阈值判断与要折叠的前缀选择。
-
-    不职责：不持有 Store / Journal / Queue 等运行时状态；不写摘要；不实现接收交互、折叠与
-    沉淀的编排（Familiar 的用例）；不解释触发原因。
+    不持有运行时状态，折叠的写回与各项编排不在这里。
     """
 
     def __init__(
         self,
         config: PerceptionEngineConfig,
         transcript_config: GenerationTranscriptConfig | None = None,
+        fold_summary_writer: FoldSummaryWriter | None = None,
     ) -> None:
         self.config = config
-        # 与记忆生成视图同一个工具结果上限：块的 token 统计按生成实际看到的材料计算。
+        # 与记忆生成视图同一个工具结果上限。
         self._transcript_config = transcript_config or GenerationTranscriptConfig()
+        # 组合根只在一次性沉淀要折叠时给出；没有时引擎不提供折叠。
+        self._fold_summary_writer = fold_summary_writer
 
     def build_block(
         self,
         payload: InteractionPayload,
         from_actor: ActorIdentity,
     ) -> LogicalBlock:
-        """纯函数：把一份交互载荷归并为本轮不可变逻辑块。
+        """纯函数：把一份交互载荷归并为本轮逻辑块。
 
-        ``block_id``/``created_at`` 由模型默认值生成，是 retry 时重新生成的
-        随机标识，不参与 retry 等价性判断。
+        ``block_id``/``created_at`` 是 retry 时重新生成的随机值，不参与 retry 等价性判断。
         """
         turn = TurnRecord(
             outcome=payload.outcome,
             identity=from_actor,
             turn_events=tuple(payload.turn_events),
         )
-        # 统计的是生成实际看到的整轮材料，折叠阈值因此直接反映生成的输入。
+        # 按生成实际看到的整轮材料统计，折叠阈值因此直接反映生成的输入。
         total_tokens = estimate_tokens(render_turn_text(turn.turn_events, self._transcript_config))
         return LogicalBlock(turn=turn, total_tokens=total_tokens)
 
-    def should_fold(self, total_tokens: int) -> bool:
-        """纯函数：判断话题工作视图的 token 总量是否已超过折叠阈值。"""
-        return total_tokens > self.config.fold_token_threshold
-
-    def select_blocks_to_fold(
+    async def fold(
         self,
-        blocks: tuple[LogicalBlock, ...] | list[LogicalBlock],
-        retain_recent: int,
-    ) -> list[LogicalBlock]:
-        """纯函数：选择需要折叠的旧 blocks（保留最近 ``retain_recent`` 个）。"""
-        if retain_recent < 1:
-            raise ValueError("retain_recent must be >= 1")
-        if len(blocks) <= retain_recent:
-            return []
-        return list(blocks[:-retain_recent])
+        interactions: Sequence[LogicalBlock],
+        folds: Sequence[TopicFold],
+    ) -> TopicFold | None:
+        """为一次性沉淀折叠，返回这一次的折叠记录；不需要折叠时返回 ``None``。
+
+        最后一次折叠之后的原文超过 ``fold_token_threshold`` 时，只为其中除最近
+        ``fold_retain_recent_blocks`` 轮之外的轮次写摘要；不超过、或都在保留的轮次里时不折叠。
+        """
+        writer = self._fold_summary_writer
+        if writer is None:
+            raise RuntimeError("fold requested but no fold summary writer is assembled")
+        folded_until = topic_folded_until(folds)
+        unfolded = interactions[folded_until:]
+        if sum(block.total_tokens for block in unfolded) <= self.config.fold_token_threshold:
+            return None
+        to_fold = unfolded[: -self.config.fold_retain_recent_blocks]
+        if not to_fold:
+            return None
+        summary = await writer.generate_summary(
+            to_fold,
+            first_turn_number=folded_until + 1,
+            earlier_summary=topic_fold_summary(folds),
+        )
+        return TopicFold(
+            folded_block_ids=tuple(block.block_id for block in to_fold),
+            summary=summary,
+            folded_at=time.time(),
+        )
 
 
 __all__ = ["MemoryPerceptionEngine"]

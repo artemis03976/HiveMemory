@@ -1,20 +1,12 @@
-"""折叠摘要的写作者：话题折叠时，为这一次被折叠的轮次写一段摘要。
+"""折叠摘要的写作者：为一次性沉淀这一次被折叠的轮次写一段摘要。
 
-折叠摘要的读者是读话题材料的内部模型：记忆生成与写进展记录，以及下一次折叠本身。每次折叠只
-写这一次的摘要，此前的摘要不交给模型改写；工作视图的折叠摘要由全部折叠记录按顺序拼接。
+每次只写这一次的摘要，此前的摘要不交给模型改写。摘要有三部分：标题（覆盖第几轮到第几轮）；
+模型以 JSON 写出的判断类五栏（决定、被否掉的方案与纠正、事实、偏好、关键文件），空的栏不写；
+代码从原文按规则取出的部分（用户消息、涉及的路径与 alias、失败的工具调用、用到的工具），空的
+一节不写。
 
-这一次的摘要有三部分：
-
-- **标题**：覆盖第几轮到第几轮；
-- **判断类的五栏**，由模型以 JSON 写出、代码校验形状后渲染：已定的决定及理由，被否掉的方案、
-  失败的尝试与纠正，确认的事实与结论，用户的偏好与要求，涉及的关键文件及其作用；空的栏不写；
-- **规则抽取的部分**，由代码从被折叠的原文取出，不经过模型：每一轮的用户消息（截断），工具调用
-  参数中的路径与能力调用的作用对象、产出的 alias，失败的工具调用（工具名与结果的第一行），用到
-  的工具；空的一节不写。
-
-没有可用的模型、提供商失败、超时或输出不合格时，这一次的摘要只有标题与规则抽取的部分，并注明
-没有模型写的部分；折叠照常提交，否则工作视图会一直涨。写作者无状态，不读写话题：由感知服务在
-持有话题的 lease 时调用。
+模型写不成（没有模型、提供商失败、超时或输出不合格）时只有标题与规则抽取的部分，并注明缺了模型
+写的部分；折叠照常进行，否则材料会超过上限。写作者无状态，不读写话题。
 """
 
 import asyncio
@@ -95,9 +87,7 @@ class _FoldColumns(BaseModel):
 class LLMFoldSummaryWriter(FoldSummaryWriter):
     """用模型写折叠摘要的判断类五栏，标题与规则抽取的部分由代码写。
 
-    没有可用的模型、提供商失败、摘要调用超时或输出不合格时，这一次的摘要只有标题与规则抽取
-    的部分，并注明没有模型写的部分；程序错误与取消不降级。超时使一次折叠的耗时有上限，折叠照常
-    提交，话题回到折叠阈值以下，不会在之后每次写入时再触发一次慢折叠。
+    模型写不成时按模块说明降级；程序错误与取消不降级。时限让一次折叠的耗时有上限。
     """
 
     def __init__(
@@ -109,13 +99,11 @@ class LLMFoldSummaryWriter(FoldSummaryWriter):
         transcript_config: "GenerationTranscriptConfig",
     ):
         """
-        初始化用模型写折叠摘要的写作者
-
         Args:
-            summary_llm: 用于生成摘要的 LLM 服务（可选）
+            summary_llm: 写摘要的 LLM 服务（可选）
             llm_params: 由 Librarian 组件 LLM 配置转换的请求参数（可选）
-            summary_timeout_seconds: 每次摘要调用的时限，超时只写规则抽取的部分
-            transcript_config: 渲染被折叠轮次时工具结果的截断上限，与记忆生成视图相同
+            summary_timeout_seconds: 每次摘要调用的时限
+            transcript_config: 渲染被折叠轮次的工具结果上限，与记忆生成视图相同
         """
         self.summary_llm = summary_llm
         # 输出只有一个 JSON 对象；提供商不支持 JSON 输出时退回普通补全，照样按文本解析。
@@ -177,7 +165,7 @@ class LLMFoldSummaryWriter(FoldSummaryWriter):
                 completion = await self.summary_llm.complete(messages, self._llm_params)
             return parse_llm_json(completion.text, as_model=_FoldColumns)
         except (TimeoutError, ModelProviderError, JSONParseError) as error:
-            # TimeoutError 来自上面的时限：超过 summary_timeout_seconds 未返回。
+            # TimeoutError 来自上面的时限。
             logger.warning(
                 "折叠摘要的模型部分没有写成，只写规则抽取的部分: "
                 "reason=fold_summary_model_failed, error_class=%s",
@@ -210,8 +198,7 @@ def _render_columns(columns: _FoldColumns) -> str:
 def _rule_extracted_part(blocks: Sequence[LogicalBlock], first_turn_number: int) -> str:
     """从被折叠的原文按规则取出的部分；空的一节不写。
 
-    用户消息逐轮列出，压成一行后截到与话题池节选相同的长度；路径、作用对象与 alias 按首次出现
-    的顺序去重；失败的工具调用只写结果的第一行，同样截断。
+    用户消息压成一行、失败的工具调用只取结果首行，都截到话题池节选的长度；标识符按首次出现去重。
     """
     user_messages: list[str] = []
     identifiers: dict[str, None] = {}
@@ -286,13 +273,10 @@ def create_fold_summary_writer(
     按配置创建折叠摘要的写作者
 
     Args:
-        config: 折叠摘要写作者的配置（``simple`` 或 ``llm``）
-        llm_service: LLM 服务（可选，用于 LLMFoldSummaryWriter）
-        llm_params: 摘要调用的请求参数（可选，用于 LLMFoldSummaryWriter）
-        transcript_config: 记忆生成视图的工具结果上限，用模型写摘要时按同一个上限渲染被折叠的轮次
-
-    Returns:
-        FoldSummaryWriter 实例
+        config: ``simple`` 或 ``llm`` 的写作者配置
+        llm_service: LLM 服务（只用于 LLMFoldSummaryWriter）
+        llm_params: 摘要调用的请求参数（只用于 LLMFoldSummaryWriter）
+        transcript_config: 记忆生成视图的工具结果上限
 
     Examples:
         >>> from hivememory.config.patchouli import (

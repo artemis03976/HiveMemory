@@ -5,7 +5,7 @@ GenerationTranscriptBuilder / GenerationContext 单测
 1. build_context() 从逻辑块构建轮次：轮次标识、用户消息、结局、来源身份、按顺序的材料
    条目与各段；各类步骤的渲染规则由感知层材料模块的测试覆盖，切段规则由切段模块的测试覆盖
 2. build_transcript() 格式：话题状态、轮首结局标注、每段之前的段标签、用户消息之后按顺序
-   的材料；没有段的轮次（升级前保存的生成任务）不印段标签
+   的材料；没有段的轮次（升级前保存的生成任务）不印段标签；主动写入的进展记录一节在各轮之前
 3. build_librarian_material()：目录、未整理部分与目录各条的页；按记下的区间定位，超过上限才
    在段的边界上分页；没有进展记录时就是整段材料
 4. GenerationRequest.has_context
@@ -214,6 +214,24 @@ class TestBuildTranscript:
             "[User]: 问题2\n[Assistant]: 半截"
         )
 
+    def test_progress_record_is_a_section_before_the_turns(self):
+        """主动写入的背景：进展记录各条按顺序原样列在各轮之前的一节，这一节没有段标签；
+        只有进展记录、没有轮次时材料只有这一节。"""
+        topic = make_topic_data(
+            workspace_identity=make_memory_identity_scope().workspace_identity,
+            turns=[("q1", "a1"), ("q2", "a2"), ("q3", "a3")],
+            progress=[("讨论了部署", 1), ("定下手动部署", 2)],
+        )
+        context = builder.build_context(topic.interactions[2:])
+
+        assert builder.build_transcript(context, progress_record=topic.progress_record) == (
+            "[Topic Progress Record]\n- 讨论了部署\n\n- 定下手动部署\n\n"
+            "[Turn 1]\n[Segment 1.1]\n[User]: q3\n[Assistant]: a3"
+        )
+        assert builder.build_transcript(GenerationContext(), topic.progress_record) == (
+            "[Topic Progress Record]\n- 讨论了部署\n\n- 定下手动部署"
+        )
+
 
 # ============ 3. build_librarian_material ============
 
@@ -277,11 +295,10 @@ class TestBuildLibrarianMaterial:
         )
 
     def test_without_progress_records_the_material_is_the_whole_transcript(self):
-        """没有进展记录时目录为空、没有条目，未整理部分与整段材料逐字相同，含折叠摘要；没有段
-        的轮次（升级前保存的生成任务）照旧不印标签。"""
+        """没有进展记录时目录为空、没有条目，未整理部分与整段材料逐字相同；没有段的轮次（升级前
+        保存的生成任务）照旧不印标签。"""
         context = builder.build_context(
-            [_turn_with_segments("a1", "a2"), make_logical_block("q2", "a3", outcome="cancelled")],
-            fold_summary="较早内容的摘要",
+            [_turn_with_segments("a1", "a2"), make_logical_block("q2", "a3", outcome="cancelled")]
         )
         context.turns.append(_turn("q3", "[Assistant]: a4"))
 
@@ -436,7 +453,7 @@ class TestEngineWithGenerationContext:
 
     @pytest.mark.asyncio
     async def test_process_mode_b_with_context(self):
-        """Mode B (write_focus) + context 兼容"""
+        """Mode B (write_focus)：背景是请求带来的进展记录一节加上下文的各轮。"""
         from hivememory.engines.generation.models import DuplicateDecision
 
         engine, extractor, deduplicator = self._make_engine()
@@ -454,9 +471,14 @@ class TestEngineWithGenerationContext:
         extractor.extract_write.return_value = draft.model_dump_json()
         deduplicator.check_duplicate.return_value = (DuplicateDecision.DISTINCT, None)
 
+        topic = make_topic_data(
+            workspace_identity=make_memory_identity_scope().workspace_identity,
+            turns=[("q0", "a0")],
+            progress=[("讨论了部署", 1)],
+        )
         ctx = GenerationContext(turns=[_turn("q", "[Assistant]: a")])
         focus = WriteFocus(content="content to write")
-        req = _request(context=ctx, write_focus=focus)
+        req = _request(context=ctx, write_focus=focus, progress_record=topic.progress_record)
         await engine.process(
             req,
             belong_to=make_memory_identity_scope().workspace_identity,
@@ -464,4 +486,6 @@ class TestEngineWithGenerationContext:
         )
 
         extractor.extract_write.assert_called_once()
-        assert "[Turn 1]" in extractor.extract_write.call_args.args[0]
+        assert extractor.extract_write.call_args.args[0] == (
+            "[Topic Progress Record]\n- 讨论了部署\n\n[Turn 1]\n[User]: q\n[Assistant]: a"
+        )

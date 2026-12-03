@@ -52,7 +52,7 @@ function groupPrimaryEvents(events: RuntimeEvent[]): { groups: Map<string, Group
   for (const event of events) {
     const type = event.event_type;
     if (type === 'event.stream.gap') continue;
-    // 折叠、写进展记录与命名开始时的事件只说明维护还在做：运行页只在结局时显示一行。
+    // 写进展记录与命名开始时的事件只说明维护还在做：运行页只在结局时显示一行。
     if (type.startsWith('topic.') && event.status === 'started') continue;
     if (type.startsWith('work.')) {
       workEvents.push(event);

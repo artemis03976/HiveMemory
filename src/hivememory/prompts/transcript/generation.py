@@ -14,7 +14,8 @@ GenerationTranscriptBuilder — 记忆生成视图构建器
 外部工具的结果按上限截断。每轮按感知层的切段规则分段
 （``engines.perception.segments``），材料在每段之前印出段标签，供模型引用；
 段标签只出现在送给模型的生成材料中，token 估算、折叠摘要与历史转写都不带。
-这里负责组装折叠摘要与各轮次，以及馆长按目录读取时的目录、未整理部分与目录各条的页。
+这里负责组装进展记录（主动写入的背景）、折叠摘要（一次性沉淀）与各轮次，以及馆长按目录读取时
+的目录、未整理部分与目录各条的页。
 """
 
 from collections.abc import Sequence
@@ -88,11 +89,24 @@ class GenerationTranscriptBuilder:
             turns=[self._block_to_turn(block) for block in blocks],
         )
 
-    def build_transcript(self, context: GenerationContext) -> str:
+    def build_transcript(
+        self,
+        context: GenerationContext,
+        progress_record: Sequence[TopicProgressEntry] = (),
+    ) -> str:
         """
         将 GenerationContext 渲染为 LLM 可用的文本（送入 {transcript} 占位符）。
 
+        ``progress_record`` 是主动写入的背景：话题的进展记录各条按顺序、原样给出，作为一节放在
+        各轮之前；这一节没有段标签，不可引用。一次性沉淀的上下文带折叠摘要、不带进展记录，
+        同样放在各轮之前。
+
         格式:
+            [Topic Progress Record]
+            - {entry.text}
+
+            - {entry.text}
+
             [Folded Earlier Turns]
             {fold_summary}
 
@@ -110,19 +124,27 @@ class GenerationTranscriptBuilder:
 
         Args:
             context: GenerationContext 对象
+            progress_record: 主动写入时话题的进展记录
 
         Returns:
             str: 渲染后的 transcript 文本
         """
-        return _with_fold_summary(context.fold_summary, _join(_pieces(context)))
+        transcript = _with_fold_summary(context.fold_summary, _join(_pieces(context)))
+        if not progress_record:
+            return transcript
+        record = "\n\n".join(f"- {entry.text}" for entry in progress_record)
+        sections = [f"[Topic Progress Record]\n{record}"]
+        if transcript:
+            sections.append(transcript)
+        return "\n\n".join(sections)
 
     def build_librarian_material(
         self, context: GenerationContext, progress_record: Sequence[TopicProgressEntry]
     ) -> LibrarianMaterial:
         """组装馆长的材料：目录、未整理的原始交互记录与目录各条覆盖的原文。
 
-        没有进展记录时目录为空，未整理部分就是 :meth:`build_transcript` 的整段材料，含折叠摘要。
-        有进展记录时 ``context`` 是话题的全部交互，目录各项的轮次与段标签都按它计：
+        ``context`` 是话题的全部交互，不带折叠摘要，目录各项的轮次与段标签都按它计；没有进展
+        记录时目录为空，未整理部分就是全部交互的整段材料。
 
         - 每条按记下的区间找到它覆盖的段：从 ``from_turn_id`` 那一轮的第一段起，到 ``to_turn_id``
           那一轮为止，末轮只取起点不在 ``to_event_seq`` 之后的段；不按覆盖的轮数找；
@@ -149,7 +171,7 @@ class GenerationTranscriptBuilder:
         return LibrarianMaterial(
             toc="\n\n".join(toc),
             unrecorded=LabeledMaterial(
-                text=_with_fold_summary(context.fold_summary, _join(unrecorded)),
+                text=_join(unrecorded),
                 labels=_labels(unrecorded),
             ),
             entries=tuple(entries),

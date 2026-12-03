@@ -5,8 +5,8 @@
 - 一串写入之后，另一个存储从同一目录重放日志得到的读取值与写入时内存中的相等；
 - 追加失败或构造校验失败时什么都不写，内存中的读取值不变；
 - 读取与写入按 Workspace 归属隔离，话题 ID 全局唯一；
-- 退役的话题离开话题池，日志保留到删除，其间照样记下生成的记忆与沉淀完成、交出本话题生成的记忆；
-  进展记录与命名只记到池中的话题；
+- 退役的话题离开话题池，日志保留到删除，其间照样记下生成的记忆、折叠与沉淀完成，交出本话题生成的
+  记忆与折叠记录；进展记录与命名只记到池中的话题；
 - 读回时没有退役的进入话题池，退役而沉淀没完成的交给调用方，读不回的日志移到一旁。
 """
 
@@ -69,7 +69,7 @@ def test_replaying_the_log_restores_what_was_written(tmp_path):
         model_used="model-a",
     )
     store.append_interaction(_MAIN, topic.topic_id, block=second)
-    store.append_fold(_MAIN, topic.topic_id, folded=[first], summary="s1")
+    store.append_fold(_MAIN, topic.topic_id, folded_block_ids=[first.block_id], summary="s1")
     store.append_settled(_MAIN, topic.topic_id, settled_until=2)
     store.append_generated_memories(
         _MAIN, topic.topic_id, generated=frozenset({"m1"}), absorbed_into={"x": "y"}
@@ -110,12 +110,14 @@ def test_failed_append_leaves_the_topic_unchanged(tmp_path):
 
 
 def test_rejected_write_appends_nothing(tmp_path):
-    """构造校验失败（折叠不是工作视图的前缀）时直接抛出，日志里没有这条记录。"""
+    """构造校验失败（折叠不从折叠位置开始）时直接抛出，日志里没有这条记录。"""
     store = _store(tmp_path)
     topic = _topic_with_interactions(store, "q1", "q2")
 
     with pytest.raises(ValidationError, match="前缀"):
-        store.append_fold(_MAIN, topic.topic_id, folded=[topic.interactions[1]], summary="s")
+        store.append_fold(
+            _MAIN, topic.topic_id, folded_block_ids=[topic.interactions[1].block_id], summary="s"
+        )
     reloaded = _store(tmp_path)
     reloaded.load()
 
@@ -136,15 +138,17 @@ def test_topics_are_isolated_by_workspace_and_ids_are_global(tmp_path):
 
 
 def test_retired_topic_keeps_writes_and_settlement_until_its_log_is_deleted(tmp_path):
-    """退役的话题读不到、不回到列表；日志删除之前照样记下生成的记忆与沉淀完成、交出本话题生成的记忆，重放
-    时随日志读回，进展记录与命名不再记；删除时连同日志一起删除。"""
+    """退役的话题读不到、不回到列表；日志删除之前照样记下生成的记忆、折叠与沉淀完成，交出本话题生成的
+    记忆与折叠记录，重放时随日志读回，进展记录与命名不再记；删除时连同日志一起删除。"""
     store = _store(tmp_path)
     topic = _topic_with_interactions(store, "q1", "q2")
+    first = topic.interactions[0].block_id
 
     store.retire(_MAIN, topic.topic_id, reason=TriggerReason.LRU_EVICTION)
     store.append_generated_memories(
         _MAIN, topic.topic_id, generated=frozenset({"m1"}), absorbed_into={}
     )
+    store.append_fold(_MAIN, topic.topic_id, folded_block_ids=[first], summary="s1")
     settled = store.append_settled(_MAIN, topic.topic_id, settled_until=1)
     progress = store.append_progress_entry(
         _MAIN, topic.topic_id, text="e1", covered=topic.interactions, covered_until=2
@@ -158,10 +162,14 @@ def test_retired_topic_keeps_writes_and_settlement_until_its_log_is_deleted(tmp_
     assert (store.get(_MAIN, topic.topic_id), store.list_by_workspace(_MAIN)) == (None, [])
     assert store.get_generated_memories(_MAIN, topic.topic_id) == {"m1"}
     assert store.get_generated_memories(_OTHER, topic.topic_id) is None
+    assert [fold.folded_block_ids for fold in store.get_folds(_MAIN, topic.topic_id)] == [(first,)]
+    assert store.get_folds(_OTHER, topic.topic_id) is None
     assert replayed == settled
     assert (replayed.settled_until, replayed.topic_generated_memory_ids) == (1, {"m1"})
+    assert replayed.folded_until == 1
     assert store.delete(_MAIN, topic.topic_id) is True
     assert store.get_generated_memories(_MAIN, topic.topic_id) is None
+    assert store.get_folds(_MAIN, topic.topic_id) is None
     assert store.append_settled(_MAIN, topic.topic_id, settled_until=2) is None
     assert list((tmp_path / "topics").glob("*.jsonl")) == []
 

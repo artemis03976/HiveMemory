@@ -10,7 +10,7 @@ code_paths:
   - integrations/hivememory/connector/
 related_contracts:
   - docs/system/import-bus.md
-last_reviewed: 2026-12-02
+last_reviewed: 2026-12-03
 ---
 
 # 把历史会话记录导入试验实例的话题
@@ -49,7 +49,7 @@ last_reviewed: 2026-12-02
 
 - **试验实例**：一个只在一次运行目录下存在的 HiveMemory 实例，数据根、端口与 Qdrant 存储都与日常实例、开发实例隔离，每次从空库开始。它由 `trial_instance.py` 建立与启停，HaluMem 评测用的也是它（[在 HaluMem 上评测记忆生成](./halumem-evaluation.md)第 3 节）。
 - **用于历史导入的试验实例**：建立时选了历史导入的试验实例。它的配置覆盖另外关闭记忆提取，把停下才触发的写进展记录与沉淀的时限调到导入期间不会到达，并把话题扫描缩短到每秒一次；导入来源允许 Claude Code 与 Codex 两个缺省 Agent。语言、路由与命名的模型、话题池容量等其余配置与主配置相同。
-- **话题维护**：话题收到交互后，Patchouli 在后台为它做的三件事：命名、折叠过长的工作视图、按积量写进展记录。每件维护开始时发出一个运行时事件，写下或失败时再发出同一类事件，导入器据此知道维护是否还在进行。
+- **话题维护**：话题收到交互后，Patchouli 在后台为它做的两件事：命名、按积量写进展记录。每件维护开始时发出一个运行时事件，写下或失败时再发出同一类事件，导入器据此知道维护是否还在进行。折叠只在一次性生成沉淀时进行，记忆提取关闭的试验实例不折叠。
 - **运行目录**：一次导入的全部内容所在的目录：试验实例的数据根、每轮的结果、话题导出与查看页面。放在被 git 忽略的 `.hivememory/` 下。
 
 ## 4. 前置条件
@@ -66,7 +66,7 @@ python scripts/import_history.py count --claude-code $HOME\.claude\projects --co
 
 `count` 不导入，每个会话一行列出来源、会话标识、轮数、第一轮与最后一轮的开始时间（本地时间），最后按来源汇总会话记录的份数、跳过的子 Agent 会话记录、复制的轮次与仍在进行的轮次。
 
-每一轮有一次路由的模型调用，每个新话题一次命名，按积量的进展记录与折叠各有一次；每一轮还至少要等几秒。几十轮的样本十几分钟能导完，上千轮要几个小时，先用 `count` 看规模再决定导入多少。
+每一轮有一次路由的模型调用，每个新话题一次命名，按积量的进展记录各有一次；按量的沉淀照常发生，但记忆提取关闭，不调用模型，也不折叠。每一轮还至少要等几秒。几十轮的样本十几分钟能导完，上千轮要几个小时，先用 `count` 看规模再决定导入多少。
 
 ## 6. 导入
 
@@ -111,7 +111,7 @@ python scripts/import_history.py view .hivememory/lab/history-import/<名字>
 写出 `<运行目录>/view.html`（`--out` 换位置），直接用浏览器打开，不联网、不需要服务：
 
 - 上方切换轮次，方向键也可以；
-- 左边是这一轮之后的话题池，每个话题的标题、摘要、导入中收到的轮数、工作视图的块数（折叠会减少块数）、进展记录条数，以及收到的轮次来自哪些会话；
+- 左边是这一轮之后的话题池，每个话题的标题、摘要、导入中收到的轮数、话题收到的块数（话题全部的轮数，包括导入之外收到的）、进展记录条数，以及收到的轮次来自哪些会话；
 - 右边是这一轮：落进哪个话题、路由怎样确定、等待了多久，用户消息与回复，以及交给路由的之前几轮各自落在哪里；
 - 下方每个话题一行，点是落进它的轮次，颜色表示会话，横线从建立画到离开话题池。
 
@@ -143,4 +143,4 @@ python scripts/import_history.py view .hivememory/lab/history-import/<名字>
 | 查看页面的模板 | [`scripts/replay/routing_page.py`](../../scripts/replay/routing_page.py) |
 | 读取器与请求构造 | [`integrations/hivememory/connector/`](../../integrations/hivememory/connector/) |
 
-历史导入的配置覆盖：`patchouli.generation.extractor.enabled: false`、`patchouli.perception.progress_record_after_seconds` 与 `settle_after_seconds` 为十年、`scheduler.tasks.perception_scan_interval_seconds: 1.0`，导入来源的 `allowed_agent_ids` 为 `claude_code` 与 `codex`。等待读的事件是 `topic.named`、`topic.folded`、`topic.progress_recorded`（`status` 为 `started`、`completed` 或 `failed`），退役看 `topic.settled` 的 `data.retired`。
+历史导入的配置覆盖：`patchouli.generation.extractor.enabled: false`、`patchouli.perception.progress_record_after_seconds` 与 `settle_after_seconds` 为十年、`scheduler.tasks.perception_scan_interval_seconds: 1.0`，导入来源的 `allowed_agent_ids` 为 `claude_code` 与 `codex`。等待读的事件是 `topic.named` 与 `topic.progress_recorded`（`status` 为 `started`、`completed` 或 `failed`），退役看 `topic.settled` 的 `data.retired`。

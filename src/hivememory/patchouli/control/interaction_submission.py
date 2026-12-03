@@ -1,11 +1,7 @@
-"""Patchouli Interaction Submission 的通用队列适配。
+"""Patchouli Interaction Submission 的通用队列适配：队列只应用交互，话题的维护不经这里。
 
-这里的队列只保存 versioned codec 生成的 JSON bytes；Perception DTO 只在
-handler 的单次 attempt 中重新构造。这样提交方封口后，外部继续修改原始
-``InteractionPayload`` 也不会影响已经接受的 work。
-
-队列只应用交互。话题的维护（折叠与写进展记录）由感知直接执行：一轮交互写入时话题正被
-折叠占着，感知让它排队等折叠做完，等待不计入应用的时限。
+队列只保存 versioned codec 生成的 JSON bytes，每次 attempt 重新解码，所以提交之后外部再改
+原始 ``InteractionPayload`` 不影响已接受的 work。
 """
 
 from __future__ import annotations
@@ -105,10 +101,7 @@ class InteractionSubmission:
 
 
 class InteractionSubmissionCodec:
-    """InteractionSubmission 的 v9 canonical JSON codec。
-
-    载荷的事件可以包含子 Agent 交回的消息，助手正文、思考与调用可以带响应序号。
-    """
+    """InteractionSubmission 的 v9 canonical JSON codec。"""
 
     kind = "patchouli.interaction_submission"
     schema_version = 9
@@ -166,8 +159,7 @@ class InteractionSubmissionCodec:
             origin=payload["origin"],
             correlation=correlation,
         )
-        # 部分嵌套 Pydantic DTO 为兼容历史入口会忽略额外字段；codec 边界必须
-        # 重新编码完整领域对象并要求规范等值，防止任何层级的篡改被静默吞掉。
+        # 部分嵌套 DTO 会忽略额外字段：重新编码并要求与输入相等，任何层级的篡改都不会被静默吞掉。
         if self.encode(submission) != payload:
             raise ValueError("interaction submission payload is not canonical")
         return submission
@@ -201,10 +193,7 @@ ApplyInteraction = Callable[..., Awaitable[str]]
 class InteractionSubmissionHandler(
     WorkHandlerPort[InteractionSubmission, InteractionSubmissionResult]
 ):
-    """把通用 work attempt 适配到交互应用。
-
-    应用的时限由应用的一方施加：感知只限时等话题以外的步骤，话题正被折叠占着时的等待不计时。
-    """
+    """把通用 work attempt 适配到交互应用。"""
 
     def __init__(self, apply_interaction: ApplyInteraction) -> None:
         self._apply_interaction = apply_interaction
@@ -214,9 +203,8 @@ class InteractionSubmissionHandler(
         payload: InteractionSubmission,
         context: WorkExecutionContext,
     ) -> InteractionSubmissionResult:
-        # 只有实际进入 attachment_context 的 bound refs 才进入 binding
-        # 投影（按 payload 顺序一次性投影）；selected 但被编译跳过的项不建立
-        # binding，handler 也不按文件名或当前选择重新推导。
+        # 只为实际进入 attachment_context 的附件建立 binding（按 payload 顺序）；
+        # 被选中但编译时跳过的不建立，也不按文件名或当前选择重新推导。
         asset_refs = tuple(payload.payload.used_attachments)
         topic_id = await self._apply_interaction(
             payload.payload,
@@ -238,7 +226,7 @@ class InteractionSubmissionHandler(
     ) -> FailureDecision:
         """仅重试已明确分类、且可复用同一 interaction identity 的失败。
 
-        为新话题腾位置时池满且全部话题正被占用，以 ``TopicBusyError`` 报告，稍后重试。
+        ``TopicBusyError``：为新话题腾位置时池满且全部话题正被占用，稍后重试。
         """
         if isinstance(error, (ConnectionError, TopicBusyError)):
             return FailureDecision(
@@ -288,7 +276,7 @@ def _ended_without_success(state: WorkState) -> bool:
 class InteractionSubmissionQueue:
     """Patchouli 交互摄入 lane 的轻量业务队列：只应用交互。
 
-    lane 的默认策略不设时限，应用的时限由应用的一方施加。
+    lane 的默认策略不设时限：时限由感知施加，话题正被占着时的等待不计时。
     """
 
     LANE = "patchouli.interaction_submission"
@@ -344,11 +332,10 @@ class InteractionSubmissionQueue:
             self._stopped.set()
 
     async def submit(self, submission: InteractionSubmission) -> InteractionSubmissionReceipt:
-        """规范化并接受一次 submission；重复 interaction_id 只返回原收据。
+        """规范化并接受一次 submission；重复 interaction_id 返回原收据，载荷不同时报冲突。
 
-        已应用失败的交互允许以同一标识重新提交，载荷可以不同（例如提交指定的话题
-        已被删除或退役，提交方重新路由后再交）：新的提交以递增的尝试号作为工作项
-        标识入队。等待中与已成功的交互仍按原规则幂等，载荷不同时报冲突。
+        例外是已应用失败的交互：可以以同一标识、不同载荷重新提交（提交方可能已重新路由），
+        以递增的尝试号作为工作项标识入队。
         """
         if not isinstance(submission, InteractionSubmission):
             raise TypeError("submission must be an InteractionSubmission")
@@ -374,8 +361,7 @@ class InteractionSubmissionQueue:
                     )
                 return existing.receipt
 
-            # 调用方可能在 store 已接纳、receipt 尚未投影时被取消。稳定 work ID 允许
-            # 同一交互的再次提交恢复该 admission，而不是再次创建 interaction。
+            # 调用方可能在 store 已接纳、索引尚未写入时被取消：按稳定 work ID 恢复接纳，不重复入队。
             existing_record = await self._runtime.get(base_work_id)
             if existing_record is not None:
                 if _ended_without_success(existing_record.state):
@@ -433,11 +419,9 @@ class InteractionSubmissionQueue:
         return domain_receipt
 
     async def lookup(self, interaction_id: str) -> InteractionRecordView | None:
-        """返回已由 queue 接管的同名 submission 的记录投影；未接纳时返回 ``None``。
+        """返回已接纳交互的记录投影，未接纳时返回 ``None``。
 
-        归属优先取旁路索引；索引缺失、工作记录仍在保留窗口内时（例如调用方
-        在 store 已接纳、索引尚未写入时被取消），从记录的规范载荷解码。两者
-        都已裁剪的交互视为未接纳。
+        归属优先取旁路索引，索引缺失时从仍在保留窗口内的工作记录解码；两者都已裁剪的视为未接纳。
         """
         async with self._submit_lock:
             stored = self._submissions.get(interaction_id)
@@ -505,10 +489,7 @@ class InteractionSubmissionQueue:
         return self._to_outcome(interaction_id, stored.receipt.work_id, record)
 
     async def drain_all(self, *, timeout: float | None = 5.0) -> int:
-        """等待已知交互进入终态，返回成功的交互数量。
-
-        正在等折叠的交互要等折叠放开话题才能写入；系统停止时先关闭感知的维护再排空。
-        """
+        """等待已知交互进入终态，返回成功的交互数量；系统停止时先关闭感知的维护再调用。"""
         entries = list(self._submissions.values())
         if not entries:
             return 0

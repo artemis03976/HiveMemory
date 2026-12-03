@@ -14,16 +14,12 @@ import type { Topic, TopicProgressEntry, TopicTurnExcerpt } from '@/types';
 interface PoolSettings {
   capacity: number;
   settleAfterSeconds: number;
-  foldTokenThreshold: number;
-  foldRetainBlocks: number;
   progressRecordAfterSeconds: number;
 }
 
 const POOL_SETTING_PATHS = {
   capacity: 'patchouli.perception.max_resident_topics',
   settleAfterSeconds: 'patchouli.perception.settle_after_seconds',
-  foldTokenThreshold: 'patchouli.perception.engine.fold_token_threshold',
-  foldRetainBlocks: 'patchouli.perception.engine.fold_retain_recent_blocks',
   progressRecordAfterSeconds: 'patchouli.perception.progress_record_after_seconds',
 } as const;
 
@@ -335,25 +331,11 @@ export function TopicDetail({ topic, settings, settleMinutes, now, onReference, 
         </div>
 
         <aside aria-label="话题信息" className="flex shrink-0 flex-col gap-3 px-5.5 pb-5.5 xl:w-[288px] xl:pl-1 xl:pt-4.5">
-          <SideCard
-            title="上下文"
-            hint={settings ? `超过折叠阈值后，较早的片段会折叠成摘要，只保留最近 ${settings.foldRetainBlocks} 个片段的原文` : undefined}
-          >
+          <SideCard title="上下文" hint="话题收到的全部交互，按 token 估算">
             <span className="flex items-baseline gap-1.5">
               <b className="font-manrope text-xl font-extrabold text-fg">{formatTokens(topic.totalTokens)}</b>
-              <span className="text-[13px] text-fg-3">{settings ? `/ ${formatTokens(settings.foldTokenThreshold)} tokens` : 'tokens'}</span>
+              <span className="text-[13px] text-fg-3">tokens</span>
             </span>
-            {settings && (
-              <>
-                <span aria-hidden="true" className="h-1.5 overflow-hidden rounded-full bg-surface-container-high">
-                  <span
-                    className="block h-full rounded-full bg-primary"
-                    style={{ width: `${Math.min(100, (topic.totalTokens / settings.foldTokenThreshold) * 100)}%` }}
-                  />
-                </span>
-                <span className="text-xs leading-relaxed text-fg-3">超过 {formatTokens(settings.foldTokenThreshold)} 后，较早的片段折叠成摘要</span>
-              </>
-            )}
           </SideCard>
           {settings && settleMinutes !== null && (
             <SideCard title="自动沉淀" hint="按最近一次写入估算；话题再次写入后重新计时">

@@ -67,8 +67,8 @@ async def test_start_restores_topic_pool_before_interactions_and_resettles_after
 
 @pytest.mark.asyncio
 async def test_stop_closes_topic_maintenance_before_draining_interactions():
-    """停止时先关闭感知的维护（取消进行中的折叠），再排空交互提交队列：正在等折叠的交互要等折叠
-    放开话题才能写入，反过来排空会一直等下去。"""
+    """停止时先关闭感知的维护（取消进行中的写进展记录与命名），再排空交互提交队列：排空期间写进
+    话题的交互不再开始新的维护。"""
     system = _system_with_mocked_runtime()
     for name in (
         "shutdown_drain",

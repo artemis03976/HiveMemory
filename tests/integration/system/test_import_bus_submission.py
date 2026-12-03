@@ -45,13 +45,6 @@ from tests.helpers.workspace import (
 )
 
 
-class _UnusedSummaryProvider:
-    """本轮不达到折叠阈值，外部摘要模型不应执行。"""
-
-    async def generate_summary(self, **kwargs):
-        raise AssertionError("short imported turn must not request a summary")
-
-
 @pytest.mark.asyncio
 async def test_imported_turn_applies_once_in_target_workspace_as_a_new_topic(tmp_path):
     """空白名单的 Agent 导入一轮：真实感知只应用一次，保留归属与发起者；新话题以这一轮的
@@ -61,7 +54,6 @@ async def test_imported_turn_applies_once_in_target_workspace_as_a_new_topic(tmp
     store = ShortTermMemoryStore(JsonlShortTermStorage(tmp_path / "topics"))
     perception = PerceptionFamiliar(
         engine=MemoryPerceptionEngine(config=config.patchouli.perception.engine),
-        fold_summary_writer=_UnusedSummaryProvider(),
         topic_writer=None,
         store=store,
         working_set=TopicWorkingSet(),
@@ -151,7 +143,7 @@ async def test_imported_turn_applies_once_in_target_workspace_as_a_new_topic(tmp
     assert (first.status, resent.status) == ("accepted", "duplicate")
     [topic] = store.list_by_workspace(workspace)
     assert (topic.topic_title, topic.topic_summary) == ("新建话题", "测试挂了")
-    [block] = topic.blocks
+    [block] = topic.interactions
     # 交互由 system 提交，记下的发起者仍是参与导入的 Agent。
     assert block.turn.identity == ActorIdentity(user_id="u1", agent_id="claude_code")
     assert block.user_message == "测试挂了"

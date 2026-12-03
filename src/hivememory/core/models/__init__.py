@@ -87,7 +87,6 @@ from .topic import (
     parse_topic_handle,
     topic_excerpt,
     topic_fold_summary,
-    topic_working_blocks,
 )
 from .workspace import (
     ISOLATION_WORKSPACE_ID,
@@ -171,7 +170,6 @@ __all__ = [
     "parse_topic_handle",
     "topic_excerpt",
     "topic_fold_summary",
-    "topic_working_blocks",
     "FrozenDict",
     "freeze_mapping",
     "freeze_value",

@@ -44,8 +44,17 @@ class LLMSummaryWriterConfig(BaseModel):
 
 
 class PerceptionEngineConfig(BaseModel):
-    fold_token_threshold: int = Field(default=32768, ge=1)
-    fold_retain_recent_blocks: int = Field(default=2, ge=1)
+    fold_token_threshold: int = Field(
+        default=32768,
+        ge=1,
+        description=(
+            "一次性生成沉淀时材料的上限：冻结材料中最后一次折叠之后的原文超过它时，在沉淀任务里先折叠较早的"
+            "轮次再生成；馆长沉淀与记忆提取关闭时不折叠"
+        ),
+    )
+    fold_retain_recent_blocks: int = Field(
+        default=2, ge=1, description="一次性沉淀折叠时保留原文的最近轮数"
+    )
     summary_writer: SimpleSummaryWriterConfig | LLMSummaryWriterConfig = Field(
         default_factory=SimpleSummaryWriterConfig,
         discriminator="type",
@@ -78,7 +87,7 @@ class MemoryPerceptionConfig(BaseModel):
         description=(
             "还没整理的交互积了多少 token 后写一条进展记录：按各轮写入时的估算计，与"
             "progress_record_after_seconds 任一满足即写，连续进行、从不停下的话题因此也有进展记录；"
-            "要小于 settle_after_tokens"
+            "比 settle_after_tokens 小时，沉淀时通常已经写过一条"
         ),
     )
     settle_after_tokens: int = Field(
@@ -86,7 +95,7 @@ class MemoryPerceptionConfig(BaseModel):
         gt=0,
         description=(
             "还没沉淀的交互积了多少 token 后沉淀：与 settle_after_seconds 任一满足即沉淀，话题仍留在"
-            "话题池；不超过 engine.fold_token_threshold，折叠时还没沉淀、只剩摘要的部分因此少一些"
+            "话题池"
         ),
     )
     topic_dir: str = Field(
@@ -103,20 +112,6 @@ class MemoryPerceptionConfig(BaseModel):
     engine: PerceptionEngineConfig = Field(default_factory=PerceptionEngineConfig)
 
     model_config = ConfigDict(extra="forbid")
-
-    @model_validator(mode="after")
-    def _volume_thresholds_within_fold(self) -> "MemoryPerceptionConfig":
-        # 按量的阈值越小于折叠阈值，两次折叠之间按量写进展记录、沉淀的次数越多，折叠时还没整理或
-        # 还没沉淀、只剩摘要的部分就越少；进展记录的更小，沉淀时通常已经写过一条。
-        progress = self.progress_record_after_tokens
-        settle = self.settle_after_tokens
-        fold = self.engine.fold_token_threshold
-        if not progress < settle <= fold:
-            raise ValueError(
-                "按量触发的阈值必须满足 progress_record_after_tokens < settle_after_tokens <= "
-                f"engine.fold_token_threshold，当前为 {progress}、{settle}、{fold}"
-            )
-        return self
 
 
 # ========== 生成 ==========
@@ -176,7 +171,7 @@ class MemoryGenerationConfig(BaseModel):
     queue_capacity: int = Field(default=128, ge=1)
     queue_max_concurrency: int = Field(default=2, ge=1)
     queue_timeout_seconds: float | None = Field(default=300.0, gt=0)
-    # 主动生成（WRITE/UPDATE）取话题最近几个 block 与 fold_summary 作为材料；
+    # 主动生成（WRITE/UPDATE）的材料是话题的进展记录加最近几轮的原文；
     # 意图在本轮交互封口之前提交，当前一轮不在材料中。
     active_recent_blocks: int = Field(default=5, ge=0)
 
@@ -501,9 +496,9 @@ class PatchouliShutdownConfig(BaseModel):
 
 
 class PatchouliConfig(BaseModel):
-    # Librarian 的模型：记忆提取、合并与话题折叠摘要共用。一次沉淀输出多条记忆，
-    # 输出被截断时任务失败，因此输出上限较大。None 表示不使用 LLM：记忆提取以
-    # No-Op 运行，话题折叠回退为规则摘要。
+    # Librarian 的模型：记忆提取、合并、一次性沉淀的折叠摘要与话题的写作者共用。一次沉淀
+    # 输出多条记忆，输出被截断时任务失败，因此输出上限较大。None 表示不使用 LLM：记忆提取以
+    # No-Op 运行，沉淀不折叠，话题也不写进展记录、不命名。
     llm: ModelSelection | None = Field(
         default_factory=lambda: ModelSelection(temperature=0.3, max_tokens=32768)
     )

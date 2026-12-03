@@ -17,10 +17,12 @@ if TYPE_CHECKING:
     from hivememory.core.models import (
         ActorIdentity,
         AgentProfile,
+        LogicalBlock,
         MemoryAccessPolicy,
         MemoryAtom,
         MemoryType,
         TopicData,
+        TopicFold,
         TopicSnapshot,
         WorkspaceIdentity,
     )
@@ -276,6 +278,23 @@ class PatchouliLocalRoutes:
         """把一次生成执行后本话题新生成的记忆与合并改指记到话题上；退役话题的日志删除之前照样记。"""
         raise NotImplementedError  # 仅声明签名，不执行此函数。
 
+    @route("topic.fold")
+    async def TOPIC_FOLD(
+        topic_id: str,
+        *,
+        belong_to: WorkspaceIdentity,
+        interactions: tuple[LogicalBlock, ...],
+        folds: tuple[TopicFold, ...],
+    ) -> tuple[TopicFold, ...]:
+        """为一次性沉淀折叠，返回这次生成要用的全部折叠记录。
+
+        ``interactions`` 与 ``folds`` 是沉淀冻结的交互与折叠记录；话题的日志还在时（含退役话题）
+        以话题当前的折叠记录代替冻结的那份，同一话题前面的沉淀折过的轮次不再折。最后一次折叠之后
+        的原文超过折叠阈值时，为除保留的最近几轮之外的轮次写摘要，追加到话题的日志，返回的记录带上
+        这一次；话题已经删除或磁盘写不下时不写，写回失败不抛出。
+        """
+        raise NotImplementedError  # 仅声明签名，不执行此函数。
+
     @route("topic.record_settled")
     async def TOPIC_RECORD_SETTLED(
         topic_id: str, *, belong_to: WorkspaceIdentity, settled_until: int
@@ -357,6 +376,7 @@ class PatchouliLocalRoutes:
         TOPIC_GET,
         TOPIC_GET_GENERATED_MEMORIES,
         TOPIC_RECORD_GENERATED_MEMORIES,
+        TOPIC_FOLD,
         TOPIC_RECORD_SETTLED,
         TOPIC_LIST_ACTIVE,
         TOPIC_SETTLE_AND_RETIRE,

@@ -28,6 +28,7 @@ from hivememory.patchouli.control.memory_generation.coordinator import MemoryGen
 from hivememory.patchouli.control.memory_generation.models import MemoryGenerationResult
 from hivememory.patchouli.runtime.bus import PatchouliBus
 from hivememory.workspace.contracts import SubmitWriteIntentRequest
+from tests.helpers.generation_bus import make_request_preparer
 from tests.helpers.operations import OperationsHarness
 from tests.helpers.workspace import make_identity_scope, make_runtime_scope
 
@@ -47,7 +48,9 @@ async def chain():
     scope = make_identity_scope()
     submit = await harness.submitter(scope)
     bus = PatchouliBus()
-    controller = MemoryGenerationTaskController(bus=bus)
+    controller = MemoryGenerationTaskController(
+        bus=bus, request_preparer=make_request_preparer(bus)
+    )
     coordinator = MemoryGenerationCoordinator(bus=bus, recent_block_limit=5)
     service = MemoryIntentSubmissionService(bus=bus)
     reading, admit, generating, finish = (asyncio.Event() for _ in range(4))
