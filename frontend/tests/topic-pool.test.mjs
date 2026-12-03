@@ -32,7 +32,7 @@ test('没有未沉淀交互的话题不计时：沉淀之后话题留在池中�
   );
 });
 
-const SETTINGS = { capacity: 5, settleAfterSeconds: 3600, foldTokenThreshold: 131_072, foldRetainBlocks: 2, progressRecordAfterSeconds: 1800 };
+const SETTINGS = { capacity: 5, settleAfterSeconds: 3600, progressRecordAfterSeconds: 1800 };
 
 function apiTopic(fields) {
   return {

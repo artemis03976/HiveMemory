@@ -28,7 +28,7 @@ Codex 会话记录）。有两处与日常导入不同：
 
 - 全部轮次按开始时间排成一列逐轮提交。一轮的请求与连接器日常提交的相同：用户消息、同一份会话
   记录中之前最近几轮的节选、事件与结局；Agent 是这一轮所属 harness 的缺省 Agent。
-- 提交返回之后，等这一轮引起的话题维护（命名、折叠、按积量写的进展记录）都有了结局再提交下一轮：
+- 提交返回之后，等这一轮引起的话题维护（命名、按积量写的进展记录）都有了结局再提交下一轮：
   维护开始时与写下或失败时各发一个同类型的运行时事件，导入器读试验实例的事件文件，等到没有未结束
   的维护、并且之后至少过了两次话题扫描，免得扫描刚要开始的维护被漏掉。没有写下东西的维护只有开始
   事件：维护所在的话题退役时不再等它，其余情形等到每轮等待的上限。
@@ -46,8 +46,7 @@ Codex 会话记录）。有两处与日常导入不同：
   ``new_topic``（导入器第一次见到这个话题）、``routing``（``path`` 为 ``router``、``fallback``
   或 ``empty_message``，兜底时 ``fallback_reasons`` 是话题路由一步的兜底原因）、``wait``
   （``settled``、``timed_out`` 或 ``interrupted``，用了几秒，超时时仍未结束的维护）与 ``pool``
-  （等待之后的话题池，每个话题的标识、标题、摘要、工作视图的块数与进展记录的条数；折叠会减少
-  块数，所以块数不是话题收到的轮数）。
+  （等待之后的话题池，每个话题的标识、标题、摘要、收到的轮数与进展记录的条数）。
 - ``topics.jsonl``：导入期间见过的全部话题，每行是话题列表中这个话题最后一次读到的样子（含进展
   记录的全文），``resident`` 表示最后一次读话题池时它还在池中，``last_seen_after`` 是读到它的那一轮。
   话题退役之后读不到，导出的是它退役之前最后的样子。
@@ -124,7 +123,7 @@ SUBMIT_ATTEMPTS = 6
 POLL_SECONDS = 0.2
 # 没有未结束的维护之后再等的时间：话题扫描按调度器每秒一次的节拍到期，等过两次扫描。
 QUIET_SECONDS = 2 * HISTORY_IMPORT_SCAN_SECONDS + 1.0
-MAINTENANCE_EVENTS = frozenset({"topic.folded", "topic.progress_recorded", "topic.named"})
+MAINTENANCE_EVENTS = frozenset({"topic.progress_recorded", "topic.named"})
 
 
 @dataclass(frozen=True)

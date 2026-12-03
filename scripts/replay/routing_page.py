@@ -7,8 +7,8 @@
 
 数据的形状：``turns`` 按轮次的 ``key`` 给出时间、用户消息与回复；``sequence`` 按提交的顺序，每轮有
 ``key``、会话编号、Agent、会话上下文（之前几轮的 ``key``）、落进的话题编号与是否新建、导入的结局、
-路由的方式与兜底原因、等待的结果，以及之后的话题池（每个话题的编号、标题、摘要、工作视图的块数与
-进展记录条数，没有读到时为 null）；``titles`` 是每个话题最后读到的标题。
+路由的方式与兜底原因、等待的结果，以及之后的话题池（每个话题的编号、标题、摘要、块数与进展记录
+条数，没有读到时为 null）；``titles`` 是每个话题最后读到的标题。
 """
 
 from __future__ import annotations
@@ -165,7 +165,7 @@ function renderPool() {
     pool.append(el("div", {class: "topic" + (entry.topic === item.topic ? " hit" : "")},
       name,
       el("div", {class: "summary"}, item.summary || "（无摘要）"),
-      el("div", {class: "meta"}, `导入中收到 ${seen.length} 轮 · 工作视图 ${item.block_count} 块 · 进展记录 ${item.progress} 条 · 建于第 ${topic.created + 1} 轮 ${DATA.turns[SEQUENCE[topic.created].key].time}`),
+      el("div", {class: "meta"}, `导入中收到 ${seen.length} 轮 · 话题 ${item.block_count} 块 · 进展记录 ${item.progress} 条 · 建于第 ${topic.created + 1} 轮 ${DATA.turns[SEQUENCE[topic.created].key].time}`),
       conversations));
   }
   const gone = TOPICS.filter(topic => topic.retired !== null && topic.retired <= current).reverse();

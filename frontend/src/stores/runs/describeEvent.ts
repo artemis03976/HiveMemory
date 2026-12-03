@@ -30,7 +30,7 @@ const GATEWAY_STEP_LABEL: Record<string, string> = {
   user_query_analysis: '查询分析',
 };
 
-const TOPIC_MAINTENANCE_LABEL: Record<string, string> = {
+const TOPIC_ACTION_LABEL: Record<string, string> = {
   'topic.folded': '话题折叠',
   'topic.progress_recorded': '写进展记录',
   'topic.named': '话题命名',
@@ -202,7 +202,7 @@ export function describeEvent(event: RuntimeEvent): EventDescription {
     case 'topic.folded':
     case 'topic.progress_recorded':
     case 'topic.named': {
-      const action = TOPIC_MAINTENANCE_LABEL[event.event_type];
+      const action = TOPIC_ACTION_LABEL[event.event_type];
       const duration = num(event, 'duration_ms');
       const durationText = duration !== null ? formatDuration(duration) : null;
       return event.status === 'failed'
