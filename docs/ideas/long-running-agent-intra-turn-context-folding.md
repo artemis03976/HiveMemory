@@ -321,7 +321,7 @@ raw evidence refs
 identity / provenance
 ```
 
-在封口前，生成材料可以选择当前轮已流式接收的资料，与过去的 Interaction 记录共同使用；这不等于提前执行 Topic settlement。封口后的有界工作视图与完整资料继续分离，Generation 按需求读取来源，并由 Artifact 固定相应关联。材料选择、生成和实际持久化是各自独立的进度。
+在封口前，生成材料可以选择当前轮已流式接收的资料，与过去的 Interaction 记录共同使用；这不等于提前执行 Topic settlement。封口后的生成材料与完整资料继续分离，Generation 按需求读取来源，并由 Artifact 固定相应关联。材料选择、生成和实际持久化是各自独立的进度。
 
 Generation 需要保留 parent interaction 的分组与来源范围，避免把一个 turn 的多个执行 epochs 或重放事件误当成独立经历；具体去重规则仍需与 WRITE/UPDATE 和 settlement 的现有职责协调。
 

@@ -45,7 +45,7 @@ related_plans:
   - docs/archive/plans/codex-plugin-integration.md
   - docs/archive/plans/pi-plugin-integration.md
   - docs/archive/plans/claude-code-wake-turns.md
-last_reviewed: 2026-12-02
+last_reviewed: 2026-12-03
 ---
 
 # Import Bus
@@ -181,7 +181,7 @@ Import Bus 只向记忆网络输入：它不检索记忆，也不向调用方返
 - 仍为 `pending`（等待超时）：返回 503（`import_bus.unavailable`，reason `apply_pending`）；重发时查到仍在应用，只继续等待；
 - `failed`：返回 500（`import_bus.apply_failed`）；重发时重新路由并再次提交。
 
-等待的代价是每次导入多等一次应用。话题折叠不在应用内：触发折叠的一轮写入后即确认；同一话题的下一轮等折叠做完、放开话题之后才写入，超过 `apply_wait_seconds` 时以 503 `apply_pending` 交回，重发时只继续等待（[短期记忆](../architecture/short-term-memory.md#44-折叠)第 4.4 节）。已接纳的交互在等待时查不到属于契约违约，root API 以 `RuntimeError` 原样传播。
+等待的代价是每次导入多等一次应用。应用之后的命名与写进展记录不在应用内、也不占用话题，折叠只在一次性生成沉淀时、在生成任务里进行，导入不等它们（[短期记忆](../architecture/short-term-memory.md#44-折叠)第 4.4 节）。同一话题的下一轮只在话题正被沉淀等待接纳或被删除占着时排队，超过 `apply_wait_seconds` 时以 503 `apply_pending` 交回，重发时只继续等待。已接纳的交互在等待时查不到属于契约违约，root API 以 `RuntimeError` 原样传播。
 
 ### 4.7 写入与读当前话题时确定话题
 
@@ -571,7 +571,7 @@ pi 的会话记录是一棵树：条目以 `id` 与 `parentId` 相连，`/tree` 
 - dsh 插件依赖 dsh 开发者预览版的插件服务与会话事件，跨版本可能不兼容：`engines.dsh` 限定在 0.2.x，桌面端升级会同时升级 dsh。dsh 的 PTC 模式（默认关闭）下记忆工具在 `run_code` 内部调用，会话记录只有外层调用，回声标记不生效。
 - dsh 中同名 skill 由离 Agent 更近的来源胜出：桌面端的各模式自己扫描用户与项目的 skill 目录，那里的同名 `hivememory` 会遮蔽插件提供的使用手册 skill，并且不随插件更新。
 - dsh 一轮中运行时追加的用户消息并入用户消息，与助手事件的相对位置不保留。
-- dsh 子 Agent 的过程（读了哪些文件、工具输出了什么）不进入任何材料：子 Agent 没有写入、最后的输出也没有提到的发现会丢失；子 Agent 只经 `send_message` 交回完整结果、最后只说“已完成”时，材料中只有这句话。一轮带多个子 Agent 时结算通知让材料明显变大（一次 5 个子 Agent 的调研多出约 10 万字符），会更早触发 Page Folding，被折叠的轮次只以接力摘要进入结算时的生成。
+- dsh 子 Agent 的过程（读了哪些文件、工具输出了什么）不进入任何材料：子 Agent 没有写入、最后的输出也没有提到的发现会丢失；子 Agent 只经 `send_message` 交回完整结果、最后只说“已完成”时，材料中只有这句话。一轮带多个子 Agent 时结算通知让材料明显变大（一次 5 个子 Agent 的调研多出约 10 万字符），会更早触发按量沉淀与一次性沉淀时的折叠，被折叠的轮次只以折叠摘要进入一次性生成。
 - dsh 插件每次同步与每次写入都读取整个会话记录，开销随会话长度增长；崩溃时进行中的一轮只在会话恢复后回流，不再恢复的会话不回流这一轮；多个 dsh 进程共用状态目录时没有跨进程互斥，同一轮可能提交两次，由服务端按交互标识去重。
 
 - pi 扩展依赖 pi 1.x 的扩展接口与会话格式，按 1.5.0 核对；1.x 没有不破坏扩展的承诺，升级后需要重新核对。

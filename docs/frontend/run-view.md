@@ -13,7 +13,7 @@ related_contracts:
   - docs/contracts/routes-and-events.md
 related_docs:
   - docs/components/observability.md
-last_reviewed: 2026-12-02
+last_reviewed: 2026-12-03
 ---
 
 # 全局运行页
@@ -43,7 +43,7 @@ last_reviewed: 2026-12-02
 | 话题 | 不在运行内的单条 `topic.*` | `话题沉淀 · {原因}`（原因取 `reason` 的中文标签，如“空闲超时”“按量”）、`话题沉淀并退役 · {原因}`、`话题退役（没有新内容） · {原因}`（按 `topic.settled` 的 `retired` 与 `generation_submitted`；没有 `retired` 的旧事件仍为 `话题结算 · {原因}`）、`话题建立`、`话题删除`、`话题折叠`、`写进展记录`、`话题命名`（后三种在 `status` 为 `failed` 时为失败，原因取事件的 `reason`） | 自身 |
 | 系统 | 相邻的 `system.*` 及其间的 `subsystem.operation.*`；挂不上的 work | `系统启动`、`系统关闭`、`队列任务 · {lane}` | `ready`、`start_failed`、`stopped`、`stop_failed`；work 的终态 |
 
-- **维护的开始事件**：折叠、写进展记录与命名开始时也发同一类 `topic.*`，`status` 为 `started`。它只说明维护还在做，供历史导入等维护做完，运行页跳过它，不归组，也不进任何运行的时间线；表中的“话题折叠”“写进展记录”“话题命名”都只在结局时出现一行。
+- **维护的开始事件**：写进展记录与命名开始时也发同一类 `topic.*`，`status` 为 `started`。它只说明维护还在做，供历史导入等维护做完，运行页跳过它，不归组，也不进任何运行的时间线；表中的“写进展记录”“话题命名”都只在结局时出现一行。“话题折叠”是一次性沉淀把折叠写回话题时的 `topic.folded`，它没有开始事件。
 - **work 的挂接**：`work.*` 不单独归组。work id 为 `memory_generation:{task_id}` 的挂到同一 task 的生成运行；`interaction:{interaction_id}` 的挂到交互标识相同的导入（`data.interaction_id`），或进程标识相同的对话（对话的交互标识就是进程标识）。挂不上的（例如它所属的运行已超出缓冲）自成一次系统运行，状态取 work 的终态。work id 的前缀改变时挂接失效，运行退化为单独显示，不会出错。
 - **状态**：有终态事件时取终态；没有终态时为"进行中"，开始超过 10 分钟仍没有终态的显示为"未见终态"。不属于任何运行的单条事件是一次瞬时观测，没有进行中可言，显示为完成。页面每 15 秒按当前时间重算一次，进行中的耗时与未见终态随之更新。
 - **耗时**：多条事件的运行取首尾事件的间隔，与终态事件自带的 `duration_ms` 取较大者；只有一条事件的运行只取它自带的 `duration_ms`，没有时显示"—"。

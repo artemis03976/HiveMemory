@@ -18,7 +18,7 @@ related_contracts:
 related_docs:
   - docs/workspace/README.md
   - docs/system/import-bus.md
-last_reviewed: 2026-12-01
+last_reviewed: 2026-12-03
 ---
 
 # 子系统公共契约
@@ -410,9 +410,9 @@ Import Bus 由 System 拥有：`ImportBusService` 只认证系统的 root 工作
 
 1. **Interaction 内全序由生产者冻结。** `TurnEvent.sequence` 只在所属 interaction 内有效；payload 一旦进入 submission queue，retry、dedup 和 handler 都不得改写既有事件顺序或生成新的语义身份。
 2. **Topic append 顺序由 Patchouli 拥有。** 当前以成功 apply 的实际 append 顺序作为 topic-local 权威投影。若未来增加 `topic_position`，必须由 topic owner 在持久化提交时原子分配，调用方不能根据时间戳自行计算。
-3. **Queue FIFO 只是执行约束。** ordering key 只串行化已经入队的 work，不代表源事件发生时间，也不表达 Agent 因果关系。话题的维护（折叠与写进展记录）不进队列；一轮写入时话题正被折叠占着，感知让这一轮排队等折叠做完，折叠不改写交互内容与交互之间的先后。队列的幂等接纳只防止重复副作用，不参与排序。
+3. **Queue FIFO 只是执行约束。** ordering key 只串行化已经入队的 work，不代表源事件发生时间，也不表达 Agent 因果关系。话题的维护（写进展记录与命名）不进队列，也不占用话题；一轮写入时话题正被沉淀（等待生成队列接纳）或删除占着，感知让这一轮排队等它做完。一次性沉淀在生成任务里写回的折叠只往后追加一条折叠记录，不改写交互内容与交互之间的先后。队列的幂等接纳只防止重复副作用，不参与排序。
 4. **外部轮次的先后由提交方保证。** Import Bus 只保证同一外部会话内按到达顺序接纳与应用；连接器按会话顺序提交、确认后才推进，Patchouli 不按外部时间缓存、等待或重排晚到的轮次。导入与主动链路落到同一话题时，由同一个按话题的排序键保证先后。
-5. **一轮执行读取的是某一时刻的 topic snapshot。** Gateway 路由读取候选话题的快照，写入的生成材料读取派发时话题的工作视图；apply 的先后位置只能证明提交顺序，不能证明某个 run 在生成 LLM input 时看见过中间提交。多个 run 可以基于同一 revision 并发执行。
+5. **一轮执行读取的是某一时刻的 topic snapshot。** Gateway 路由读取候选话题的快照，写入的生成材料读取派发时话题的进展记录与最近几轮；apply 的先后位置只能证明提交顺序，不能证明某个 run 在生成 LLM input 时看见过中间提交。多个 run 可以基于同一 revision 并发执行。
 6. **多 Agent 并发优先表达因果偏序。** 未来应保存 `base_topic_revision`、causal parent 或等价的 run/frame 关系，再由 prompt/display 层按需要确定性线性化；不得仅按完成时间伪造语义先后。
 
 `occurred_at`、`received_at`、`enqueued_at` 与 `applied_at` 是不同阶段的观测时间，均不能替代 topic 内的权威顺序。当前契约要求的是 topic-local authoritative log 与可扩展的 causal relation，而不是全系统绝对时间线；本阶段不要求全局序列、向量时钟或完整事件溯源。

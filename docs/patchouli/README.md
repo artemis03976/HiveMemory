@@ -22,7 +22,7 @@ related_contracts:
   - docs/architecture/boundaries.md
 related_docs:
   - docs/workspace/README.md
-last_reviewed: 2026-12-01
+last_reviewed: 2026-12-03
 ---
 
 # Patchouli
@@ -116,7 +116,7 @@ Patchouli 不参与任务进程的编排：它分别提供检索、话题准备�
 
 Patchouli 的公开路由不保存跨调用的 scope 或身份。任务进程的每次 root 调用在 root API 的方法入口以系统的 root 工作 actor 授权；预检索由执行者经 actor API 以 `memory.search` 授权，没有该操作时不检索。交互提交另收参与者（本轮的执行 Agent），记为交互的发起者。进入提交队列后的交互记录独立携带归属与本轮发起者，调用方取消等待不会撤回已接纳的交互，也不会让它重新依赖调用方的授权。
 
-`WRITE` / `UPDATE` 的 ACK 表示 workspace 已登记意图且生成队列已接纳。Alice 经绑定了线程句柄的提交函数发出操作请求，actor API 在操作内经 `memory_intent.submit` 实时派发；这是主动生成的唯一生产入口。背景取过去 N 个 block 与摘要（`patchouli.generation.active_recent_blocks`，默认 5），不含当前轮；后续执行失败、取消或进程关闭都不撤回写入。Patchouli 完成生成、去重、artifact 挂载和中期存储写入后，才通过 settlement 通知 workspace registry 投影 canonical alias/UUID 或 discard/failure/cancel 终态。canonical 读取缓存由中期 Store 的独立变更事件失效，结算通知不回填原子；详情见[MemoryLibrary](./memory-library.md)与[PendingAtom](../alice/pending-atom.md)。
+`WRITE` / `UPDATE` 的 ACK 表示 workspace 已登记意图且生成队列已接纳。Alice 经绑定了线程句柄的提交函数发出操作请求，actor API 在操作内经 `memory_intent.submit` 实时派发；这是主动生成的唯一生产入口。背景是话题的进展记录加交互记录中最近 N 轮的原文（`patchouli.generation.active_recent_blocks`，默认 5），不含当前轮，不读折叠摘要；后续执行失败、取消或进程关闭都不撤回写入。Patchouli 完成生成、去重、artifact 挂载和中期存储写入后，才通过 settlement 通知 workspace registry 投影 canonical alias/UUID 或 discard/failure/cancel 终态。canonical 读取缓存由中期 Store 的独立变更事件失效，结算通知不回填原子；详情见[MemoryLibrary](./memory-library.md)与[PendingAtom](../alice/pending-atom.md)。
 
 ### 3.2 Import Bus 与话题的沉淀
 
@@ -127,7 +127,7 @@ Import Bus 是 System 的用例，把外部 harness 已经结束的一轮交互�
 - `patchouli.public.interaction.wait` 等待已接纳、仍在应用的交互，重发时 root API 以它继续等待上一次提交；
 - `patchouli.public.topic.prepare` 为外部 harness 写入时的一轮确认或建立话题。
 
-交互进入 Patchouli 后，Perception 才负责将它变为 `TurnRecord` / `LogicalBlock`，加入目标话题，并按触发折叠、沉淀或退役。
+交互进入 Patchouli 后，Perception 才负责将它变为 `TurnRecord` / `LogicalBlock`，加入目标话题，并按触发写进展记录、命名、沉淀或退役；折叠只在一次性生成沉淀时、在生成任务里进行（[短期记忆](../architecture/short-term-memory.md#44-折叠)第 4.4 节）。
 
 ```text
 System Import Bus
@@ -224,7 +224,7 @@ Patchouli 向全局调度器注册三个维护任务：
 - 短期话题是每个话题一条只追加的日志，随时落盘、启动时重放，扛住进程崩溃；日志不 fsync，断电可能丢失最后几行；沉淀进度在生成完成时才记下，崩溃或关闭时没有完成的沉淀在重启后重新沉淀，复述已写下记忆的草稿交给查重；
 - Interaction/Document Artifact 是可选来源旁路，失败不阻断内容提交；Memory Creation/Version Artifact 是内容提交的强制前置条件，但与 canonical 写入仍非原子事务，后续写入失败可能留下孤立历史记录；
 - 中期与长期存储的 archive/revive 是顺序 I/O，不具备跨存储事务；
-- Perception 的 token overflow 目前只形成摘要并折叠旧前缀，不生成长期记忆；
+- 一次性生成沉淀时材料超过折叠阈值，只把较早的轮次折叠成摘要再生成，被折叠的轮次在这次生成中只剩摘要；
 - Retrieval 与 MemoryCompiler 已经解耦，但若干过滤字段、预算口径和保留 target 仍存在实现缺口，详见各模块文档；
 - `engines/` 仍是代码上的算法目录，不再是独立子系统或并行文档真相源；
 - 空闲卸载后的重新加载会让事件循环停顿（onnxruntime 创建会话时持有 GIL）。2026-10-29 在 16 核开发机上实测（以 `/health` 的响应时间估计）：只加载一个模型时最长约 1～2 秒，chat 的预取让两个模型同时加载时接近整个加载时长（约 3.3～3.7 秒）；卸载本身停顿约 0.45 秒。期间其他会话的流式输出与请求没有进展，只有在独立进程中加载才能消除，后续优化见 [Todo](../todo/model-reload-event-loop-stall.md)。预取与重排降级能让 chat 的检索少等，但嵌入模型的等待仍会落在检索或生成上；

@@ -22,7 +22,7 @@ related_contracts:
 related_docs:
   - docs/workspace/README.md
   - docs/system/import-bus.md
-last_reviewed: 2026-12-02
+last_reviewed: 2026-12-03
 ---
 
 # System 配置与注册表
@@ -53,7 +53,7 @@ last_reviewed: 2026-12-02
 
 访问登记不在 `HiveMemoryConfig` 中，见下文“访问登记文件”。System 只直接拥有顶层设施、接入登记和 Import Bus 配置；Gateway 的 workflow timeout、Patchouli 的 retrieval 和 Alice 的 MTP 权限仍由各自所有者解释。当前没有用于创建、切换或复制 Workspace 的配置项；默认 `main_workspace` 由入口按用户身份解析，Workspace 资源边界和 AssetStore 生命周期见 [Workspace](../workspace/README.md)。
 
-主动写入的背景轮数由 `patchouli.generation.active_recent_blocks` 控制，默认 5、最小 0；即话题过去 N 个 block 与 `fold_summary`，不含当前轮。该项与 `patchouli.perception.fold_retain_recent_blocks` 的折叠保留轮数独立，见[Patchouli 生成](../patchouli/generation.md)。
+主动写入的背景是话题的进展记录，加上交互记录中最近 N 轮的原文，不读折叠摘要；N 由 `patchouli.generation.active_recent_blocks` 控制，默认 5、最小 0，不含当前轮。该项与 `patchouli.perception.engine.fold_retain_recent_blocks` 的折叠保留轮数独立，见[Patchouli 生成](../patchouli/generation.md)。
 
 话题结算的生成方式由 `patchouli.generation.settle_mode` 选择，只接受 `one_shot`（一次性生成，默认）与 `librarian`（馆长）；旧配置文件没有这一项时取默认值，升级后的结算行为不变。`patchouli.generation.librarian`（`LibrarianConfig`）是馆长的预算，只在选馆长时使用：`max_steps`（默认 50，至少 1）是一次结算中模型最多调用几次工具，按目录读回原文也算一次，`search_top_k`（默认 5，至少 1）是每次检索最多返回的记忆条数。`extractor.enabled` 是两种方式共同的开关，关闭时结算不产生记忆；`deduplicator` 只服务主动写入与一次性生成。两项都不在立即生效的字段中，保存后重启生效，改回 `one_shot` 并重启即回到一次性生成，已建成的记忆不受影响。选 `librarian` 时 `patchouli.perception.engine.summary_writer.type` 必须是 `llm`：馆长按进展记录组成的目录读原文，进展记录只由用模型的写作者写；加载时校验，不满足时加载失败，经设置页保存时以 400（`request.validation_failed`）拒绝。设置页常用页“记忆”一节以下拉“话题结算时的生成方式”显示 `settle_mode`。两种方式的语义见 [Patchouli 生成](../patchouli/generation.md#31-mode-a被动观察--archive)第 3.1 节。
 
@@ -63,9 +63,9 @@ last_reviewed: 2026-12-02
 
 `import_bus`（`ImportBusConfig`）只有两项：`max_request_bytes`（默认 8 MiB，即 `8388608`，大于 0）是单次导入请求体的字节上限，超出以 413 拒绝；`apply_wait_seconds`（默认 30，大于 0）是提交后等待感知应用完成的时限，超时以可重试的 503 交回。Import Bus 的 Gateway 请求时限与最近轮数沿用 Gateway 配置段。随仓库发布的 `configs/config.yaml` 不含该段，按默认值运行，语义见 [Import Bus](./import-bus.md#7-配置)。
 
-折叠摘要与进展记录的写法由 `patchouli.perception.engine.summary_writer` 决定：`type: llm`（随附配置）用 `patchouli.llm` 的模型写，`type: simple`（代码缺省）的折叠摘要只有标题与代码从原文取出的部分、不写进展记录。`llm` 时另有 `summary_timeout_seconds`（默认 60，大于 0），是每次摘要调用的时限；超时与提供商失败一样，这一次的折叠摘要只写代码取出的部分。折叠阈值 `engine.fold_token_threshold` 要小于 `patchouli.llm` 模型的上下文窗口：记忆生成、写进展记录与写折叠摘要都用这个模型读话题的工作视图，启动时不校验。折叠在交互提交队列中以独立工作项执行，这一项决定一次折叠最多占用一个执行槽多久。随仓库发布的 `configs/config.yaml` 不写这一项，按默认值运行，语义见[短期记忆](../architecture/short-term-memory.md#44-折叠)。
+折叠摘要与话题写作者（进展记录与命名）的写法由 `patchouli.perception.engine.summary_writer` 决定：`type: llm`（随附配置）用 `patchouli.llm` 的模型写，`type: simple`（代码缺省）的折叠摘要只有标题与代码从原文取出的部分、不写进展记录、也不命名。`llm` 时另有 `summary_timeout_seconds`（默认 60，大于 0），是每次调用的时限；超时与提供商失败一样，这一次的折叠摘要只写代码取出的部分。`engine.fold_token_threshold` 与 `engine.fold_retain_recent_blocks` 是一次性生成沉淀时材料的上限与折叠时保留原文的轮数：冻结材料中最后一次折叠之后的原文超过阈值时，在生成队列执行沉淀任务时先折叠再生成；馆长沉淀与记忆提取关闭时不折叠。阈值要小于 `patchouli.llm` 模型的上下文窗口，启动时不校验。一次写摘要计入沉淀任务的时限（`patchouli.generation.queue_timeout_seconds`），这一项决定一次折叠最多占用多久。随仓库发布的 `configs/config.yaml` 不写 `summary_timeout_seconds`，按默认值运行，语义见[短期记忆](../architecture/short-term-memory.md#44-折叠)。
 
-话题停下多久按驻留话题的访问时间计（接收交互、为写入或读当前话题预先确定话题，以及启动读回，都会刷新它），沉淀与写进展记录两个阈值都看它：话题停下 `patchouli.perception.settle_after_seconds`（代码缺省与随附配置都是 3600）秒之后，把上次沉淀之后的新交互交给记忆生成，话题仍留在话题池；停下 `progress_record_after_seconds`（默认 1800，大于 0，随附配置 1800）秒之后，有还没整理的交互时写一条进展记录，这个阈值比沉淀的短，沉淀时通常已经写过一条。话题一直不停时，两件事也按积了多少触发：进展记录写到的位置之后各轮写入时估算的 token 之和超过 `progress_record_after_tokens`（代码缺省 8192，随附配置 32768）时写一条，已完成与在途的沉淀中较远的那个位置之后超过 `settle_after_tokens`（代码缺省 16384，随附配置 65536）时沉淀，两个键都要求大于 0；停下与积量满足一个就触发。加载时校验 `progress_record_after_tokens < settle_after_tokens <= engine.fold_token_threshold`，不满足时加载失败，经设置页保存时以 400（`request.validation_failed`）拒绝：按量的阈值越小于折叠阈值，折叠时还没整理或还没沉淀、只剩摘要的部分越少。写一条与用模型写的折叠摘要用同一个模型与时限（`summary_timeout_seconds`），只在 `summary_writer.type` 为 `llm`、且 `patchouli.llm` 配置了模型时写。两件事由同一个话题扫描检查：每个话题先看写进展记录、再看沉淀，周期与开关在 `scheduler.tasks.perception_scan_interval_seconds`、`enable_perception_scan`（周期默认 30 秒，默认开启）；关闭时既不写进展记录，也不按停下或积量沉淀。`patchouli.perception.max_resident_topics`（默认 5，随附配置 5）是每个 Workspace 同时驻留的话题数：建新话题时池满，最久没用的话题先沉淀再退役。语义见[短期记忆](../architecture/short-term-memory.md#3-基本概念)第 3 节。
+话题停下多久按驻留话题的访问时间计（接收交互、为写入或读当前话题预先确定话题，以及启动读回，都会刷新它），沉淀与写进展记录两个阈值都看它：话题停下 `patchouli.perception.settle_after_seconds`（代码缺省与随附配置都是 3600）秒之后，把上次沉淀之后的新交互交给记忆生成，话题仍留在话题池；停下 `progress_record_after_seconds`（默认 1800，大于 0，随附配置 1800）秒之后，有还没整理的交互时写一条进展记录，这个阈值比沉淀的短，沉淀时通常已经写过一条。话题一直不停时，两件事也按积了多少触发：进展记录写到的位置之后各轮写入时估算的 token 之和超过 `progress_record_after_tokens`（代码缺省 8192，随附配置 32768）时写一条，已完成与在途的沉淀中较远的那个位置之后超过 `settle_after_tokens`（代码缺省 16384，随附配置 65536）时沉淀，两个键都要求大于 0；停下与积量满足一个就触发。两个按量的键与折叠阈值之间没有大小要求，加载时不校验；写进展记录的量比沉淀的量小时，沉淀时通常已经写过一条。写一条与用模型写的折叠摘要用同一个模型与时限（`summary_timeout_seconds`），只在 `summary_writer.type` 为 `llm`、且 `patchouli.llm` 配置了模型时写。两件事由同一个话题扫描检查：每个话题先看写进展记录、再看沉淀，周期与开关在 `scheduler.tasks.perception_scan_interval_seconds`、`enable_perception_scan`（周期默认 30 秒，默认开启）；关闭时既不写进展记录，也不按停下或积量沉淀。`patchouli.perception.max_resident_topics`（默认 5，随附配置 5）是每个 Workspace 同时驻留的话题数：建新话题时池满，最久没用的话题先沉淀再退役。语义见[短期记忆](../architecture/short-term-memory.md#3-基本概念)第 3 节。
 
 推理模型的驻留方式按模型配置：`shared.embedding.default` 与 `patchouli.retrieval.reranker` 各有 `residency` 与 `idle_timeout_seconds`。`residency` 取 `resident`（加载后一直驻留到进程结束）或 `idle_unload`（空闲超过时限即卸载，下一次使用时重新加载），两处默认都是 `idle_unload`；`idle_timeout_seconds` 是空闲时限（大于 0），嵌入模型默认 1800 秒、重排模型默认 600 秒。检查周期与开关在 `scheduler.tasks.model_idle_unload_interval_seconds`（默认 60 秒）与 `enable_model_idle_unload`（默认开启）；关闭该任务时模型不卸载。内存充足的机器可以把两处 `residency` 设为 `resident`。语义见 [Patchouli](../patchouli/README.md#41-模型驻留与空闲卸载)。
 

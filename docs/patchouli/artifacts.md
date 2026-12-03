@@ -15,7 +15,7 @@ related_contracts:
 related_docs:
   - docs/workspace/README.md
   - docs/system/attachments.md
-last_reviewed: 2026-11-18
+last_reviewed: 2026-12-03
 ---
 
 # Artifacts 与来源追踪
@@ -60,7 +60,7 @@ InteractionArtifact 是一个话题材料快照，保存 `topic_id/title/summary
 
 它刻意不保存 memory id、alias、source intent、capture policy，也不设置顶层 Agent 来源字段：来源 provenance 由每个 block 冻结的 `actor_identity` 承载，因为同一 Workspace 话题内可以切换不同 Agent，话题级单值来源无法表达这一事实。原始交互先保持中立，哪条记忆由它派生则由 MemoryCreation/Version Artifact 表达。这样同一份证据不会因为生成出不同记忆而被重复解释为不同“原文”。
 
-当前生成任务在执行前根据 `InteractionArtifactInput` 构建它。话题结算（Mode A）使用话题接收到的全部交互记录与全部折叠记录：`turns` 覆盖已折叠的轮次，而生成材料只是工作视图（[短期记忆](../architecture/short-term-memory.md)）。话题结算提取出多条记忆时，它们共享这一份 InteractionArtifact，各自在来源引用与创建记录中指向它。主动 WRITE/UPDATE 使用话题工作视图最近 `active_recent_blocks`（默认 5）个 blocks 作为背景，没有折叠记录。若一轮产生多个主动任务，每个 task 目前会独立捕获自己的 InteractionArtifact，并不共享单一 task-group artifact。
+当前生成任务在执行前根据 `InteractionArtifactInput` 构建它。话题结算（Mode A）使用话题接收到的全部交互记录与全部折叠记录：`turns` 覆盖已折叠的轮次，而一次性生成的材料只是各次折叠的摘要加最后一次折叠之后的原文，需要时在任务里先折叠；捕获取自冻结的材料，这一次新写的折叠不进入它（[短期记忆](../architecture/short-term-memory.md#44-折叠)）。话题结算提取出多条记忆时，它们共享这一份 InteractionArtifact，各自在来源引用与创建记录中指向它。主动 WRITE/UPDATE 捕获作为背景的交互记录中最近 `active_recent_blocks`（默认 5）轮，没有折叠记录；背景中的进展记录不在其中。若一轮产生多个主动任务，每个 task 目前会独立捕获自己的 InteractionArtifact，并不共享单一 task-group artifact。
 
 ### 2.2 DocumentArtifact
 
@@ -156,7 +156,7 @@ A2-P 起版本记录是内容提交的强制前置条件：memory 组件关闭�
 
 三者共享同一 `TurnRecord`，但不共享一段提前压扁的 `context_messages` 字符串。新增交互事实应先进入结构化事件或 turn 模型，再由各视图渲染，不能重新引入字符串反解析主路径。
 
-两份持久化记录的分工因此不同：思考与工具结果的原文随 InteractionArtifact（可选旁路）的 `turn_events` 快照保存；MemoryCreationArtifact 的 `generation_view` 记录的是 Generation 视图，即话题工作视图（被折叠的轮次只以折叠摘要出现）且工具结果截断后的版本，用于回答“这条记忆生成时看到了什么”，不能替代原始证据。
+两份持久化记录的分工因此不同：思考与工具结果的原文随 InteractionArtifact（可选旁路）的 `turn_events` 快照保存；MemoryCreationArtifact 的 `generation_view` 记录的是 Generation 视图（`GenerationContext`），工具结果截断后的版本：一次性沉淀是折叠之后的材料（被折叠的轮次只以折叠摘要出现），馆长是全部交互，主动写入是最近几轮。它用于回答“这条记忆生成时看到了什么”，不能替代原始证据；馆长的目录与主动写入的进展记录随请求交给生成，不在其中。
 
 ## 7. 当前限制
 

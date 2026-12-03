@@ -30,7 +30,7 @@ related_contracts:
 related_docs:
   - docs/workspace/README.md
   - docs/system/import-bus.md
-last_reviewed: 2026-12-02
+last_reviewed: 2026-12-03
 ---
 
 # 公开路由与事件
@@ -191,7 +191,7 @@ RuntimeEvent 不通过 `GlobalSystemBus` 发布，而通过独立 `RuntimeEventS
 | Gateway | `gateway.workflow.started`、`completed`、`failed`（逐步结果汇总在终态事件中，不逐步发事件），`gateway.analysis.capability.completed` | Gateway workflow 与查询分析 | 所在运行的 `trace_id` | `completed`、`failed`；取消直接离开 Gateway，不发终态 |
 | Import Bus | `import.turn.accepted`、`duplicate`、`skipped`、`deferred`；提交生命周期复用 `work.*` | Import Bus | 这一轮导入的 `trace_id` | 每轮一个结局 |
 | Actor 操作 | `actor.operation` | 操作入口 | 所在运行的 `trace_id`；线程提交另带 `process_id` | 一次操作一个事件，`status` 为 `completed`、`rejected` 或 `failed` |
-| 话题 | `topic.created`、`topic.settled`、`topic.deleted`、`topic.folded`、`topic.progress_recorded`、`topic.named` | Patchouli 感知层 | `topic_id`；在运行内发生时带所在运行的 `trace_id` | `settled`、`deleted`；折叠、写进展记录与命名开始时一个 `started`，写下或失败时一个结局，`status` 为 `completed` 或 `failed` |
+| 话题 | `topic.created`、`topic.settled`、`topic.deleted`、`topic.folded`、`topic.progress_recorded`、`topic.named` | Patchouli 感知层 | `topic_id`；在运行内发生时带所在运行的 `trace_id` | `settled`、`deleted`；写进展记录与命名开始时一个 `started`，写下或失败时一个结局；一次性沉淀写回折叠时只有结局；结局的 `status` 为 `completed` 或 `failed` |
 | Memory Task | `memory.task.*` | 生成任务 controller | `task_id` | `completed`、`cancelled`、`failed` |
 | Work Queue | `work.*` | Work Queue Runtime | `task_id`（work id） | `succeeded`、`cancelled`、`dead_lettered`；`rejected` 单独出现 |
 | Maintenance | `maintenance.task.completed`、`failed` | 维护调度器 | 单条 | — |
@@ -205,7 +205,7 @@ RuntimeEvent 不通过 `GlobalSystemBus` 发布，而通过独立 `RuntimeEventS
 
 `actor.operation` 由操作入口在一次 actor 操作结束时发布，`subsystem=workspace`、`component=operation_entry`；`agent_id` 与 `workspace_id` 是工作 actor 的 Agent 与驻留 Workspace，只作标签，执行线程的提交另带 `process_id`，MCP 的请求级提交没有。`data` 带 `operation`（`WorkspaceOperation` 的值）、`entry`（`thread` 或 `request`）、`duration_ms` 与按操作的摘要：检索为 `result_count`；读取为 `requested_count` 与 `delivered_count`（解析为正式记忆、重定向或读到话题的数量）；RUN 为 `resolution`（解析结果的 kind）；写入与更新为 `pending_alias`；CALL 为 `callee_agent_id`。`rejected` 的领域错误带受约束的 `details.reason` 时另带 `error_reason`（如同为 `workspace.operation_denied` 的 `operation_not_allowed` 与 `root_required`），`details` 的其余字段不进入事件；`failed` 另带 `error_class`。事件不带检索文本、记忆正文或请求参数。
 
-`topic.*` 由 Patchouli 感知层发布，`subsystem=patchouli`、`component=perception`，信封带 `topic_id` 与 `workspace_id`。`topic.created` 的 `data.created_by` 为 `interaction`（应用交互时建立）或 `prepare`（为写入预先确定话题时建立）；`topic.settled` 在沉淀被生成队列接纳或话题退役时发布（不是生成完成时），`data` 带 `reason`（结算原因：`idle_timeout` 停下、`volume_threshold` 按量、`manual_settle`、`lru_eviction`）、`generation_submitted`（已完成与在途的沉淀之后没有新交互、不提交生成时为 false）与 `retired`（这次是否随之退役、离开话题池；停下或按量的沉淀为 false，LRU、手动结算，以及空话题在空闲时的退役为 true）；`topic.deleted` 是不经结算的删除，`data` 为空。`topic.folded`、`topic.progress_recorded` 与 `topic.named` 在一次折叠、写进展记录或命名开始时先发布一次，`status` 为 `started`，`data` 为空；接收交互时开始的维护，开始事件先于这一轮的提交结果发出。写下或失败时再发布一次，结局在信封的 `status`：`completed`，或 `failed`（`severity=warning`，`reason` 为 `topic_fold_failed`、`progress_record_failed` 或 `topic_naming_failed`，`data.error_class` 为异常类名）；`data.duration_ms` 为耗时。没有写下东西的维护只有开始事件，不发结局，例如话题已经命名、维护期间话题退役或被删除、折叠时复查发现不必折叠，以及关闭时被取消：没写下就不发结局，免得发出无意义的事件。外面据开始事件与结局知道一件维护是否还在做（历史导入据此等维护做完），事件不决定任何业务结果。`topic.named` 的 `data` 不带标题与摘要。
+`topic.*` 由 Patchouli 感知层发布，`subsystem=patchouli`、`component=perception`，信封带 `topic_id` 与 `workspace_id`。`topic.created` 的 `data.created_by` 为 `interaction`（应用交互时建立）或 `prepare`（为写入预先确定话题时建立）；`topic.settled` 在沉淀被生成队列接纳或话题退役时发布（不是生成完成时），`data` 带 `reason`（结算原因：`idle_timeout` 停下、`volume_threshold` 按量、`manual_settle`、`lru_eviction`）、`generation_submitted`（已完成与在途的沉淀之后没有新交互、不提交生成时为 false）与 `retired`（这次是否随之退役、离开话题池；停下或按量的沉淀为 false，LRU、手动结算，以及空话题在空闲时的退役为 true）；`topic.deleted` 是不经结算的删除，`data` 为空。`topic.progress_recorded` 与 `topic.named` 在一次写进展记录或命名开始时先发布一次，`status` 为 `started`，`data` 为空；接收交互时开始的命名，开始事件先于这一轮的提交结果发出。写下或失败时再发布一次，结局在信封的 `status`：`completed`，或 `failed`（`severity=warning`，`reason` 为 `progress_record_failed` 或 `topic_naming_failed`，`data.error_class` 为异常类名）；`data.duration_ms` 为耗时。没有写下东西的维护只有开始事件，不发结局，例如话题已经命名、维护期间话题退役或被删除，以及关闭时被取消：没写下就不发结局，免得发出无意义的事件。外面据开始事件与结局知道一件维护是否还在做（历史导入据此等维护做完），事件不决定任何业务结果。`topic.folded` 只在一次性生成沉淀、生成任务请感知折叠并把这一次的折叠写回话题时发布，它不是话题的维护，没有开始事件：写下为 `completed`，写回失败为 `failed`（`severity=warning`，`reason` 为 `topic_fold_failed`；磁盘写不下时 `data.error_class` 为异常类名，被折叠的轮次不从话题的折叠位置开始时没有这个字段）；`data.duration_ms` 是写这一次摘要的耗时；话题已经离开话题池、不写回时不发布。`topic.named` 的 `data` 不带标题与摘要。
 
 ### 4.1 投递语义
 
