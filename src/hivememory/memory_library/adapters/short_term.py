@@ -1,7 +1,6 @@
-"""短期存储端口的文件实现：每个话题一个 JSON Lines 文件。
+"""短期存储端口的文件实现：每个话题一个只追加的 JSON Lines 文件 ``<topic_dir>/<topic_id>.jsonl``。
 
-文件是 ``<topic_dir>/<topic_id>.jsonl``，一行一条记录，只在末尾追加。目录不按 Workspace
-分层：Workspace 归属写在第一条记录里，数据根的路径长度有限制，文件路径越短越好。
+目录不按 Workspace 分层（归属写在第一条记录里）：数据根的路径长度有限制，文件路径越短越好。
 """
 
 from __future__ import annotations

@@ -1,180 +1,121 @@
 """Patchouli 感知使魔：维护话题池中的话题。
 
-感知是 Patchouli 中接收交互、维护话题的部分。它维护的对象叫话题（topic，即短期记忆）：一段讨论
-或一项工作接收到的全部交互。话题的内容在 ``ShortTermMemoryStore``（每个话题一条只追加的日志，
-随时落盘），进程内的驻留记录与占用在 ``TopicWorkingSet``，算法在 ``MemoryPerceptionEngine``；
-本服务编排它们，不另存状态。
+话题（topic，即短期记忆）是一段讨论或一项工作接收到的全部交互。内容在 ``ShortTermMemoryStore``
+（每个话题一条只追加、随时落盘的日志），驻留记录与占用在 ``TopicWorkingSet``，算法在
+``MemoryPerceptionEngine``；本服务编排它们，不另存状态。
 
-话题离开话题池有两种方式：退役，先沉淀还没有沉淀的交互，日志保留到最后一次沉淀完成；删除，
-不沉淀，日志立即删除。沉淀是把话题的交互交给记忆生成，话题留在话题池。话题停下一段时间后只
-沉淀、不退役：用户会断断续续地回到同一件事，停下就退役会把连续的工作切成几个话题。
+退役先沉淀还没有沉淀的交互、再离开话题池，日志保留到最后一次沉淀完成；删除不沉淀，日志立即删除。
+沉淀把交互交给记忆生成，话题留在池中。话题停下只沉淀、不退役：用户会断断续续地回到同一件事，停下
+就退役会把连续的工作切成几个话题。
 
 话题的位置
 ==========
 
-每个位置都是“处理到第几轮”，即覆盖到的交互数。日志里有四个，是 ``TopicData`` 的属性：
-``interaction_count``、``folded_until``、``recorded_until`` 与 ``settled_until``；进程内有两个，
-在驻留记录 ``ResidentTopic`` 上：``settling_until``（在途沉淀）与 ``progress_failed_until``
-（写进展记录失败）。它们彼此独立推进，都不切分材料：沉淀总是冻结全部交互与折叠记录。
-``folded_until`` 只由一次性沉淀的折叠推进：折叠只为一次性生成限住材料的长度，不是话题的一种
-维护，感知自己从不触发折叠，只在生成任务请求时折叠。
+每个位置都是“处理到第几轮”，即覆盖到的交互数。日志里四个，是 ``TopicData`` 的属性：
+``interaction_count``、``folded_until``、``recorded_until``、``settled_until``；进程内两个在驻留
+记录上：``settling_until``（在途沉淀）与 ``progress_failed_until``（写进展记录失败）。它们各自推进，
+都不切分材料：沉淀总是冻结全部交互与折叠记录。感知从不自己触发折叠，``folded_until`` 只由一次性
+沉淀的折叠推进。
 
 触发表
 ======
 
-每个触发写四项：看什么、做什么、推进哪个位置、失败与关闭时怎样。
+每个触发写四项：看什么、做什么、推进哪个位置、失败与关闭时怎样。写进展记录与沉淀由同一个话题扫描
+以同一条规则（``_advance_reason``）判断，从不停下的话题因此也会写进展记录、也会沉淀；两组阈值
+（``progress_record_after_*``、``settle_after_*``）建议让写进展记录的更小，加载时不校验。
 
-写进展记录与沉淀由同一个话题扫描（调度任务 ``perception_scan`` 调用 ``scan_topics_once``）检查：
-每个没有被占用的驻留话题先看写进展记录、再看沉淀，两者用同一条规则（``_advance_reason``）判断
-自己的位置该不该往前推：位置之后有交互，并且话题停下够久，或这些交互积够了。停下多久是驻留记录
-的同一个访问时间；积了多少是这些轮次写入时的 token 估算之和。连续进行、从不停下的话题因此也会
-写进展记录、也会沉淀。两组阈值建议都让写进展记录的更小（缺省值与随附配置都是这样，加载时不
-校验）：``progress_record_after_seconds`` 比 ``settle_after_seconds`` 短，``progress_record_after_tokens``
-比 ``settle_after_tokens`` 小，沉淀时通常已经写过一条进展记录。两个维度推进的是同一个位置，刚因一个维度生成过，另一个维度从这个
-位置之后重新算，同一段不会再生成一次。
+写进展记录与命名是话题的维护：没有模型时不做；不取 lease、不刷新访问时间，写完才追加；同一话题
+至多一件在做；期间话题离开话题池时不记；维护关闭之后不再开始，进行中的被取消，什么也不写。
 
 接收一轮交互（``receive_interaction``，交互提交队列调用）
     看什么：目标是不是新话题；新话题时池是否已满。
-    做什么：池满时先让最久没用的话题退役（见“池满时为新话题腾位置”），建立新话题（见“新话题的
-        标题与摘要”）；取 lease 追加这一轮，话题正被占着（沉淀等待接纳或删除中）时排队等；刷新
-        访问时间。写入之后话题还没有命名时开始一次命名（见“命名”）；这一轮的结果不等它。
+    做什么：池满先腾位置再建立新话题；取 lease 追加这一轮，刷新访问时间；还没有命名时开始命名。
     推进：``interaction_count``。
-    失败：确定目标话题（含为新话题腾位置）超过时限时以超时失败，排队等 lease 不计入这个时限，
-        等待的上限由占着话题的那件事自己的时限决定；池满且全部话题正被占用时以
-        ``TopicBusyError`` 失败，提交队列稍后重试（有次数上限）；目标话题已不在池中时以
-        ``ResourceNotFoundError`` 失败，提交方可以重新路由后再交，排队期间话题被退役或删除也是
-        这样。追加这一轮是最后一个可能失败的步骤，失败时这一轮没有写入；已经建立的新话题没有
-        交互，由话题扫描退役。
+    失败：这一轮没有写入。确定目标话题超过时限时以超时失败，排队等 lease 不计入；池满且全部被占用
+        时 ``TopicBusyError``，提交队列稍后重试；目标不在池中（含排队期间被退役或删除）时
+        ``ResourceNotFoundError``，提交方可以重新路由。已经建立的空新话题由话题扫描退役。
 
-写进展记录（话题扫描开始一件话题的维护，``write_progress_entry`` 执行）
-    看什么：``progress_failed_until`` 小于 ``interaction_count``；``recorded_until`` 该往前推，
-        阈值是 ``progress_record_after_seconds`` 与 ``progress_record_after_tokens``。没有写进展
-        记录的模型时不写。
-    做什么：开始一件维护，扫描不等它写完；执行时不取 lease，交互因此不等它；以旧进展记录与
-        ``recorded_until`` 之后的全部交互原文写一条，写完才追加，追加时发出
-        ``topic.progress_recorded``；不刷新访问时间。不读折叠摘要：按量触发已经限住了这部分的
-        长度。
+写进展记录（话题扫描开始一件维护，``write_progress_entry`` 执行）
+    看什么：``progress_failed_until`` 小于 ``interaction_count``；``recorded_until`` 该往前推。
+    做什么：以旧进展记录与 ``recorded_until`` 之后的全部原文写一条，不读折叠摘要。
     推进：``recorded_until``，推进到生成开始时的 ``interaction_count``。
-    失败：生成失败时记下 ``progress_failed_until``，记日志并发出失败的
-        ``topic.progress_recorded``，有新交互之前不再写，否则提供商故障时每一轮都会再写一次；
-        生成期间话题退役或删除时这一条不记。话题已有一件维护在做、或维护已关闭时这一轮不开始。
-        关闭时进行中的被取消，什么也不写。
+    失败：记下 ``progress_failed_until``，有新交互之前不再写，免得提供商故障时每一轮都再写一次。
 
 命名（``name_topic``，接收一轮交互之后作为话题的维护开始）
-    看什么：话题还没有命名（``TopicData.named`` 为假）；同一话题已有一件维护在做（正在写进展
-        记录）、或维护已关闭时这一次不开始。没有命名的模型时不命名。
-    做什么：不取 lease，交互因此不等它；以话题最先几轮的用户消息与回复写出标题与一句话摘要，写完
-        才追加一条命名记录，读回的标题与摘要从此是命名写下的；追加时发出 ``topic.named``。不刷新
-        访问时间。话题只命名一次，之后不随进展改写。
+    看什么：话题还没有命名（``TopicData.named`` 为假）。
+    做什么：以最先几轮写标题与一句话摘要；只命名一次，之后不随进展改写。
     推进：没有位置，话题从此算已经命名。
-    失败：模型失败或输出不合格时不写，记日志并发出失败的 ``topic.named``，话题保持建立时的标题与
-        摘要；下一轮交互应用之后它仍未命名，再做一次，不另做重试，话题扫描也不补做。命名期间话题
-        退役或删除时不记。关闭时进行中的被取消，什么也不写。
+    失败：不写，保持建立时的标题与摘要；下一轮交互应用之后再做，不另做重试，扫描也不补做。
 
 沉淀（话题扫描）
-    看什么：``settled_until`` 与 ``settling_until`` 中较远的那个该往前推，阈值是
-        ``settle_after_seconds`` 与 ``settle_after_tokens``。停下够久时触发原因记为
-        ``IDLE_TIMEOUT``，同时积够了也一样；没停下够久、只是积够了时记为 ``VOLUME_THRESHOLD``。
-        从没接收过交互的空话题没有材料，只看停下够不够久。
-    做什么：取 lease，冻结全部交互与折叠记录交给生成队列，话题留在池中，访问时间不变，话题停下
-        的同一段时间里因此不会反复沉淀。从没接收过交互（为写入预先建立、这一轮却没有交互）：
-        退役，日志直接删除。
-    推进：``settling_until``。协调器在材料里没有交互时不建任务，这时直接推进
-        ``settled_until``；有材料时总有沉淀位置之后的交互，正常不会走到这一支。
+    看什么：``settled_until`` 与 ``settling_until`` 中较远的那个该往前推；空话题只看停下够不够久。
+    做什么：取 lease，冻结全部交互与折叠记录交给生成队列，话题留在池中、访问时间不变，同一段停下
+        因此不会反复沉淀；空话题（为写入预先建立、这一轮却没有交互）退役，日志直接删除。
+    推进：``settling_until``；生成队列没有为它建任务时直接推进 ``settled_until``。
     失败：接纳失败（任何异常）时只记日志，话题原样保留，下一轮再看；正被占用时这一轮跳过。
 
-池满时为新话题腾位置（``_retire_lru_for_new_topic``，接收交互或 ``prepare_topic`` 建新话题时）、
+池满时为新话题腾位置（``_retire_lru_for_new_topic``）、
 手动沉淀并退役（``settle_and_retire_topic``）
-    看什么：``settled_until`` 与 ``settling_until`` 中较远的那个之后有没有交互；池满时还看哪个
-        话题最久没用、没有被占用。
-    做什么：取 lease；有新交互先沉淀，然后退役：写退役记录，离开话题池，日志保留到最后一次沉淀
-        完成；已经没有未沉淀的交互时直接删除日志。池满时从最久没用的话题开始，一直退役到池有
-        空位。
-    推进：话题退役，进程内的两个位置随驻留记录一起删除；生成队列没有为它建任务时先推进
-        ``settled_until``，日志随即删除。
-    失败：接纳失败时话题原样保留、错误交给调用方：池满时这一轮交互或话题准备失败；手动时队列
-        已满或已停止报为 ``TopicSettleAdmissionError``。全部候选正被占用、或手动的目标正被占用时
-        以 ``TopicBusyError`` 失败；手动的目标不存在时以 ``ResourceNotFoundError`` 失败。
+    看什么：较远的沉淀位置之后有没有交互；池满时选最久没用、没有被占用的话题。
+    做什么：取 lease，有新交互先沉淀，然后退役：没有未沉淀的交互时直接删除日志，否则写退役记录；
+        池满时一直退役到池有空位。
+    推进：进程内的两个位置随驻留记录删除；生成队列没有为它建任务时先推进 ``settled_until``。
+    失败：接纳失败时话题原样保留、错误交给调用方：池满时这一轮交互或话题准备失败，手动时队列已满
+        或已停止报为 ``TopicSettleAdmissionError``。全部候选或手动的目标正被占用时
+        ``TopicBusyError``；手动的目标不存在时 ``ResourceNotFoundError``。
 
 一次性沉淀的折叠（``fold``，一次性沉淀的生成任务准备请求时经本地路由调用）
-    看什么：话题当前的折叠记录（话题的日志还在时，含退役话题；话题已经删除时用冻结的那份），以及
-        冻结的交互中最后一次折叠之后的原文是否超过折叠阈值。
-    做什么：执行时读话题当前的折叠记录，不用冻结材料时的那份：冻结之后，同一话题排在前面的沉淀
-        可能已经折叠并写回，这次接着往后折，不把它折过的轮次再折一遍。请感知引擎判断并写摘要：
-        超过阈值时为其中除保留的最近几轮之外的轮次写，写好之后追加到话题的日志，写下时发出
-        ``topic.folded``；退役话题的日志删除之前同样追加，随退役执行的最后一次沉淀可能还排在后面。
-        不取 lease，交互不等写摘要。把这次生成要用的全部折叠记录交还生成任务，写没写回都一样。
+    看什么：冻结的交互中，话题当前最后一次折叠之后的原文是否超过折叠阈值。
+    做什么：不取 lease；超过时为除最近几轮之外的轮次写摘要并追加到日志，退役话题的日志删除之前同样
+        追加（随退役执行的最后一次沉淀可能还排在后面）；交还这次生成要用的全部折叠记录。
     推进：``folded_until``。
-    失败：模型写不成时摘要只有标题与代码取出的部分，折叠照常进行。磁盘写不下时话题不变，记日志
-        并发出失败的 ``topic.folded``，不抛给生成任务。
+    失败：模型写不成时摘要只有标题与代码取出的部分；磁盘写不下时话题不变，记日志与失败事件；两种
+        情况都照常折叠，不抛给生成任务。
 
 沉淀到达终态（``record_settled``，生成控制器经本地路由调用）
     看什么：话题在池中还是已经退役。
-    做什么：记下这次沉淀覆盖到第几轮；话题已经退役、这一次之后再没有未沉淀的交互时删除日志。
+    做什么：记下这次沉淀覆盖到第几轮；话题已经退役、再没有未沉淀的交互时删除日志。
     推进：``settled_until``（只往前），清除不超过它的 ``settling_until``。
-    失败：成功、失败与用户取消都记，关闭时丢弃的不记，由生成控制器判断；话题已被删除时不记。
-        记不下（磁盘错误）时生成控制器只记日志，位置没有推进，这段交互以后会再沉淀一次。
+    失败：成功、失败与用户取消都记，关闭时丢弃的不记（由生成控制器判断）；话题已被删除时不记；记不下
+        时位置不推进，这段交互以后会再沉淀一次。
 
 删除（``delete_topic``）
     看什么：话题是否正被占用。
     做什么：取 lease，删除日志与驻留记录，不沉淀；已经接纳的沉淀照常执行，完成时不再记下。
     推进：没有，话题不在了。
-    失败：话题正被占用或不存在时报告没有删除（``removed=False``）。
+    失败：正被占用或不存在时报告没有删除（``removed=False``）。
 
 启动（``ShortTermMemoryStore.load``、``restore_topics``、``resettle_retired_topics``）
     看什么：日志。
-    做什么：重放日志读回话题池，按最近写入的先后登记驻留，访问时间从读回时开始计算；超过驻留
-        容量（容量在两次运行之间调小）的话题也全部读回，之后建新话题时逐个退役，未沉淀的交互
-        不丢。已经退役、沉淀都已完成的日志删除；生成队列启动之后，重新发起退役话题没有完成的
-        最后一次沉淀。
-    推进：日志里的四个位置照原样读回，进程内的两个从 0 开始。
-    失败：读不回的日志移进 rejected 文件，这个话题不读回；最后一次沉淀没有被接纳时日志保留到
-        下次启动。
+    做什么：重放日志读回话题池并登记驻留，超过容量的也读回、之后建新话题时逐个退役；删除已经退役、
+        沉淀都已完成的日志；生成队列启动之后，重新发起退役话题没有完成的最后一次沉淀。
+    推进：日志里的四个位置照原样读回，进程内的两个从 0 开始，访问时间从读回时算起。
+    失败：读不回的日志移进 rejected 文件，话题不读回；最后一次沉淀没被接纳时日志保留到下次启动。
 
 关闭、崩溃
     看什么：无。
-    做什么：关闭时停掉话题扫描，再关闭话题维护（进行中的取消），然后让交互提交队列排空；生成
-        队列中还没开始写入记忆的沉淀丢弃，已经开始写入的写完并记下位置；话题不沉淀、不另外保存
-        （日志随时落盘）。崩溃时进程内的一切同样丢失。
+    做什么：关闭时依次停掉话题扫描、关闭话题维护、排空交互提交队列；生成队列丢弃还没开始写入记忆的
+        沉淀，已经开始的写完并记下位置；话题不沉淀、不另外保存。崩溃时进程内的一切同样丢失。
     推进：日志停在上一次记下的位置。
     失败：重启后池中的话题由话题扫描重新沉淀，退役的话题在启动时重新发起最后一次沉淀。
-
-新话题的标题与摘要
-==================
-
-新话题建立时，标题是“新建话题”，摘要是这一轮的用户消息，压成一行、截到话题池节选的长度；用户
-消息为空时摘要为空。接收交互与为写入预先确定话题两条路都这样建立：路由凭候选话题的标题与摘要
-认出它，这一轮的用户消息是建立时手上对这个话题仅有的描述。话题收到第一轮交互之后由命名替换
-这两项（见“命名”）。为写入预先建立的话题要到这一轮的交互应用之后才命名，这段时间里其他会话的
-路由、这条写入的材料与来源记录读到的都是建立时的这两项。
 
 lease
 =====
 
-lease 是同一话题的占用权（``TopicWorkingSet``）。取得有两种方式：接收交互排队等
-（``acquire_waiting``，先来先到，放开时直接交给排在最前的等待者）；沉淀、删除与为新话题腾位置只试
-一次（``acquire``），取不到时以 ``TopicBusyError`` 报告、在扫描中跳过这个话题，或报告没有删除。
-它保护先读话题、跨 await 等待、再按读到的内容写回的操作，不与同一话题的另一个这类操作或一轮
-交互的追加交错：沉淀在等待接纳期间一直持有它，写回时读到的前提（冻结的交互数、退役时没有漏掉的
-交互）因此仍然成立。
+lease 是同一话题的占用权（``TopicWorkingSet``）：接收交互排队等（先来先到），沉淀、删除与腾位置只试
+一次。它保护先读话题、跨 await 等待、再按读到的内容写回的操作，不与同一话题的另一个这类操作或交互
+的追加交错：沉淀在等待接纳期间一直持有它，写回时读到的前提（冻结的交互数、退役时没有漏掉的交互）
+因此仍然成立。不取 lease 的几项都只往后追加或只往前推：
 
-取 lease 的是接收交互（追加这一轮时）、沉淀（整个接纳期间，含随后的退役）与删除。不取 lease 的
-五项，以及为什么不需要：
-
-- 写进展记录：只往后追加。这一条必须从 ``recorded_until`` 开始，只有写进展记录会推进它，同一
-  话题同时至多一项维护，存储在追加时校验这一点；生成期间话题退役或删除时存储找不到它，这一条
-  不记。
-- 命名：只往后追加一条命名记录，只读已经收到的轮次，不改交互、折叠与沉淀；同一话题同时至多一项
-  维护，两次命名不会交错；命名期间话题退役或删除时存储找不到它，这一次不记。
-- 一次性沉淀的折叠：只往后追加一条折叠记录。读话题当前的折叠与写回之间隔着写摘要，其间只有同一
-  话题的另一次沉淀会追加折叠，而同一话题的沉淀在生成队列中依次执行；交互只往后追加，写回之前
-  新到的交互不改变折叠位置。
-- 记下本话题生成的记忆：只往一个与交互、折叠和沉淀位置都不相交的集合里加。
+- 写进展记录与命名：同一话题至多一件维护；写进展记录必须从 ``recorded_until`` 开始（存储追加时
+  校验），只有它推进这个位置；命名只读已经收到的轮次。
+- 一次性沉淀的折叠：读当前折叠与写回之间只有同一话题的另一次沉淀会追加折叠，而同一话题的沉淀在
+  生成队列中依次执行；新到的交互不改变折叠位置。
+- 记下本话题生成的记忆：这个集合与交互、折叠和沉淀位置都不相交。
 - 记下沉淀完成：``settled_until`` 只往前推进。
 
-后三项与沉淀的接纳交错时，存储总是在最新的读取值上套用，谁也不覆盖谁。存储自己的锁
-（``ShortTermMemoryStore`` 内部）只在每一次读写时持有，保证“读当前值 → 套用 → 追加 → 替换”不被
-另一次读写打断；它不跨 await，与 lease 是两把锁。
+后三项与沉淀的接纳交错时，存储总在最新的读取值上套用，谁也不覆盖谁；存储自己的锁只在每一次读写内
+持有、不跨 await，与 lease 是两把锁。
 """
 
 from __future__ import annotations
@@ -232,17 +173,9 @@ _MAINTENANCE_EVENTS: dict[str, tuple[RuntimeEventType, str]] = {
 class PerceptionFamiliar:
     """感知业务门面：编排话题的存储、驻留记录与算法，规则见模块说明的触发表。
 
-    话题的写作者（写进展记录与命名）由这里直接持有；``topic_writer`` 为 ``None`` 表示没有写进展
-    记录与命名的模型，话题不写进展记录，保持建立时的标题与摘要。
-
-    话题的建立、沉淀或退役、不沉淀的删除、写回一条折叠记录、写下一条进展记录与命名各发一个
-    ``topic.*`` 事件，写回折叠、写进展记录与命名失败时也发；写进展记录与命名这两种维护开始时
-    还先发一次同类事件，结局为 ``started``。没有写下东西的维护只有这一个，例如关闭时被取消，或
-    维护期间话题离开了话题池。外面据此知道一件维护是否还在做。事件只是旁路观测，发布失败不影响
-    话题的存储与沉淀。
-
-    写进展记录与命名作为话题的维护在这里执行，都不占用话题：每个话题至多一件在做，关闭时由
-    :meth:`close_maintenance` 取消。
+    ``topic_writer`` 为 ``None`` 表示没有写进展记录与命名的模型。话题的建立、沉淀或退役、删除、
+    写回折叠、写下进展记录与命名各发一个 ``topic.*`` 事件，后三项失败时也发；事件只是旁路观测，
+    发布失败不影响话题的存储与沉淀。
     """
 
     def __init__(
@@ -264,13 +197,12 @@ class PerceptionFamiliar:
         self._store = store
         self._working_set = working_set
         self._bus = bus
-        # 话题扫描的阈值（写进展记录与沉淀各有停下的秒数与积累的 token）在每次扫描时读取，配置
-        # 对象被原地改写后下一次扫描即按新值判断。
+        # 扫描的阈值每次扫描时读取，配置对象被原地改写后下一次扫描即按新值判断。
         self._config = config
         self._events = (runtime_events or RuntimeEventPublisher(NullRuntimeEventSink())).scoped(
             subsystem="patchouli", component="perception"
         )
-        # 接收一轮交互时，等话题以外的步骤的时限。
+        # 接收一轮交互时确定目标话题（含腾位置）的时限，不含排队等 lease。
         self._apply_timeout_seconds = apply_timeout_seconds
         # 每个话题至多一件在做的维护（写一条进展记录或命名）。
         self._maintenance: dict[tuple[WorkspaceIdentity, str], asyncio.Task[None]] = {}
@@ -288,13 +220,10 @@ class PerceptionFamiliar:
         interaction_id: str | None = None,
         asset_refs: tuple[WorkspaceAssetRef, ...] = (),
     ) -> str:
-        """把这一轮与首次使用的附件绑定追加到目标话题，返回真实 topic_id；触发规则见模块说明的
-        触发表：接收一轮交互。
+        """把这一轮与首次使用的附件绑定追加到目标话题，返回真实 topic_id；规则见触发表。
 
-        追加必须是最后一个可能失败的步骤：提交队列只允许没有成功的交互重新提交，同一轮因此不会
-        写入两次，在追加之后加入可能失败的步骤会破坏这一点。目标为 ``NEW_TOPIC`` 时以这一轮的用户
-        消息建立话题。话题正被占着时排队等；写入之后话题还没有命名就开始一次命名，这一轮的结果
-        不等它。
+        追加必须是最后一个可能失败的步骤：提交队列只让没有成功的交互重新提交，追加之后再有可能
+        失败的步骤，同一轮就会写入两次。
         """
         logger.debug(
             "PerceptionFamiliar 接收一轮交互: interaction_id=%s target_topic_id=%s",
@@ -310,8 +239,7 @@ class PerceptionFamiliar:
                 user_message=block.user_message,
             )
 
-        # 话题正被沉淀或删除占着时排队等它做完；等待不计入上面的时限，等待的上限由占着话题的
-        # 那件事自己的时限决定。
+        # 排队等 lease 不计入上面的时限，上限由占着话题的那件事自己的时限决定。
         lease = await self._working_set.acquire_waiting(belong_to, topic_id)
         try:
             written = self._store.append_interaction(
@@ -331,8 +259,7 @@ class PerceptionFamiliar:
         return topic_id
 
     def _start_naming_if_needed(self, belong_to: WorkspaceIdentity, topic_id: str) -> None:
-        """一轮交互写入之后，话题还没有命名就开始一次命名，不等它；触发规则见模块说明的触发表：
-        命名。"""
+        """话题还没有命名时开始一次命名，不等它。"""
         if self._topic_writer is None:
             return
         topic = self._store.get(belong_to, topic_id)
@@ -345,9 +272,9 @@ class PerceptionFamiliar:
         user_message: str,
         belong_to: WorkspaceIdentity,
     ) -> str:
-        """为写入预先确定话题：确保目标话题存在并刷新访问时间，返回真实 topic_id；建新话题时的
-        规则见模块说明的触发表：池满时为新话题腾位置。``user_message`` 是这一轮的用户消息，
-        建新话题时用作它的摘要。
+        """为写入预先确定话题：确保它存在并刷新访问时间，返回真实 topic_id。
+
+        ``user_message`` 是这一轮的用户消息，建新话题时用作摘要。
         """
         topic_id = await self._ensure_topic(
             belong_to,
@@ -369,15 +296,11 @@ class PerceptionFamiliar:
         retire: bool,
         raise_on_admission_failure: bool,
     ) -> tuple[bool, MemoryGenerationTask | None]:
-        """取 lease → 冻结材料 → 等待接纳 → 记下在途或退役；触发规则见模块说明的触发表：沉淀、
-        池满时为新话题腾位置、手动沉淀并退役，三者共用这一段。
+        """取 lease → 冻结材料 → 等待接纳 → 记下在途或退役；沉淀、腾位置与手动沉淀并退役共用。
 
-        ``retire`` 决定接纳之后话题是否退役；``raise_on_admission_failure`` 为假时接纳失败只记
-        日志、返回未完成。``reason`` 只作为材料的 provenance 标签，不驱动分支。
-
-        两把锁：等待接纳的整个期间持有话题的 lease，同一话题的交互、删除与另一次沉淀都进
-        不来；存储的锁只在每一次读写时持有，不跨这次等待。
-        返回 (这次沉淀或退役是否完成, 已接纳的生成任务或 None)。
+        ``retire`` 决定接纳之后是否退役；``raise_on_admission_failure`` 为假时接纳失败只记日志、
+        返回未完成；``reason`` 只是材料的 provenance 标签，不驱动分支。返回 (这次沉淀或退役是否
+        完成, 已接纳的生成任务或 None)。
         """
         lease = self._working_set.acquire(belong_to, topic_id)
         if lease is None:
@@ -387,7 +310,6 @@ class PerceptionFamiliar:
             if topic is None:
                 self._working_set.remove(belong_to, topic_id)  # 清理陈旧驻留条目
                 return False, None
-            # 冻结材料：字段转换与没有材料的判断收口在数据模型内。
             material = TopicSettleMaterial.from_topic_data(
                 topic,
                 belong_to=belong_to,
@@ -404,7 +326,7 @@ class PerceptionFamiliar:
                 )
                 return True, None
 
-            # 持有 lease 等待生成队列接纳。
+            # 等待接纳的整个期间持有 lease，同一话题的交互、删除与另一次沉淀都进不来。
             try:
                 generation_task = await self._bus.request(
                     PatchouliLocalRoutes.GENERATION_SUBMIT_SETTLEMENT, material
@@ -438,10 +360,10 @@ class PerceptionFamiliar:
     def _retire_topic(
         self, belong_to: WorkspaceIdentity, topic_id: str, reason: TriggerReason
     ) -> None:
-        """让话题退役：写退役记录、保留日志，或直接删除日志；规则见模块说明的触发表。
+        """让话题退役：有未沉淀的交互时写退役记录、保留日志，否则直接删除日志；调用方持有 lease。
 
-        调用方持有 lease。“沉淀都已完成”看 ``has_unsettled_interactions``，它只认日志里的
-        ``settled_until``：在途的沉淀算作没有完成，日志因此保留到它到达终态。
+        ``has_unsettled_interactions`` 只认日志里的 ``settled_until``：在途的沉淀算作没有完成，
+        日志因此保留到它到达终态。
         """
         topic = self._store.get(belong_to, topic_id)
         if topic is not None and topic.has_unsettled_interactions:
@@ -453,9 +375,8 @@ class PerceptionFamiliar:
     async def settle_and_retire_topic(
         self, belong_to: WorkspaceIdentity, topic_id: str
     ) -> TopicSettleResult:
-        """手动沉淀并退役指定话题；触发规则见模块说明的触发表：手动沉淀并退役。
-
-        返回的 ``generation_task_id`` 是被接纳的沉淀任务，没有新交互、直接退役时为空。
+        """手动沉淀并退役指定话题，规则见触发表；没有新交互、直接退役时 ``generation_task_id``
+        为空。
         """
         if self._store.get(belong_to, topic_id) is None:
             raise ResourceNotFoundError(details={"resource": "topic", "topic_id": topic_id})
@@ -480,10 +401,9 @@ class PerceptionFamiliar:
     # ========== 进展记录 ==========
 
     async def write_progress_entry(self, belong_to: WorkspaceIdentity, topic_id: str) -> bool:
-        """写一条进展记录，返回是否写下了；触发规则见模块说明的触发表：写进展记录。
+        """写一条进展记录，返回是否写下了；规则见触发表。
 
-        生成失败时先记下失败的位置，再照常抛出，让这次维护以失败结束。没有写进展记录的模型时
-        话题扫描不开始，这里直接返回。
+        生成失败时先记下失败的位置再照常抛出，让这次维护以失败结束。
         """
         writer = self._topic_writer
         if writer is None:
@@ -525,11 +445,7 @@ class PerceptionFamiliar:
     # ========== 命名 ==========
 
     async def name_topic(self, belong_to: WorkspaceIdentity, topic_id: str) -> bool:
-        """为话题命名，返回是否写下了；触发规则见模块说明的触发表：命名。
-
-        只读开始时已经收到的轮次，写完才追加；话题已经命名、或命名期间离开了话题池时不写。没有
-        命名的模型时不开始，这里直接返回。
-        """
+        """为话题命名，返回是否写下了；规则见触发表。"""
         writer = self._topic_writer
         if writer is None:
             return False
@@ -554,12 +470,12 @@ class PerceptionFamiliar:
         topic_id: str,
         task: Literal["progress_entry", "naming"],
     ) -> bool:
-        """开始一件话题维护，不等它结束；返回是否开始了。
+        """开始一件话题维护，不等它结束；同一话题已有一件在做、或维护已关闭时不开始，留到下一次
+        判断。返回是否开始了。
 
-        同一话题已有一件在做、或维护已关闭时不开始，留到下一次判断。开始时同步发出结局为
-        ``started`` 的话题事件：接收交互时开始的维护，它的开始事件因此先于这一轮的结果发出。
-        维护没有写下东西时不再发结局，只有这个开始事件，例如关闭时被取消，或维护期间话题离开了
-        话题池。
+        开始时同步发出结局为 ``started`` 的事件，外面据此知道一件维护还在做；接收交互时开始的维护
+        因此先于这一轮的结果发出。没有写下东西的维护（关闭时被取消、期间话题离开话题池）只有这一个
+        事件。
         """
         key = (belong_to, topic_id)
         if self._maintenance_closed or key in self._maintenance:
@@ -579,9 +495,9 @@ class PerceptionFamiliar:
         topic_id: str,
         task: Literal["progress_entry", "naming"],
     ) -> None:
-        """执行一件话题维护，写下了就发出对应的话题事件；失败只记日志与事件，话题保持原样。
+        """执行一件话题维护；失败只记日志与事件，话题保持原样。
 
-        取消（关闭维护时）照常传播，不发结局事件：维护只在模型返回之后才写回，取消时什么也没写。
+        取消照常传播、不发结局事件：维护只在模型返回之后才写回，取消时什么也没写。
         """
         event_type, failure_reason = _MAINTENANCE_EVENTS[task]
         started = time.monotonic()
@@ -628,10 +544,10 @@ class PerceptionFamiliar:
         generated: frozenset[str],
         absorbed_into: Mapping[str, str],
     ) -> None:
-        """把一次生成执行后本话题新生成的记忆与合并改指记到话题上；不取 lease。
+        """把一次生成后本话题新生成的记忆与合并改指记到话题上；不取 lease。
 
-        退役话题的日志删除之前照样记：话题退役时可能还有排在前面的同话题沉淀，随退役执行的
-        最后一次沉淀要认得它们写下的记忆。话题已被删除、或日志已经删除时不记。
+        退役话题的日志删除之前照样记：随退役执行的最后一次沉淀要认得排在前面的同话题沉淀写下的
+        记忆。话题或日志已经删除时不记。
         """
         self._store.append_generated_memories(
             belong_to, topic_id, generated=generated, absorbed_into=absorbed_into
@@ -651,13 +567,11 @@ class PerceptionFamiliar:
         interactions: tuple[LogicalBlock, ...],
         folds: tuple[TopicFold, ...],
     ) -> tuple[TopicFold, ...]:
-        """为一次性沉淀折叠，交回这次生成要用的全部折叠记录；触发规则见模块说明的触发表：一次性
-        沉淀的折叠。
+        """为一次性沉淀折叠，交回这次生成要用的全部折叠记录，写没写回都一样；规则见触发表。
 
-        ``interactions`` 与 ``folds`` 是这次沉淀冻结的交互与折叠记录。话题的日志还在时改用话题当前
-        的折叠记录：同一话题的沉淀依次执行，当前的折叠只来自排在前面的沉淀，它们冻结的交互是这次
-        的开头，折过的轮次因此也是这次冻结的交互的开头。由感知引擎判断要不要再折一次；折叠了就
-        写回话题，交回的记录带上这一次，写没写回都一样。
+        ``interactions`` 与 ``folds`` 是这次沉淀冻结的交互与折叠记录。日志还在时改用话题当前的
+        折叠记录，接着排在前面的沉淀往后折、不重折：同一话题的沉淀依次执行，当前的折叠只来自排在
+        前面的沉淀，它们冻结的交互是这次的开头，折过的轮次因此也是这次冻结的交互的开头。
         """
         current = self._store.get_folds(belong_to, topic_id)
         base = folds if current is None else current
@@ -678,9 +592,7 @@ class PerceptionFamiliar:
     def _write_back_fold(
         self, belong_to: WorkspaceIdentity, topic_id: str, fold: TopicFold, *, duration_ms: int
     ) -> None:
-        """把这一次的折叠追加到话题的日志；话题已经删除时什么都不写，写不下时只记日志并发出失败
-        事件，不抛出。``duration_ms`` 是写这一次摘要的耗时。
-        """
+        """把这一次的折叠追加到话题的日志；话题已经删除时不写，写不下时只记日志与事件、不抛出。"""
         try:
             written = self._store.append_fold(
                 belong_to, topic_id, folded_block_ids=fold.folded_block_ids, summary=fold.summary
@@ -711,10 +623,9 @@ class PerceptionFamiliar:
     async def record_settled(
         self, topic_id: str, *, belong_to: WorkspaceIdentity, settled_until: int
     ) -> None:
-        """记下一次沉淀到达终态；触发规则见模块说明的触发表：沉淀到达终态。
+        """记下一次沉淀到达终态，``settled_until`` 是它覆盖到的位置；规则见触发表。
 
-        ``settled_until`` 是这一次沉淀覆盖到的位置。追加之前先看话题是否还在池中：不在时是已经
-        退役或已被删除；已被删除时 ``append_settled`` 找不到它、返回 ``None``，什么都不记。
+        话题不在池中是已经退役或已被删除；已被删除时 ``append_settled`` 返回 ``None``，什么都不记。
         """
         self._working_set.clear_settling(belong_to, topic_id, settled_until=settled_until)
         retired = self._store.get(belong_to, topic_id) is None
@@ -725,10 +636,9 @@ class PerceptionFamiliar:
     # ========== 退役与删除 ==========
 
     async def _retire_lru_for_new_topic(self, belong_to: WorkspaceIdentity) -> None:
-        """池满时让最久没用的话题逐个退役；触发规则见模块说明的触发表：池满时为新话题腾位置。
+        """池满时让最久没用的话题逐个退役，直到池有空位；规则见触发表。
 
-        通常只退役一个；驻留容量在两次运行之间调小、读回的话题超出容量时，循环到池有空位为止。
-        候选在选出之后才被占用、或已被别的操作移出池时，记下它、改选下一个。
+        通常只退役一个；驻留容量在两次运行之间调小、读回的话题超出容量时会退役多个。
         """
         attempted: set[str] = set()
         while self._working_set.needs_eviction(belong_to):
@@ -750,7 +660,7 @@ class PerceptionFamiliar:
                 attempted.add(lru_topic_id)
 
     async def delete_topic(self, belong_to: WorkspaceIdentity, topic_id: str) -> TopicDeleteResult:
-        """话题池的手动删除，返回是否删除；触发规则见模块说明的触发表：删除。"""
+        """话题池的手动删除，返回是否删除；规则见触发表。"""
         lease = self._working_set.acquire(belong_to, topic_id)
         if lease is None:
             return TopicDeleteResult(topic_id=topic_id, removed=False)
@@ -766,12 +676,9 @@ class PerceptionFamiliar:
     # ========== 扫描与启动时读回 ==========
 
     async def scan_topics_once(self) -> list[str]:
-        """话题扫描，返回这一轮开始写进展记录、被沉淀或退役的话题；触发规则见模块说明的触发表：
-        写进展记录、沉淀。
+        """话题扫描，返回这一轮开始写进展记录、被沉淀或退役的话题；规则见触发表。
 
-        每个没有被占用的驻留话题先看要不要写一条进展记录，再看要不要沉淀，两者都以
-        ``_advance_reason`` 判断自己的位置是否该往前推。写进展记录作为话题的维护开始，扫描不等它
-        写完。
+        每个没有被占用的驻留话题先看写进展记录（开始一件维护，不等它写完），再看沉淀。
         """
         touched: list[str] = []
         for belong_to, topic_id, idle_seconds in self._working_set.list_unleased():
@@ -784,7 +691,7 @@ class PerceptionFamiliar:
     def _start_progress_entry_if_due(
         self, belong_to: WorkspaceIdentity, topic_id: str, idle_seconds: float
     ) -> bool:
-        """话题扫描中写进展记录的一步，返回是否开始；触发规则见模块说明的触发表：写进展记录。"""
+        """话题扫描中写进展记录的一步，返回是否开始了。"""
         if self._topic_writer is None:
             return False
         topic = self._store.get(belong_to, topic_id)
@@ -806,11 +713,10 @@ class PerceptionFamiliar:
     async def _settle_if_due(
         self, belong_to: WorkspaceIdentity, topic_id: str, idle_seconds: float
     ) -> bool:
-        """话题扫描中沉淀的一步，返回是否沉淀或退役；触发规则见模块说明的触发表：沉淀。"""
+        """话题扫描中沉淀的一步，返回是否沉淀或退役了。"""
         topic = self._store.get(belong_to, topic_id)
         if topic is None or topic.is_empty:
-            # 存储里已经没有的话题与从没接收过交互的空话题没有材料，只在停下够久时清掉陈旧的
-            # 驻留记录或退役。
+            # 存储里已经没有的话题与空话题没有材料：停下够久时清掉陈旧的驻留记录或退役。
             if idle_seconds <= self._config.settle_after_seconds:
                 return False
             reason: TriggerReason | None = TriggerReason.IDLE_TIMEOUT
@@ -840,10 +746,10 @@ class PerceptionFamiliar:
         return completed
 
     def restore_topics(self, topics: Sequence[TopicData]) -> None:
-        """为从日志读回的话题登记驻留；触发规则见模块说明的触发表：启动。
+        """为从日志读回的话题登记驻留，在接收交互之前、驻留记录为空时调用。
 
-        在接收交互之前调用，驻留记录此时为空。按 ``last_update`` 从旧到新登记，最久没有写入的
-        是第一个退役候选：访问时间不写进日志，最近写入的时间是上次运行访问顺序的近似。
+        按 ``last_update`` 从旧到新登记，最久没有写入的是第一个退役候选：访问时间不写进日志，
+        最近写入的时间是上次运行访问顺序的近似。
         """
         for topic in sorted(topics, key=lambda topic: topic.last_update):
             self._working_set.touch(topic.workspace_identity, topic.topic_id)
@@ -851,11 +757,9 @@ class PerceptionFamiliar:
     async def resettle_retired_topics(
         self, retired: Sequence[tuple[TopicData, TopicRetiredRecord]]
     ) -> int:
-        """重新发起退役话题没有完成的最后一次沉淀，返回发起的数量；触发规则见模块说明的触发表：
-        启动。
+        """在生成队列启动之后重新发起退役话题没有完成的最后一次沉淀，返回发起的数量。
 
-        在生成队列启动之后调用。材料由日志组装，带着原来的退役原因；生成队列没有为它建任务时
-        直接经 :meth:`record_settled` 记下，日志随之删除。
+        材料带着原来的退役原因；生成队列没有为它建任务时直接经 :meth:`record_settled` 记下。
         """
         resubmitted = 0
         for topic, retired_record in retired:
@@ -899,9 +803,10 @@ class PerceptionFamiliar:
     ) -> str:
         """确保目标话题存在并返回真实 topic_id，接收交互与为写入预先确定话题共用。
 
-        目标是已有话题时它必须在池中，不在时抛出 :class:`ResourceNotFoundError`；目标为
-        ``NEW_TOPIC`` 时池满先让最久没用的话题退役，再建立话题并登记驻留，标题与摘要见模块说明的
-        “新话题的标题与摘要”。``created_by`` 只用于新建话题的事件。
+        已有话题不在池中时抛出 :class:`ResourceNotFoundError`；``NEW_TOPIC`` 时池满先腾位置，再
+        建立话题并登记驻留。新话题的标题是“新建话题”，摘要是这一轮的用户消息压成一行、截到话题池
+        节选的长度：路由凭标题与摘要认出候选话题，这是建立时对它仅有的描述。命名在第一轮交互应用
+        之后替换这两项，为写入预先建立的话题在此之前读到的都是它们。``created_by`` 只用于事件。
         """
         if target_topic_id != "NEW_TOPIC":
             if self._store.get(belong_to, target_topic_id) is None:
@@ -921,8 +826,8 @@ class PerceptionFamiliar:
         return topic.topic_id
 
     def _settled_or_settling_until(self, belong_to: WorkspaceIdentity, topic: TopicData) -> int:
-        """已经完成与仍在途的沉淀中较远的那个覆盖到第几轮：在途的只记在进程内，话题的读取值只有
-        已经完成的。按量判断与冻结材料都从这里算起，刚按量沉淀过的一段因此不会再沉淀一次。
+        """已经完成与仍在途的沉淀中较远的那个覆盖到第几轮（在途的只记在进程内）；按量判断与冻结
+        材料都从这里算起，刚沉淀过的一段因此不会再沉淀一次。
         """
         return max(topic.settled_until, self._working_set.settling_until(belong_to, topic.topic_id))
 
@@ -937,10 +842,10 @@ class PerceptionFamiliar:
         after_tokens: int,
     ) -> TriggerReason | None:
         """写进展记录与沉淀共用的规则：第 ``position`` 轮之后有交互，并且话题停下超过
-        ``after_seconds``，或这些交互积了超过 ``after_tokens``，这个位置就该往前推。
+        ``after_seconds``（按驻留记录的访问时间）或这些交互积了超过 ``after_tokens``，就该往前推。
 
-        停下够久时返回 ``IDLE_TIMEOUT``，同时积够了也一样；只是积够了时返回 ``VOLUME_THRESHOLD``；
-        不该推时返回 ``None``。写进展记录只看是不是 ``None``，沉淀把它记作这次沉淀的原因。
+        停下够久时返回 ``IDLE_TIMEOUT``（同时积够了也一样），只是积够了时返回 ``VOLUME_THRESHOLD``，
+        不该推时返回 ``None``。两个维度推进的是同一个位置，同一段不会因另一个维度再生成一次。
         """
         if position >= topic.interaction_count:
             return None
@@ -952,15 +857,15 @@ class PerceptionFamiliar:
 
     @staticmethod
     def _tokens_after(topic: TopicData, position: int) -> int:
-        """第 ``position`` 轮之后各轮的 token 估算之和；按各轮写入时的估算，已经折叠的轮次也算。"""
+        """第 ``position`` 轮之后各轮写入时的 token 估算之和，已经折叠的轮次也算。"""
         return sum(block.total_tokens for block in topic.interactions[position:])
 
     @staticmethod
     def _require_leased_topic(written: TopicData | None, topic_id: str) -> None:
-        """持有 lease 时的写入必须找到话题，找不到时以“目标话题不存在”失败。
+        """持有 lease 时的写入找不到话题时，以“目标话题不存在”失败。
 
         话题只在持有 lease 时删除或退役，持有期间不会离开；但排队等 lease 的期间，前一个持有者
-        可能已经让它退役或删除了它，这时写入找不到话题。
+        可能已经让它退役或删除了它。
         """
         if written is None:
             raise ResourceNotFoundError(details={"resource": "topic", "topic_id": topic_id})
@@ -979,9 +884,8 @@ class PerceptionFamiliar:
     ) -> None:
         """发出 ``topic.settled``：沉淀被生成队列接纳，或话题没有新交互直接退役。
 
-        在接纳时发出，不等沉淀到达终态；它与日志中沉淀到达终态时写下的 ``settled`` 记录不是
-        同一件事，``settled_until`` 只由后者推进。``retired`` 表示话题是否随之离开话题池，没有
-        新交互的退役不提交生成。
+        在接纳时发出、不等终态，与沉淀到达终态时日志写下的 ``settled`` 记录不是一件事，
+        ``settled_until`` 只由后者推进。
         """
         self._topic_events(belong_to, topic_id).emit(
             RuntimeEventType.TOPIC_SETTLED,

@@ -1,11 +1,4 @@
-"""感知层数据模型。
-
-- ``TriggerReason``：话题沉淀的触发原因，只作沉淀材料的 provenance 标签；
-- ``TopicSettleMaterial``：沉淀时感知层交给生成层的材料。
-
-话题的交互记录与折叠记录定义在 core 话题模型中，感知层与生成层共用。跨 await 的占用权
-由 TopicWorkingSet 的 lease 表达，不建模为记录字段。
-"""
+"""感知层数据模型：沉淀的触发原因与交给生成层的沉淀材料。"""
 
 from __future__ import annotations
 
@@ -26,15 +19,13 @@ from hivememory.core.models import (
 
 
 class TriggerReason(str, Enum):
-    """统一触发原因枚举。
+    """话题沉淀的触发原因：只作沉淀材料的 provenance 标签，不驱动分支。
 
-    具名用例由 ``PerceptionFamiliar`` 编排；``reason`` 仅作为 ``TopicSettleMaterial``
-    的 provenance 标签，记录这次沉淀为什么发生，不驱动分支。枚举字符串值是任务、事件
-    与话题日志中退役记录的一部分，不随名字改变。
+    字符串值是任务、事件与话题日志中退役记录的一部分，不随名字改变。
     """
 
     IDLE_TIMEOUT = "idle_timeout"  # 话题停下超过 settle_after_seconds（值沿用旧名）
-    # 话题没停下够久，但还没沉淀的交互超过 settle_after_tokens：只沉淀，话题留在池中
+    # 还没沉淀的交互超过 settle_after_tokens：只沉淀，话题留在池中
     VOLUME_THRESHOLD = "volume_threshold"
     LRU_EVICTION = "lru_eviction"  # 话题池满时最久没用的话题被挤出：先沉淀再退役
     MANUAL_SETTLE = "manual_settle"  # 用户手动沉淀并退役话题
@@ -45,12 +36,9 @@ class TriggerReason(str, Enum):
 
 class TopicSettleMaterial(BaseModel):
     """
-    沉淀时感知层交给生成层的材料
+    沉淀时感知层交给生成层的材料：冻结话题的全部交互、折叠记录与进展记录。
 
-    沉淀时冻结话题的全部交互记录、折叠记录与进展记录，发送给 Generation 模块：
-    来源 InteractionArtifact 覆盖全部轮次（包括已折叠的轮次）并带上折叠记录；
-    一次性生成在任务执行时由交互与折叠记录推出材料，需要时先折叠；馆长按进展记录组成的
-    目录读全部交互。字段转换统一由 :meth:`from_topic_data` 完成。
+    生成材料在生成队列执行任务时才由它们推出；字段转换统一由 :meth:`from_topic_data` 完成。
     """
 
     topic_id: str = Field(..., description="话题 ID")
@@ -72,15 +60,13 @@ class TopicSettleMaterial(BaseModel):
         description="冻结材料时话题的进展记录，按写下的顺序",
     )
 
-    # 冻结材料时话题实际使用的附件关系。进入生成队列后不再读话题；codec 与重试必须原样
-    # 保留 ref，不从最近的附件重新推导。
+    # codec 与重试必须原样保留这些 ref，不从话题最近的附件重新推导。
     asset_bindings: tuple[TopicAssetBinding, ...] = Field(
         default_factory=tuple,
         description="冻结材料时话题实际使用的附件关系",
     )
 
-    # 冻结时本话题生成的记忆，执行时并入话题当时的记录；升级之前的版本保存的沉淀的话题不在
-    # 话题池里，执行时只有这一份。
+    # 执行时再并入话题当时的记录。
     topic_generated_memory_ids: frozenset[str] = Field(
         default_factory=frozenset,
         description="冻结材料时本话题生成的记忆，沉淀的生成请求带着它",
@@ -96,8 +82,7 @@ class TopicSettleMaterial(BaseModel):
         )
     )
 
-    # task 会跨越 queue admission 边界；禁止字段重新赋值，并使用 tuple 承载
-    # interactions 与 folds，避免冻结模型内部仍可被原地 append。
+    # 材料跨越生成队列的接纳边界：禁止重新赋值，集合字段用 tuple，冻结后不能原地 append。
     model_config = ConfigDict(arbitrary_types_allowed=True, frozen=True, extra="forbid")
 
     @classmethod
@@ -110,18 +95,13 @@ class TopicSettleMaterial(BaseModel):
         retires_topic: bool,
         settled_until: int,
     ) -> TopicSettleMaterial | None:
-        """从冻结 TopicData 构造沉淀材料；``settled_until`` 之后没有新交互时返回 None。
+        """从冻结的 TopicData 构造沉淀材料；``settled_until`` 之后没有新交互时返回 None。
 
-        ``settled_until`` 是已经完成与仍在途的沉淀中较远的那个覆盖到第几轮，由调用方给出：在途的
-        沉淀只记在进程内，话题的读取值只有已经完成的位置。它只决定有没有材料，不切分材料。
-        ``belong_to`` 必须由调用方显式传入。字段映射和没有材料的判断集中在此，服务与调用方不得
-        重复拼装。
+        ``settled_until`` 由调用方给出已完成与在途沉淀中较远的那个（在途的只记在进程内），只决定
+        有没有材料、不切分材料。字段映射与没有材料的判断集中在此，调用方不得重复拼装。
         """
-        # 有新交互时冻结全部交互，不只是新增的部分：生成在完整材料上判断，此前沉淀
-        # 出的记忆由生成侧记作本话题生成的记忆，复述它们的草稿在那里处理。
-        # 全部交互都进入沉淀，不在入口按用户消息筛选：只看用户消息会把"请提交"
-        # "继续"这类消息背后的整轮实现丢掉。一轮有没有长期价值，由生成阶段在完整
-        # 材料上判断。
+        # 冻结全部交互，不只是新增的部分，也不按用户消息筛选（“继续”这类消息背后可能是整轮实现）：
+        # 生成在完整材料上判断，复述此前沉淀出的记忆的草稿由生成侧按本话题生成的记忆处理。
         if topic_data.interaction_count <= settled_until:
             return None
 

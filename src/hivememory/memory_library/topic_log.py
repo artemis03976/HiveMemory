@@ -1,13 +1,9 @@
 """话题日志的记录与套用函数。
 
-每个话题是一条只追加的日志，话题上发生的事各记一条：建立、接收一轮交互、一次折叠、一次沉淀
-完成、本话题生成的记忆、进展记录的一条、命名与退役。``TopicData`` 是由这些记录依次套用得到的
-读取值，不是存储的单位。运行时的每次写入与启动时的重放用同一组套用函数，重放得到的读取值因此
-与写入时内存中的相同。
+每个话题是一条只追加的日志，话题上发生的每件事各记一条；``TopicData`` 是依次套用这些记录得到的
+读取值。运行时写入与启动重放用同一组套用函数，读回的值因此与写入时内存中的相同。
 
-套用函数是纯的：时间取记录的 ``at``，不取当前时间；以完整构造产生新值，``TopicData`` 的构造
-校验（折叠覆盖交互记录的前缀、沉淀进度不超过交互数、进展记录依次覆盖相邻的区间）照常生效。
-记录的内容沿用现有模型的 JSON 形式，不另设序列化。
+套用函数是纯的：时间取记录的 ``at``；以完整构造产生新值，``TopicData`` 的构造校验照常生效。
 """
 
 from __future__ import annotations
@@ -41,11 +37,10 @@ UNNAMED_TOPIC_TITLE = "新建话题"
 
 
 class TopicCreatedRecord(BaseModel):
-    """话题的第一条记录：格式版本、Workspace 归属、标题与展示摘要。
+    """话题的第一条记录：格式版本、Workspace 归属，以及命名之前的标题与展示摘要。
 
-    标题与摘要是话题命名之前的；有命名记录时读回的标题与摘要以命名记录为准，这条记录不改。
-    话题 ID 是日志的文件名，不重复写在记录里。日志的格式改变时递增 ``format_version``；
-    读回时不认识的版本使整个日志读不回。
+    话题 ID 是日志的文件名，不写在记录里。日志格式改变时递增 ``format_version``；不认识的版本
+    使整个日志读不回。
     """
 
     kind: Literal["created"] = "created"
@@ -81,8 +76,8 @@ class TopicInteractionRecord(BaseModel):
 class TopicFoldRecord(BaseModel):
     """一次折叠：被折叠的块（从当时的折叠位置开始）与这一次的摘要。
 
-    旧版本写下的记录没有 ``covers_earlier_folds``，读回时取缺省的真：那时每次折叠存的是并入
-    此前各次折叠的累积摘要。现在写下的记录为假，只存这一次被折叠的轮次的摘要。
+    旧版本的记录没有 ``covers_earlier_folds``，读回取缺省的真：那时存的是并入此前各次折叠的
+    累积摘要。现在写下的为假。
     """
 
     kind: Literal["fold"] = "fold"
@@ -98,11 +93,9 @@ class TopicFoldRecord(BaseModel):
 
 
 class TopicSettledRecord(BaseModel):
-    """一次沉淀完成：这次沉淀覆盖到第几个交互（``interaction_count``，套用后成为话题的
-    ``settled_until``；字段名是日志格式的一部分，不随读取值的名字改变）。
+    """一次沉淀完成：``interaction_count`` 套用后即 ``settled_until``（字段名属于日志格式，不改）。
 
-    在生成完成时记下，而不是在生成队列接纳时：接纳之后进程退出，生成随进程丢失，进度停在
-    上一次完成的位置，重启后这段交互照样会沉淀。
+    完成时才记，不在接纳时记：接纳后进程退出会丢掉生成，进度停在上一次完成处，重启后再沉淀。
     """
 
     kind: Literal["settled"] = "settled"
@@ -143,10 +136,7 @@ class TopicProgressEntryRecord(BaseModel):
 
 
 class TopicNamedRecord(BaseModel):
-    """话题的命名：标题与一句话摘要；写下的时间取记录的 ``at``。
-
-    话题只命名一次，一条日志通常至多一条；读回时以最近一条为准。
-    """
+    """话题的命名：标题与一句话摘要。话题只命名一次；有多条时读回以最近一条为准。"""
 
     kind: Literal["named"] = "named"
     at: float = Field(description="写下命名的 Unix 时间戳（秒）")
@@ -157,11 +147,7 @@ class TopicNamedRecord(BaseModel):
 
 
 class TopicRetiredRecord(BaseModel):
-    """话题退役，离开话题池。
-
-    日志保留到话题最后一次沉淀完成后才删除，``reason`` 是退役的原因：重启时重新发起这次沉淀，
-    材料带着原来的原因。
-    """
+    """话题退役，离开话题池；``reason`` 留着，重启时重新发起的最后一次沉淀带着原来的原因。"""
 
     kind: Literal["retired"] = "retired"
     at: float = Field(description="退役的 Unix 时间戳（秒）")
@@ -201,9 +187,7 @@ def decode_topic_record(line: bytes) -> TopicLogRecord:
 def topic_from_created(topic_id: str, record: TopicCreatedRecord) -> TopicData:
     """由第一条记录建立话题的读取值：没有交互、折叠与写入。
 
-    标题不是 ``UNNAMED_TOPIC_TITLE`` 的话题算已经命名：旧版本建立话题时，标题由话题路由写下，
-    这样的话题不再命名。现在建立的话题标题一律是 ``UNNAMED_TOPIC_TITLE``，是否命名只看有没有
-    命名记录。
+    标题不是 ``UNNAMED_TOPIC_TITLE`` 的算已经命名：旧版本建立话题时由话题路由写下标题，不再命名。
     """
     return TopicData(
         topic_id=topic_id,
@@ -216,10 +200,7 @@ def topic_from_created(topic_id: str, record: TopicCreatedRecord) -> TopicData:
 
 
 def apply_interaction(topic: TopicData, record: TopicInteractionRecord) -> TopicData:
-    """把一轮交互追加到交互记录末尾。
-
-    附件以 ``asset_id`` 幂等绑定：已经绑定过的附件不再记新的绑定。
-    """
+    """把一轮交互追加到交互记录末尾；附件以 ``asset_id`` 幂等绑定。"""
     bindings = list(topic.bindings)
     bound_ids = {binding.asset_id for binding in bindings}
     for asset_ref in record.asset_refs:
@@ -247,11 +228,10 @@ def apply_interaction(topic: TopicData, record: TopicInteractionRecord) -> Topic
 
 
 def apply_fold(topic: TopicData, record: TopicFoldRecord) -> TopicData:
-    """追加一条折叠记录，折叠位置推进到被折叠的块之后。
+    """追加一条折叠记录，不移除交互；被折叠的块不从当前折叠位置开始时构造校验失败。
 
-    不移除任何交互记录；被折叠的块不从当前的折叠位置开始时构造校验失败。记录的摘要已经并入
-    此前各次折叠（旧版本的累积摘要）时，此前各条的摘要清为空串，按顺序拼接的折叠摘要因此与
-    旧版本的相同，之后的折叠接在它后面。日志本身不改写。
+    旧版本的累积摘要套用时把此前各条的摘要清为空串，拼接出的折叠摘要因此与旧版本相同，之后的
+    折叠接在后面；日志本身不改写。
     """
     earlier = topic.folds
     if record.covers_earlier_folds:
@@ -268,22 +248,16 @@ def apply_fold(topic: TopicData, record: TopicFoldRecord) -> TopicData:
 
 
 def apply_settled(topic: TopicData, record: TopicSettledRecord) -> TopicData:
-    """推进沉淀进度，只往前：不改内容与最近写入时间。
+    """推进沉淀进度，只往前；不改内容与最近写入时间（沉淀不是一次写入）。
 
-    同一话题的沉淀按接纳顺序执行，用户取消排队中的沉淀时完成的顺序可能颠倒，较早的沉淀
-    后完成也不会把进度拉回去。沉淀不是一次写入，话题停下多久的计时与展示的最后写入时间都不因
-    它变化。
+    用户取消排队中的沉淀时完成顺序可能颠倒，较早的沉淀后完成也不会把进度拉回去。
     """
     settled_until = max(topic.settled_until, record.interaction_count)
     return TopicData.model_validate({**dict(topic), "settled_until": settled_until})
 
 
 def apply_generated_memories(topic: TopicData, record: TopicGeneratedMemoriesRecord) -> TopicData:
-    """记下本话题新写下的记忆，并按合并改指记录中的记忆。
-
-    ``generated`` 无条件加入记录；被吸收的记忆在话题此刻的记录中时，记录删去它、改为保留的
-    那条。只改这份记录，不改内容、沉淀进度与写入时间。
-    """
+    """记下本话题新写下的记忆；记录中被合并吸收的记忆改为保留的那条。只改这份记录。"""
     recorded = set(topic.topic_generated_memory_ids)
     for absorbed, retained in record.absorbed_into.items():
         if absorbed in recorded:
@@ -296,10 +270,9 @@ def apply_generated_memories(topic: TopicData, record: TopicGeneratedMemoriesRec
 
 
 def apply_progress_entry(topic: TopicData, record: TopicProgressEntryRecord) -> TopicData:
-    """在进展记录末尾追加一条，只往后追加，不改写已有的条目。
+    """在进展记录末尾追加一条；不改写已有条目，也不改最近写入时间（不是话题接收的一次写入）。
 
-    这一条必须从当前覆盖到的位置开始、往后覆盖至少一轮且不超过交互数，否则构造校验失败。不改
-    最近写入时间：进展记录整理的是话题已经接收的交互，不是话题接收的一次写入。
+    这一条须从当前覆盖到的位置开始、覆盖至少一轮且不超过交互数，否则构造校验失败。
     """
     entry = TopicProgressEntry(
         text=record.text,
@@ -315,10 +288,7 @@ def apply_progress_entry(topic: TopicData, record: TopicProgressEntryRecord) -> 
 
 
 def apply_named(topic: TopicData, record: TopicNamedRecord) -> TopicData:
-    """以命名替换话题的标题与摘要，话题从此算已经命名。
-
-    不改最近写入时间：命名描述的是话题已经接收的交互，不是话题接收的一次写入。
-    """
+    """以命名替换标题与摘要，话题从此算已经命名；不改最近写入时间（不是一次写入）。"""
     return TopicData.model_validate(
         {
             **dict(topic),
@@ -335,7 +305,7 @@ def replay_topic_log(
     """依次套用一个话题的全部记录，返回读取值与退役记录（没有退役时为 ``None``）。
 
     日志必须以 ``created`` 开头、之后不再出现；不满足时，或套用时构造校验失败，抛出
-    ``ValueError``。退役之后只会有沉淀完成与本话题生成的记忆：话题离开话题池后只有它们还会记下。
+    ``ValueError``。
     """
     if not records or not isinstance(records[0], TopicCreatedRecord):
         raise ValueError("话题日志必须以 created 记录开头")

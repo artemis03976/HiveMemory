@@ -1,8 +1,6 @@
 """Storage facades for Patchouli memory layers.
 
-短期存储只暴露持久化事实：话题上每种事件一个写入方法，写入即在话题的日志末尾追加一条记录。
-话题的折叠、沉淀、退役与路由策略不属于本模块；占用权（lease）由
-``TopicWorkingSet`` 管理，编排由 Perception Familiar 承担。
+短期存储只记持久化事实；折叠、沉淀、退役与路由的策略和 lease 都不在本模块。
 """
 
 from __future__ import annotations
@@ -71,22 +69,16 @@ logger = logging.getLogger(__name__)
 class ShortTermMemoryStore:
     """短期话题的存储：每个话题一条只追加的日志，内存中放池中话题的读取值。
 
-    话题上发生的每件事各有一个写入方法，写入就是在日志末尾追加一条记录。写入方法不检查话题
-    处在什么状态：谁能写、什么时候写由 ``TopicWorkingSet`` 的 lease 保证，同一话题的各次写入一个
-    接一个。每次写入在锁内依次：读当前值 → 用套用函数算出新值（构造校验失败直接抛出，什么都
-    不写）→ 经 Port 追加这一行 → 替换内存中的值。先落盘再改内存：追加失败时内存不变，错误
-    照常传播。写入方法在话题不存在时什么都不写，返回 ``None``。
+    写入方法不检查话题状态：谁能写、何时写由 ``TopicWorkingSet`` 的 lease 保证，同一话题的写入
+    一个接一个。每次写入在锁内套用记录算出新值（构造校验失败直接抛出，什么都不写）、经 Port 追加、
+    再替换内存中的值：先落盘再改内存，追加失败时内存不变、错误照常传播。话题不存在时写入方法
+    什么都不写，返回 ``None``。
 
-    读取只读内存，不碰磁盘；磁盘只在写入时追加、在启动时由 :meth:`load` 读回。读取原样返回
-    存储的 frozen 实例，调用方无法经引用改写存储的事实。
+    读取只读内存，原样返回 frozen 实例；磁盘只在写入时追加、在启动时由 :meth:`load` 读回。
 
-    退役的话题离开话题池，读取方法看不到它；它的日志保留到最后一次沉淀完成后再删除，其间只有
-    :meth:`append_settled`、:meth:`append_generated_memories`、:meth:`get_generated_memories`、
-    :meth:`append_fold`、:meth:`get_folds` 与 :meth:`delete` 还能找到它：沉淀完成、本话题生成的
-    记忆与一次性沉淀的折叠在话题退役之后照样记、照样读。
-
-    不职责：驻留容量、访问时间与 lease 属于 ``TopicWorkingSet``；沉淀与退役的编排属于
-    Perception Familiar，折叠由一次性沉淀在记忆生成里进行。
+    退役的话题离开话题池，日志保留到最后一次沉淀完成后删除；其间只有 :meth:`append_settled`、
+    :meth:`append_generated_memories`、:meth:`get_generated_memories`、:meth:`append_fold`、
+    :meth:`get_folds` 与 :meth:`delete` 还能找到它。
     """
 
     def __init__(self, port: ShortTermStoragePort) -> None:
@@ -94,7 +86,7 @@ class ShortTermMemoryStore:
         # 话题 ID 全局唯一，读取时再核对 Workspace 归属。
         self._topics: dict[str, TopicData] = {}
         self._retired: dict[str, TopicData] = {}
-        # 保护“读当前值 → 追加 → 替换”的原子性；工作集与生命周期决策不在本模块。
+        # 保护“读当前值 → 追加 → 替换”的原子性。
         self._lock = threading.RLock()
 
     # ========== 读取 ==========
@@ -121,10 +113,7 @@ class ShortTermMemoryStore:
     def get_generated_memories(
         self, belong_to: WorkspaceIdentity, topic_id: str
     ) -> frozenset[str] | None:
-        """本话题生成的记忆；退役话题的日志删除之前同样交出，话题不存在时返回 ``None``。
-
-        只交出本话题生成的记忆：退役的话题不回到话题池，其余内容仍只经池中话题的读取方法交出。
-        """
+        """本话题生成的记忆；退役话题的日志删除之前同样交出，话题不存在时返回 ``None``。"""
         topic = self._get_including_retired(belong_to, topic_id)
         return None if topic is None else topic.topic_generated_memory_ids
 
@@ -202,10 +191,7 @@ class ShortTermMemoryStore:
         folded_block_ids: Sequence[str],
         summary: str,
     ) -> TopicData | None:
-        """把从折叠位置开始的 ``folded_block_ids`` 这几轮折叠，``summary`` 只是这一次的摘要。
-
-        退役话题的日志删除之前同样追加。这几轮不从折叠位置开始时构造校验失败。
-        """
+        """追加一次折叠；``folded_block_ids`` 不从当前折叠位置开始时构造校验失败。"""
         record = TopicFoldRecord(
             at=_now(),
             folded_block_ids=tuple(folded_block_ids),
@@ -217,10 +203,7 @@ class ShortTermMemoryStore:
     def append_settled(
         self, belong_to: WorkspaceIdentity, topic_id: str, *, settled_until: int
     ) -> TopicData | None:
-        """记下一次沉淀完成、覆盖到第几个交互；话题的 ``settled_until`` 只往前推进。
-
-        退役话题的日志在最后一次沉淀完成之前还在，这次写入同样记到它的日志上。
-        """
+        """记下一次沉淀完成、覆盖到第几个交互；话题的 ``settled_until`` 只往前推进。"""
         record = TopicSettledRecord(at=_now(), interaction_count=settled_until)
         return self._append(belong_to, topic_id, record, apply_settled, include_retired=True)
 
@@ -232,11 +215,7 @@ class ShortTermMemoryStore:
         generated: Collection[str],
         absorbed_into: Mapping[str, str],
     ) -> TopicData | None:
-        """记下本话题新写下的记忆与合并的改指。
-
-        退役话题的日志在最后一次沉淀完成之前还在，这次写入同样记到它的日志上：最后一次沉淀
-        执行时要认得排在它前面的同话题沉淀写下的记忆。
-        """
+        """记下本话题新写下的记忆与合并的改指；退役话题同样记下，随退役的最后一次沉淀要认得它们。"""
         record = TopicGeneratedMemoriesRecord(
             at=_now(), generated=frozenset(generated), absorbed_into=dict(absorbed_into)
         )
@@ -253,10 +232,9 @@ class ShortTermMemoryStore:
         covered: Sequence[LogicalBlock],
         covered_until: int,
     ) -> TopicData | None:
-        """在进展记录末尾追加一条：``covered`` 是它覆盖的那几轮，``covered_until`` 是覆盖之后的位置。
+        """在进展记录末尾追加一条，覆盖 ``covered`` 这几轮、到 ``covered_until`` 为止。
 
-        这一条不是从当前覆盖到的位置开始时构造校验失败。只记到池中的话题：退役的话题不再有人
-        读它的进展，找不到时什么都不写。
+        不从当前覆盖到的位置开始时构造校验失败。只记到池中的话题（退役的不再有人读进展）。
         """
         last = covered[-1].turn
         record = TopicProgressEntryRecord(
@@ -272,10 +250,7 @@ class ShortTermMemoryStore:
     def append_named(
         self, belong_to: WorkspaceIdentity, topic_id: str, *, title: str, summary: str
     ) -> TopicData | None:
-        """为话题写下命名：读回的标题与摘要从此是这两项，话题算已经命名。
-
-        只记到池中的话题：退役的话题不再被路由读到，找不到时什么都不写。
-        """
+        """为话题写下命名，话题从此算已经命名。只记到池中的话题（退役的不再被路由读到）。"""
         record = TopicNamedRecord(at=_now(), topic_title=title, topic_summary=summary)
         return self._append(belong_to, topic_id, record, apply_named)
 
@@ -294,10 +269,7 @@ class ShortTermMemoryStore:
             return topic
 
     def delete(self, belong_to: WorkspaceIdentity, topic_id: str) -> bool:
-        """删除话题的日志与读取值，池中的与已退役的都可以；话题不存在时返回 ``False``。
-
-        是否允许删除（占用检查）由调用方持有 lease 判断。
-        """
+        """删除话题的日志与读取值（含退役的），不存在返回 ``False``；占用由调用方以 lease 检查。"""
         with self._lock:
             if (
                 _owned(self._topics.get(topic_id), belong_to) is None
@@ -318,7 +290,7 @@ class ShortTermMemoryStore:
         *,
         include_retired: bool = False,
     ) -> TopicData | None:
-        """在话题上套用 ``record``、追加到日志并替换读取值；话题不存在时什么都不写。
+        """套用 ``record``、追加到日志并替换读取值；话题不存在时什么都不写。
 
         ``include_retired`` 为真时，池中没有的话题再到日志还在的退役话题中找。
         """
@@ -340,9 +312,9 @@ class ShortTermMemoryStore:
     def load(self) -> LoadedTopicLogs:
         """读回全部话题日志并重放；启动时、接收交互之前调用一次。
 
-        没有退役的话题进入话题池；已经退役、最后一次沉淀没有完成的话题留着日志，等调用方重新
-        发起这次沉淀；已经退役、沉淀都已完成的（删除日志之前进程退出）直接删除日志。某一行
-        读不回、或重放时构造校验失败的日志整个移到一旁（rejected），这个话题不读回。
+        未退役的进入话题池；已退役、最后一次沉淀没完成的留着日志，等调用方重新发起；已退役、沉淀
+        都已完成的（删日志前进程退出）删除日志。某一行读不回或重放时构造校验失败的日志整个移到
+        一旁（rejected），不读回。
         """
         topics: list[TopicData] = []
         retired: list[tuple[TopicData, TopicRetiredRecord]] = []

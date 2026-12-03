@@ -61,11 +61,8 @@ class MemoryGenerationCoordinator:
     async def submit_settlement(self, material: TopicSettleMaterial) -> MemoryGenerationTask | None:
         """将话题的沉淀材料转为 SETTLE 任务，统一以归属对应的 system 为发起者。
 
-        接纳时只冻结，不构造生成材料：来源记录冻结全部交互记录与折叠记录，覆盖已折叠的轮次；
-        生成请求带着冻结时的进展记录与本话题生成的记忆。生成材料在生成队列执行任务时准备，一次性
-        生成需要的折叠因此不占用接纳沉淀的这一步，交出去的沉淀不因折叠被同步阻塞。本话题生成的
-        记忆执行时再并入话题当时的记录；升级之前的版本保存的沉淀的话题不在话题池里，执行时只有
-        这一份。
+        接纳时只冻结、不构造生成材料：来源记录覆盖全部交互（含已折叠的轮次）与折叠记录，请求带着
+        冻结时的进展记录与本话题生成的记忆。生成材料在执行时才准备，交出沉淀不因折叠被同步阻塞。
         """
         if not material.interactions:
             logger.debug("Empty conversation turn, skipping passive generation")
@@ -105,10 +102,8 @@ class MemoryGenerationCoordinator:
     ) -> MemoryGenerationAdmission:
         """将一个 WRITE/UPDATE 意图转为主动生成任务，返回它的接纳结果。
 
-        材料是话题的进展记录，加上交互记录中最近 ``recent_block_limit`` 轮的原文：进展记录回答
-        话题进行到哪一步，是写入那一刻需要的背景。不读折叠摘要，最近几轮也从全部交互中取、不受
-        折叠影响，折叠只为一次性沉淀压缩材料。话题还没有进展记录时只有最近几轮；话题不存在时
-        按空材料生成。来源记录是这几轮；任务独立携带归属与发起者。
+        材料是话题的进展记录（写入那一刻的背景）加最近 ``recent_block_limit`` 轮的原文，不读折叠
+        摘要；话题不存在时按空材料生成。来源记录是这几轮；任务独立携带归属与发起者。
         """
         try:
             topic_data = await self._bus.request(

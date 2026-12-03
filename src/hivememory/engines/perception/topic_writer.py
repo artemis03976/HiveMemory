@@ -1,25 +1,14 @@
 """话题的写作者：以模型为话题写进展记录的一条，以及为话题命名。
 
-两件事都是感知以话题已经收到的交互、调用同一个模型写下的文字，共用一次调用的做法：请求 JSON
-输出，在时限内调用（提供商失败重试一次），按各自的输出模型解析，内容为空时抛出异常，调用方不写。
-二者的提示词、材料与校验各自独立。
+两件事共用一次调用的做法：请求 JSON 输出，在时限内调用（提供商失败重试一次），按各自的输出模型
+解析，内容为空时抛出异常、调用方不写；提示词、材料与校验各自独立。
 
-**写进展记录的一条**：以旧进展记录与还没整理的交互，生成这一段新交互带来的进展。输入有两部分：
-话题此前写下的进展记录（只作上下文），以及上一条覆盖到的位置之后的全部交互原文。进展记录按量
-触发，上一条之后积到阈值就写一条，这部分的长度因此已被限住，不读折叠摘要。原文按感知层唯一的
-材料渲染，每一轮标上它在话题中的轮次号；结局不是 completed 的轮次在轮首注明，与记忆生成视图
-相同。提示词只有一份，话题还没有写过一条时旧进展记录一节写“暂无”。输出是 ``{"entry": "..."}``。
+写进展记录的一条：材料是此前的进展记录（只作上下文）与上一条之后的全部交互原文，按感知层的材料
+渲染并标上轮次号。进展记录按量触发，这段原文的长度已被限住，所以不读折叠摘要。
 
-**为话题命名**：以话题最先几轮的用户消息与回复，写出标题与一句话摘要。话题建立时标题是“新建
-话题”，摘要是第一轮的用户消息；话题路由凭候选话题的标题与摘要认出它，用户消息为空、或只是一句
-含糊的请求时，路由认不出这个话题。命名在话题收到交互之后读回复，写出描述这个话题的标题与摘要。
-材料是话题最先 ``NAMING_TURN_LIMIT`` 轮，每轮只给用户消息与这一轮的回复，各截到
-``TURN_TEXT_MAX_CHARS`` 个字符：用户消息从开头截，回复从最后一条助手正文开始往前取，与交给
-话题路由的最近几轮截法相同；不渲染工具调用与思考。标签与感知层的材料相同（``[Turn n]``、
-``[User]:``、``[Assistant]:``）。截掉了内容的地方写上截断提示。提示词中英两份，按语言设置选用。
-输出是 ``{"title": "...", "summary": "..."}``，交回之前截断：标题截到 ``NAMING_TITLE_MAX_CHARS``
-个字符，摘要截到话题池节选的长度，与命名之前的摘要相同，超过时都写上截断提示。路由菜单的一行与
-话题列表都直接展示这两项，模型写长了不能让它们跟着变长。
+命名：话题建立时标题是“新建话题”、摘要是第一轮的用户消息，用户消息为空或含糊时话题路由认不出
+它。命名读最先几轮的用户消息与回复（截法与交给话题路由的最近几轮相同，不含工具调用与思考），写出
+标题与一句话摘要；两项交回前截断，因为路由菜单与话题列表直接展示它们。
 """
 
 from __future__ import annotations
@@ -63,7 +52,11 @@ class _NamingOutput(BaseModel):
 
 
 class TopicWriter:
-    """以模型为话题写进展记录的一条与命名；无状态，不读写话题。"""
+    """以模型为话题写进展记录的一条与命名；无状态，不读写话题。
+
+    两个写方法超过时限抛出 ``TimeoutError``，提供商失败抛出 ``ModelProviderError``，输出不合格
+    抛出 ``JSONParseError`` 或 ``ValueError``。
+    """
 
     def __init__(
         self,
@@ -88,9 +81,7 @@ class TopicWriter:
     ) -> str:
         """写出进展记录新的一条的正文。
 
-        ``blocks`` 是还没整理的交互原文，``first_turn_number`` 是其中第一轮在话题中的轮次号（从 1
-        开始）。超过时限抛出 ``TimeoutError``，提供商失败抛出 ``ModelProviderError``，输出不合格
-        抛出 ``JSONParseError`` 或 ``ValueError``。
+        ``blocks`` 是还没整理的交互原文，``first_turn_number`` 是其中第一轮的轮次号（从 1 开始）。
         """
         messages = self._progress_entry_messages(
             previous_record, blocks, first_turn_number=first_turn_number
@@ -102,12 +93,7 @@ class TopicWriter:
         return text
 
     async def write_name(self, interactions: Sequence[LogicalBlock]) -> tuple[str, str]:
-        """以话题的交互记录写出 ``(标题, 摘要)``，只读最先 ``NAMING_TURN_LIMIT`` 轮；交回的两项
-        已经截断。
-
-        超过时限抛出 ``TimeoutError``，提供商失败抛出 ``ModelProviderError``，输出不合格抛出
-        ``JSONParseError`` 或 ``ValueError``。
-        """
+        """以话题最先 ``NAMING_TURN_LIMIT`` 轮写出 ``(标题, 摘要)``，交回的两项已经截断。"""
         messages = self._naming_messages(interactions[:NAMING_TURN_LIMIT])
         output = await self._complete_json(messages, _NamingOutput)
         title, summary = output.title.strip(), output.summary.strip()

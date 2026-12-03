@@ -30,11 +30,10 @@ class TopicLastTurn(BaseModel):
 
 
 class TopicProgressEntry(BaseModel):
-    """进展记录的一条：话题自上一条以来有了什么进展，并指回它覆盖的原文。
+    """进展记录的一条：话题自上一条以来的进展，并指回它覆盖的原文。
 
-    一条覆盖交互记录中相邻的若干轮：从上一条覆盖到的位置开始，到 ``covered_until`` 为止。
-    ``from_turn_id`` 到 ``to_turn_id`` 的 ``to_event_seq`` 是指回原文的区间，与记忆引用是
-    同一套坐标（轮次标识 + 事件序号）；首轮从序号 0 的用户消息开始。
+    一条覆盖从上一条覆盖到的位置到 ``covered_until`` 的相邻几轮；指回原文的区间与记忆引用同一套
+    坐标（轮次标识 + 事件序号），首轮从序号 0 的用户消息开始。
     """
 
     text: str = Field(description="这一条的正文")
@@ -47,8 +46,7 @@ class TopicProgressEntry(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
 
-# 快照只带最近这么多轮还没有整理的交互：话题池展开“还有 N 轮没有整理”时给人看的是节选，
-# 不是原文；全部原文留在话题的交互记录里。
+# 快照只带最近这么多轮还没有整理的交互的节选，供话题池展示；原文留在交互记录里。
 UNRECORDED_TURN_EXCERPTS = 3
 # 每轮的用户消息与回复各截到这么多字符。
 TURN_EXCERPT_MAX_CHARS = 200
@@ -99,11 +97,7 @@ class TopicSnapshot(BaseModel):
 
 
 class LogicalBlock(BaseModel):
-    """感知层写入短期话题的不可变逻辑块。
-
-    ``total_tokens`` 是写入时对本轮渲染材料的估算；用户消息与回复正文从
-    本轮事件集读取，不另存。
-    """
+    """感知层写入短期话题的不可变逻辑块；``total_tokens`` 是写入时对本轮渲染材料的估算。"""
 
     block_id: str = Field(default_factory=lambda: uuid4().hex)
     turn: TurnRecord
@@ -133,10 +127,8 @@ class LogicalBlock(BaseModel):
 class TopicFold(BaseModel):
     """话题的一次折叠记录。
 
-    ``folded_block_ids`` 是这一次被折叠的块，按接收顺序排列，总是从当时的折叠位置
-    开始的一段；``summary`` 只是这一次被折叠的轮次的摘要，不并入此前各次折叠，此前的
-    摘要也不被改写。旧版本写下的累积摘要读回时，它之前各次折叠的摘要为空串：它们的
-    内容已经包含在这一次的摘要里。
+    ``folded_block_ids`` 是从当时的折叠位置开始的一段；``summary`` 只是这一次的摘要，不并入、
+    也不改写此前各次。旧版本的累积摘要读回时，此前各次的摘要为空串，内容已含在它里面。
     """
 
     folded_block_ids: tuple[str, ...] = Field(min_length=1)
@@ -147,56 +139,34 @@ class TopicFold(BaseModel):
 
 
 def topic_folded_until(folds: Sequence[TopicFold]) -> int:
-    """折叠到第几轮：全部折叠记录覆盖的交互数。
-
-    每次折叠都从当时的折叠位置开始，全部折叠记录因此恰好覆盖交互记录开头
-    同样数量的块。
-    """
+    """折叠到第几轮：全部折叠记录覆盖的交互数（折叠记录恰好覆盖交互记录的前缀）。"""
     return sum(len(fold.folded_block_ids) for fold in folds)
 
 
 def topic_fold_summary(folds: Sequence[TopicFold]) -> str:
-    """折叠摘要：全部折叠记录的摘要按折叠顺序拼接，空的摘要跳过；没有折叠时为空串。
-
-    每条折叠记录只存这一次的摘要，拼接起来才是被折叠的那部分交互的摘要。
-    """
+    """折叠摘要：全部折叠记录的摘要按折叠顺序拼接，空的跳过；没有折叠时为空串。"""
     return "\n\n".join(fold.summary for fold in folds if fold.summary)
 
 
 class TopicData(BaseModel):
     """短期话题的读取值（不可变），由话题的日志依次套用每条记录组装而成。
 
-    原始数据只有两份：``interactions`` 按接收顺序保存全部交互，只追加，话题结束
-    前不移除；``folds`` 是一次性沉淀写回的折叠记录，每次追加一条。话题只记下折叠到
-    第几轮，不提供折叠之后的视图：读折叠摘要的只有一次性生成，它在沉淀任务里由冻结的
-    交互与折叠记录自己推出材料。
+    ``interactions`` 按接收顺序保存全部交互，只追加、不移除；``folds`` 是一次性沉淀写回的折叠
+    记录。话题不提供折叠之后的视图：只有一次性生成读折叠摘要，它在沉淀任务里自己推出材料。
 
-    话题的日志中有四个“处理到第几轮”的位置，都是交互记录的前缀长度（覆盖到的交互数），
-    并排在这里：
+    四个“处理到第几轮”的位置都是交互记录的前缀长度：``interaction_count``（接收了几轮）、
+    ``folded_until``、``recorded_until``（进展记录写到第几轮）与 ``settled_until``（已完成的沉淀
+    覆盖到第几轮）。后三个不超过 ``interaction_count``、各自推进，都不切分材料：沉淀总是冻结全部
+    交互与折叠记录，进展记录只决定下一条从哪写起。进程内的在途沉淀与写进展记录失败的位置在
+    ``TopicWorkingSet``。
 
-    - ``interaction_count``：话题接收了几轮交互；
-    - ``folded_until``：折叠到第几轮，由折叠记录推出；
-    - ``recorded_until``：进展记录写到第几轮，由最后一条进展记录推出；
-    - ``settled_until``：已经完成的沉淀覆盖到第几轮。
+    ``progress_record`` 只往后追加，与它之后还没整理的交互合起来回答话题进行到哪一步。
+    ``topic_generated_memory_ids`` 随日志保存、退役后保留到日志删除，同一话题之后的写入与沉淀
+    据此不改写、不复述它们。话题只命名一次，``named`` 之前的标题与摘要是建立时的。
 
-    后三个都不超过 ``interaction_count``，彼此独立推进，谁也不等谁，也都不切分材料：沉淀
-    总是冻结全部交互与折叠记录；进展记录只决定下一条从哪一轮写起。折叠记录只由一次性沉淀
-    写回。进程内还有两个位置（在途沉淀与写进展记录失败的位置），
-    在 ``TopicWorkingSet``。
-
-    ``topic_generated_memory_ids`` 是本话题生成的正式记忆，随话题的日志保存，话题退役后保留到
-    日志删除；同一话题之后的写入与沉淀据此不改写、不复述它们。
-
-    ``progress_record`` 是话题的进展记录，只往后追加，各条依次覆盖交互记录中相邻的区间；最后
-    一条覆盖到的位置之后的交互是还没有整理的原始交互记录。二者合起来回答话题进行到哪一步。
-
-    ``named`` 表示话题是否已经命名：话题只命名一次，命名之后 ``topic_title`` 与 ``topic_summary``
-    是命名写下的，之前是话题建立时的。
-
-    话题经短期存储的写入方法写入：每条记录以完整构造产生新的读取值，构造时的校验不会被绕过。执行
-    占用不建模为记录字段，跨 await 的占用权由 ``TopicWorkingSet`` 的 lease 表管理。不携带
-    话题级 Agent 身份：来源 provenance 由每个 block 的 ``turn.identity`` 记录，资源授权使用
-    归属与本次操作的发起者。
+    新值只以完整构造产生，构造校验不会被绕过。占用不是记录字段，由 ``TopicWorkingSet`` 的 lease
+    管理。话题不携带 Agent 身份：来源由每个块的 ``turn.identity`` 记录，资源授权用归属与本次操作
+    的发起者。
     """
 
     topic_id: str
@@ -234,11 +204,7 @@ class TopicData(BaseModel):
 
     @model_validator(mode="after")
     def _folds_cover_interaction_prefix(self) -> TopicData:
-        """折叠记录依次拼接，必须等于交互记录开头同样数量的块标识。
-
-        每次折叠都从当时的折叠位置开始；校验挡住错误的折叠记录，例如读回的日志里
-        被改动过的折叠。
-        """
+        """折叠记录依次拼接必须等于交互记录的开头，挡住错误的折叠（如被改动过的日志）。"""
         folded_ids = [block_id for fold in self.folds for block_id in fold.folded_block_ids]
         prefix_ids = [block.block_id for block in self.interactions[: len(folded_ids)]]
         if folded_ids != prefix_ids:
@@ -254,10 +220,8 @@ class TopicData(BaseModel):
 
     @model_validator(mode="after")
     def _progress_record_covers_adjacent_turns(self) -> TopicData:
-        """进展记录的每一条从上一条覆盖到的位置开始，往后覆盖至少一轮，不超过交互记录。
-
-        指回原文的区间必须与覆盖的位置一致：首轮与末轮的标识、末轮最后一个事件的序号。校验挡住
-        从错误位置写下的一条，例如读回的日志里被改动过的条目。
+        """进展记录的每一条从上一条覆盖到的位置开始、覆盖至少一轮、不超过交互记录；指回的区间
+        （首轮与末轮的标识、末轮最后一个事件的序号）必须与覆盖的交互一致。
         """
         start = 0
         for entry in self.progress_record:
@@ -296,10 +260,7 @@ class TopicData(BaseModel):
 
     @property
     def has_content(self) -> bool:
-        """是否接收过交互，即是否有可参与路由与生命周期判断的内容。
-
-        折叠不移除交互记录，有折叠摘要的话题也一定有交互记录。
-        """
+        """是否接收过交互，即是否有可参与路由与生命周期判断的内容。"""
         return bool(self.interactions)
 
     @property
@@ -313,10 +274,7 @@ class TopicData(BaseModel):
         return self.interaction_count > self.settled_until
 
     def recent_blocks(self, limit: int) -> tuple[LogicalBlock, ...]:
-        """交互记录中最近 ``limit`` 轮的原文。
-
-        折叠只为一次性沉淀压缩材料，主动写入与查询分析要的最近几轮不随它变少。
-        """
+        """交互记录中最近 ``limit`` 轮的原文，不受折叠影响。"""
         if limit <= 0:
             return ()
         return self.interactions[-limit:]
@@ -355,13 +313,12 @@ class TopicData(BaseModel):
         )
 
 
-# 话题句柄是 agent 读话题的引用，与记忆 alias 共用读取入口：``topic:<话题 id>`` 读进展记录的
-# 索引，``topic:<话题 id>#<n>`` 读进展记录第 n 条（从 1 数起）的全文与它覆盖的原文。句柄只由
-# 系统签发（读话题的结果与压缩之后的注入），记忆 alias 不得以这个前缀开头。
+# 话题句柄，与记忆 alias 共用读取入口：``topic:<话题 id>`` 读进展记录的索引，``#<n>`` 读第 n 条
+# （从 1 数起）的全文与它覆盖的原文。句柄只由系统签发，记忆 alias 不得以这个前缀开头。
 TOPIC_HANDLE_PREFIX = "topic:"
 
-# 这个会话这一轮所在的话题：读取时先为这一轮确定话题，再换成真实句柄读出索引。它由 agent
-# 写出、不由系统签发，也不是话题 id 句柄：话题 id 是 uuid4 字符串，不会是 ``current``。
+# 这个会话这一轮所在的话题：读取时先为这一轮确定话题，再换成真实句柄。它由 agent 写出，不是
+# 话题 id 句柄（话题 id 是 uuid4 字符串，不会是 ``current``）。
 CURRENT_TOPIC_HANDLE = "topic:current"
 
 _TOPIC_HANDLE = re.compile(r"topic:([^#\s]+)(?:#([1-9][0-9]*))?")
