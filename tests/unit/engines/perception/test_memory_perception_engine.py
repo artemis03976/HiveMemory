@@ -1,20 +1,21 @@
-"""MemoryPerceptionEngine 纯算法单元测试。
+"""MemoryPerceptionEngine 单元测试。
 
 测试覆盖:
 - build_block: 逻辑块只保存结局、来源身份与载荷中的事件集；token 统计等于
   整轮渲染材料的估算（工具输出按截断上限计入，能力调用的结果不计入）
-- should_fold: 阈值边界（严格大于）
-- select_blocks_to_fold: 最旧前缀选择、retain 边界、非法 retain 拒绝
+- fold: 阈值边界（严格大于）、接着已有的折叠折叠除最近几轮之外的轮次、都在保留的轮次里时不折叠、
+  没有写作者时拒绝
 
-纯单元测试：Engine 为唯一真实对象。
+单元测试：Engine 与按规则写摘要的写作者是真实对象。
 """
 
 import pytest
 from pydantic import ValidationError
 
 from hivememory.config.patchouli import GenerationTranscriptConfig, PerceptionEngineConfig
-from hivememory.core.models import ActorIdentity, LogicalBlock, TurnEvent
+from hivememory.core.models import ActorIdentity, LogicalBlock, TopicFold, TurnEvent
 from hivememory.core.protocol.models import InteractionPayload
+from hivememory.engines.perception.fold_summary import RuleFoldSummaryWriter
 from hivememory.engines.perception.material import render_turn_text
 from hivememory.engines.perception.memory_perception_engine import MemoryPerceptionEngine
 from hivememory.utils.token_estimator import estimate_tokens
@@ -30,10 +31,6 @@ def _payload(*events: TurnEvent, user: str = "q") -> InteractionPayload:
     return make_interaction_payload(
         turn_events=[TurnEvent(kind="user_message", sequence=0, content=user), *events]
     )
-
-
-def _block(total_tokens=10) -> LogicalBlock:
-    return make_logical_block("q", "a", total_tokens=total_tokens)
 
 
 def _engine(**transcript_limits) -> MemoryPerceptionEngine:
@@ -130,60 +127,74 @@ class TestRenderedMaterialTokens:
         with_output = engine.build_block(_bash("collected 120 items, 3 failed " * 20), _identity())
         messages_only = engine.build_block(make_interaction_payload("q", "a"), _identity())
 
-        assert engine.should_fold(with_output.total_tokens) is True
-        assert engine.should_fold(messages_only.total_tokens) is False
+        threshold = engine.config.fold_token_threshold
+        assert with_output.total_tokens > threshold >= messages_only.total_tokens
 
 
-# ========== should_fold：阈值判断 ==========
+# ========== fold：一次性沉淀的折叠 ==========
 
 
-class TestShouldFold:
-    def test_not_triggered_below_threshold(self):
-        engine = MemoryPerceptionEngine(
-            config=PerceptionEngineConfig(fold_token_threshold=100),
-        )
-
-        assert engine.should_fold(99) is False
-
-    def test_not_triggered_at_exact_threshold(self):
-        engine = MemoryPerceptionEngine(
-            config=PerceptionEngineConfig(fold_token_threshold=100),
-        )
-
-        # 达到阈值不触发，严格大于才触发
-        assert engine.should_fold(100) is False
-
-    def test_triggered_above_threshold(self):
-        engine = MemoryPerceptionEngine(
-            config=PerceptionEngineConfig(fold_token_threshold=100),
-        )
-
-        assert engine.should_fold(101) is True
+def _turns(count: int) -> tuple[LogicalBlock, ...]:
+    """各 10 token 的若干轮，第 i 轮（从 1 数）的用户消息是 ``q{i}``。"""
+    return tuple(
+        make_logical_block(f"q{index}", "a", total_tokens=10) for index in range(1, count + 1)
+    )
 
 
-# ========== select_blocks_to_fold：折叠选择 ==========
+def _earlier_fold(*blocks: LogicalBlock) -> TopicFold:
+    return TopicFold(
+        folded_block_ids=tuple(block.block_id for block in blocks),
+        summary="较早的摘要",
+        folded_at=0.0,
+    )
 
 
-class TestSelectBlocksToFold:
-    def test_selects_oldest_prefix_and_retains_recent(self):
-        engine = MemoryPerceptionEngine(config=PerceptionEngineConfig())
-        blocks = tuple(_block(total_tokens=i) for i in range(3))
+def _folding_engine(threshold: int, retain: int = 1) -> MemoryPerceptionEngine:
+    return MemoryPerceptionEngine(
+        config=PerceptionEngineConfig(
+            fold_token_threshold=threshold, fold_retain_recent_blocks=retain
+        ),
+        fold_summary_writer=RuleFoldSummaryWriter(),
+    )
 
-        folded = engine.select_blocks_to_fold(blocks, retain_recent=2)
 
-        assert folded == [blocks[0]]  # 只折叠最旧的 1 块
+class TestFold:
+    @pytest.mark.asyncio
+    async def test_text_after_the_last_fold_at_the_threshold_is_not_folded(self):
+        """第一轮已经折叠，之后三轮共 30 token，恰好等于阈值：严格大于才折叠，这里不折叠。"""
+        turns = _turns(4)
 
-    def test_defers_folding_when_retain_covers_all_blocks(self):
-        engine = MemoryPerceptionEngine(config=PerceptionEngineConfig())
-        blocks = tuple(_block() for _ in range(3))
+        fold = await _folding_engine(threshold=30).fold(turns, (_earlier_fold(turns[0]),))
 
-        assert engine.select_blocks_to_fold(blocks, retain_recent=5) == []
+        assert fold is None
 
-    def test_rejects_retain_below_one(self):
-        engine = MemoryPerceptionEngine(config=PerceptionEngineConfig())
+    @pytest.mark.asyncio
+    async def test_over_the_threshold_folds_all_but_the_recent_turns_after_the_earlier_folds(self):
+        """第一轮已经折叠，之后三轮超过阈值：接着已有的折叠，折叠除最近一轮之外的第 2、3 轮，摘要
+        从第 2 轮编号。"""
+        turns = _turns(4)
 
-        with pytest.raises(ValueError, match="retain_recent must be >= 1"):
-            engine.select_blocks_to_fold((_block(),), retain_recent=0)
+        fold = await _folding_engine(threshold=25).fold(turns, (_earlier_fold(turns[0]),))
+
+        assert fold.folded_block_ids == (turns[1].block_id, turns[2].block_id)
+        assert fold.summary.splitlines()[0] == "## 第 2–3 轮"
+
+    @pytest.mark.asyncio
+    async def test_over_the_threshold_but_only_retained_turns_is_not_folded(self):
+        """超过阈值的原文都在保留的最近几轮里：没有可折叠的轮次。"""
+        turns = _turns(2)
+
+        fold = await _folding_engine(threshold=5, retain=2).fold(turns, ())
+
+        assert fold is None
+
+    @pytest.mark.asyncio
+    async def test_fold_without_a_summary_writer_is_rejected(self):
+        """没有装配折叠摘要的写作者（馆长或提取器关闭）时不提供折叠。"""
+        engine = MemoryPerceptionEngine(config=PerceptionEngineConfig(fold_token_threshold=1))
+
+        with pytest.raises(RuntimeError, match="no fold summary writer"):
+            await engine.fold(_turns(3), ())
 
 
 # ========== 配置契约 ==========

@@ -3,8 +3,8 @@
 - ``TriggerReason``：话题沉淀的触发原因，只作沉淀材料的 provenance 标签；
 - ``TopicSettleMaterial``：沉淀时感知层交给生成层的材料。
 
-话题的交互记录、折叠记录与工作视图的派生定义在 core 话题模型中，感知层与生成层
-共用。跨 await 的占用权由 TopicWorkingSet 的 lease 表达，不建模为记录字段。
+话题的交互记录与折叠记录定义在 core 话题模型中，感知层与生成层共用。跨 await 的占用权
+由 TopicWorkingSet 的 lease 表达，不建模为记录字段。
 """
 
 from __future__ import annotations
@@ -20,8 +20,6 @@ from hivememory.core.models import (
     TopicFold,
     TopicProgressEntry,
     WorkspaceIdentity,
-    topic_fold_summary,
-    topic_working_blocks,
 )
 
 # ============ 枚举定义 ============
@@ -51,8 +49,8 @@ class TopicSettleMaterial(BaseModel):
 
     沉淀时冻结话题的全部交互记录、折叠记录与进展记录，发送给 Generation 模块：
     来源 InteractionArtifact 覆盖全部轮次（包括已折叠的轮次）并带上折叠记录；
-    工作视图（``fold_summary`` 与未折叠的 blocks）与 ``TopicData`` 同一派生，一次性生成
-    读它；馆长按进展记录组成的目录读全部交互。字段转换统一由 :meth:`from_topic_data` 完成。
+    一次性生成在任务执行时由交互与折叠记录推出材料，需要时先折叠；馆长按进展记录组成的
+    目录读全部交互。字段转换统一由 :meth:`from_topic_data` 完成。
     """
 
     topic_id: str = Field(..., description="话题 ID")
@@ -99,19 +97,8 @@ class TopicSettleMaterial(BaseModel):
     )
 
     # task 会跨越 queue admission 边界；禁止字段重新赋值，并使用 tuple 承载
-    # interactions 与 folds，避免冻结模型内部仍可被原地 append。工作视图是派生
-    # 属性，以 blocks= 或 fold_summary= 构造时显式失败。
+    # interactions 与 folds，避免冻结模型内部仍可被原地 append。
     model_config = ConfigDict(arbitrary_types_allowed=True, frozen=True, extra="forbid")
-
-    @property
-    def blocks(self) -> tuple[LogicalBlock, ...]:
-        """生成材料的工作视图：最后一次折叠之后的交互记录。"""
-        return topic_working_blocks(self.interactions, self.folds)
-
-    @property
-    def fold_summary(self) -> str:
-        """全部折叠记录的摘要按顺序拼接，没有折叠时为空串。"""
-        return topic_fold_summary(self.folds)
 
     @classmethod
     def from_topic_data(

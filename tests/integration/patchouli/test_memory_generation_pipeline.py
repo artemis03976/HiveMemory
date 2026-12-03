@@ -4,7 +4,7 @@ import json
 from collections.abc import Mapping
 from datetime import datetime
 from typing import Any
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock
 from uuid import UUID, uuid4
 
 import pytest
@@ -44,6 +44,7 @@ from hivememory.engines.generation.models import (
     GenerationAction,
     GenerationOutcome,
 )
+from hivememory.engines.perception.fold_summary import RuleFoldSummaryWriter
 from hivememory.engines.perception.memory_perception_engine import MemoryPerceptionEngine
 from hivememory.engines.perception.models import TopicSettleMaterial
 from hivememory.engines.perception.topic_writer import TopicWriter
@@ -75,6 +76,9 @@ from hivememory.patchouli.control.memory_generation.models import (
     MemoryGenerationSource,
     MemoryGenerationTaskStatus,
 )
+from hivememory.patchouli.control.memory_generation.request_preparer import (
+    MemoryGenerationRequestPreparer,
+)
 from hivememory.patchouli.runtime.bus import PatchouliBus
 from hivememory.patchouli.services.memory_generation import MemoryGenerationFamiliar
 from hivememory.patchouli.services.perception import PerceptionFamiliar
@@ -103,7 +107,7 @@ def topic_store(tmp_path) -> ShortTermMemoryStore:
 
 
 def _settlement_task(*, retires_topic: bool = True) -> TopicSettleMaterial:
-    """折叠过一次的话题沉淀：工作视图只剩最近一轮，状态摘要来自折叠。"""
+    """折叠过一次的话题沉淀：最后一次折叠之后只剩最近一轮，状态摘要来自折叠。"""
     folded = make_logical_block("earlier question", "earlier answer")
     return TopicSettleMaterial(
         topic_id="topic_1",
@@ -179,13 +183,33 @@ def _settlement_result(alias="draft_write") -> list[MemoryGenerationResult]:
 
 
 def _wire_generation_pipeline(
-    bus: PatchouliBus, topics: ShortTermMemoryStore, *, settle_reads_toc: bool = False
+    bus: PatchouliBus,
+    topics: ShortTermMemoryStore,
+    *,
+    settle_reads_toc: bool = False,
+    fold_token_threshold: int = 999999,
 ) -> tuple[MemoryGenerationCoordinator, MemoryGenerationTaskController]:
-    controller = MemoryGenerationTaskController(bus=bus)
-    coordinator = MemoryGenerationCoordinator(
-        bus=bus, recent_block_limit=5, settle_reads_toc=settle_reads_toc
+    """真实的生成控制面与协调器，按组合根的方式组装：装配了馆长（``settle_reads_toc``）时不折叠；
+    一次性生成时准备请求的组件经 ``topic.fold`` 请感知折叠，感知引擎按规则写摘要，最后一次折叠
+    之后的原文超过 ``fold_token_threshold`` 时折叠到只剩最近一轮，缺省时不会折叠。"""
+    request_preparer = MemoryGenerationRequestPreparer(
+        bus=bus,
+        transcript_config=GenerationTranscriptConfig(),
+        settle_reads_toc=settle_reads_toc,
+        settlement_folds=not settle_reads_toc,
     )
-    register_topic_routes(bus, topics)
+    controller = MemoryGenerationTaskController(bus=bus, request_preparer=request_preparer)
+    coordinator = MemoryGenerationCoordinator(bus=bus, recent_block_limit=5)
+    register_topic_routes(
+        bus,
+        topics,
+        engine=MemoryPerceptionEngine(
+            PerceptionEngineConfig(
+                fold_token_threshold=fold_token_threshold, fold_retain_recent_blocks=1
+            ),
+            fold_summary_writer=None if settle_reads_toc else RuleFoldSummaryWriter(),
+        ),
+    )
     bus.register(
         PatchouliLocalRoutes.MEMORY_TASK_SUBMIT_GENERATION,
         controller.submit_generation,
@@ -209,7 +233,8 @@ async def test_passive_settlement_routes_settle_spec_through_task_controller(top
     execute_spec = AsyncMock(return_value=[])
     bus.register(PatchouliLocalRoutes.GENERATION_EXECUTE_SPEC, execute_spec)
 
-    memory_task = await coordinator.submit_settlement(_settlement_task())
+    material = _settlement_task()
+    memory_task = await coordinator.submit_settlement(material)
     await controller.wait_task(memory_task.task_id)
     completed = await controller.get_task(memory_task.task_id)
 
@@ -218,7 +243,7 @@ async def test_passive_settlement_routes_settle_spec_through_task_controller(top
     assert spec.source == MemoryGenerationSource.SETTLE
     assert spec.source.creation_artifact_intent == "SYSTEM"
     assert spec.interaction_input.topic_id == "topic_1"
-    assert spec.request.context.fold_summary == "state summary"
+    assert spec.interaction_input.folds == material.folds
 
 
 @pytest.mark.asyncio
@@ -554,23 +579,23 @@ def _wire_process(
     *,
     topic_writer: TopicWriter | None = None,
     settle_reads_toc: bool = False,
+    fold_token_threshold: int = 999999,
 ) -> tuple[MemoryGenerationTaskController, PerceptionFamiliar, ShortTermMemoryStore]:
     """一次运行的 Patchouli：真实感知、生成控制面与数据面，话题日志写在 ``topic_dir``。
 
     中期库跨运行共用；话题池按启动顺序从同一目录的日志读回。驻留时钟每读一次前进 10000 秒，
     超过缺省的沉淀阈值，话题在下一次话题扫描时总是停下够久。没有给出话题的写作者时不写进展记录、
-    也不命名；``settle_reads_toc`` 与组合根相同，装配了馆长时为真。
+    也不命名；``settle_reads_toc`` 与 ``fold_token_threshold`` 见 :func:`_wire_generation_pipeline`。
     """
     bus = PatchouliBus()
     store = ShortTermMemoryStore(JsonlShortTermStorage(topic_dir))
     coordinator, controller = _wire_generation_pipeline(
-        bus, store, settle_reads_toc=settle_reads_toc
+        bus, store, settle_reads_toc=settle_reads_toc, fold_token_threshold=fold_token_threshold
     )
     bus.register(PatchouliLocalRoutes.GENERATION_SUBMIT_SETTLEMENT, coordinator.submit_settlement)
     _wire_generation_familiar(bus, memory_library, engine, artifact_engine)
     perception = PerceptionFamiliar(
         engine=MemoryPerceptionEngine(config=PerceptionEngineConfig(fold_token_threshold=999999)),
-        fold_summary_writer=Mock(),
         topic_writer=topic_writer,
         store=store,
         working_set=TopicWorkingSet(clock=itertools.count(step=10_000).__next__),
@@ -831,6 +856,47 @@ def _draft(title: str, content: str) -> ExtractedMemoryDraft:
 
 
 @pytest.mark.asyncio
+async def test_next_one_shot_settlement_folds_on_from_the_fold_written_back(
+    memory_library, artifact_engine, tmp_path
+):
+    """一次性沉淀在任务里折叠并写回话题；话题又收到两轮后再次沉淀，冻结的折叠记录里已有写回的
+    那一次，这次接着往后折，不再摘要已经折过的轮次。"""
+    extractor = AsyncMock()
+    extractor.extract.return_value = []
+    controller, perception, store = _wire_process(
+        memory_library,
+        _extraction_engine(memory_library, extractor),
+        artifact_engine,
+        tmp_path / "topics",
+        fold_token_threshold=1,
+    )
+    await controller.start()
+    try:
+        topic_id = await _apply(perception, "q1")
+        for message in ("q2", "q3"):
+            await _apply(perception, message, topic_id)
+        await perception.scan_topics_once()
+        await controller.wait_all()
+        for message in ("q4", "q5"):
+            await _apply(perception, message, topic_id)
+        await perception.scan_topics_once()
+        await controller.wait_all()
+    finally:
+        await controller.stop()
+
+    topic = store.get(_identity_scope().workspace_identity, topic_id)
+    turns = topic.interactions
+    assert [fold.folded_block_ids for fold in topic.folds] == [
+        (turns[0].block_id, turns[1].block_id),
+        (turns[2].block_id, turns[3].block_id),
+    ]
+    assert [fold.summary.splitlines()[0] for fold in topic.folds] == [
+        "## 第 1–2 轮",
+        "## 第 3–4 轮",
+    ]
+
+
+@pytest.mark.asyncio
 async def test_passive_settlement_records_the_cited_segment_of_the_captured_turn(
     memory_library, tmp_path, topic_store
 ):
@@ -995,7 +1061,7 @@ async def test_librarian_settlement_lists_this_topics_write_and_creates_what_is_
     """同一话题先写入、后由馆长结算：馆长列出了写入、检索了库，写下的记忆按新建入库，
     写入的那条保持原样。"""
     bus = PatchouliBus()
-    coordinator, controller = _wire_generation_pipeline(bus, topic_store)
+    coordinator, controller = _wire_generation_pipeline(bus, topic_store, settle_reads_toc=True)
     await controller.start()
     extractor = AsyncMock()
     extractor.extract_write.return_value = _draft(
@@ -1069,7 +1135,7 @@ async def test_librarian_settlement_revises_an_existing_memory_instead_of_adding
 ):
     """馆长读到一条被话题改变的记忆并修订它：库中是这条记忆的新版本，没有多出一条重复。"""
     bus = PatchouliBus()
-    coordinator, controller = _wire_generation_pipeline(bus, topic_store)
+    coordinator, controller = _wire_generation_pipeline(bus, topic_store, settle_reads_toc=True)
     await controller.start()
     existing = _memory_atom()
     existing.payload.content = "deploys run from CI"

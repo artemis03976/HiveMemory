@@ -40,7 +40,7 @@ def _progress_entry(text: str, *covered: LogicalBlock, covered_until: int) -> To
 
 
 def _build_topic_data() -> TopicData:
-    """一个折叠过、写过两条进展记录的话题：工作视图只剩最近一轮，它的回复有两条助手正文。"""
+    """一个折叠过、写过两条进展记录的话题：只有最近一轮没有折叠，它的回复有两条助手正文。"""
     now = time.time()
     identity = ActorIdentity(agent_id="omni_doll", user_id="u1")
     folded = make_logical_block("容器启动就退出", "看一下日志", identity=identity)
@@ -102,7 +102,7 @@ async def test_analyze_parses_shared_result_and_renders_context() -> None:
 
 @pytest.mark.asyncio
 async def test_topic_context_has_the_latest_progress_entry_and_no_fold_summary() -> None:
-    """话题背景依次是标题、话题摘要、最近一条进展记录与工作视图最近几轮，正文都按
+    """话题背景依次是标题、话题摘要、最近一条进展记录与交互记录最近几轮，正文都按
     context_text_limit 截断，回复从最后一条助手正文开始往前取，截掉了内容的地方写上截断提示；
     折叠摘要与更早的进展记录不在其中。"""
     llm = ScriptedLLMService('{"intent_type":"RAG","rewritten_query":"重写结果"}')
@@ -121,6 +121,22 @@ async def test_topic_context_has_the_latest_progress_entry_and_no_fold_summary()
     ) in system_prompt
     assert "已定位到内存溢出" not in system_prompt
     assert "定位到容器内存溢出" not in system_prompt
+
+
+@pytest.mark.asyncio
+async def test_recent_turns_come_from_the_interaction_record_including_folded_ones() -> None:
+    """最近几轮取自交互记录：话题折叠过时，被折叠的那一轮仍在其中，按先后排在最新一轮之前。"""
+    llm = ScriptedLLMService('{"intent_type":"RAG","rewritten_query":"重写结果"}')
+    engine = QueryUnderstandingEngine(
+        config=UserQueryAnalysisConfig(context_block_limit=2),
+        llm_service=llm,
+        llm_params=DEFAULT_LLM_PARAMS,
+    )
+
+    await engine.analyze("那个报错怎么修？", topic_data=_build_topic_data())
+
+    system_prompt = llm.calls[-1].messages[0]["content"]
+    assert "user: 容器启动就退出\nassistant: 看一下日志\nuser: 那个报错怎么修？" in system_prompt
 
 
 @pytest.mark.asyncio

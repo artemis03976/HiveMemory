@@ -81,6 +81,7 @@ from hivememory.workspace.capability.root.agent_profiles import RootAgentProfile
 from hivememory.workspace.capability.root.memory import RootMemoryService
 from hivememory.workspace.capability.root.memory_tasks import RootMemoryTaskService
 from hivememory.workspace.contracts import ResolveReferencesRequest, RetrieveRequest
+from tests.helpers.generation_bus import make_request_preparer
 from tests.helpers.memory import make_memory_metadata
 from tests.helpers.sessions import make_interaction_payload, make_logical_block
 from tests.helpers.workspace import (
@@ -148,11 +149,12 @@ class _DeterministicEmbedding:
 class _FakeTopicData:
     topic_title = "boundary topic"
     topic_summary = "boundary topic summary"
-    fold_summary = "boundary state summary"
     topic_generated_memory_ids = frozenset()
+    interactions = (make_logical_block("question", "answer"),)
+    progress_record = ()
 
     def recent_blocks(self, limit):
-        return [make_logical_block("question", "answer")]
+        return self.interactions
 
 
 class _FakeRetrievalEngine:
@@ -191,7 +193,9 @@ async def wired(tmp_path):
         local_bus=local_bus,
     )
 
-    controller = MemoryGenerationTaskController(bus=local_bus)
+    controller = MemoryGenerationTaskController(
+        bus=local_bus, request_preparer=make_request_preparer(local_bus)
+    )
     coordinator = MemoryGenerationCoordinator(bus=local_bus, recent_block_limit=5)
     await controller.start()
     local_bus.register(

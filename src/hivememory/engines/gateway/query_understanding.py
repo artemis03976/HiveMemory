@@ -80,7 +80,7 @@ class QueryUnderstandingEngine:
         return self._validate_result(payload)
 
     def _render_topic_context(self, topic_data: TopicData | None) -> str:
-        """话题背景：标题、话题摘要、最近一条进展记录与工作视图最近几轮，正文按同一上限截断。
+        """话题背景：标题、话题摘要、最近一条进展记录与交互记录最近几轮，正文按同一上限截断。
 
         进展记录与每轮的用户消息从开头截；回复从这一轮最后一条助手正文开始往前取，最后一条通常是
         完成的汇报，从开头截留下的往往只是过程播报。截掉了内容的地方写上截断提示。

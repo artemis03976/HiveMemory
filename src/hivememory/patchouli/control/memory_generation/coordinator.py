@@ -12,6 +12,7 @@ from hivememory.core.errors import WorkspaceMismatchError
 from hivememory.core.models import (
     LogicalBlock,
     TopicFold,
+    TopicProgressEntry,
     WorkspaceIdentity,
     system_actor_for_workspace,
 )
@@ -47,15 +48,12 @@ class MemoryGenerationCoordinator:
         recent_block_limit: int,
         pending_atom_settler: PendingAtomSettler | None = None,
         transcript_config: GenerationTranscriptConfig | None = None,
-        settle_reads_toc: bool = False,
     ) -> None:
         if recent_block_limit < 0:
             raise ValueError("recent_block_limit 不能为负数")
         self._bus = bus
-        # 主动生成只取话题最近的若干个 block 作为材料（含 fold_summary）。
+        # 主动生成的材料是话题的进展记录加最近几轮的原文。
         self._recent_block_limit = recent_block_limit
-        # 沉淀是否按目录读取：组合根装配了馆长时为真，与生成引擎在同一次装配中决定。
-        self._settle_reads_toc = settle_reads_toc
         self._pending_atom_settler = pending_atom_settler or PendingAtomSettler(bus)
         # 生成材料只有工具结果按配置的上限截断，感知的 token 统计使用同一个上限。
         self._transcript_builder = GenerationTranscriptBuilder(transcript_config)
@@ -63,22 +61,13 @@ class MemoryGenerationCoordinator:
     async def submit_settlement(self, material: TopicSettleMaterial) -> MemoryGenerationTask | None:
         """将话题的沉淀材料转为 SETTLE 任务，统一以归属对应的 system 为发起者。
 
-        按目录读取时（馆长结算），生成材料是话题的全部交互、不带折叠摘要，请求带上进展记录：
-        目录各项的轮次与段标签都按全部交互计，已经折叠的轮次也能读回原文。否则（一次性生成）
-        生成材料是话题的工作视图，不带进展记录。来源记录冻结全部交互记录与折叠记录，覆盖
-        已折叠的轮次。生成请求带着冻结时本话题生成的记忆，执行时再并入话题当时的记录；
-        升级之前的版本保存的沉淀的话题不在话题池里，执行时只有这一份。
+        接纳时只冻结，不构造生成材料：来源记录冻结全部交互记录与折叠记录，覆盖已折叠的轮次；
+        生成请求带着冻结时的进展记录与本话题生成的记忆。生成材料在生成队列执行任务时准备，一次性
+        生成需要的折叠因此不占用接纳沉淀的这一步，交出去的沉淀不因折叠被同步阻塞。本话题生成的
+        记忆执行时再并入话题当时的记录；升级之前的版本保存的沉淀的话题不在话题池里，执行时只有
+        这一份。
         """
-        if self._settle_reads_toc:
-            gen_context = self._transcript_builder.build_context(material.interactions)
-            progress_record = material.progress_record
-        else:
-            gen_context = self._transcript_builder.build_context(
-                material.blocks,
-                fold_summary=material.fold_summary,
-            )
-            progress_record = ()
-        if not gen_context.turns:
+        if not material.interactions:
             logger.debug("Empty conversation turn, skipping passive generation")
             return None
 
@@ -89,9 +78,8 @@ class MemoryGenerationCoordinator:
             label=material.topic_id,
             source=MemoryGenerationSource.SETTLE,
             request=GenerationRequest(
-                context=gen_context,
                 topic_generated_memory_ids=material.topic_generated_memory_ids,
-                progress_record=progress_record,
+                progress_record=material.progress_record,
             ),
             interaction_input=self._build_interaction_input(
                 topic_id=material.topic_id,
@@ -117,9 +105,10 @@ class MemoryGenerationCoordinator:
     ) -> MemoryGenerationAdmission:
         """将一个 WRITE/UPDATE 意图转为主动生成任务，返回它的接纳结果。
 
-        材料是话题的 ``fold_summary`` 与最近 ``recent_block_limit`` 个 block；
-        话题不存在时按空材料生成。来源记录由 Patchouli 生成链内部维护；任务
-        独立携带归属与发起者。
+        材料是话题的进展记录，加上交互记录中最近 ``recent_block_limit`` 轮的原文：进展记录回答
+        话题进行到哪一步，是写入那一刻需要的背景。不读折叠摘要，最近几轮也从全部交互中取、不受
+        折叠影响，折叠只为一次性沉淀压缩材料。话题还没有进展记录时只有最近几轮；话题不存在时
+        按空材料生成。来源记录是这几轮；任务独立携带归属与发起者。
         """
         try:
             topic_data = await self._bus.request(
@@ -144,11 +133,8 @@ class MemoryGenerationCoordinator:
         blocks = (
             topic_data.recent_blocks(self._recent_block_limit) if topic_data is not None else ()
         )
-        fold_summary = topic_data.fold_summary if topic_data is not None else ""
-        gen_context = self._transcript_builder.build_context(
-            blocks,
-            fold_summary=fold_summary,
-        )
+        progress_record = topic_data.progress_record if topic_data is not None else ()
+        gen_context = self._transcript_builder.build_context(blocks)
         interaction_input = self._build_interaction_input(
             topic_id=topic_id,
             topic_title=topic_data.topic_title if topic_data is not None else "",
@@ -159,6 +145,7 @@ class MemoryGenerationCoordinator:
             task,
             topic_id=topic_id,
             gen_context=gen_context,
+            progress_record=progress_record,
             interaction_input=interaction_input,
             belong_to=belong_to,
         )
@@ -191,6 +178,7 @@ class MemoryGenerationCoordinator:
         *,
         topic_id: str,
         gen_context,
+        progress_record: tuple[TopicProgressEntry, ...],
         interaction_input: InteractionArtifactInput | None,
         belong_to: WorkspaceIdentity,
     ) -> MemoryGenerationTaskSpec | MemoryGenerationAdmission:
@@ -200,6 +188,7 @@ class MemoryGenerationCoordinator:
                 task,
                 topic_id=topic_id,
                 gen_context=gen_context,
+                progress_record=progress_record,
                 interaction_input=interaction_input,
                 belong_to=belong_to,
             )
@@ -226,6 +215,7 @@ class MemoryGenerationCoordinator:
         *,
         topic_id: str,
         gen_context,
+        progress_record: tuple[TopicProgressEntry, ...],
         interaction_input: InteractionArtifactInput | None,
         belong_to: WorkspaceIdentity,
     ) -> MemoryGenerationTaskSpec:
@@ -239,6 +229,7 @@ class MemoryGenerationCoordinator:
             request = GenerationRequest(
                 context=gen_context,
                 write_focus=focus,
+                progress_record=progress_record,
             )
         elif source == MemoryGenerationSource.UPDATE:
             if not isinstance(focus, UpdateFocus):
@@ -263,6 +254,7 @@ class MemoryGenerationCoordinator:
                 context=gen_context,
                 update_focus=focus,
                 existing_memory=existing,
+                progress_record=progress_record,
             )
         else:
             raise ValueError(f"Unsupported active generation source: {source}")

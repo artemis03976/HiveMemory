@@ -1,33 +1,31 @@
 """PerceptionFamiliar 感知链路集成测试（lease 编排架构）。
 
 真实协作：PerceptionFamiliar + MemoryPerceptionEngine + TopicWorkingSet
-+ ShortTermMemoryStore（话题日志写在临时目录）；折叠摘要的写作者与
-Bus（Generation 队列）是边界之外协作者，使用 Mock，时间使用可控时钟。
++ ShortTermMemoryStore（话题日志写在临时目录）；模型与
+Bus（Generation 队列）是边界之外协作者，使用替身，时间使用可控时钟。
 
 测试覆盖:
 - 新话题的标题与摘要：接收交互与为写入预先确定话题都以“新建话题”与这一轮的用户消息建立
 - receive_interaction: 新建/指定话题写入、binding 幂等、话题正被占着时
   排队等且等待不计入时限、等待期间话题离开话题池时按目标不存在失败、未知目标
 - 池满时为新话题腾位置: 最久没用的话题退役、busy 候选改选、接纳失败传播
-- 折叠: 写入之后开始折叠、这一轮不等它；折叠追加只有这一次摘要的折叠记录且不移除交互记录、
-  折叠摘要按顺序拼接、失败后话题完整且可再次折叠、话题正被占着时排队等、话题已退役时直接结束、
-  未超保留块数不折叠
+- 沉淀写回折叠：追加到仍在池中的话题、沉淀之后新到的交互保留；不从折叠位置开始时拒绝、话题不变；
+  退役的话题不写
 - settle_and_retire_topic / delete_topic 具名用例，含 admission 失败可重试、已沉淀的话题退役不生成
 - 话题扫描中的沉淀：话题停下够久时只沉淀，话题留在话题池、访问时间不变，没有新交互不再沉淀；
   从没接收过交互的空话题停下够久时直接退役；从不停下的话题积够了还没沉淀的交互时按量沉淀、留在
-  池中，在途的那一段不再计入，空话题不因按量退役；两个维度同时成立时记为停下；折叠后沉淀携带
-  被折叠的轮次
+  池中，在途的那一段不再计入，空话题不因按量退役；两个维度同时成立时记为停下
 - 沉淀进度在生成完成时推进：接纳后只记在途，在途期间不重复沉淀同一段，完成后日志记下进度；
   协调器没有建任务时立即记下
 - 退役与删除：退役话题的日志保留到最后一次沉淀完成再删除，其间照样记下与交出本话题生成的记忆；
   没有未完成沉淀的退役与手动删除立即删除日志
-- 本话题生成的记忆不取 lease：折叠等待摘要、沉淀等待接纳期间记下的生成的记忆在写回之后仍在
+- 本话题生成的记忆不取 lease：沉淀等待接纳期间记下的生成的记忆在写回之后仍在
 - 进展记录：话题停下超过阈值、或还没整理的交互积累超过阈值时扫描开始写一条，写一条只看旧进展
-  记录与还没整理的交互（其中已经被折叠的只给覆盖它们的折叠记录的摘要），写下之后两个维度都从这一条
+  记录与还没整理的交互原文（话题有折叠记录时也不读折叠摘要），写下之后两个维度都从这一条
   之后算，没有新交互不再开始；失败后同一位置不重试，有新交互后再写；写一条不取 lease，生成期间
   话题退役时这一条不记；两件事都到了时，同一次话题扫描既开始写一条、又沉淀
 - 话题的维护：交互不等写进展记录；同一话题同时至多一件；写下与失败各发出话题事件，失败只记日志与
-  事件、话题不变；关闭维护取消进行中的、之后不再开始；写入之后判断折叠出错时这一轮仍然写入成功
+  事件、话题不变；关闭维护取消进行中的、之后不再开始
 - 命名：第一轮交互应用之后命名一次，之后不再命名；失败不写、发出失败的事件，下一轮交互应用之后再
   做；交互不等命名；命名期间话题退役时不记；关闭维护时取消进行中的命名
 """
@@ -96,17 +94,6 @@ def _accept_settlement_task(route, payload):
     )
 
 
-def _folding_writer() -> Mock:
-    """这一次的摘要写明从第几轮起折叠了几块，以及收到的此前摘要，便于断言折叠记录只存这一次。"""
-    writer = Mock()
-    writer.generate_summary = AsyncMock(
-        side_effect=lambda blocks_to_fold, *, first_turn_number, earlier_summary: (
-            f"turn {first_turn_number}+{len(blocks_to_fold)} after [{earlier_summary}]"
-        )
-    )
-    return writer
-
-
 class _FakeClock:
     """可控单调时钟：由测试手动推进，替代真实时间。"""
 
@@ -125,8 +112,6 @@ def _make_familiar(
     *,
     max_resident=5,
     settle_after=30,
-    engine_config=None,
-    summary_writer=None,
     bus=None,
     clock=None,
     events: RecordingRuntimeEventSink | None = None,
@@ -135,21 +120,20 @@ def _make_familiar(
     settle_after_tokens=999999,
     writer_llm=None,
     apply_timeout_seconds=30.0,
+    folds_over_tokens=None,
 ):
     """构造 (familiar, store, working_set, bus) 测试组合。
 
-    Engine、写进展记录与命名的 TopicWriter、Store、WorkingSet 与日志为真实对象；折叠摘要的
-    写作者与模型是边界外的替身，没有给出 ``writer_llm`` 时不写进展记录、也不命名；时间使用可控
-    时钟。给出 ``writer_llm`` 时，还没有命名的话题收到交互之后也会命名，只测写进展记录的测试因此
-    从已经命名的话题开始（``_named_topic``）。
-    按量的两个阈值缺省足够大，只看停下多久的测试不受它们影响。
+    Engine、写进展记录与命名的 TopicWriter、Store、WorkingSet 与日志为真实对象；模型是边界外的
+    替身，没有给出 ``writer_llm`` 时不写进展记录、也不命名；时间使用可控时钟。给出 ``writer_llm``
+    时，还没有命名的话题收到交互之后也会命名，只测写进展记录的测试因此从已经命名的话题开始
+    （``_named_topic``）。
+    按量的两个阈值缺省足够大，只看停下多久的测试不受它们影响。给出 ``folds_over_tokens`` 时装配
+    折叠：最后一次折叠之后的原文超过它就折叠，保留最近一轮，摘要按规则写。
     """
     clock = clock or _FakeClock()
     store = ShortTermMemoryStore(JsonlShortTermStorage(tmp_path / "topics"))
     working_set = TopicWorkingSet(max_resident=max_resident, clock=clock)
-    if summary_writer is None:
-        summary_writer = Mock()
-        summary_writer.generate_summary = AsyncMock(return_value="test summary")
     bus = bus or Mock()
     bus.request = AsyncMock(return_value=None)
     topic_writer = None
@@ -160,11 +144,16 @@ def _make_familiar(
             timeout_seconds=60,
             transcript_config=GenerationTranscriptConfig(),
         )
+    engine = MemoryPerceptionEngine(config=PerceptionEngineConfig())
+    if folds_over_tokens is not None:
+        engine = MemoryPerceptionEngine(
+            config=PerceptionEngineConfig(
+                fold_token_threshold=folds_over_tokens, fold_retain_recent_blocks=1
+            ),
+            fold_summary_writer=RuleFoldSummaryWriter(),
+        )
     familiar = PerceptionFamiliar(
-        engine=MemoryPerceptionEngine(
-            config=engine_config or PerceptionEngineConfig(fold_token_threshold=999999)
-        ),
-        fold_summary_writer=summary_writer,
+        engine=engine,
         topic_writer=topic_writer,
         store=store,
         working_set=working_set,
@@ -202,7 +191,7 @@ async def _wait_until(condition, timeout: float = 2.0) -> None:
 
 def _append_to_topic(store, working_set, scope, topic_id: str, *messages: str) -> None:
     """不经过感知、直接把几轮写进话题并登记驻留：只测折叠、沉淀或写进展记录本身时，写入不会顺带
-    开始一次折叠。"""
+    开始一次命名。"""
     engine = MemoryPerceptionEngine(config=PerceptionEngineConfig())
     for message in messages:
         payload = _payload(message)
@@ -253,7 +242,7 @@ class TestApplyInteraction:
 
         topic = store.get(scope.workspace_identity, topic_id)
         assert topic is not None
-        assert topic.block_count == 1
+        assert topic.interaction_count == 1
         assert topic.topic_title == "新建话题"
         # 驻留工作集记录了话题
         assert working_set.select_lru_candidate(scope.workspace_identity) == topic_id
@@ -322,7 +311,7 @@ class TestApplyInteraction:
 
         assert first == second == "t-fixed"
         topic = store.get(scope.workspace_identity, "t-fixed")
-        assert topic.block_count == 2
+        assert topic.interaction_count == 2
         # 同一资产重复使用只保留首次交互事实
         assert len(topic.bindings) == 1
         assert topic.bindings[0].first_bound_interaction_id == "i-1"
@@ -345,13 +334,13 @@ class TestApplyInteraction:
             )
         )
         finished_while_held, _ = await asyncio.wait({receiving}, timeout=0.05)
-        written_while_held = store.get(workspace, "t1").block_count
+        written_while_held = store.get(workspace, "t1").interaction_count
         working_set.release(lease)
         topic_id = await asyncio.wait_for(receiving, timeout=1)
 
         assert (finished_while_held, written_while_held) == (set(), 0)
         assert topic_id == "t1"
-        assert store.get(workspace, "t1").block_count == 1
+        assert store.get(workspace, "t1").interaction_count == 1
 
     @pytest.mark.asyncio
     async def test_topic_leaving_the_pool_while_waiting_fails_as_unknown_target(self, tmp_path):
@@ -465,7 +454,7 @@ class TestLruRetirement:
 
         # admission 失败：话题内容完整保留，可重试
         assert store.get(scope.workspace_identity, t1) is not None
-        assert store.get(scope.workspace_identity, t1).block_count == 1
+        assert store.get(scope.workspace_identity, t1).interaction_count == 1
 
     @pytest.mark.asyncio
     async def test_pool_full_with_all_candidates_busy_raises(self, tmp_path):
@@ -482,16 +471,7 @@ class TestLruRetirement:
             )
 
 
-# ========== 折叠 ==========
-
-
-# 每轮写入后都折叠时，写入第三轮之后的折叠摘要：前两轮各有一条折叠记录，按顺序拼接。
-FOLDED_TWICE = "turn 1+1 after []\n\nturn 2+1 after [turn 1+1 after []]"
-
-
-def _fold_every_block_config() -> PerceptionEngineConfig:
-    """每个 block 都超过阈值、只保留最近 1 块：第二块写入后即有可折叠前缀。"""
-    return PerceptionEngineConfig(fold_token_threshold=1, fold_retain_recent_blocks=1)
+# ========== 写入与按量的辅助 ==========
 
 
 async def _apply_to_topic(familiar, scope, topic_id: str, *messages: str) -> None:
@@ -514,184 +494,96 @@ def _medium_turn(letter: str) -> str:
     return letter * 200
 
 
+# ========== 沉淀写回折叠 ==========
+
+
 class TestFold:
-    @pytest.mark.asyncio
-    async def test_receive_starts_a_fold_after_the_write_without_waiting_for_it(self, tmp_path):
-        """写入之后工作视图超过折叠阈值时开始一次折叠：这一轮先返回，折叠随后写回。"""
-        summarizing = asyncio.Event()
-        release = asyncio.Event()
-
-        async def summarize(blocks_to_fold, **_context):
-            summarizing.set()
-            await release.wait()
-            return "summary"
-
-        writer = Mock()
-        writer.generate_summary = AsyncMock(side_effect=summarize)
-        familiar, store, _, _ = _make_familiar(
-            tmp_path, engine_config=_fold_every_block_config(), summary_writer=writer
-        )
-        scope = _identity_scope()
-        workspace = scope.workspace_identity
-        store.create(workspace, topic_id="t1")
-
-        await asyncio.wait_for(_apply_to_topic(familiar, scope, "t1", "a", "b"), timeout=1)
-        await asyncio.wait_for(summarizing.wait(), timeout=1)
-        blocks_while_folding = [block.user_message for block in store.get(workspace, "t1").blocks]
-        release.set()
-        await _wait_until(lambda: store.get(workspace, "t1").fold_summary == "summary")
-
-        assert blocks_while_folding == ["a", "b"]
-        assert [block.user_message for block in store.get(workspace, "t1").blocks] == ["b"]
+    """一次性沉淀的生成任务经 ``fold`` 请感知折叠：感知引擎折叠了就写回池中的话题，不论写没写回都
+    交回这一次的折叠。要不要折、折哪几轮由引擎判断，见引擎的单元测试。"""
 
     @pytest.mark.asyncio
-    async def test_fold_topic_appends_fold_records_and_keeps_interactions(self, tmp_path):
-        """折叠只推进工作视图：交互记录不移除，每次折叠追加一条只有这一次摘要的记录；写作者收到
-        被折叠的第一轮的轮次号，此前的摘要只作上下文、不被改写，折叠摘要按顺序拼接。"""
-        familiar, store, working_set, bus = _make_familiar(
-            tmp_path, engine_config=_fold_every_block_config(), summary_writer=_folding_writer()
-        )
-        scope = _identity_scope()
-        store.create(scope.workspace_identity, topic_id="t1")
-
-        for message in ("a", "b", "c"):
-            _append_to_topic(store, working_set, scope, "t1", message)
-            await familiar.fold_topic(scope.workspace_identity, "t1")
-
-        topic = store.get(scope.workspace_identity, "t1")
-        first, second, third = topic.interactions
-        assert [block.user_message for block in topic.interactions] == ["a", "b", "c"]
-        assert [fold.folded_block_ids for fold in topic.folds] == [
-            (first.block_id,),
-            (second.block_id,),
-        ]
-        assert [block.user_message for block in topic.blocks] == ["c"]
-        assert [fold.summary for fold in topic.folds] == [
-            "turn 1+1 after []",
-            "turn 2+1 after [turn 1+1 after []]",
-        ]
-        assert topic.fold_summary == FOLDED_TWICE
-        assert topic.total_tokens == third.total_tokens
-        assert familiar.needs_fold(scope.workspace_identity, "t1") is False
-        # 折叠只压缩上下文，不触发记忆生成，也不驱逐话题
-        bus.request.assert_not_awaited()
-
-    @pytest.mark.asyncio
-    async def test_writes_recorded_while_summarizing_survive_the_fold(self, tmp_path):
-        """记下生成的记忆不取 lease：折叠等待摘要期间记下的，折叠写回之后仍在话题上。"""
-        summarizing = asyncio.Event()
-        release = asyncio.Event()
-
-        async def summarize(blocks_to_fold, **_context):
-            summarizing.set()
-            await release.wait()
-            return "summary"
-
-        writer = Mock()
-        writer.generate_summary = AsyncMock(side_effect=summarize)
+    async def test_fold_is_appended_after_turns_that_arrived_since_the_settlement(self, tmp_path):
+        """沉淀冻结了前三轮，之后又到了一轮：除最近一轮之外的两轮折叠，追加到话题并交回，交互记录
+        不变，折叠位置推进到被折叠的轮次之后，新到的一轮保留；写下时发出 topic.folded，带写摘要的
+        耗时。"""
+        events = RecordingRuntimeEventSink()
         familiar, store, working_set, _ = _make_familiar(
-            tmp_path, engine_config=_fold_every_block_config(), summary_writer=writer
+            tmp_path, events=events, folds_over_tokens=1
         )
         scope = _identity_scope()
         workspace = scope.workspace_identity
         store.create(workspace, topic_id="t1")
-        _append_to_topic(store, working_set, scope, "t1", "a", "b")
+        _append_to_topic(store, working_set, scope, "t1", "q1", "q2", "q3")
+        frozen = store.get(workspace, "t1").interactions
+        _append_to_topic(store, working_set, scope, "t1", "q4")
 
-        folding = asyncio.create_task(familiar.fold_topic(workspace, "t1"))
-        await asyncio.wait_for(summarizing.wait(), timeout=1)
-        await familiar.record_generated_memories(
-            "t1", belong_to=workspace, generated=frozenset({"m"}), absorbed_into={}
-        )
-        release.set()
-        await folding
+        fold = await familiar.fold("t1", belong_to=workspace, interactions=frozen, folds=())
 
+        assert fold.folded_block_ids == (frozen[0].block_id, frozen[1].block_id)
         topic = store.get(workspace, "t1")
-        assert (topic.fold_summary, topic.topic_generated_memory_ids) == ("summary", {"m"})
+        assert [block.user_message for block in topic.interactions] == ["q1", "q2", "q3", "q4"]
+        assert topic.folded_until == 2
+        assert [item.summary for item in topic.folds] == [fold.summary]
+        assert [
+            (event_type, status, set(data)) for event_type, status, data in _fold_events(events)
+        ] == [("topic.folded", "completed", {"duration_ms"})]
 
     @pytest.mark.asyncio
-    async def test_failed_fold_leaves_topic_intact_and_can_fold_again(self, tmp_path):
-        """摘要失败时话题原样保留并释放占用，之后的折叠照常完成。"""
-        writer = Mock()
-        writer.generate_summary = AsyncMock(
-            side_effect=[RuntimeError("summary writer down"), "folded-summary"]
-        )
+    async def test_fold_that_does_not_start_at_the_fold_position_is_returned_but_not_written(
+        self, tmp_path
+    ):
+        """冻结之后话题已经折叠过第一轮（同一话题前一次沉淀写回的），这一次从第一轮开始的折叠写回
+        被拒：话题不变，发出失败的 topic.folded，不抛出，这一次的折叠照样交回。"""
+        events = RecordingRuntimeEventSink()
         familiar, store, working_set, _ = _make_familiar(
-            tmp_path, engine_config=_fold_every_block_config(), summary_writer=writer
-        )
-        scope = _identity_scope()
-        store.create(scope.workspace_identity, topic_id="t1")
-        _append_to_topic(store, working_set, scope, "t1", "a", "b")
-        before = store.get(scope.workspace_identity, "t1")
-
-        with pytest.raises(RuntimeError, match="summary writer down"):
-            await familiar.fold_topic(scope.workspace_identity, "t1")
-
-        assert store.get(scope.workspace_identity, "t1") == before
-        await familiar.fold_topic(scope.workspace_identity, "t1")
-        topic = store.get(scope.workspace_identity, "t1")
-        assert [block.user_message for block in topic.blocks] == ["b"]
-        assert topic.fold_summary == "folded-summary"
-
-    @pytest.mark.asyncio
-    async def test_fold_waits_for_the_topic_held_by_another_use_case(self, tmp_path):
-        """话题正被占着（例如沉淀中）时折叠排队等，占用放开之后照常折叠。"""
-        familiar, store, working_set, _ = _make_familiar(
-            tmp_path, engine_config=_fold_every_block_config(), summary_writer=_folding_writer()
+            tmp_path, events=events, folds_over_tokens=1
         )
         scope = _identity_scope()
         workspace = scope.workspace_identity
         store.create(workspace, topic_id="t1")
-        _append_to_topic(store, working_set, scope, "t1", "a", "b")
-        lease = working_set.acquire(workspace, "t1")
+        _append_to_topic(store, working_set, scope, "t1", "q1", "q2", "q3")
+        frozen = store.get(workspace, "t1").interactions
+        store.append_fold(
+            workspace, "t1", folded_block_ids=[frozen[0].block_id], summary="较早的摘要"
+        )
+        before = store.get(workspace, "t1")
 
-        folding = asyncio.create_task(familiar.fold_topic(workspace, "t1"))
-        await asyncio.sleep(0)
-        folded_while_held = store.get(workspace, "t1").fold_summary
-        working_set.release(lease)
+        fold = await familiar.fold("t1", belong_to=workspace, interactions=frozen, folds=())
 
-        assert await asyncio.wait_for(folding, timeout=1) is True
-        assert folded_while_held == ""
-        assert store.get(workspace, "t1").fold_summary == "turn 1+1 after []"
+        assert fold.folded_block_ids == (frozen[0].block_id, frozen[1].block_id)
+        assert store.get(workspace, "t1") == before
+        [(event_type, status, data)] = _fold_events(events)
+        assert (event_type, status, sorted(data)) == ("topic.folded", "failed", ["duration_ms"])
 
     @pytest.mark.asyncio
-    async def test_fold_topic_ends_without_reviving_retired_topic(self, tmp_path):
-        """折叠开始前话题已被沉淀并退役：直接结束，不把话题写回。"""
-        familiar, store, working_set, bus = _make_familiar(
-            tmp_path, engine_config=_fold_every_block_config(), summary_writer=_folding_writer()
+    async def test_fold_of_a_retired_topic_is_returned_but_not_written(self, tmp_path):
+        """话题在沉淀之后退役（这次沉淀就是它最后一次）：折叠照样交回，日志不变，不发事件。"""
+        events = RecordingRuntimeEventSink()
+        familiar, store, working_set, _ = _make_familiar(
+            tmp_path, events=events, folds_over_tokens=1
         )
         scope = _identity_scope()
-        store.create(scope.workspace_identity, topic_id="t1")
-        _append_to_topic(store, working_set, scope, "t1", "a", "b")
-        bus.request.side_effect = _accept_settlement_task
-        await familiar.settle_and_retire_topic(scope.workspace_identity, "t1")
+        workspace = scope.workspace_identity
+        store.create(workspace, topic_id="t1")
+        _append_to_topic(store, working_set, scope, "t1", "q1", "q2")
+        interactions = store.get(workspace, "t1").interactions
+        store.retire(workspace, "t1", reason=TriggerReason.LRU_EVICTION)
+        log = (tmp_path / "topics" / "t1.jsonl").read_text(encoding="utf-8")
 
-        assert await familiar.fold_topic(scope.workspace_identity, "t1") is False
+        fold = await familiar.fold("t1", belong_to=workspace, interactions=interactions, folds=())
 
-        assert store.get(scope.workspace_identity, "t1") is None
-        assert familiar.needs_fold(scope.workspace_identity, "t1") is False
+        assert fold.folded_block_ids == (interactions[0].block_id,)
+        assert (tmp_path / "topics" / "t1.jsonl").read_text(encoding="utf-8") == log
+        assert _fold_events(events) == []
 
-    @pytest.mark.asyncio
-    async def test_blocks_within_retain_count_need_no_fold(self, tmp_path):
-        """超过阈值但块数不多于保留数时没有可折叠前缀：不需要折叠，折叠也不改动话题。"""
-        familiar, store, _, _ = _make_familiar(
-            tmp_path,
-            engine_config=PerceptionEngineConfig(
-                fold_token_threshold=1, fold_retain_recent_blocks=5
-            ),
-        )
-        scope = _identity_scope()
-        topic_id = await familiar.receive_interaction(
-            _payload("q", "a"),
-            belong_to=scope.workspace_identity,
-            from_actor=scope.actor_identity,
-            target_topic_id="NEW_TOPIC",
-        )
 
-        assert familiar.needs_fold(scope.workspace_identity, topic_id) is False
-        await familiar.fold_topic(scope.workspace_identity, topic_id)
-        data = store.get(scope.workspace_identity, topic_id)
-        assert data.fold_summary == ""
-        assert len(data.blocks) == 1
+def _fold_events(events: RecordingRuntimeEventSink) -> list[tuple[str, str | None, dict]]:
+    """``topic.folded`` 事件的类型、结局与 data，按发出顺序。"""
+    return [
+        (event.event_type, event.status, event.data)
+        for event in events.events
+        if event.event_type == "topic.folded"
+    ]
 
 
 # ========== manual_settle / evict 具名用例 ==========
@@ -860,8 +752,8 @@ class TestNamedUseCases:
 
         after = store.get(scope.workspace_identity, topic_id)
         assert after is not None
-        assert [b.user_message for b in after.blocks] == [b.user_message for b in before.blocks]
-        assert after.fold_summary == before.fold_summary
+        assert after.interactions == before.interactions
+        assert after.folds == before.folds
         assert "topic.settled" not in [event_type for event_type, _, _ in _topic_events(events)]
 
         # 修复 admission 后可再次重试并成功结束生命周期
@@ -1108,48 +1000,6 @@ class TestMaintenance:
         assert await familiar.scan_topics_once() == ["t1"]
         assert bus.request.await_args.args[1].reason == TriggerReason.IDLE_TIMEOUT
 
-    @pytest.mark.asyncio
-    async def test_settle_scan_after_folding_carries_folded_turns_with_working_view(self, tmp_path):
-        """折叠过的话题沉淀时，任务携带全部交互与折叠记录，生成材料仍是工作视图。"""
-        clock = _FakeClock()
-        familiar, store, working_set, bus = _make_familiar(
-            tmp_path,
-            settle_after=30,
-            clock=clock,
-            max_resident=2,
-            engine_config=PerceptionEngineConfig(
-                fold_token_threshold=10, fold_retain_recent_blocks=1
-            ),
-            summary_writer=_folding_writer(),
-        )
-        scope = _identity_scope(user_id="u-fold", agent_id="a-fold")
-        workspace = scope.workspace_identity
-        topic_id = "t-fold"
-        store.create(workspace, topic_id=topic_id)
-
-        for i in range(3):
-            _append_to_topic(store, working_set, scope, topic_id, f"question-{i}-" * 80)
-            await familiar.fold_topic(workspace, topic_id)
-
-        folded = store.get(workspace, topic_id)
-        assert folded.fold_summary == FOLDED_TWICE
-        assert [block.user_message for block in folded.blocks] == ["question-2-" * 80]
-        assert bus.request.await_count == 0
-        bus.request.side_effect = _accept_settlement_task
-        clock.advance(100)
-
-        assert await familiar.scan_topics_once() == [topic_id]
-
-        bus.request.assert_awaited_once()
-        route, settlement = bus.request.await_args.args
-        assert route == PatchouliLocalRoutes.GENERATION_SUBMIT_SETTLEMENT
-        assert [block.user_message for block in settlement.interactions] == [
-            f"question-{i}-" * 80 for i in range(3)
-        ]
-        assert len(settlement.folds) == 2
-        assert settlement.fold_summary == FOLDED_TWICE
-        assert [block.user_message for block in settlement.blocks] == ["question-2-" * 80]
-
 
 # ========== 沉淀进度与退役话题的日志 ==========
 
@@ -1286,9 +1136,7 @@ class TestProgressRecord:
             ("定下先发 staging", 3),
         ]
         second_input = llm.calls[1].messages[1]["content"]
-        assert second_input.startswith(
-            "[旧进展记录]\n- 讨论了发布顺序\n\n[已折叠轮次的摘要]\n无\n\n[新交互记录原文]\n"
-        )
+        assert second_input.startswith("[旧进展记录]\n- 讨论了发布顺序\n\n[新交互记录原文]\n")
         assert "[Turn 3]\n[User]: q3" in second_input
         assert "q1" not in second_input and "q2" not in second_input
 
@@ -1349,49 +1197,32 @@ class TestProgressRecord:
         assert [entry.covered_until for entry in store.get(belong_to, "t1").progress_record] == [2]
 
     @pytest.mark.asyncio
-    async def test_unrecorded_turns_past_the_fold_boundary_are_written_from_their_summaries(
-        self, tmp_path
-    ):
-        """还没整理的轮次开头已经被折叠时，材料是覆盖它们的折叠记录的摘要（跨过上一条位置的一条
-        整条给出，更早的不给）与折叠之后的原文；这一条仍然覆盖上一条之后的全部轮次。"""
+    async def test_entry_is_written_from_the_raw_turns_after_the_previous_entry(self, tmp_path):
+        """写一条的材料是旧进展记录与上一条之后的全部原文，从话题中的轮次号接着编号：话题有折叠
+        记录时，被折叠的轮次同样给原文，不读折叠摘要。"""
         llm = ScriptedLLMService('{"entry": "讨论了发布顺序"}', '{"entry": "定下先发 staging"}')
-        familiar, store, working_set, _ = _make_familiar(
-            tmp_path,
-            engine_config=_fold_every_block_config(),
-            summary_writer=RuleFoldSummaryWriter(),
-            writer_llm=llm,
-        )
+        familiar, store, working_set, _ = _make_familiar(tmp_path, writer_llm=llm)
         scope = _identity_scope()
         belong_to = scope.workspace_identity
         store.create(belong_to, topic_id="t1")
         _append_to_topic(store, working_set, scope, "t1", "q1", "q2")
-        await familiar.fold_topic(belong_to, "t1")  # 第 1 轮
         await familiar.write_progress_entry(belong_to, "t1")  # 覆盖第 1–2 轮
         _append_to_topic(store, working_set, scope, "t1", "q3", "q4")
-        await familiar.fold_topic(belong_to, "t1")  # 第 2–3 轮，跨过上一条的位置
-        _append_to_topic(store, working_set, scope, "t1", "q5")
-        await familiar.fold_topic(belong_to, "t1")  # 第 4 轮
+        interactions = store.get(belong_to, "t1").interactions
+        store.append_fold(
+            belong_to,
+            "t1",
+            folded_block_ids=[block.block_id for block in interactions[:3]],
+            summary="第 1–3 轮的摘要",
+        )
 
         await familiar.write_progress_entry(belong_to, "t1")
 
-        topic = store.get(belong_to, "t1")
-        assert (topic.recorded_until, topic.folded_until) == (5, 4)
-        [first, second] = topic.progress_record
-        assert (second.from_turn_id, second.to_turn_id, second.covered_until) == (
-            topic.interactions[2].turn.turn_id,
-            topic.interactions[4].turn.turn_id,
-            5,
-        )
-        first_input = llm.calls[0].messages[1]["content"]
-        assert "[已折叠轮次的摘要]\n## 第 1 轮\n### 用户消息\n- 第 1 轮：q1\n\n" in first_input
-        assert first_input.endswith("[Turn 2]\n[User]: q2\n[Assistant]: answer:q2")
-        second_input = llm.calls[1].messages[1]["content"]
-        assert second_input == (
-            "[旧进展记录]\n- 讨论了发布顺序\n\n"
-            "[已折叠轮次的摘要]\n"
-            "## 第 2–3 轮\n### 用户消息\n- 第 2 轮：q2\n- 第 3 轮：q3\n\n"
-            "## 第 4 轮\n### 用户消息\n- 第 4 轮：q4\n\n"
-            "[新交互记录原文]\n[Turn 5]\n[User]: q5\n[Assistant]: answer:q5"
+        assert store.get(belong_to, "t1").recorded_until == 4
+        assert llm.calls[1].messages[1]["content"] == (
+            "[旧进展记录]\n- 讨论了发布顺序\n\n[新交互记录原文]\n"
+            "[Turn 3]\n[User]: q3\n[Assistant]: answer:q3\n\n"
+            "[Turn 4]\n[User]: q4\n[Assistant]: answer:q4"
         )
 
     @pytest.mark.asyncio
@@ -1480,7 +1311,7 @@ class TestProgressRecord:
         assert retired.progress_record == ()
 
 
-# ========== 话题的维护：折叠与写进展记录的执行 ==========
+# ========== 话题的维护：写进展记录的执行 ==========
 
 
 def _blocking_entry_writer():
@@ -1499,11 +1330,11 @@ def _blocking_entry_writer():
 
 
 def _maintenance_events(events: RecordingRuntimeEventSink) -> list[tuple]:
-    """折叠与写进展记录的话题事件：类型、结局、原因与 data 的字段，按发出顺序。"""
+    """写进展记录的话题事件：类型、结局、原因与 data 的字段，按发出顺序。"""
     return [
         (event.event_type, event.status, event.reason, sorted(event.data))
         for event in events.events
-        if event.event_type in {"topic.folded", "topic.progress_recorded"}
+        if event.event_type == "topic.progress_recorded"
     ]
 
 
@@ -1577,8 +1408,8 @@ class TestTopicMaintenance:
 
     @pytest.mark.asyncio
     async def test_finished_maintenance_emits_its_topic_event(self, tmp_path):
-        """折叠与写进展记录开始时各发一次结局为 started 的同类事件；写下一条折叠记录发出
-        topic.folded，写下一条进展记录发出 topic.progress_recorded，结局为 completed，带耗时。"""
+        """写进展记录开始时发一次结局为 started 的同类事件；写下一条进展记录发出
+        topic.progress_recorded，结局为 completed，带耗时。"""
         clock = _FakeClock()
         events = RecordingRuntimeEventSink()
         familiar, store, _, _ = _make_familiar(
@@ -1586,8 +1417,6 @@ class TestTopicMaintenance:
             clock=clock,
             settle_after=999999,
             progress_record_after=30,
-            engine_config=_fold_every_block_config(),
-            summary_writer=_folding_writer(),
             writer_llm=ScriptedLLMService('{"entry": "讨论了发布顺序"}'),
             events=events,
         )
@@ -1595,14 +1424,11 @@ class TestTopicMaintenance:
         workspace = scope.workspace_identity
         _named_topic(store, workspace, "t1")
         await _apply_to_topic(familiar, scope, "t1", "a", "b")
-        await _wait_until(lambda: store.get(workspace, "t1").folds != ())
         clock.advance(100)
         await familiar.scan_topics_once()
         await _wait_until(lambda: store.get(workspace, "t1").progress_record != ())
 
         assert _maintenance_events(events) == [
-            ("topic.folded", "started", None, []),
-            ("topic.folded", "completed", None, ["duration_ms"]),
             ("topic.progress_recorded", "started", None, []),
             ("topic.progress_recorded", "completed", None, ["duration_ms"]),
         ]
@@ -1611,19 +1437,15 @@ class TestTopicMaintenance:
     async def test_failed_maintenance_is_reported_without_touching_the_topic(
         self, tmp_path, caplog
     ):
-        """折叠与写进展记录失败时话题不变；各记一条带原因码的日志，并发出结局为 failed 的事件，
-        带原因码与异常类名。"""
+        """写进展记录失败时话题不变；记一条带原因码的日志，并发出结局为 failed 的事件，带原因码与
+        异常类名。"""
         clock = _FakeClock()
         events = RecordingRuntimeEventSink()
-        writer = Mock()
-        writer.generate_summary = AsyncMock(side_effect=RuntimeError("summary writer down"))
         familiar, store, _, _ = _make_familiar(
             tmp_path,
             clock=clock,
             settle_after=999999,
             progress_record_after=30,
-            engine_config=_fold_every_block_config(),
-            summary_writer=writer,
             writer_llm=ScriptedLLMService(
                 ModelProviderError("provider down"), ModelProviderError("provider down")
             ),
@@ -1633,16 +1455,13 @@ class TestTopicMaintenance:
         workspace = scope.workspace_identity
         _named_topic(store, workspace, "t1")
         await _apply_to_topic(familiar, scope, "t1", "a", "b")
-        await _wait_until(lambda: len(_maintenance_events(events)) == 2)
         clock.advance(100)
         await familiar.scan_topics_once()
-        await _wait_until(lambda: len(_maintenance_events(events)) == 4)
+        await _wait_until(lambda: len(_maintenance_events(events)) == 2)
 
         topic = store.get(workspace, "t1")
-        assert (topic.folds, topic.progress_record, topic.interaction_count) == ((), (), 2)
+        assert (topic.progress_record, topic.interaction_count) == ((), 2)
         assert _maintenance_events(events) == [
-            ("topic.folded", "started", None, []),
-            ("topic.folded", "failed", "topic_fold_failed", ["duration_ms", "error_class"]),
             ("topic.progress_recorded", "started", None, []),
             (
                 "topic.progress_recorded",
@@ -1652,65 +1471,7 @@ class TestTopicMaintenance:
             ),
         ]
         logged = [record.getMessage() for record in caplog.records]
-        assert any("reason=topic_fold_failed, topic_id=t1" in message for message in logged)
         assert any("reason=progress_record_failed, topic_id=t1" in message for message in logged)
-
-    @pytest.mark.asyncio
-    async def test_closing_maintenance_cancels_running_work_and_starts_no_more(self, tmp_path):
-        """关闭维护时进行中的折叠被取消、话题不变并放开；之后的写入不再开始折叠。"""
-        summarizing = asyncio.Event()
-        cancelled = asyncio.Event()
-        summary_calls: list[int] = []
-
-        async def summarize(blocks_to_fold, **_context):
-            summary_calls.append(1)
-            summarizing.set()
-            try:
-                await asyncio.Event().wait()
-            except asyncio.CancelledError:
-                cancelled.set()
-                raise
-
-        writer = Mock()
-        writer.generate_summary = AsyncMock(side_effect=summarize)
-        familiar, store, _, _ = _make_familiar(
-            tmp_path, engine_config=_fold_every_block_config(), summary_writer=writer
-        )
-        scope = _identity_scope()
-        workspace = scope.workspace_identity
-        store.create(workspace, topic_id="t1")
-        await _apply_to_topic(familiar, scope, "t1", "a", "b")
-        await asyncio.wait_for(summarizing.wait(), timeout=1)
-
-        await familiar.close_maintenance()
-        await asyncio.wait_for(_apply_to_topic(familiar, scope, "t1", "c"), timeout=1)
-
-        topic = store.get(workspace, "t1")
-        assert cancelled.is_set()
-        assert (topic.folds, topic.interaction_count) == ((), 3)
-        assert len(summary_calls) == 1
-
-    @pytest.mark.asyncio
-    async def test_fold_check_error_after_the_write_keeps_the_interaction_written(
-        self, tmp_path, monkeypatch
-    ):
-        """这一轮已经写入：之后判断要不要折叠出错时只记日志，这一轮仍然成功，不会被重新提交。"""
-        familiar, store, _, _ = _make_familiar(tmp_path)
-        scope = _identity_scope()
-        workspace = scope.workspace_identity
-        store.create(workspace, topic_id="t1")
-
-        def unavailable(belong_to, topic_id):
-            raise RuntimeError("topic store unavailable")
-
-        monkeypatch.setattr(familiar, "needs_fold", unavailable)
-
-        topic_id = await familiar.receive_interaction(
-            _payload(), belong_to=workspace, from_actor=scope.actor_identity, target_topic_id="t1"
-        )
-
-        assert topic_id == "t1"
-        assert store.get(workspace, "t1").block_count == 1
 
 
 # ========== 命名 ==========

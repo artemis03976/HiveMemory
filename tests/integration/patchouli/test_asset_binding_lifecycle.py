@@ -58,7 +58,6 @@ def _make_familiar_with_store(tmp_path):
     store = ShortTermMemoryStore(JsonlShortTermStorage(tmp_path / "topics"))
     familiar = PerceptionFamiliar(
         engine=MemoryPerceptionEngine(config=PerceptionEngineConfig(fold_token_threshold=999999)),
-        fold_summary_writer=Mock(),
         topic_writer=None,
         store=store,
         working_set=TopicWorkingSet(),

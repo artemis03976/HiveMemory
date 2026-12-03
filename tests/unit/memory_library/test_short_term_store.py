@@ -69,7 +69,7 @@ def test_replaying_the_log_restores_what_was_written(tmp_path):
         model_used="model-a",
     )
     store.append_interaction(_MAIN, topic.topic_id, block=second)
-    store.append_fold(_MAIN, topic.topic_id, folded=[first], summary="s1")
+    store.append_fold(_MAIN, topic.topic_id, folded_block_ids=[first.block_id], summary="s1")
     store.append_settled(_MAIN, topic.topic_id, settled_until=2)
     store.append_generated_memories(
         _MAIN, topic.topic_id, generated=frozenset({"m1"}), absorbed_into={"x": "y"}
@@ -110,12 +110,14 @@ def test_failed_append_leaves_the_topic_unchanged(tmp_path):
 
 
 def test_rejected_write_appends_nothing(tmp_path):
-    """构造校验失败（折叠不是工作视图的前缀）时直接抛出，日志里没有这条记录。"""
+    """构造校验失败（折叠不从折叠位置开始）时直接抛出，日志里没有这条记录。"""
     store = _store(tmp_path)
     topic = _topic_with_interactions(store, "q1", "q2")
 
     with pytest.raises(ValidationError, match="前缀"):
-        store.append_fold(_MAIN, topic.topic_id, folded=[topic.interactions[1]], summary="s")
+        store.append_fold(
+            _MAIN, topic.topic_id, folded_block_ids=[topic.interactions[1].block_id], summary="s"
+        )
     reloaded = _store(tmp_path)
     reloaded.load()
 

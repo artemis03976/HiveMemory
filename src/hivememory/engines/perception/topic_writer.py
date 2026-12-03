@@ -4,12 +4,11 @@
 输出，在时限内调用（提供商失败重试一次），按各自的输出模型解析，内容为空时抛出异常，调用方不写。
 二者的提示词、材料与校验各自独立。
 
-**写进展记录的一条**：以旧进展记录与还没整理的交互，生成这一段新交互带来的进展。输入有三部分：
-话题此前写下的进展记录（只作上下文）；还没整理的轮次中已经被折叠的那部分，只有覆盖它们的折叠
-记录的摘要；以及折叠之后的交互原文。原文按感知层唯一的材料渲染，每一轮标上它在话题中的轮次号；
-结局不是 completed 的轮次在轮首注明，与记忆生成视图相同。提示词只有一份，话题还没有写过一条时
-旧进展记录一节写“暂无”，还没整理的轮次都没有被折叠时折叠摘要一节写“无”。输出是
-``{"entry": "..."}``。
+**写进展记录的一条**：以旧进展记录与还没整理的交互，生成这一段新交互带来的进展。输入有两部分：
+话题此前写下的进展记录（只作上下文），以及上一条覆盖到的位置之后的全部交互原文。进展记录按量
+触发，上一条之后积到阈值就写一条，这部分的长度因此已被限住，不读折叠摘要。原文按感知层唯一的
+材料渲染，每一轮标上它在话题中的轮次号；结局不是 completed 的轮次在轮首注明，与记忆生成视图
+相同。提示词只有一份，话题还没有写过一条时旧进展记录一节写“暂无”。输出是 ``{"entry": "..."}``。
 
 **为话题命名**：以话题最先几轮的用户消息与回复，写出标题与一句话摘要。话题建立时标题是“新建
 话题”，摘要是第一轮的用户消息；话题路由凭候选话题的标题与摘要认出它，用户消息为空、或只是一句
@@ -86,17 +85,15 @@ class TopicWriter:
         blocks: Sequence[LogicalBlock],
         *,
         first_turn_number: int,
-        folded_summaries: Sequence[str] = (),
     ) -> str:
         """写出进展记录新的一条的正文。
 
-        ``folded_summaries`` 是还没整理的轮次中已经被折叠的那部分的摘要，按折叠顺序；``blocks``
-        是其后的交互原文，``first_turn_number`` 是其中第一轮在话题中的轮次号（从 1 开始）。超过
-        时限抛出 ``TimeoutError``，提供商失败抛出 ``ModelProviderError``，输出不合格抛出
-        ``JSONParseError`` 或 ``ValueError``。
+        ``blocks`` 是还没整理的交互原文，``first_turn_number`` 是其中第一轮在话题中的轮次号（从 1
+        开始）。超过时限抛出 ``TimeoutError``，提供商失败抛出 ``ModelProviderError``，输出不合格
+        抛出 ``JSONParseError`` 或 ``ValueError``。
         """
         messages = self._progress_entry_messages(
-            previous_record, folded_summaries, blocks, first_turn_number=first_turn_number
+            previous_record, blocks, first_turn_number=first_turn_number
         )
         output = await self._complete_json(messages, _EntryOutput)
         text = output.entry.strip()
@@ -131,12 +128,11 @@ class TopicWriter:
     def _progress_entry_messages(
         self,
         previous_record: Sequence[TopicProgressEntry],
-        folded_summaries: Sequence[str],
         blocks: Sequence[LogicalBlock],
         *,
         first_turn_number: int,
     ) -> list[dict[str, str]]:
-        """写进展记录一次调用的消息：系统提示词与用户提示词；空的一节写各自的占位说明。"""
+        """写进展记录一次调用的消息：系统提示词与用户提示词；还没有旧进展记录时写占位说明。"""
         interactions = "\n\n".join(
             render_numbered_turn(number, block, self._transcript_config)
             for number, block in enumerate(blocks, start=first_turn_number)
@@ -145,8 +141,6 @@ class TopicWriter:
         user_prompt = get_progress_record_prompt_text("user_prompt").format(
             previous_record=rendered_record
             or get_progress_record_prompt_text("previous_record_empty"),
-            folded_summaries="\n\n".join(folded_summaries)
-            or get_progress_record_prompt_text("folded_summaries_empty"),
             interactions=interactions,
         )
         return [

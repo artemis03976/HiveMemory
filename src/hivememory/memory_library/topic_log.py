@@ -79,7 +79,7 @@ class TopicInteractionRecord(BaseModel):
 
 
 class TopicFoldRecord(BaseModel):
-    """一次折叠：被折叠的块（当时工作视图的前缀）与这一次的摘要。
+    """一次折叠：被折叠的块（从当时的折叠位置开始）与这一次的摘要。
 
     旧版本写下的记录没有 ``covers_earlier_folds``，读回时取缺省的真：那时每次折叠存的是并入
     此前各次折叠的累积摘要。现在写下的记录为假，只存这一次被折叠的轮次的摘要。
@@ -216,7 +216,7 @@ def topic_from_created(topic_id: str, record: TopicCreatedRecord) -> TopicData:
 
 
 def apply_interaction(topic: TopicData, record: TopicInteractionRecord) -> TopicData:
-    """把一轮交互追加到交互记录末尾，也就进入工作视图。
+    """把一轮交互追加到交互记录末尾。
 
     附件以 ``asset_id`` 幂等绑定：已经绑定过的附件不再记新的绑定。
     """
@@ -247,11 +247,11 @@ def apply_interaction(topic: TopicData, record: TopicInteractionRecord) -> Topic
 
 
 def apply_fold(topic: TopicData, record: TopicFoldRecord) -> TopicData:
-    """追加一条折叠记录，工作视图从被折叠的块之后开始。
+    """追加一条折叠记录，折叠位置推进到被折叠的块之后。
 
-    不移除任何交互记录；被折叠的块不是当前工作视图的前缀时构造校验失败。记录的摘要已经并入
+    不移除任何交互记录；被折叠的块不从当前的折叠位置开始时构造校验失败。记录的摘要已经并入
     此前各次折叠（旧版本的累积摘要）时，此前各条的摘要清为空串，按顺序拼接的折叠摘要因此与
-    旧版本的工作视图相同，之后的折叠接在它后面。日志本身不改写。
+    旧版本的相同，之后的折叠接在它后面。日志本身不改写。
     """
     earlier = topic.folds
     if record.covers_earlier_folds:

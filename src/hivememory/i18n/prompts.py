@@ -281,11 +281,11 @@ intent_type, rewritten_query, search_keywords, sub_intents, reason.""",
     "session_context_empty": "None",
 }
 
-# 折叠摘要：话题的原文超过折叠阈值时，为这一次被折叠的轮次写判断类的五栏（模型以 JSON 输出），
-# 以及渲染这一次的摘要时用到的标题、栏名与规则抽取部分的小标题。
+# 折叠摘要：一次性生成沉淀时，话题的原文超过折叠阈值，为这一次被折叠的轮次写判断类的五栏（模型
+# 以 JSON 输出），以及渲染这一次的摘要时用到的标题、栏名与规则抽取部分的小标题。
 _FOLD_SUMMARY_PROMPT_TEXT_ZH = {
     "system_prompt": """\
-你在为 HiveMemory 的一个话题写折叠摘要。话题是按语义内容聚合在一起的一段交互；话题的原文太长时，较早的轮次被折叠，读话题材料的内部模型（记忆生成，以及写话题进展记录的写作者）在这些轮次上只看得到折叠摘要。它们要从中提取值得长期保存的记忆、整理话题进行到了哪一步，因此摘要要保住它们需要的内容：定下了什么、为什么；试过什么、哪些不行、谁纠正了什么；确认了哪些事实；用户要什么、偏好什么；涉及哪些文件。
+你在为 HiveMemory 的一个话题写折叠摘要。话题是按语义内容聚合在一起的一段交互；话题沉淀时原文太长，较早的轮次被折叠，记忆生成在这些轮次上只看得到折叠摘要。它要从中提取值得长期保存的记忆，因此摘要要保住它需要的内容：定下了什么、为什么；试过什么、哪些不行、谁纠正了什么；确认了哪些事实；用户要什么、偏好什么；涉及哪些文件。
 
 你会看到：
 - <earlier_summary>：此前各次折叠已经写下的摘要，只作上下文；不改写，也不重复其中已有的内容；
@@ -336,7 +336,7 @@ _FOLD_SUMMARY_PROMPT_TEXT_ZH = {
 
 _FOLD_SUMMARY_PROMPT_TEXT_EN = {
     "system_prompt": """\
-You are writing a fold summary for a HiveMemory topic. A topic is a stretch of interactions grouped together by their semantic content. When a topic's transcript grows too long, its earlier turns are folded, and the internal models that read the topic's material (memory generation, and the writer of the topic's progress record) see only the fold summary for those turns. They extract memories worth keeping long-term and work out how far the topic has gotten, so the summary must keep what they need: what was decided and why; what was tried, what did not work, and who corrected what; which facts were confirmed; what the user wants and prefers; which files were involved.
+You are writing a fold summary for a HiveMemory topic. A topic is a stretch of interactions grouped together by their semantic content. When a topic is settled and its transcript is too long, its earlier turns are folded, and memory generation sees only the fold summary for those turns. It extracts memories worth keeping long-term, so the summary must keep what it needs: what was decided and why; what was tried, what did not work, and who corrected what; which facts were confirmed; what the user wants and prefers; which files were involved.
 
 You will see:
 - <earlier_summary>: the summaries already written by earlier folds, given only as context; do not rewrite them and do not repeat what they already contain;
@@ -382,18 +382,16 @@ Output only one JSON object whose fields are exactly decisions, rejected, facts,
     "rule_tools": "### Tools used",
 }
 
-# 进展记录：话题停下够久时，以旧进展记录、还没整理的轮次中已折叠部分的摘要与其后的原文写出新的
-# 一条。
+# 进展记录：话题停下够久或积够了时，以旧进展记录与还没整理的交互原文写出新的一条。
 _PROGRESS_RECORD_PROMPT_TEXT_ZH = {
     "system_prompt": """\
 你在为一个进行中的话题总结并编写进展记录。话题是按语义内容聚合在一起的一段交互事件：可能是完成一项工作，也可能是一段讨论或闲聊。进展记录按时间排列、只往后追加，每一条写这个话题自上一条以来有了什么新进展。任何一个希望继续这个话题的人，在阅读进展记录之后，应当能够知道当前话题进行到了哪一步，并自然的将话题继续下去。当使用者需要更详细的背景信息时，你写出的进展记录应当能够起到指引的作用。
 
 话题进入了阶段性总结环节，你会看到：
 - [旧进展记录]：这个话题此前写下的进展记录，只作上下文，不改写，也不重复；
-- [已折叠轮次的摘要]：自上一条以来的交互较长时，其中较早的轮次已经被折叠，只剩摘要。每条摘要的标题写明它覆盖第几轮到第几轮；一条摘要可能还覆盖旧进展记录已经写过的轮次。没有被折叠的轮次时这一节写“无”；
-- [新交互记录原文]：自上一条以来、没有被折叠的交互原文，每一轮标有轮次号。
+- [新交互记录原文]：自上一条以来的交互原文，每一轮标有轮次号。
 
-请以[旧进展记录]（如有）作为参考，并依据[已折叠轮次的摘要]与[新交互记录原文]中发生的事件写出新的一条进展记录，用一段话写清：
+请以[旧进展记录]（如有）作为参考，并依据[新交互记录原文]中发生的事件写出新的一条进展记录，用一段话写清：
 - 这一段谈了什么、做了什么，得出了什么结果、结论或看法；
 - 用户提出了什么要求、表达了什么想法，定下了什么。agent 提出、用户还没有确认的，写成 agent 的提议，不写成决定；agent 自己的分析与推论，也不写成用户的决定或已经确定的事实。
 
@@ -407,15 +405,10 @@ _PROGRESS_RECORD_PROMPT_TEXT_ZH = {
 [旧进展记录]
 {previous_record}
 
-[已折叠轮次的摘要]
-{folded_summaries}
-
 [新交互记录原文]
 {interactions}""",
     # 话题还没有写过进展记录时，[旧进展记录] 一节写这一句。
     "previous_record_empty": "暂无",
-    # 还没整理的轮次都没有被折叠时，[已折叠轮次的摘要] 一节写这一句。
-    "folded_summaries_empty": "无",
 }
 
 _PROGRESS_RECORD_PROMPT_TEXT_EN = {
@@ -424,10 +417,9 @@ You are summarizing an ongoing topic and writing its progress record. A topic is
 
 The topic has reached a periodic summary. You will see:
 - [Previous progress record]: the progress record written for this topic so far, given only as context; do not rewrite it, and do not repeat it;
-- [Summaries of folded turns]: when the interactions since the previous entry are long, their earlier turns have been folded and only summaries remain. The heading of each summary states which turns it covers; a summary may also cover turns the previous progress record already describes. When no turns have been folded this section says "None";
-- [New interaction transcript]: the interactions since the previous entry that have not been folded, each turn marked with its turn number.
+- [New interaction transcript]: the interactions since the previous entry, each turn marked with its turn number.
 
-Taking the [Previous progress record] (if any) as reference, write a new progress record entry based on the events in the [Summaries of folded turns] and the [New interaction transcript], making clear in one paragraph:
+Taking the [Previous progress record] (if any) as reference, write a new progress record entry based on the events in the [New interaction transcript], making clear in one paragraph:
 - what this stretch talked about and what was done, and what results, conclusions or views came out of it;
 - what the user asked for, what ideas the user expressed, and what was decided. Something the agent proposed that the user has not yet confirmed is written as the agent's proposal, not as a decision; the agent's own analysis and inferences are not written as the user's decisions or as established facts either.
 
@@ -441,15 +433,10 @@ Output only one JSON object: {"entry": "<the text of this entry>"}""",
 [Previous progress record]
 {previous_record}
 
-[Summaries of folded turns]
-{folded_summaries}
-
 [New interaction transcript]
 {interactions}""",
     # 话题还没有写过进展记录时，[Previous progress record] 一节写这一句。
     "previous_record_empty": "None",
-    # 还没整理的轮次都没有被折叠时，[Summaries of folded turns] 一节写这一句。
-    "folded_summaries_empty": "None",
 }
 
 # 话题命名：话题收到第一轮交互之后，以话题最先几轮的用户消息与回复写出标题与一句话摘要。
@@ -677,6 +664,7 @@ edits 按顺序应用，后一处在前一处的结果上查找原文。每处�
 - **RESOURCE**: 对一个外部资源（网页、文件、代码、文档）的记忆。正文说明它是什么、为什么值得去看、在哪里（路径、符号名、网址），把读者引向源头；不抄录源头的内容，真相留在源头
 
 ## 背景对话中的过程条目
+- 背景对话开头可能有一节话题的进展记录 [Topic Progress Record]：这个话题此前各段进展的叙述，按时间排列，说明话题进行到了哪一步，只作背景；其后是最近几轮的原文
 - 每轮以 [User] 开头，其后按发生顺序排列助手正文（[Assistant]）、子 Agent 交回的消息（[Subagent]）与以 "- " 开头的过程条目
 - **[Subagent]** 是被委托的子 Agent 结束时交回的通知，带它的结局与最后的输出，是子 Agent 的结论，与助手正文同等对待
 - **THOUGHT** 是 Agent 的推理，不能用来证实草稿；**TOOL / RESULT** 是外部工具的调用与返回结果，可以用来验证与补全草稿，标为 (error) 的结果表示调用出错
@@ -692,6 +680,7 @@ Agent 拟定了标题时沿用它，不改写措辞；只有它与草稿内容�
 ## 段标签与引用 (source_segments)
 背景对话的每轮分成若干段，每段之前有一行段标签，例如 [Segment 2.3] 是第 2 轮的第 3 段；第一段从用户消息开始。在 source_segments 中列出背景对话里支撑这条记忆的段，照抄标签中的编号，例如 ["2.3"]：
 - 只引用直接支撑草稿内容的段，不要把读过的每一段都列上
+- 话题的进展记录 [Topic Progress Record] 没有段，不引用
 - 草稿内容在背景对话中找不到依据，或背景对话没有段标签时，输出空列表
 
 ## 输出格式
@@ -761,6 +750,7 @@ edits 按顺序应用，后一处在前一处的结果上查找原文。每处�
 add_tags 与 remove_tags 逐个增删标签，只增删受影响的；类型不能改。不需要修改时 edits、add_tags 与 remove_tags 都输出空列表。
 
 ## 参考上下文中的过程条目
+- 参考上下文开头可能有一节话题的进展记录 [Topic Progress Record]：这个话题此前各段进展的叙述，按时间排列，说明话题进行到了哪一步，只作背景；其后是最近几轮的原文
 - 每轮以 [User] 开头，其后按发生顺序排列助手正文（[Assistant]）、子 Agent 交回的消息（[Subagent]）与以 "- " 开头的过程条目
 - **[Subagent]** 是被委托的子 Agent 结束时交回的通知，带它的结局与最后的输出，是子 Agent 的结论，与助手正文同等对待
 - **THOUGHT** 是 Agent 的推理，不能作为修改的事实依据；**TOOL / RESULT** 是外部工具的调用与返回结果，可以作为修改的参考，标为 (error) 的结果表示调用出错
@@ -770,7 +760,7 @@ add_tags 与 remove_tags 逐个增删标签，只增删受影响的；类型不�
 不要把密钥、令牌、密码、证书或连接串中的凭据写入记忆；需要记录相关配置时，只保留名称与用途，省略具体取值。
 
 ## 段标签与引用 (source_segments)
-参考上下文的每轮分成若干段，每段之前有一行段标签，例如 [Segment 2.3] 是第 2 轮的第 3 段；第一段从用户消息开始。在 source_segments 中列出参考上下文里支撑这次修改的段，照抄标签中的编号；只引用直接支撑修改内容的段，找不到或参考上下文没有段标签时输出空列表。
+参考上下文的每轮分成若干段，每段之前有一行段标签，例如 [Segment 2.3] 是第 2 轮的第 3 段；第一段从用户消息开始。在 source_segments 中列出参考上下文里支撑这次修改的段，照抄标签中的编号；只引用直接支撑修改内容的段，找不到或参考上下文没有段标签时输出空列表。话题的进展记录 [Topic Progress Record] 没有段，不引用。
 
 ## 输出格式
 严格输出 JSON:
@@ -885,7 +875,6 @@ add_tags 与 remove_tags 逐个增删标签，只增删受影响的；类型不�
 话题材料的每轮分成若干段，每段之前有一行段标签，例如 [Segment 2.3] 是第 2 轮的第 3 段；第一段从用户消息开始。在每条新记忆与每次修订的 source_segments 中列出支撑它的段，照抄标签中的编号，例如 ["2.3", "2.5"]：
 - 只引用直接支撑这条记忆或这次修订的段（作出决定、给出事实、得出结论或暴露问题的地方），不要把读过的每一段都列上
 - 目录的正文（进展记录的正文）没有段，不引用；引用未整理部分与用 read_topic_entry 读到的轮次中的段
-- 来自较早轮次的折叠摘要 [Folded Earlier Turns] 的内容没有段，不引用
 - 材料中没有段标签时输出空列表
 
 ## 拆分粒度
@@ -1088,6 +1077,7 @@ Your task is not to discover value from the conversation, but to verify and stru
 - **RESOURCE**: A memory of an external resource (web page, file, code, document). The body says what it is, why it is worth looking at, and where it is (path, symbol name, URL), pointing the reader to the source. Do not copy the source's content; the truth stays at the source.
 
 ## Process Entries in the Background Conversation
+- The background conversation may open with a section holding the topic's progress record, [Topic Progress Record]: an account of how the topic has progressed so far, in time order, saying how far the topic has gotten; it is background only. The most recent turns follow it verbatim.
 - Each turn starts with [User], followed in order by the assistant's text ([Assistant]), messages handed back by subagents ([Subagent]), and process entries starting with "- ".
 - **[Subagent]** is the notice a delegated subagent handed back when it finished, carrying its outcome and final output; treat it as the subagent's conclusions, like the assistant's text.
 - **THOUGHT** is the Agent's reasoning and cannot confirm the draft; **TOOL / RESULT** is a call to an external tool and what it returned, which may be used to verify and enrich the draft. A result marked (error) means the call failed.
@@ -1103,6 +1093,7 @@ When the Agent proposed a title, keep it and do not reword it. Change it only wh
 ## Segment Labels and Citations (source_segments)
 Each turn of the background conversation is split into segments, and each segment is preceded by a label line: [Segment 2.3] is the third segment of turn 2; the first segment starts with the user message. In source_segments, list the segments of the background conversation that support this memory, copying the numbers from the labels, such as ["2.3"]:
 - Cite only the segments that directly support the draft content; do not list every segment you read.
+- The topic's progress record [Topic Progress Record] has no segments; do not cite it.
 - If nothing in the background conversation supports the draft, or it has no segment labels, output an empty list.
 
 ## Output Format
@@ -1173,6 +1164,7 @@ edits are applied in order; each one looks for its old text in the result of the
 add_tags and remove_tags add and remove tags one by one; change only the affected tags. The type cannot be changed. When nothing needs to change, output empty edits, add_tags, and remove_tags lists.
 
 ## Process Entries in the Reference Context
+- The reference context may open with a section holding the topic's progress record, [Topic Progress Record]: an account of how the topic has progressed so far, in time order, saying how far the topic has gotten; it is background only. The most recent turns follow it verbatim.
 - Each turn starts with [User], followed in order by the assistant's text ([Assistant]), messages handed back by subagents ([Subagent]), and process entries starting with "- ".
 - **[Subagent]** is the notice a delegated subagent handed back when it finished, carrying its outcome and final output; treat it as the subagent's conclusions, like the assistant's text.
 - **THOUGHT** is the Agent's reasoning and is not a factual basis for the update; **TOOL / RESULT** is a call to an external tool and what it returned, which may inform the update. A result marked (error) means the call failed.
@@ -1182,7 +1174,7 @@ add_tags and remove_tags add and remove tags one by one; change only the affecte
 Never write credentials such as API keys, tokens, passwords, certificates, or secrets in connection strings into memories. When a configuration is worth recording, keep only its name and purpose and omit the actual value.
 
 ## Segment Labels and Citations (source_segments)
-Each turn of the reference context is split into segments, and each segment is preceded by a label line: [Segment 2.3] is the third segment of turn 2; the first segment starts with the user message. In source_segments, list the segments of the reference context that support this update, copying the numbers from the labels. Cite only the segments that directly support the change; if none do, or the reference context has no segment labels, output an empty list.
+Each turn of the reference context is split into segments, and each segment is preceded by a label line: [Segment 2.3] is the third segment of turn 2; the first segment starts with the user message. In source_segments, list the segments of the reference context that support this update, copying the numbers from the labels. Cite only the segments that directly support the change; if none do, or the reference context has no segment labels, output an empty list. The topic's progress record [Topic Progress Record] has no segments; do not cite it.
 
 ## Output Format
 Strictly output JSON:
@@ -1297,7 +1289,6 @@ Never write credentials such as API keys, tokens, passwords, certificates, or se
 Each turn of the topic material is split into segments, and each segment is preceded by a label line: [Segment 2.3] is the third segment of turn 2; the first segment starts with the user message. In the source_segments of each new memory and each revision, list the segments that support it, copying the numbers from the labels, such as ["2.3", "2.5"]:
 - Cite only the segments that directly support the memory or the revision (where a decision was made, a fact was given, a conclusion was reached, or a problem surfaced); do not list every segment you read.
 - Text from the table of contents (a progress record's text) has no segment; do not cite it. Cite the segments of the unrecorded turns and of the turns you read with read_topic_entry.
-- Content from the summary of folded earlier turns [Folded Earlier Turns] has no segment; do not cite it.
 - If the material has no segment labels, output an empty list.
 
 ## Granularity

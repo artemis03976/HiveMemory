@@ -18,7 +18,11 @@ from hivememory.components.work_queue import (
 )
 from hivememory.core.contracts.runtime_events import RuntimeEventType
 from hivememory.core.errors import MemoryMergeAbortedError
-from hivememory.core.models import PendingAtomResolution, PendingAtomSettlement, TopicData
+from hivememory.core.models import (
+    PendingAtomResolution,
+    PendingAtomSettlement,
+    TopicData,
+)
 from hivememory.engines.generation.models import (
     GenerationAction,
     GenerationContext,
@@ -44,7 +48,7 @@ from hivememory.patchouli.control.memory_generation.models import (
 )
 from hivememory.patchouli.control.memory_generation.saved_work import write_saved_work
 from hivememory.patchouli.control.memory_generation.task_history import write_task_history
-from tests.helpers.generation_bus import make_generation_bus
+from tests.helpers.generation_bus import make_generation_bus, make_request_preparer
 from tests.helpers.memory import make_memory_identity_scope
 from tests.helpers.sessions import make_logical_block
 
@@ -108,6 +112,13 @@ def _topic(topic_id, generated=(), interactions=()):
     )
 
 
+def _controller(*, bus, request_preparer=None, **kwargs) -> MemoryGenerationTaskController:
+    """被测的控制器；缺省的准备请求组件按一次性生成、不折叠，经同一个总线替身读本话题生成的记忆。"""
+    return MemoryGenerationTaskController(
+        bus=bus, request_preparer=request_preparer or make_request_preparer(bus), **kwargs
+    )
+
+
 def _runtime_event_types_for_task(recorder, memory_task):
     return [event.event_type for event in recorder.events if event.task_id == memory_task.task_id]
 
@@ -136,7 +147,7 @@ class TestMemoryGenerationTaskController:
             return []
 
         execute = AsyncMock(side_effect=request)
-        controller = MemoryGenerationTaskController(
+        controller = _controller(
             bus=make_generation_bus(execute), runtime_events=RuntimeEventPublisher(recorder)
         )
         await controller.start()
@@ -165,7 +176,7 @@ class TestMemoryGenerationTaskController:
     @pytest.mark.asyncio
     async def test_active_intent_rejects_conflicting_spec(self):
         bus = make_generation_bus()
-        controller = MemoryGenerationTaskController(bus=bus)
+        controller = _controller(bus=bus)
         await controller.start()
         first_spec = _spec(
             label="first",
@@ -194,7 +205,7 @@ class TestMemoryGenerationTaskController:
     async def test_admit_generation_settles_deterministic_rejection_as_failed(self):
         """确定性拒绝结算关联的 PendingAtom 为失败，不伪造 FAILED 任务。"""
         bus = make_generation_bus()
-        controller = MemoryGenerationTaskController(bus=bus)
+        controller = _controller(bus=bus)
         await controller.start()
         try:
             admission = await controller.admit_generation(
@@ -223,7 +234,7 @@ class TestMemoryGenerationTaskController:
         queue.started = True
         queue.submit = AsyncMock(side_effect=failure)
         bus = Mock(publish=AsyncMock())
-        controller = MemoryGenerationTaskController(bus=bus, memory_queue=queue)
+        controller = _controller(bus=bus, memory_queue=queue)
 
         admission = await controller.admit_generation(
             _spec(
@@ -245,7 +256,7 @@ class TestMemoryGenerationTaskController:
             await blocker.wait()
             return []
 
-        controller = MemoryGenerationTaskController(bus=make_generation_bus(request))
+        controller = _controller(bus=make_generation_bus(request))
         await controller.start()
 
         memory_task = await controller.submit_generation(_spec())
@@ -260,7 +271,7 @@ class TestMemoryGenerationTaskController:
     @pytest.mark.asyncio
     async def test_completed_task_does_not_publish_local_status_event(self):
         bus = make_generation_bus()
-        controller = MemoryGenerationTaskController(bus=bus)
+        controller = _controller(bus=bus)
         await controller.start()
 
         memory_task = await controller.submit_generation(_spec())
@@ -273,7 +284,7 @@ class TestMemoryGenerationTaskController:
     @pytest.mark.asyncio
     async def test_failed_task_marked_failed(self):
         bus = make_generation_bus(AsyncMock(side_effect=RuntimeError("generation error")))
-        controller = MemoryGenerationTaskController(bus=bus)
+        controller = _controller(bus=bus)
         await controller.start()
 
         memory_task = await controller.submit_generation(_spec())
@@ -295,9 +306,7 @@ class TestMemoryGenerationTaskController:
                 )
             )
         )
-        controller = MemoryGenerationTaskController(
-            bus=bus, runtime_events=RuntimeEventPublisher(recorder)
-        )
+        controller = _controller(bus=bus, runtime_events=RuntimeEventPublisher(recorder))
         await controller.start()
 
         memory_task = await controller.submit_generation(
@@ -353,9 +362,7 @@ class TestMemoryGenerationTaskController:
             )
         ]
         bus = make_generation_bus(AsyncMock(return_value=results))
-        controller = MemoryGenerationTaskController(
-            bus=bus, runtime_events=RuntimeEventPublisher(recorder)
-        )
+        controller = _controller(bus=bus, runtime_events=RuntimeEventPublisher(recorder))
         await controller.start()
 
         memory_task = await controller.submit_generation(
@@ -384,9 +391,9 @@ class TestMemoryGenerationTaskController:
         _assert_runtime_event_task_payload(recorder.events[-1], completed)
 
     @pytest.mark.asyncio
-    async def test_write_and_settle_read_the_topics_record_and_record_their_writes_back(self):
-        """WRITE 与 SETTLE 执行时带上本话题当前生成的记忆，结算另带着冻结的那份；主动写入结算到的
-        记忆执行之后记回任务话题，同一话题之后的执行读得到。UPDATE 不读取记录，其他话题不受影响。"""
+    async def test_active_writes_are_recorded_on_their_topic_before_the_next_task(self):
+        """主动写入与更新结算到的记忆执行之后、仍在这个任务里记回任务话题：同一话题之后的沉淀执行时
+        已经读得到它们。其他话题不受影响。"""
 
         def written(label, memory_id, resolution=PendingAtomResolution.CREATED):
             return [
@@ -412,17 +419,18 @@ class TestMemoryGenerationTaskController:
             "u1": written("u1", "m2", PendingAtomResolution.UPDATED),
             "w2": written("w2", "m3"),
         }
-        seen = []
+        settlement_saw = []
 
         async def execute(route, spec, on_commit_started):
-            seen.append((spec.label, spec.request.topic_generated_memory_ids))
+            if spec.label == "settle":
+                settlement_saw.append(spec.request.topic_generated_memory_ids)
             return replies.get(spec.label, [])
 
         topics = {
             "topic_a": _topic("topic_a", {"earlier"}),
             "topic_b": _topic("topic_b", {"other"}),
         }
-        controller = MemoryGenerationTaskController(bus=make_generation_bus(execute, topics=topics))
+        controller = _controller(bus=make_generation_bus(execute, topics=topics))
         await controller.start()
         write, update = MemoryGenerationSource.WRITE, MemoryGenerationSource.UPDATE
         try:
@@ -440,24 +448,15 @@ class TestMemoryGenerationTaskController:
                 _spec(
                     topic_id="topic_a", label="w2", source=write, intent_id="i3", pending_alias="w2"
                 ),
-                _spec(
-                    topic_id="topic_a",
-                    label="settle",
-                    request=GenerationRequest(topic_generated_memory_ids=frozenset({"frozen"})),
-                ),
+                _spec(topic_id="topic_a", label="settle"),
             ]:
                 memory_task = await controller.submit_generation(spec)
                 await controller.wait_task(memory_task.task_id)
         finally:
             await controller.stop()
 
-        assert seen == [
-            ("w1", frozenset({"earlier"})),
-            ("u1", frozenset()),
-            ("w2", frozenset({"earlier", "m1", "m2"})),
-            ("settle", frozenset({"frozen", "earlier", "m1", "m2", "m3"})),
-        ]
         assert topics["topic_a"].topic_generated_memory_ids == {"earlier", "m1", "m2", "m3"}
+        assert settlement_saw == [frozenset({"earlier", "m1", "m2", "m3"})]
         assert topics["topic_b"].topic_generated_memory_ids == {"other"}
 
     @pytest.mark.asyncio
@@ -481,7 +480,7 @@ class TestMemoryGenerationTaskController:
             return replies[spec.label]
 
         topics = {"t1": _topic("t1")}
-        controller = MemoryGenerationTaskController(bus=make_generation_bus(execute, topics=topics))
+        controller = _controller(bus=make_generation_bus(execute, topics=topics))
         await controller.start()
         try:
             for label in ("idle_1", "idle_2"):
@@ -516,7 +515,7 @@ class TestMemoryGenerationTaskController:
             ]
 
         topics = {"t1": _topic("t1")}
-        controller = MemoryGenerationTaskController(bus=make_generation_bus(execute, topics=topics))
+        controller = _controller(bus=make_generation_bus(execute, topics=topics))
         await controller.start()
         try:
             idle = await controller.submit_generation(_spec(label="idle"))
@@ -540,7 +539,7 @@ class TestMemoryGenerationTaskController:
                 released.set()
 
         bus = make_generation_bus(request)
-        controller = MemoryGenerationTaskController(bus=bus)
+        controller = _controller(bus=bus)
         await controller.start()
 
         memory_task = await controller.submit_generation(_spec())
@@ -554,7 +553,7 @@ class TestMemoryGenerationTaskController:
     @pytest.mark.asyncio
     async def test_cancel_task_before_background_coroutine_starts_marks_cancelled(self):
         bus = make_generation_bus()
-        controller = MemoryGenerationTaskController(bus=bus)
+        controller = _controller(bus=bus)
         await controller.start()
 
         memory_task = await controller.submit_generation(
@@ -592,7 +591,7 @@ class TestMemoryGenerationTaskController:
                 released.set()
 
         bus = make_generation_bus(request)
-        controller = MemoryGenerationTaskController(
+        controller = _controller(
             bus=bus,
             runtime_events=RuntimeEventPublisher(recorder),
         )
@@ -622,7 +621,7 @@ class TestMemoryGenerationTaskController:
     @pytest.mark.asyncio
     async def test_terminal_snapshot_is_stable_across_repeated_waits(self):
         bus = make_generation_bus()
-        controller = MemoryGenerationTaskController(bus=bus)
+        controller = _controller(bus=bus)
         await controller.start()
         memory_task = await controller.submit_generation(_spec())
         first = await controller.wait_task(memory_task.task_id)
@@ -642,7 +641,7 @@ class TestMemoryGenerationTaskController:
             return []
 
         bus = make_generation_bus(request)
-        controller = MemoryGenerationTaskController(
+        controller = _controller(
             bus=bus,
             runtime_events=RuntimeEventPublisher(recorder),
         )
@@ -673,7 +672,7 @@ class TestMemoryGenerationTaskController:
             return []
 
         bus = make_generation_bus(request)
-        controller = MemoryGenerationTaskController(bus=bus)
+        controller = _controller(bus=bus)
         await controller.start()
 
         memory_task = await controller.submit_generation(_spec())
@@ -696,7 +695,7 @@ class TestMemoryGenerationTaskController:
             return []
 
         bus = make_generation_bus(request)
-        controller = MemoryGenerationTaskController(bus=bus)
+        controller = _controller(bus=bus)
         await controller.start()
 
         memory_task = await controller.submit_generation(_spec())
@@ -716,7 +715,7 @@ class TestMemoryGenerationTaskController:
     async def test_wait_task_returns_not_found_for_missing_task(self):
         bus = Mock()
         bus.publish = AsyncMock()
-        controller = MemoryGenerationTaskController(bus=bus)
+        controller = _controller(bus=bus)
 
         result = await controller.wait_task("missing-task")
 
@@ -731,7 +730,7 @@ class TestMemoryGenerationTaskController:
             return []
 
         bus = make_generation_bus(request)
-        controller = MemoryGenerationTaskController(bus=bus)
+        controller = _controller(bus=bus)
         await controller.start()
 
         memory_task = await controller.submit_generation(_spec())
@@ -761,7 +760,7 @@ class TestMemoryGenerationTaskController:
             return []
 
         bus = make_generation_bus(request)
-        controller = MemoryGenerationTaskController(bus=bus)
+        controller = _controller(bus=bus)
         await controller.start()
 
         first = await controller.submit_generation(_spec(label="first"))
@@ -836,7 +835,7 @@ async def test_successful_nomination_settles_first_then_submits_and_redirects():
 
     bus = make_generation_bus(execute)
     bus.publish.side_effect = publish
-    controller = MemoryGenerationTaskController(bus=bus)
+    controller = _controller(bus=bus)
     await controller.start()
     try:
         original = _spec(
@@ -896,7 +895,7 @@ async def test_merge_submission_rejection_keeps_original_success(error, monkeypa
             ]
         )
     )
-    controller = MemoryGenerationTaskController(bus=bus)
+    controller = _controller(bus=bus)
     submit = controller.queue.submit
 
     async def submit_or_reject(task_id, spec):
@@ -933,7 +932,7 @@ async def test_merge_failure_or_cancel_never_settles_original_intent(cancel):
         raise RuntimeError("merge failed")
 
     bus = make_generation_bus(execute)
-    controller = MemoryGenerationTaskController(bus=bus)
+    controller = _controller(bus=bus)
     await controller.start()
     try:
         task = await controller.submit_generation(_merge_spec())
@@ -979,7 +978,7 @@ async def test_shutdown_saves_unexecuted_work_but_not_settlements(tmp_path):
     block = make_logical_block("question", "answer")
     topics = {topic_id: _topic(topic_id, interactions=(block,)) for topic_id in ("ta", "tb", "td")}
     bus = make_generation_bus(execute, topics=topics)
-    controller = MemoryGenerationTaskController(bus=bus)
+    controller = _controller(bus=bus)
     await controller.start()
     path = tmp_path / "pending_generation.json"
     try:
@@ -1066,7 +1065,7 @@ async def test_settlement_reaching_a_terminal_state_records_its_progress(ending)
 
     blocks = (make_logical_block("q1", "a1"), make_logical_block("q2", "a2"))
     topics = {"t1": _topic("t1", interactions=blocks)}
-    controller = MemoryGenerationTaskController(bus=make_generation_bus(execute, topics=topics))
+    controller = _controller(bus=make_generation_bus(execute, topics=topics))
     await controller.start()
     try:
         memory_task = await controller.submit_generation(_spec(interactions=blocks))
@@ -1089,7 +1088,7 @@ async def test_restore_resubmits_saved_work_and_sets_aside_unreadable_items(tmp_
         return []
 
     path = tmp_path / "pending_generation.json"
-    writer = MemoryGenerationTaskController(bus=Mock())
+    writer = _controller(bus=Mock())
     original = _spec(
         source=MemoryGenerationSource.WRITE, intent_id="intent-w", pending_alias="draft-w"
     )
@@ -1097,7 +1096,7 @@ async def test_restore_resubmits_saved_work_and_sets_aside_unreadable_items(tmp_
     unknown_version = {**readable, "schema_version": "0.9"}
     write_saved_work(path, [readable, unknown_version])
 
-    controller = MemoryGenerationTaskController(bus=make_generation_bus(execute))
+    controller = _controller(bus=make_generation_bus(execute))
     await controller.start()
     try:
         report = await controller.restore_saved(path)
@@ -1116,7 +1115,7 @@ async def test_restore_resubmits_saved_work_and_sets_aside_unreadable_items(tmp_
 async def test_restore_sets_aside_unparseable_file_without_failing(tmp_path):
     path = tmp_path / "pending_generation.json"
     path.write_text("{not json", encoding="utf-8")
-    controller = MemoryGenerationTaskController(bus=Mock())
+    controller = _controller(bus=Mock())
     await controller.start()
     try:
         report = await controller.restore_saved(path)
@@ -1132,7 +1131,7 @@ async def test_settlement_saved_by_an_earlier_version_runs_with_only_its_frozen_
     """升级前关闭时保存的沉淀照常读回执行：它的话题不在新的话题池里，执行时只用冻结材料时
     本话题生成的记忆，完成时没有话题可记进度。"""
     path = tmp_path / "pending_generation.json"
-    writer = MemoryGenerationTaskController(bus=Mock())
+    writer = _controller(bus=Mock())
     saved = _spec(
         retires_topic=True,
         request=GenerationRequest(topic_generated_memory_ids=frozenset({"frozen"})),
@@ -1146,7 +1145,7 @@ async def test_settlement_saved_by_an_earlier_version_runs_with_only_its_frozen_
         return []
 
     topics: dict[str, TopicData] = {}
-    controller = MemoryGenerationTaskController(bus=make_generation_bus(execute, topics=topics))
+    controller = _controller(bus=make_generation_bus(execute, topics=topics))
     await controller.start()
     try:
         await controller.restore_saved(path)
@@ -1173,7 +1172,7 @@ async def test_finished_tasks_survive_restart_but_work_saved_at_shutdown_does_no
             raise RuntimeError("generation error")
         return []
 
-    first = MemoryGenerationTaskController(bus=make_generation_bus(execute))
+    first = _controller(bus=make_generation_bus(execute))
     await first.start()
     try:
         done = await first.submit_generation(_spec(topic_id="ta", label="done"))
@@ -1197,7 +1196,7 @@ async def test_finished_tasks_survive_restart_but_work_saved_at_shutdown_does_no
         task_id: await first.get_task(task_id) for task_id in (done.task_id, broken.task_id)
     }
 
-    second = MemoryGenerationTaskController(bus=Mock())
+    second = _controller(bus=Mock())
     second.restore_task_history(history, retention=timedelta(days=7))
 
     assert {task.task_id: task for task in await second.list_tasks()} == finished
@@ -1227,7 +1226,7 @@ async def test_restored_history_keeps_recent_tasks_within_the_terminal_cap(tmp_p
             _finished_task("recent", days_ago=1),
         ],
     )
-    controller = MemoryGenerationTaskController(
+    controller = _controller(
         bus=make_generation_bus(),
         queue_policy=QueuePolicy(
             capacity=8, max_concurrency=1, timeout_seconds=5.0, max_attempts=1, terminal_retention=2

@@ -85,7 +85,7 @@ gateway:
     enable_chat: true
 
 patchouli:
-  # Librarian 的模型（记忆提取、合并与话题折叠摘要），写法同 gateway.llm。
+  # Librarian 的模型（记忆提取、合并、一次性沉淀的折叠摘要与话题的进展记录、命名），写法同 gateway.llm。
   llm:
     model_id: "deepseek-chat"
     temperature: 0.3           # 记忆整理用低温，输出稳定
@@ -106,27 +106,30 @@ patchouli:
   perception:
     # 话题停下多久（秒，按访问时间计）后沉淀：把上次沉淀之后的新交互交给记忆生成，话题仍留在话题池
     settle_after_seconds: 3600
-    # 话题停下多久后写一条进展记录：以旧进展记录与还没整理的交互（已经折叠的部分只给摘要）写出
-    # 一段总结，话题池里可以看到；与沉淀看同一个访问时间，阈值更短，沉淀时通常已经写过一条
+    # 话题停下多久后写一条进展记录：以旧进展记录与还没整理的交互原文写出一段总结，话题池里可以
+    # 看到；与沉淀看同一个访问时间，阈值更短，沉淀时通常已经写过一条
     progress_record_after_seconds: 1800
-    # 还没整理的交互超过多少 token 时写一条进展记录，与停下的时长任一满足即可，话题不停下也会写
+    # 还没整理的交互超过多少 token 时写一条进展记录，与停下的时长任一满足即可，话题不停下也会写；
+    # 写一条的输入就是这些交互的原文，阈值要小于 patchouli.llm 的上下文窗口
     progress_record_after_tokens: 32768
-    # 还没沉淀的交互超过多少 token 时沉淀，与停下的时长任一满足即可；启动时校验
-    # progress_record_after_tokens < settle_after_tokens <= engine.fold_token_threshold
+    # 还没沉淀的交互超过多少 token 时沉淀，与停下的时长任一满足即可
     settle_after_tokens: 65536
     # 每个 Workspace 同时驻留的话题数；建新话题时池满，最久没用的话题先沉淀再退役
     max_resident_topics: 5
     engine:
-      # 工作视图超过它时折叠较早的轮次。记忆生成、写进展记录与写折叠摘要都读工作视图，都用
-      # patchouli.llm 的同一个模型，阈值要小于这个模型的上下文窗口；启动时不校验
+      # 一次性生成（generation.settle_mode: one_shot）沉淀时材料的上限：最后一次折叠之后的原文超过它时，
+      # 在沉淀任务里先把除最近 fold_retain_recent_blocks 轮之外的轮次折叠成摘要，再一次调用
+      # patchouli.llm 生成，阈值要小于这个模型的上下文窗口；启动时不校验。馆长沉淀与记忆提取关闭时
+      # 不折叠
       fold_token_threshold: 131072
       fold_retain_recent_blocks: 2
-      # 折叠摘要与进展记录的写法：llm 用 patchouli.llm 的模型；simple 按规则写折叠摘要，不写进展记录
+      # 折叠摘要与话题写作者（进展记录与命名）的写法：llm 用 patchouli.llm 的模型；simple 按规则写
+      # 折叠摘要，不写进展记录、不命名
       summary_writer:
         type: "llm"
 
   generation:
-    # 主动生成（WRITE/UPDATE）取话题最近几个 block 与 fold_summary 作为材料
+    # 主动生成（WRITE/UPDATE）的材料是话题的进展记录加最近几轮的原文
     active_recent_blocks: 5
     extractor:
       enabled: true

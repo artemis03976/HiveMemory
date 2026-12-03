@@ -77,8 +77,8 @@ class TopicSnapshot(BaseModel):
     topic_title: str
     topic_summary: str = ""
     last_turn: TopicLastTurn | None = None
-    total_tokens: int = 0
-    block_count: int = 0
+    total_tokens: int = Field(default=0, description="话题全部交互的 token 估算之和")
+    block_count: int = Field(default=0, description="话题收到的交互轮数")
     model_used: str = ""
     last_update: float = Field(description="话题最近一次写入的 Unix 时间戳（秒）")
     has_unsettled_interactions: bool = Field(
@@ -133,8 +133,8 @@ class LogicalBlock(BaseModel):
 class TopicFold(BaseModel):
     """话题的一次折叠记录。
 
-    ``folded_block_ids`` 是这一次被折叠的块，按接收顺序排列，总是折叠当时工作
-    视图的前缀；``summary`` 只是这一次被折叠的轮次的摘要，不并入此前各次折叠，此前的
+    ``folded_block_ids`` 是这一次被折叠的块，按接收顺序排列，总是从当时的折叠位置
+    开始的一段；``summary`` 只是这一次被折叠的轮次的摘要，不并入此前各次折叠，此前的
     摘要也不被改写。旧版本写下的累积摘要读回时，它之前各次折叠的摘要为空串：它们的
     内容已经包含在这一次的摘要里。
     """
@@ -149,17 +149,10 @@ class TopicFold(BaseModel):
 def topic_folded_until(folds: Sequence[TopicFold]) -> int:
     """折叠到第几轮：全部折叠记录覆盖的交互数。
 
-    每次折叠的都是当时工作视图的前缀，全部折叠记录因此恰好覆盖交互记录开头
+    每次折叠都从当时的折叠位置开始，全部折叠记录因此恰好覆盖交互记录开头
     同样数量的块。
     """
     return sum(len(fold.folded_block_ids) for fold in folds)
-
-
-def topic_working_blocks(
-    interactions: Sequence[LogicalBlock], folds: Sequence[TopicFold]
-) -> tuple[LogicalBlock, ...]:
-    """工作视图：最后一次折叠之后的交互记录。"""
-    return tuple(interactions[topic_folded_until(folds) :])
 
 
 def topic_fold_summary(folds: Sequence[TopicFold]) -> str:
@@ -174,21 +167,22 @@ class TopicData(BaseModel):
     """短期话题的读取值（不可变），由话题的日志依次套用每条记录组装而成。
 
     原始数据只有两份：``interactions`` 按接收顺序保存全部交互，只追加，话题结束
-    前不移除；``folds`` 每次折叠追加一条。工作视图（``blocks``、``fold_summary``
-    与 ``total_tokens``）由二者派生、不单独存储：分开存储的副本需要在每次写入与
-    折叠时维持“工作视图是交互记录的后缀”，派生不会失去一致。
+    前不移除；``folds`` 是一次性沉淀写回的折叠记录，每次追加一条。话题只记下折叠到
+    第几轮，不提供折叠之后的视图：读折叠摘要的只有一次性生成，它在沉淀任务里由冻结的
+    交互与折叠记录自己推出材料。
 
     话题的日志中有四个“处理到第几轮”的位置，都是交互记录的前缀长度（覆盖到的交互数），
     并排在这里：
 
     - ``interaction_count``：话题接收了几轮交互；
-    - ``folded_until``：折叠到第几轮，由折叠记录推出，工作视图从这里开始；
+    - ``folded_until``：折叠到第几轮，由折叠记录推出；
     - ``recorded_until``：进展记录写到第几轮，由最后一条进展记录推出；
     - ``settled_until``：已经完成的沉淀覆盖到第几轮。
 
     后三个都不超过 ``interaction_count``，彼此独立推进，谁也不等谁，也都不切分材料：沉淀
-    总是冻结全部交互与折叠记录，生成材料始终是完整的工作视图；进展记录只决定下一条从哪一轮
-    写起。进程内还有两个位置（在途沉淀与写进展记录失败的位置），在 ``TopicWorkingSet``。
+    总是冻结全部交互与折叠记录；进展记录只决定下一条从哪一轮写起。折叠记录只由一次性沉淀
+    写回。进程内还有两个位置（在途沉淀与写进展记录失败的位置），
+    在 ``TopicWorkingSet``。
 
     ``topic_generated_memory_ids`` 是本话题生成的正式记忆，随话题的日志保存，话题退役后保留到
     日志删除；同一话题之后的写入与沉淀据此不改写、不复述它们。
@@ -242,7 +236,7 @@ class TopicData(BaseModel):
     def _folds_cover_interaction_prefix(self) -> TopicData:
         """折叠记录依次拼接，必须等于交互记录开头同样数量的块标识。
 
-        选择规则保证每次折叠的都是工作视图的前缀；校验挡住错误的折叠记录，例如读回的日志里
+        每次折叠都从当时的折叠位置开始；校验挡住错误的折叠记录，例如读回的日志里
         被改动过的折叠。
         """
         folded_ids = [block_id for fold in self.folds for block_id in fold.folded_block_ids]
@@ -287,7 +281,7 @@ class TopicData(BaseModel):
 
     @property
     def folded_until(self) -> int:
-        """折叠到第几轮：工作视图从这一轮之后开始。"""
+        """折叠到第几轮：全部折叠记录覆盖的交互数。"""
         return topic_folded_until(self.folds)
 
     @property
@@ -296,23 +290,9 @@ class TopicData(BaseModel):
         return self.progress_record[-1].covered_until if self.progress_record else 0
 
     @property
-    def blocks(self) -> tuple[LogicalBlock, ...]:
-        """工作视图：最后一次折叠之后的交互记录。"""
-        return topic_working_blocks(self.interactions, self.folds)
-
-    @property
-    def fold_summary(self) -> str:
-        """全部折叠记录的摘要按顺序拼接，没有折叠时为空串。"""
-        return topic_fold_summary(self.folds)
-
-    @property
     def total_tokens(self) -> int:
-        """工作视图的 token 之和，折叠阈值据此判断。"""
-        return sum(block.total_tokens for block in self.blocks)
-
-    @property
-    def block_count(self) -> int:
-        return len(self.blocks)
+        """全部交互的 token 估算之和，话题池据此展示话题的大小；折叠不让它变小。"""
+        return sum(block.total_tokens for block in self.interactions)
 
     @property
     def has_content(self) -> bool:
@@ -333,19 +313,22 @@ class TopicData(BaseModel):
         return self.interaction_count > self.settled_until
 
     def recent_blocks(self, limit: int) -> tuple[LogicalBlock, ...]:
+        """交互记录中最近 ``limit`` 轮的原文。
+
+        折叠只为一次性沉淀压缩材料，主动写入与查询分析要的最近几轮不随它变少。
+        """
         if limit <= 0:
             return ()
-        return self.blocks[-limit:]
+        return self.interactions[-limit:]
 
     def to_topic_snapshot(self) -> TopicSnapshot:
         last_turn = None
-        if self.blocks:
-            last_block = self.blocks[-1]
+        if self.interactions:
+            last_block = self.interactions[-1]
             last_turn = TopicLastTurn(
                 user=last_block.user_message,
                 assistant=last_block.reply_text,
             )
-        # 还没有整理的交互读交互记录，不读工作视图：被折叠的轮次也可能还没有写进进展记录。
         first_excerpt = max(self.recorded_until, self.interaction_count - UNRECORDED_TURN_EXCERPTS)
         unrecorded_turns = tuple(
             TopicTurnExcerpt(
@@ -362,7 +345,7 @@ class TopicData(BaseModel):
             topic_summary=self.topic_summary,
             last_turn=last_turn,
             total_tokens=self.total_tokens,
-            block_count=self.block_count,
+            block_count=self.interaction_count,
             model_used=self.model_used,
             last_update=self.last_update,
             has_unsettled_interactions=self.has_unsettled_interactions,
@@ -418,5 +401,4 @@ __all__ = [
     "topic_excerpt",
     "topic_fold_summary",
     "topic_folded_until",
-    "topic_working_blocks",
 ]

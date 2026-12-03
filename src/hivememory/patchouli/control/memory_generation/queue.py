@@ -124,7 +124,7 @@ class _MemoryGenerationWorkAdapter:
     重建独立的领域任务对象。1.3 起生成材料的轮次带轮次标识与段，交互记录的
     事件带响应序号；1.4 起任务带话题是否随这次沉淀退役；1.5 起生成材料的折叠摘要
     叫 ``fold_summary``；1.6 起生成请求中本话题生成的记忆叫 ``topic_generated_memory_ids``；
-    1.7 起生成请求带馆长按目录读取时的进展记录（``progress_record``）。
+    1.7 起生成请求带话题的进展记录（``progress_record``：馆长沉淀的目录，主动写入的背景）。
     """
 
     kind = "patchouli.memory_generation"
@@ -345,8 +345,8 @@ class MemoryGenerationHandle(TaskHandle[MemoryGenerationResults]):
 class _SavedWorkV16Adapter(_MemoryGenerationWorkAdapter):
     """只用于读回升级前以 1.6 保存的工作：那时生成请求还不带进展记录。
 
-    补为空的进展记录：馆长的材料就是请求中的上下文，与保存时相同。其余字段与 1.7 相同，补齐后
-    按 1.7 的规则严格解码。
+    补为空的进展记录：写入与更新的背景是保存时构造的上下文，补齐后与保存时相同；沉淀的材料在执行
+    时重新准备，不读保存的上下文。其余字段与 1.7 相同，补齐后按 1.7 的规则严格解码。
     """
 
     schema_version = "1.6"

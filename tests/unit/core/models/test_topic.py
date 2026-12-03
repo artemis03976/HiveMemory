@@ -1,12 +1,12 @@
-"""TopicData 原始数据、工作视图派生与构造校验单元测试。
+"""TopicData 原始数据、折叠记录与构造校验单元测试。
 
-被测对象：``TopicData`` 以交互记录与折叠记录为原始数据并派生工作视图。
+被测对象：``TopicData`` 以交互记录与折叠记录为原始数据。
 保护的契约：
-- 工作视图是最后一次折叠之后的交互记录；fold_summary 按顺序拼接各次折叠的摘要（空的跳过），
-  没有折叠时为空串；total_tokens 是工作视图之和；
+- 折叠位置是全部折叠记录覆盖的交互数；折叠摘要按顺序拼接各次折叠的摘要（空的跳过），没有
+  折叠时为空串；话题的 token 与快照的规模统计全部交互，折叠不让它们变小；
 - 折叠记录依次拼接必须等于交互记录的前缀，沉淀覆盖的交互数不超过交互记录的长度，
   否则构造失败；
-- 判空看是否接收过交互：全部折叠、工作视图为空后仍不为空；
+- 判空看是否接收过交互：全部折叠之后仍不为空；
 - 快照带进展记录还没有覆盖到的交互中最近至多 3 轮的节选，取自交互记录（被折叠的轮次也算），
   用户消息与回复各截到固定长度，回复从最后一条助手正文开始往前取；
 - 话题句柄的格式化与解析互逆，不合语法的句柄解析不出话题。
@@ -23,6 +23,7 @@ from hivememory.core.models import (
     TurnEvent,
     format_topic_handle,
     parse_topic_handle,
+    topic_fold_summary,
 )
 from tests.helpers.sessions import make_logical_block
 from tests.helpers.workspace import make_identity_scope
@@ -64,10 +65,10 @@ def _fold(*blocks, summary: str) -> TopicFold:
     )
 
 
-class TestWorkingView:
-    def test_working_view_follows_the_last_fold(self):
-        """工作视图从最后一次折叠之后开始，折叠摘要按顺序拼接各次折叠的摘要，空的跳过；token 只
-        统计工作视图。"""
+class TestFoldRecords:
+    def test_folds_advance_the_fold_position_without_shrinking_the_topic(self):
+        """折叠位置是全部折叠记录覆盖的交互数，折叠摘要按顺序拼接各次折叠的摘要，空的跳过；话题的
+        token 与快照的规模统计全部交互，被折叠的轮次也算。"""
         b1, b2, b3, b4, b5 = (_block(f"q{i}", total_tokens=10 * i) for i in range(1, 6))
 
         topic = _topic(
@@ -75,23 +76,24 @@ class TestWorkingView:
             folds=(_fold(b1, summary=""), _fold(b2, summary="s2"), _fold(b3, summary="s3")),
         )
 
-        assert topic.blocks == (b4, b5)
-        assert topic.fold_summary == "s2\n\ns3"
-        assert topic.total_tokens == 90
+        snapshot = topic.to_topic_snapshot()
+        assert topic.folded_until == 3
+        assert topic_fold_summary(topic.folds) == "s2\n\ns3"
+        assert (topic.total_tokens, snapshot.total_tokens, snapshot.block_count) == (150, 150, 5)
 
-    def test_topic_without_folds_works_on_every_interaction(self):
+    def test_topic_without_folds_has_no_fold_summary(self):
         b1, b2 = _block("q1", total_tokens=5), _block("q2", total_tokens=7)
 
         topic = _topic(interactions=(b1, b2))
 
-        assert topic.blocks == (b1, b2)
-        assert topic.fold_summary == ""
+        assert topic.folded_until == 0
+        assert topic_fold_summary(topic.folds) == ""
         assert topic.total_tokens == 12
 
 
 class TestConstructionValidation:
     def test_folds_must_cover_a_prefix_of_interactions(self):
-        """跳过工作视图开头的块去折叠，折叠记录就不再是交互记录的前缀。"""
+        """跳过折叠位置上的块去折叠，折叠记录就不再是交互记录的前缀。"""
         b1, b2 = _block("q1"), _block("q2")
 
         with pytest.raises(ValidationError, match="前缀"):
@@ -116,13 +118,13 @@ class TestContentEmptiness:
         assert topic.is_empty is True
         assert topic.has_content is False
 
-    def test_fully_folded_topic_keeps_content_without_working_blocks(self):
-        """交互全部折叠后工作视图为空，但话题接收过交互，仍不为空。"""
+    def test_fully_folded_topic_keeps_its_content(self):
+        """交互全部折叠之后，话题仍接收过交互，不为空。"""
         b1 = _block("q1")
 
         topic = _topic(interactions=(b1,), folds=(_fold(b1, summary="s1"),))
 
-        assert topic.blocks == ()
+        assert topic.folded_until == 1
         assert topic.has_content is True
         assert topic.is_empty is False
 

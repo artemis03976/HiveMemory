@@ -18,6 +18,7 @@ from hivememory.core.models.pending import (
     UpdateFocus,
     WriteFocus,
 )
+from hivememory.engines.generation.models import GenerationContext
 from hivememory.engines.perception.models import TopicSettleMaterial
 from hivememory.patchouli.contracts.local_events import PatchouliLocalEvents
 from hivememory.patchouli.contracts.local_routes import PatchouliLocalRoutes
@@ -89,6 +90,17 @@ def _topic_block(query: str = "q"):
     return make_logical_block(query, "a")
 
 
+def _topic(*turns, progress=()) -> TopicData:
+    """主动写入读到的话题：默认一轮、没有进展记录。"""
+    return make_topic_data(
+        workspace_identity=_identity_scope().workspace_identity,
+        topic_id="t1",
+        title="title",
+        turns=turns or [_topic_block()],
+        progress=progress,
+    )
+
+
 def _fold(*blocks, summary: str) -> TopicFold:
     return TopicFold(
         folded_block_ids=tuple(block.block_id for block in blocks),
@@ -144,11 +156,7 @@ class TestMemoryGenerationCoordinator:
     @pytest.mark.asyncio
     async def test_submit_active_returns_controller_admission_without_settling(self):
         """接纳结果由 Controller 分类并结算；协调层原样返回，不重复发布失败事件。"""
-        topic_data = Mock()
-        topic_data.recent_blocks.return_value = [_topic_block()]
-        topic_data.fold_summary = "state"
-        topic_data.topic_title = "title"
-        topic_data.topic_summary = "summary"
+        topic_data = _topic()
         bus = Mock()
 
         async def request(route, *args, **kwargs):
@@ -174,11 +182,7 @@ class TestMemoryGenerationCoordinator:
 
     @pytest.mark.asyncio
     async def test_submit_active_keeps_ambiguous_admission_pending(self):
-        topic_data = Mock()
-        topic_data.recent_blocks.return_value = [_topic_block()]
-        topic_data.fold_summary = "state"
-        topic_data.topic_title = "title"
-        topic_data.topic_summary = "summary"
+        topic_data = _topic()
         bus = Mock()
 
         async def request(route, *args, **kwargs):
@@ -203,8 +207,8 @@ class TestMemoryGenerationCoordinator:
 
     @pytest.mark.asyncio
     async def test_submit_settlement_builds_settle_spec(self):
-        """不按目录读取时生成材料是工作视图，不带进展记录；来源记录携带全部交互（包括已折叠的
-        轮次）与折叠记录。"""
+        """接纳时只冻结：不构造生成材料（材料在任务执行时准备），请求带着冻结时的进展记录；来源
+        记录携带全部交互（包括已折叠的轮次）与折叠记录。"""
         bus = Mock()
         bus.request = AsyncMock(return_value=_task_handle())
         coordinator = MemoryGenerationCoordinator(bus=bus, recent_block_limit=5)
@@ -225,34 +229,12 @@ class TestMemoryGenerationCoordinator:
         assert spec.from_actor == ActorIdentity(
             user_id="test_user", agent_id=SYSTEM_AGENT_ID, team_id=None
         )
-        assert spec.request.context.fold_summary == "state"
-        assert [turn.user_message for turn in spec.request.context.turns] == ["q2"]
-        assert spec.request.progress_record == ()
+        assert spec.request.context == GenerationContext()
+        assert spec.request.progress_record == payload.progress_record
         assert spec.interaction_input.topic_title == "title"
         assert spec.interaction_input.interactions == blocks
         assert spec.interaction_input.folds == (fold,)
         assert spec.retires_topic is True
-
-    @pytest.mark.asyncio
-    async def test_settlement_read_through_the_toc_carries_every_turn_and_the_progress_record(
-        self,
-    ):
-        """按目录读取时生成材料是全部交互，不带折叠摘要，请求带上进展记录；来源记录不变。"""
-        bus = Mock()
-        bus.request = AsyncMock(return_value=_task_handle())
-        coordinator = MemoryGenerationCoordinator(
-            bus=bus, recent_block_limit=5, settle_reads_toc=True
-        )
-        payload = _folded_settlement_with_progress_record()
-
-        await coordinator.submit_settlement(payload)
-
-        spec = bus.request.await_args.args[1]
-        assert spec.request.context.fold_summary == ""
-        assert [turn.user_message for turn in spec.request.context.turns] == ["q0", "q1", "q2"]
-        assert spec.request.progress_record == payload.progress_record
-        assert spec.interaction_input.interactions == payload.interactions
-        assert spec.interaction_input.folds == payload.folds
 
     @pytest.mark.asyncio
     async def test_submit_settlement_skips_empty_generation_context(self):
@@ -273,11 +255,7 @@ class TestMemoryGenerationCoordinator:
 
     @pytest.mark.asyncio
     async def test_submit_active_builds_write_specs_from_topic_context(self):
-        topic_data = Mock()
-        topic_data.recent_blocks.return_value = [_topic_block()]
-        topic_data.fold_summary = "state"
-        topic_data.topic_title = "title"
-        topic_data.topic_summary = "summary"
+        topic_data = _topic()
         bus = Mock()
 
         async def request(route, *args, **kwargs):
@@ -306,13 +284,10 @@ class TestMemoryGenerationCoordinator:
 
     @pytest.mark.asyncio
     async def test_submit_active_update_fetches_existing_memory(self):
+        """UPDATE 读出目标记忆放进请求，背景与 WRITE 相同：请求带着话题的进展记录。"""
         memory_id = uuid4()
         existing = _memory_atom(memory_id)
-        topic_data = Mock()
-        topic_data.recent_blocks.return_value = [_topic_block()]
-        topic_data.fold_summary = "state"
-        topic_data.topic_title = "title"
-        topic_data.topic_summary = "summary"
+        topic_data = _topic(progress=[("p", 1)])
         bus = Mock()
 
         async def request(route, *args, **kwargs):
@@ -344,15 +319,12 @@ class TestMemoryGenerationCoordinator:
         assert spec.source == MemoryGenerationSource.UPDATE
         assert spec.request.is_update is True
         assert spec.request.existing_memory is existing
+        assert spec.request.progress_record == topic_data.progress_record
 
     @pytest.mark.asyncio
     async def test_submit_active_update_target_missing_marks_pending_failed(self):
         memory_id = uuid4()
-        topic_data = Mock()
-        topic_data.recent_blocks.return_value = [_topic_block()]
-        topic_data.fold_summary = "state"
-        topic_data.topic_title = "title"
-        topic_data.topic_summary = "summary"
+        topic_data = _topic()
         bus = Mock()
 
         async def request(route, *args, **kwargs):
@@ -386,11 +358,7 @@ class TestMemoryGenerationCoordinator:
     async def test_submit_active_keeps_intent_pending_when_spec_build_outcome_unknown(self):
         """UPDATE 基础读取的存储异常不是确定性拒绝：返回结果未知，不提交也不结算。"""
         memory_id = uuid4()
-        topic_data = Mock()
-        topic_data.recent_blocks.return_value = [_topic_block()]
-        topic_data.fold_summary = "state"
-        topic_data.topic_title = "title"
-        topic_data.topic_summary = "summary"
+        topic_data = _topic()
         bus = Mock()
 
         async def request(route, *args, **kwargs):
@@ -417,11 +385,7 @@ class TestMemoryGenerationCoordinator:
 
     @pytest.mark.asyncio
     async def test_submit_active_invalid_update_uuid_marks_pending_failed(self):
-        topic_data = Mock()
-        topic_data.recent_blocks.return_value = [_topic_block()]
-        topic_data.fold_summary = "state"
-        topic_data.topic_title = "title"
-        topic_data.topic_summary = "summary"
+        topic_data = _topic()
         bus = Mock()
 
         async def request(route, *args, **kwargs):
@@ -451,16 +415,12 @@ class TestMemoryGenerationCoordinator:
         )
 
     @pytest.mark.asyncio
-    async def test_submit_active_uses_configured_number_of_recent_blocks(self):
-        """材料只取工作视图最近 recent_block_limit 个 block 并带上 fold_summary，不带折叠记录。"""
-        interactions = tuple(_topic_block(f"q{index}") for index in range(6))
-        topic = TopicData(
-            topic_id="t1",
-            workspace_identity=_identity_scope().workspace_identity,
-            topic_title="title",
-            interactions=interactions,
-            folds=(_fold(interactions[0], summary="state"),),
-            last_update=0.0,
+    async def test_active_material_is_the_progress_record_and_the_most_recent_turns(self):
+        """主动写入的材料是话题的进展记录加交互记录中最近 recent_block_limit 轮，不含折叠摘要；
+        最近几轮不受折叠影响：折叠之后折叠位置之后只剩一轮，材料仍是最近两轮。来源记录是这两轮。"""
+        progressed = _topic(*[_topic_block(f"q{index}") for index in range(6)], progress=[("p", 3)])
+        topic = progressed.model_copy(
+            update={"folds": (_fold(*progressed.interactions[:5], summary="state"),)}
         )
         bus = Mock()
 
@@ -482,7 +442,8 @@ class TestMemoryGenerationCoordinator:
 
         spec = bus.request.await_args_list[-1].args[1]
         assert [turn.user_message for turn in spec.request.context.turns] == ["q4", "q5"]
-        assert spec.request.context.fold_summary == "state"
+        assert spec.request.progress_record == topic.progress_record
+        assert spec.request.context.fold_summary == ""
         assert [block.user_message for block in spec.interaction_input.interactions] == ["q4", "q5"]
         assert spec.interaction_input.folds == ()
 

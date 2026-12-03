@@ -629,17 +629,20 @@ class MemoryGenerationEngine:
         """
         统一 transcript 渲染入口。
 
+        主动写入的请求带着话题的进展记录，渲染为各轮之前的一节；一次性沉淀的请求不带。
+
         Returns:
             str: 渲染后的 transcript 文本，无有效内容时返回 "(无背景对话)"
         """
-        if not request.context.turns and not request.context.fold_summary:
+        context = request.context
+        if not context.turns and not context.fold_summary and not request.progress_record:
             return "(无背景对话)"
         # 延迟导入：prompts 在依赖层级上高于 engines，模块加载期 import 会形成
         # engines.generation ↔ prompts.transcript 循环。
         from hivememory.prompts.transcript import GenerationTranscriptBuilder
 
         builder = GenerationTranscriptBuilder()
-        return builder.build_transcript(request.context)
+        return builder.build_transcript(context, progress_record=request.progress_record)
 
     def _draft_to_memory(
         self,

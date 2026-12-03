@@ -246,10 +246,9 @@ class PatchouliSystem(SubsystemProtocol):
 
         # interaction work 不可取消；先等待所有已接纳 work 完成，交互在关闭之前写进话题
         # 的日志。任务进程的提交由进程持有，系统关闭时进程服务先于 Patchouli 停止，等待
-        # 已经在那里完成。话题维护（折叠与写进展记录）先行关闭：进行中的取消，排空时不再等待
-        # 模型，正在等折叠的交互在折叠放开话题之后写入，顺序不能反。话题随时落盘，关闭时不沉淀、
-        # 也不为停下的话题写进展记录；排队中的生成工作保存到下次启动继续，还没执行的沉淀不保存，
-        # 重启后重新沉淀。
+        # 已经在那里完成。话题维护（写进展记录与命名）先行关闭：进行中的取消，排空期间写进话题的
+        # 交互不再开始新的维护、不再等模型。话题随时落盘，关闭时不沉淀、也不为停下的话题写进展
+        # 记录；排队中的生成工作保存到下次启动继续，还没执行的沉淀不保存，重启后重新沉淀。
         await self.runtime.perception_familiar.close_maintenance()
         await self._interaction_submission_queue.drain_all(timeout=None)
         await self._interaction_submission_queue.stop()

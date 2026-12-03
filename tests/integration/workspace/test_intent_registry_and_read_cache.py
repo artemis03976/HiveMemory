@@ -75,7 +75,7 @@ from hivememory.workspace.contracts import (
 from hivememory.workspace.contracts.errors import PendingUpdateNotAllowedError
 from hivememory.workspace.process.allocation import CPUAllocator
 from hivememory.workspace.read_view import WorkspaceReadView
-from tests.helpers.generation_bus import register_topic_routes
+from tests.helpers.generation_bus import make_request_preparer, register_topic_routes
 from tests.helpers.intent_dispatch import install_intent_admission
 from tests.helpers.llm import DEFAULT_LLM_PARAMS, CallbackLLMService
 from tests.helpers.memory import make_memory_metadata
@@ -389,7 +389,9 @@ async def test_write_handle_follows_created_memory_through_real_merge(chain, tmp
     )
     chain.local_bus.register(PatchouliLocalRoutes.GENERATION_EXECUTE_SPEC, familiar.execute)
     register_topic_routes(chain.local_bus, short_term)
-    controller = MemoryGenerationTaskController(bus=chain.local_bus)
+    controller = MemoryGenerationTaskController(
+        bus=chain.local_bus, request_preparer=make_request_preparer(chain.local_bus)
+    )
     await controller.start()
     try:
         task = await controller.submit_generation(

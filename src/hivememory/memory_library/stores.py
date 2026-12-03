@@ -83,8 +83,8 @@ class ShortTermMemoryStore:
     :meth:`append_settled`、:meth:`append_generated_memories`、:meth:`get_generated_memories` 与 :meth:`delete` 还能
     找到它：沉淀完成与本话题生成的记忆在话题退役之后照样记、照样读。
 
-    不职责：驻留容量、访问时间与 lease 属于 ``TopicWorkingSet``；沉淀、折叠与退役的编排属于
-    Perception Familiar。
+    不职责：驻留容量、访问时间与 lease 属于 ``TopicWorkingSet``；沉淀与退役的编排属于
+    Perception Familiar，折叠由一次性沉淀在记忆生成里进行。
     """
 
     def __init__(self, port: ShortTermStoragePort) -> None:
@@ -183,16 +183,16 @@ class ShortTermMemoryStore:
         belong_to: WorkspaceIdentity,
         topic_id: str,
         *,
-        folded: Sequence[LogicalBlock],
+        folded_block_ids: Sequence[str],
         summary: str,
     ) -> TopicData | None:
-        """把工作视图开头的 ``folded`` 折叠，``summary`` 只是这一次的摘要。
+        """把从折叠位置开始的 ``folded_block_ids`` 这几轮折叠，``summary`` 只是这一次的摘要。
 
-        ``folded`` 不是工作视图的前缀时构造校验失败。
+        这几轮不从折叠位置开始时构造校验失败。
         """
         record = TopicFoldRecord(
             at=_now(),
-            folded_block_ids=tuple(block.block_id for block in folded),
+            folded_block_ids=tuple(folded_block_ids),
             summary=summary,
             covers_earlier_folds=False,
         )

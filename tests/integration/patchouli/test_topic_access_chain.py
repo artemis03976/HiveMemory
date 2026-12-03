@@ -35,13 +35,6 @@ from tests.helpers.sessions import make_interaction_payload
 from tests.helpers.workspace import make_identity_scope
 
 
-class _DeterministicSummaryWriter:
-    """隔离外部摘要模型，保持折叠结果可重复。"""
-
-    async def generate_summary(self, blocks_to_fold, *, first_turn_number, earlier_summary):
-        return f"folded:{first_turn_number}+{len(blocks_to_fold)}"
-
-
 class _FakeClock:
     """可控单调时钟：由测试手动推进，决定驻留话题的最近访问先后。"""
 
@@ -63,7 +56,6 @@ def _payload(user_message: str, assistant_message: str):
 def _topic_boundary(tmp_path, *, max_resident_topics: int = 5, clock: _FakeClock | None = None):
     """组装 Topic 管理所需的真实内部组件（含真实 bus 路由分发）。"""
     store = ShortTermMemoryStore(JsonlShortTermStorage(tmp_path / "topics"))
-    writer = _DeterministicSummaryWriter()
     engine = MemoryPerceptionEngine(
         config=PerceptionEngineConfig(
             fold_token_threshold=999999,
@@ -74,7 +66,6 @@ def _topic_boundary(tmp_path, *, max_resident_topics: int = 5, clock: _FakeClock
     bus = PatchouliBus()
     familiar = PerceptionFamiliar(
         engine=engine,
-        fold_summary_writer=writer,
         topic_writer=None,
         store=store,
         working_set=working_set,
@@ -236,10 +227,14 @@ async def test_cross_workspace_topic_management_rejects_without_side_effects(tmp
     after_isolated = store.get(isolated.workspace_identity, isolated_topic_id)
     assert after_main.topic_id == main_topic_id
     assert after_isolated.topic_id == isolated_topic_id
-    assert after_main.blocks == before_main.blocks
-    assert after_main.fold_summary == before_main.fold_summary
-    assert after_isolated.blocks == before_isolated.blocks
-    assert after_isolated.fold_summary == before_isolated.fold_summary
+    assert (after_main.interactions, after_main.folds) == (
+        before_main.interactions,
+        before_main.folds,
+    )
+    assert (after_isolated.interactions, after_isolated.folds) == (
+        before_isolated.interactions,
+        before_isolated.folds,
+    )
 
 
 @pytest.mark.asyncio

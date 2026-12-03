@@ -175,7 +175,7 @@ async def test_http_session_resume_after_partial_stop(patchouli_chat_stack):
             topic = stack.short_term.get(workspace, data["topic_id"])
             block = next(
                 block
-                for block in topic.blocks
+                for block in topic.interactions
                 if block.user_message == turn["payload"]["user_message"]
             )
             assert block.turn.outcome == turn["payload"]["outcome"]
@@ -235,7 +235,7 @@ async def test_text_only_cpu_output_is_structured_before_patchouli_submission(
         name, done = events[-1]
         assert (name, done["status"]) == ("done", outcome)
         topic = patchouli_chat_stack.short_term.get(access.default_workspace, done["topic_id"])
-        (block,) = topic.blocks
+        (block,) = topic.interactions
         assert block.turn.outcome == outcome
         assert [(e.kind, e.content) for e in block.turn_events] == [
             ("user_message", "只含正文"),

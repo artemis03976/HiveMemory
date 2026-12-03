@@ -31,7 +31,7 @@ class TopicSettleAdmissionError(DomainError):
 
 
 class TopicBusyError(DomainError):
-    """同一话题的 lease 已被另一个操作持有（接收交互、折叠、沉淀或删除）。
+    """同一话题的 lease 已被另一个操作持有（接收交互、沉淀或删除）。
 
     属于可重试的瞬态冲突：Interaction queue 将其分类为瞬态失败，手动 API
     投影为冲突响应，话题扫描与池满时腾位置据此跳过或改选候选。

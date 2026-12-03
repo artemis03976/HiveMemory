@@ -134,7 +134,7 @@ class PatchouliRuntime:
         self._shared_config = shared_config
         self._runtime_events = runtime_events or RuntimeEventPublisher(NullRuntimeEventSink())
         # Librarian LLM：共享服务与组件请求参数由组合根注入；缺少任一项时
-        # 记忆抽取以 No-Op 运行，折叠摘要回退为按规则写的摘要。
+        # 记忆抽取以 No-Op 运行，沉淀不折叠，话题也不写进展记录、不命名。
         self._llm_service = llm_service
         self._llm_params = llm_params
         # 进程级唯一 WorkspaceAssetStore 的只读 reader：供记忆生成
@@ -518,9 +518,10 @@ class PatchouliRuntime:
 
         包含：perception, generation, lifecycle, retrieval, artifact
         """
+        # 生成引擎先装配：它决定沉淀是否按目录读取、一次性沉淀是否折叠，感知引擎据此装配折叠。
         return {
-            "perception": self._build_perception_engine(),
             "generation": self._build_generation_engine(),
+            "perception": self._build_perception_engine(),
             "lifecycle": self._build_lifecycle_engine(),
             "retrieval": self._build_retrieval_engine(),
             "artifact": self._build_artifact_engine(),
@@ -547,16 +548,17 @@ class PatchouliRuntime:
         return RetrievalEngine(retriever=retriever, reranker=reranker, config=config)
 
     def _build_perception_engine(self):
-        """[私有构建器] 组装 Perception 纯算法引擎
+        """[私有构建器] 组装 Perception 引擎
 
-        Engine 不持有 Store / Queue 等运行时状态；编排依赖（折叠摘要与进展记录的写作者、
-        WorkingSet、Store）由 PerceptionFamiliar 持有。
+        Engine 不持有 Store / Queue 等运行时状态；编排依赖（话题的写作者、WorkingSet、Store）由
+        PerceptionFamiliar 持有。一次性沉淀要折叠时，它持有折叠摘要的写作者，提供完整的折叠。
         """
         from hivememory.engines.perception import MemoryPerceptionEngine
 
         return MemoryPerceptionEngine(
             config=self._patchouli_config.perception.engine,
             transcript_config=self._patchouli_config.generation.transcript,
+            fold_summary_writer=self._build_settlement_fold_summary_writer(),
         )
 
     def _build_topic_writer(self):
@@ -580,6 +582,22 @@ class PatchouliRuntime:
             transcript_config=self._patchouli_config.generation.transcript,
         )
 
+    def _build_settlement_fold_summary_writer(self):
+        """[私有构建器] 一次性沉淀折叠时写摘要的写作者；馆长沉淀或提取器关闭时为 None，不折叠。
+
+        写法沿用感知配置中的 ``summary_writer``。
+        """
+        from hivememory.engines.perception import create_fold_summary_writer
+
+        if not self._settlement_folds:
+            return None
+        return create_fold_summary_writer(
+            self._patchouli_config.perception.engine.summary_writer,
+            self._llm_service,
+            self._llm_params,
+            transcript_config=self._patchouli_config.generation.transcript,
+        )
+
     def _build_generation_engine(self):
         """[私有构建器] 组装 Generation 引擎"""
         from hivememory.engines.generation import (
@@ -587,6 +605,7 @@ class PatchouliRuntime:
             BaseDeduplicator,
             BaseMemoryExtractor,
             MemoryGenerationEngine,
+            NoOpMemoryExtractor,
             create_deduplicator,
             create_extractor,
             create_librarian,
@@ -602,8 +621,9 @@ class PatchouliRuntime:
 
         deduplicator: BaseDeduplicator = create_deduplicator(config.deduplicator)
 
-        # 话题沉淀选馆长时才装配；否则沉淀走一次性生成。装配了馆长时沉淀按目录读取，生成协调器
-        # 注册时读这个结果，两者在同一次装配中决定，按目录读取的请求因此不会交给一次性生成。
+        # 话题沉淀选馆长时才装配；否则沉淀走一次性生成。装配了馆长时沉淀按目录读取，执行时准备
+        # 请求的组件注册时读这个结果，两者在同一次装配中决定，按目录读取的请求因此不会交给一次性
+        # 生成。
         librarian = create_librarian(
             config,
             mid_term=self.memory_library.mid_term,
@@ -611,6 +631,11 @@ class PatchouliRuntime:
             llm_params=self._llm_params,
         )
         self._settle_reads_toc = librarian is not None
+        # 只有一次性生成真的要读材料时才在沉淀任务里折叠：馆长按目录读原文，提取器关闭（或没有
+        # 模型）时一次性生成不读材料，折叠没有读者。
+        self._settlement_folds = librarian is None and not isinstance(
+            extractor, NoOpMemoryExtractor
+        )
 
         return MemoryGenerationEngine(
             mid_term=self.memory_library.mid_term,
@@ -696,9 +721,9 @@ class PatchouliRuntime:
         当前注册：perception、retrieval、generation、generation_coordinator、lifecycle。
         MemoryGenerationTaskController 通过 local bus 请求生成执行，不再注入馆长本体。
         """
-        from hivememory.engines.perception import create_fold_summary_writer
         from hivememory.patchouli.control.memory_generation import (
             MemoryGenerationCoordinator,
+            MemoryGenerationRequestPreparer,
             MemoryGenerationTaskController,
         )
         from hivememory.patchouli.services.lifecycle import LifecycleFamiliar
@@ -725,11 +750,17 @@ class PatchouliRuntime:
             recent_block_limit=self._patchouli_config.generation.active_recent_blocks,
             pending_atom_settler=self._pending_atom_settler,
             transcript_config=self._patchouli_config.generation.transcript,
-            settle_reads_toc=self._settle_reads_toc,
         )
 
+        request_preparer = MemoryGenerationRequestPreparer(
+            bus=self._local_bus,
+            transcript_config=self._patchouli_config.generation.transcript,
+            settle_reads_toc=self._settle_reads_toc,
+            settlement_folds=self._settlement_folds,
+        )
         self._task_controller = MemoryGenerationTaskController(
             bus=self._local_bus,
+            request_preparer=request_preparer,
             pending_atom_settler=self._pending_atom_settler,
             runtime_events=self._runtime_events.scoped(
                 subsystem="patchouli",
@@ -747,12 +778,6 @@ class PatchouliRuntime:
         perception_config = self._patchouli_config.perception
         self._services["perception"] = PerceptionFamiliar(
             engine=self._engines["perception"],
-            fold_summary_writer=create_fold_summary_writer(
-                perception_config.engine.summary_writer,
-                self._llm_service,
-                self._llm_params,
-                transcript_config=self._patchouli_config.generation.transcript,
-            ),
             topic_writer=self._build_topic_writer(),
             store=self.memory_library.short_term,
             working_set=TopicWorkingSet(max_resident=perception_config.max_resident_topics),

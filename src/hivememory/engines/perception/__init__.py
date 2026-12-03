@@ -2,7 +2,7 @@
 HiveMemory - 帕秋莉感知引擎 (Perception Engine / MMU 算法层)
 
 职责:
-    提供无状态的短期记忆摄入纯算法（block 构造、token 估算、折叠阈值判断），
+    提供短期记忆的摄入（block 构造、token 估算）与一次性沉淀的折叠（判断阈值、选出轮次、写摘要），
     一轮交互材料的解析与渲染（记忆生成视图、折叠摘要、进展记录与 token 统计共用），
     折叠摘要的写作者、写进展记录与命名的话题写作者，以及沉淀材料与触发原因模型。
 
@@ -12,7 +12,7 @@ HiveMemory - 帕秋莉感知引擎 (Perception Engine / MMU 算法层)
     patchouli -> engines 的单向依赖，可被其他 runtime 复用。
 
 核心组件:
-    - MemoryPerceptionEngine: 无状态摄入算法引擎（纯函数）
+    - MemoryPerceptionEngine: 摄入与折叠引擎；一次性沉淀要折叠时持有折叠摘要的写作者
     - TriggerReason / TopicSettleMaterial: 沉淀的触发原因与交给生成的材料
     - FoldSummaryWriter: 折叠摘要的写作者
     - TopicWriter: 以模型写进展记录的一条（旧进展记录与还没整理的交互），以及为话题命名
@@ -36,7 +36,7 @@ from hivememory.engines.perception.models import (
 from hivememory.engines.perception.topic_writer import TopicWriter
 
 __all__ = [
-    # 感知引擎（纯算法）
+    # 感知引擎（摄入与折叠）
     "MemoryPerceptionEngine",
     # 数据模型
     "LogicalBlock",

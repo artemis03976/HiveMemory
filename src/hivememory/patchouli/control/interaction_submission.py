@@ -4,8 +4,8 @@
 handler 的单次 attempt 中重新构造。这样提交方封口后，外部继续修改原始
 ``InteractionPayload`` 也不会影响已经接受的 work。
 
-队列只应用交互。话题的维护（折叠与写进展记录）由感知直接执行：一轮交互写入时话题正被
-折叠占着，感知让它排队等折叠做完，等待不计入应用的时限。
+队列只应用交互。话题的维护（写进展记录与命名）由感知直接执行，不占用话题；一轮交互写入时
+话题正被沉淀占着（等待生成队列接纳），感知让它排队等沉淀做完，等待不计入应用的时限。
 """
 
 from __future__ import annotations
@@ -203,7 +203,7 @@ class InteractionSubmissionHandler(
 ):
     """把通用 work attempt 适配到交互应用。
 
-    应用的时限由应用的一方施加：感知只限时等话题以外的步骤，话题正被折叠占着时的等待不计时。
+    应用的时限由应用的一方施加：感知只限时等话题以外的步骤，话题正被占着时的等待不计时。
     """
 
     def __init__(self, apply_interaction: ApplyInteraction) -> None:
@@ -507,7 +507,7 @@ class InteractionSubmissionQueue:
     async def drain_all(self, *, timeout: float | None = 5.0) -> int:
         """等待已知交互进入终态，返回成功的交互数量。
 
-        正在等折叠的交互要等折叠放开话题才能写入；系统停止时先关闭感知的维护再排空。
+        系统停止时先关闭感知的维护再排空：排空期间写进话题的交互不再开始新的维护。
         """
         entries = list(self._submissions.values())
         if not entries:
