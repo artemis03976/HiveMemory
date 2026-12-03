@@ -97,16 +97,16 @@
         以 ``TopicBusyError`` 失败；手动的目标不存在时以 ``ResourceNotFoundError`` 失败。
 
 一次性沉淀的折叠（``fold``，一次性沉淀的生成任务准备请求时经本地路由调用）
-    看什么：冻结材料中最后一次折叠之后的原文是否超过折叠阈值；写回时话题是否还在池中、被折叠的
-        轮次是否仍从话题的折叠位置开始。
-    做什么：请感知引擎判断并写摘要：超过阈值时为其中除保留的最近几轮之外的轮次写，写好之后追加到
-        话题的日志，以后的沉淀接着往后折；写下时发出 ``topic.folded``。不取 lease，交互不等写
-        摘要：只往后追加，追加之前检查被折叠的轮次从话题的折叠位置开始，沉淀之后新到的交互接在
-        后面，不影响这一点。话题已经离开话题池时不写：退役的话题不再有以后的沉淀读它，删除的话题
-        不再有人读它。不论写没写回，都把这一次的折叠交还生成任务，这次生成照样用它。
+    看什么：话题当前的折叠记录（话题的日志还在时，含退役话题；话题已经删除时用冻结的那份），以及
+        冻结的交互中最后一次折叠之后的原文是否超过折叠阈值。
+    做什么：执行时读话题当前的折叠记录，不用冻结材料时的那份：冻结之后，同一话题排在前面的沉淀
+        可能已经折叠并写回，这次接着往后折，不把它折过的轮次再折一遍。请感知引擎判断并写摘要：
+        超过阈值时为其中除保留的最近几轮之外的轮次写，写好之后追加到话题的日志，写下时发出
+        ``topic.folded``；退役话题的日志删除之前同样追加，随退役执行的最后一次沉淀可能还排在后面。
+        不取 lease，交互不等写摘要。把这次生成要用的全部折叠记录交还生成任务，写没写回都一样。
     推进：``folded_until``。
-    失败：模型写不成时摘要只有标题与代码取出的部分，折叠照常进行。被折叠的轮次不从折叠位置开始、
-        或磁盘写不下时话题不变，记日志并发出失败的 ``topic.folded``，不抛给生成任务。
+    失败：模型写不成时摘要只有标题与代码取出的部分，折叠照常进行。磁盘写不下时话题不变，记日志
+        并发出失败的 ``topic.folded``，不抛给生成任务。
 
 沉淀到达终态（``record_settled``，生成控制器经本地路由调用）
     看什么：话题在池中还是已经退役。
@@ -166,8 +166,9 @@ lease 是同一话题的占用权（``TopicWorkingSet``）。取得有两种方�
   不记。
 - 命名：只往后追加一条命名记录，只读已经收到的轮次，不改交互、折叠与沉淀；同一话题同时至多一项
   维护，两次命名不会交错；命名期间话题退役或删除时存储找不到它，这一次不记。
-- 一次性沉淀的折叠：只往后追加一条折叠记录；追加之前检查被折叠的轮次仍从话题的折叠位置开始，
-  不是时不写，检查与追加之间没有 await。交互只往后追加，写回之前新到的交互不改变这一点。
+- 一次性沉淀的折叠：只往后追加一条折叠记录。读话题当前的折叠与写回之间隔着写摘要，其间只有同一
+  话题的另一次沉淀会追加折叠，而同一话题的沉淀在生成队列中依次执行；交互只往后追加，写回之前
+  新到的交互不改变折叠位置。
 - 记下本话题生成的记忆：只往一个与交互、折叠和沉淀位置都不相交的集合里加。
 - 记下沉淀完成：``settled_until`` 只往前推进。
 
@@ -649,17 +650,21 @@ class PerceptionFamiliar:
         belong_to: WorkspaceIdentity,
         interactions: tuple[LogicalBlock, ...],
         folds: tuple[TopicFold, ...],
-    ) -> TopicFold | None:
-        """为一次性沉淀折叠；触发规则见模块说明的触发表：一次性沉淀的折叠。
+    ) -> tuple[TopicFold, ...]:
+        """为一次性沉淀折叠，交回这次生成要用的全部折叠记录；触发规则见模块说明的触发表：一次性
+        沉淀的折叠。
 
-        ``interactions`` 与 ``folds`` 是这次沉淀冻结的交互与折叠记录。由感知引擎判断要不要折叠、
-        写这一次的摘要；不需要时返回 ``None``。折叠了就写回仍在话题池中的话题，返回这一次的折叠，
-        写没写回都一样。
+        ``interactions`` 与 ``folds`` 是这次沉淀冻结的交互与折叠记录。话题的日志还在时改用话题当前
+        的折叠记录：同一话题的沉淀依次执行，当前的折叠只来自排在前面的沉淀，它们冻结的交互是这次
+        的开头，折过的轮次因此也是这次冻结的交互的开头。由感知引擎判断要不要再折一次；折叠了就
+        写回话题，交回的记录带上这一次，写没写回都一样。
         """
+        current = self._store.get_folds(belong_to, topic_id)
+        base = folds if current is None else current
         started = time.monotonic()
-        fold = await self._engine.fold(interactions, folds)
+        fold = await self._engine.fold(interactions, base)
         if fold is None:
-            return None
+            return base
         logger.info(
             "一次性沉淀的材料超过折叠阈值，折叠: topic_id=%s, folded_turns=%s",
             topic_id,
@@ -668,35 +673,14 @@ class PerceptionFamiliar:
         self._write_back_fold(
             belong_to, topic_id, fold, duration_ms=round((time.monotonic() - started) * 1000)
         )
-        return fold
+        return (*base, fold)
 
     def _write_back_fold(
         self, belong_to: WorkspaceIdentity, topic_id: str, fold: TopicFold, *, duration_ms: int
     ) -> None:
-        """把这一次的折叠追加到仍在话题池中的话题；写不下时只记日志并发出失败事件，不抛出。
-
-        被折叠的轮次不从话题当前的折叠位置开始时不写、话题不变：冻结这次材料之后，同一话题前一次
-        沉淀已经写回了折叠。话题已经退役或删除时什么都不写。读话题与追加之间没有 await，检查时的
-        折叠位置在追加时仍然成立。``duration_ms`` 是写这一次摘要的耗时。
+        """把这一次的折叠追加到话题的日志；话题已经删除时什么都不写，写不下时只记日志并发出失败
+        事件，不抛出。``duration_ms`` 是写这一次摘要的耗时。
         """
-        topic = self._store.get(belong_to, topic_id)
-        if topic is None:
-            logger.info("话题已经离开话题池，折叠不写回: topic_id=%s", topic_id)
-            return
-        start = topic.folded_until
-        at_fold_position = tuple(
-            block.block_id
-            for block in topic.interactions[start : start + len(fold.folded_block_ids)]
-        )
-        if fold.folded_block_ids != at_fold_position:
-            logger.warning(
-                "折叠不从话题的折叠位置开始，不写回，这次生成照常以折叠后的材料进行: "
-                "reason=topic_fold_failed, topic_id=%s, folded_until=%s",
-                topic_id,
-                start,
-            )
-            self._emit_fold_failed(belong_to, topic_id, duration_ms=duration_ms)
-            return
         try:
             written = self._store.append_fold(
                 belong_to, topic_id, folded_block_ids=fold.folded_block_ids, summary=fold.summary
@@ -708,36 +692,20 @@ class PerceptionFamiliar:
                 topic_id,
                 exc_info=error,
             )
-            self._emit_fold_failed(
-                belong_to, topic_id, duration_ms=duration_ms, error_class=type(error).__name__
+            self._topic_events(belong_to, topic_id).emit(
+                RuntimeEventType.TOPIC_FOLDED,
+                status="failed",
+                severity="warning",
+                reason="topic_fold_failed",
+                data={"duration_ms": duration_ms, "error_class": type(error).__name__},
             )
             return
         if written is None:
-            logger.info("话题已经离开话题池，折叠不写回: topic_id=%s", topic_id)
+            logger.info("话题已经删除，折叠不写回: topic_id=%s", topic_id)
             return
         logger.info("写回一次折叠: topic_id=%s, folded_until=%s", topic_id, written.folded_until)
         self._topic_events(belong_to, topic_id).emit(
             RuntimeEventType.TOPIC_FOLDED, status="completed", data={"duration_ms": duration_ms}
-        )
-
-    def _emit_fold_failed(
-        self,
-        belong_to: WorkspaceIdentity,
-        topic_id: str,
-        *,
-        duration_ms: int,
-        error_class: str | None = None,
-    ) -> None:
-        """折叠没有写回时发出失败的 ``topic.folded``；磁盘写不下时带上异常类名。"""
-        data: dict[str, object] = {"duration_ms": duration_ms}
-        if error_class is not None:
-            data["error_class"] = error_class
-        self._topic_events(belong_to, topic_id).emit(
-            RuntimeEventType.TOPIC_FOLDED,
-            status="failed",
-            severity="warning",
-            reason="topic_fold_failed",
-            data=data,
         )
 
     async def record_settled(

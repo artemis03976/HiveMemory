@@ -60,9 +60,11 @@ class MemoryGenerationRequestPreparer:
         - 按目录读取时（馆长结算），材料是全部交互，不带折叠摘要，请求保留进展记录：目录各项的
           轮次与段标签都按全部交互计，已经折叠的轮次也能读回原文；
         - 一次性生成时，材料是各次折叠的摘要加上最后一次折叠之后的原文。需要折叠时先经
-          ``topic.fold`` 请感知折叠：这段原文超过折叠阈值，感知就为其中除保留的最近几轮之外的
-          轮次写摘要、写回话题，并交回这一次的折叠，写没写回这次生成都用它；不需要折叠（提取器
-          关闭）时照样构造材料。请求不带进展记录，否则引擎会按主动写入的背景渲染它。
+          ``topic.fold`` 请感知折叠，材料按它交回的全部折叠记录组装：感知在执行时读话题当前的
+          折叠记录（冻结之后同一话题前面的沉淀可能已经折过），最后一次折叠之后的原文超过折叠
+          阈值时再为其中除保留的最近几轮之外的轮次写摘要、写回话题，写没写回这次生成都用它；
+          不需要折叠（提取器关闭）时照样以冻结的记录构造材料。请求不带进展记录，否则引擎会按
+          主动写入的背景渲染它。
 
         同一话题的沉淀在生成队列中依次执行，同一话题不会同时有两次折叠。
         """
@@ -75,15 +77,13 @@ class MemoryGenerationRequestPreparer:
             return dataclasses.replace(spec, request=request)
         folds = frozen.folds
         if self._settlement_folds:
-            fold = await self._bus.request(
+            folds = await self._bus.request(
                 PatchouliLocalRoutes.TOPIC_FOLD,
                 spec.topic_id,
                 belong_to=spec.belong_to,
                 interactions=frozen.interactions,
                 folds=frozen.folds,
             )
-            if fold is not None:
-                folds = (*folds, fold)
         context = self._transcript_builder.build_context(
             frozen.interactions[topic_folded_until(folds) :],
             fold_summary=topic_fold_summary(folds),

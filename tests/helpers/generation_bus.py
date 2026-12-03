@@ -34,12 +34,12 @@ def make_generation_bus(
     execute: Callable[..., Awaitable[Any]] | None = None,
     *,
     topics: dict[str, TopicData] | None = None,
-    fold: TopicFold | None = None,
+    folds: tuple[TopicFold, ...] | None = None,
 ) -> Mock:
     """生成控制器的本地总线替身。
 
     生成执行交给 ``execute``（缺省返回空结果），以 ``(route, spec, on_commit_started=...)``
-    调用。请感知折叠时交回 ``fold``（缺省不需要折叠）。话题的读取、本话题生成的记忆与沉淀完成落在
+    调用。请感知折叠时交回 ``folds``（缺省交回请求带来的冻结记录，即不需要折叠）。话题的读取、本话题生成的记忆与沉淀完成落在
     ``topics`` 上：表中没有的话题读回 ``None``，视为已被删除（或日志已经删除），记下的内容按短期
     存储的套用函数更新表中的话题。``request`` 与 ``publish`` 都是 ``AsyncMock``，测试据此断言发布的事件。
     """
@@ -48,7 +48,7 @@ def make_generation_bus(
 
     async def request(route, *args, **kwargs):
         if route == PatchouliLocalRoutes.TOPIC_FOLD:
-            return fold
+            return kwargs["folds"] if folds is None else folds
         if route == PatchouliLocalRoutes.TOPIC_GET_GENERATED_MEMORIES:
             (topic_id,) = args
             topic = table.get(topic_id)

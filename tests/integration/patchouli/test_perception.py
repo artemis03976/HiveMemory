@@ -9,8 +9,8 @@ Bus（Generation 队列）是边界之外协作者，使用替身，时间使用
 - receive_interaction: 新建/指定话题写入、binding 幂等、话题正被占着时
   排队等且等待不计入时限、等待期间话题离开话题池时按目标不存在失败、未知目标
 - 池满时为新话题腾位置: 最久没用的话题退役、busy 候选改选、接纳失败传播
-- 沉淀写回折叠：追加到仍在池中的话题、沉淀之后新到的交互保留；不从折叠位置开始时拒绝、话题不变；
-  退役的话题不写
+- 沉淀的折叠：执行时读话题当前的折叠记录，接着前面的沉淀写回的折叠往后折、不重折，剩下的不超过
+  阈值时不再折叠；写回追加到话题、沉淀之后新到的交互保留；删除的话题不写
 - settle_and_retire_topic / delete_topic 具名用例，含 admission 失败可重试、已沉淀的话题退役不生成
 - 话题扫描中的沉淀：话题停下够久时只沉淀，话题留在话题池、访问时间不变，没有新交互不再沉淀；
   从没接收过交互的空话题停下够久时直接退役；从不停下的话题积够了还没沉淀的交互时按量沉淀、留在
@@ -498,8 +498,8 @@ def _medium_turn(letter: str) -> str:
 
 
 class TestFold:
-    """一次性沉淀的生成任务经 ``fold`` 请感知折叠：感知引擎折叠了就写回池中的话题，不论写没写回都
-    交回这一次的折叠。要不要折、折哪几轮由引擎判断，见引擎的单元测试。"""
+    """一次性沉淀的生成任务经 ``fold`` 请感知折叠：感知在执行时读话题当前的折叠记录，引擎折叠了就
+    写回话题，交回这次生成要用的全部折叠记录。要不要折、折哪几轮由引擎判断，见引擎的单元测试。"""
 
     @pytest.mark.asyncio
     async def test_fold_is_appended_after_turns_that_arrived_since_the_settlement(self, tmp_path):
@@ -517,7 +517,7 @@ class TestFold:
         frozen = store.get(workspace, "t1").interactions
         _append_to_topic(store, working_set, scope, "t1", "q4")
 
-        fold = await familiar.fold("t1", belong_to=workspace, interactions=frozen, folds=())
+        [fold] = await familiar.fold("t1", belong_to=workspace, interactions=frozen, folds=())
 
         assert fold.folded_block_ids == (frozen[0].block_id, frozen[1].block_id)
         topic = store.get(workspace, "t1")
@@ -529,11 +529,11 @@ class TestFold:
         ] == [("topic.folded", "completed", {"duration_ms"})]
 
     @pytest.mark.asyncio
-    async def test_fold_that_does_not_start_at_the_fold_position_is_returned_but_not_written(
+    async def test_fold_continues_from_the_fold_an_earlier_settlement_wrote_after_freezing(
         self, tmp_path
     ):
-        """冻结之后话题已经折叠过第一轮（同一话题前一次沉淀写回的），这一次从第一轮开始的折叠写回
-        被拒：话题不变，发出失败的 topic.folded，不抛出，这一次的折叠照样交回。"""
+        """冻结之后，同一话题前一次沉淀折叠了第一轮并写回：这一次接着它往后折第二轮，不重折第一轮；
+        交回两条折叠记录，话题上也是这两条，发出 completed。"""
         events = RecordingRuntimeEventSink()
         familiar, store, working_set, _ = _make_familiar(
             tmp_path, events=events, folds_over_tokens=1
@@ -546,18 +546,46 @@ class TestFold:
         store.append_fold(
             workspace, "t1", folded_block_ids=[frozen[0].block_id], summary="较早的摘要"
         )
-        before = store.get(workspace, "t1")
 
-        fold = await familiar.fold("t1", belong_to=workspace, interactions=frozen, folds=())
+        folds = await familiar.fold("t1", belong_to=workspace, interactions=frozen, folds=())
 
-        assert fold.folded_block_ids == (frozen[0].block_id, frozen[1].block_id)
-        assert store.get(workspace, "t1") == before
-        [(event_type, status, data)] = _fold_events(events)
-        assert (event_type, status, sorted(data)) == ("topic.folded", "failed", ["duration_ms"])
+        assert [item.folded_block_ids for item in folds] == [
+            (frozen[0].block_id,),
+            (frozen[1].block_id,),
+        ]
+        topic = store.get(workspace, "t1")
+        assert [item.summary for item in topic.folds] == [item.summary for item in folds]
+        assert [status for _, status, _ in _fold_events(events)] == ["completed"]
 
     @pytest.mark.asyncio
-    async def test_fold_of_a_retired_topic_is_returned_but_not_written(self, tmp_path):
-        """话题在沉淀之后退役（这次沉淀就是它最后一次）：折叠照样交回，日志不变，不发事件。"""
+    async def test_no_fold_when_the_text_after_an_earlier_settlements_fold_is_under_threshold(
+        self, tmp_path
+    ):
+        """冻结的折叠记录为空、全部原文超过阈值，但前一次沉淀已经折掉了第一轮，剩下的不超过阈值：
+        不再折叠，交回话题当前的折叠记录，话题不变，不发事件。"""
+        events = RecordingRuntimeEventSink()
+        familiar, store, working_set, _ = _make_familiar(
+            tmp_path, events=events, folds_over_tokens=100
+        )
+        scope = _identity_scope()
+        workspace = scope.workspace_identity
+        store.create(workspace, topic_id="t1")
+        _append_to_topic(store, working_set, scope, "t1", _medium_turn("a"), "q2", "q3")
+        frozen = store.get(workspace, "t1").interactions
+        store.append_fold(
+            workspace, "t1", folded_block_ids=[frozen[0].block_id], summary="较早的摘要"
+        )
+        before = store.get(workspace, "t1")
+
+        folds = await familiar.fold("t1", belong_to=workspace, interactions=frozen, folds=())
+
+        assert folds == before.folds
+        assert store.get(workspace, "t1") == before
+        assert _fold_events(events) == []
+
+    @pytest.mark.asyncio
+    async def test_fold_of_a_deleted_topic_is_returned_but_not_written(self, tmp_path):
+        """话题在沉淀之后被删除：以冻结的折叠记录折叠，折叠照样交回，不留下日志，不发事件。"""
         events = RecordingRuntimeEventSink()
         familiar, store, working_set, _ = _make_familiar(
             tmp_path, events=events, folds_over_tokens=1
@@ -567,13 +595,12 @@ class TestFold:
         store.create(workspace, topic_id="t1")
         _append_to_topic(store, working_set, scope, "t1", "q1", "q2")
         interactions = store.get(workspace, "t1").interactions
-        store.retire(workspace, "t1", reason=TriggerReason.LRU_EVICTION)
-        log = (tmp_path / "topics" / "t1.jsonl").read_text(encoding="utf-8")
+        store.delete(workspace, "t1")
 
-        fold = await familiar.fold("t1", belong_to=workspace, interactions=interactions, folds=())
+        folds = await familiar.fold("t1", belong_to=workspace, interactions=interactions, folds=())
 
-        assert fold.folded_block_ids == (interactions[0].block_id,)
-        assert (tmp_path / "topics" / "t1.jsonl").read_text(encoding="utf-8") == log
+        assert [item.folded_block_ids for item in folds] == [(interactions[0].block_id,)]
+        assert not _log_exists(tmp_path, "t1")
         assert _fold_events(events) == []
 
 

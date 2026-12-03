@@ -21,6 +21,7 @@ from hivememory.core.models import (
     LogicalBlock,
     MemoryAtom,
     TopicData,
+    TopicFold,
     WorkspaceAssetRef,
     WorkspaceIdentity,
     WorkspaceMemoryKey,
@@ -80,8 +81,9 @@ class ShortTermMemoryStore:
     存储的 frozen 实例，调用方无法经引用改写存储的事实。
 
     退役的话题离开话题池，读取方法看不到它；它的日志保留到最后一次沉淀完成后再删除，其间只有
-    :meth:`append_settled`、:meth:`append_generated_memories`、:meth:`get_generated_memories` 与 :meth:`delete` 还能
-    找到它：沉淀完成与本话题生成的记忆在话题退役之后照样记、照样读。
+    :meth:`append_settled`、:meth:`append_generated_memories`、:meth:`get_generated_memories`、
+    :meth:`append_fold`、:meth:`get_folds` 与 :meth:`delete` 还能找到它：沉淀完成、本话题生成的
+    记忆与一次性沉淀的折叠在话题退役之后照样记、照样读。
 
     不职责：驻留容量、访问时间与 lease 属于 ``TopicWorkingSet``；沉淀与退役的编排属于
     Perception Familiar，折叠由一次性沉淀在记忆生成里进行。
@@ -123,11 +125,25 @@ class ShortTermMemoryStore:
 
         只交出本话题生成的记忆：退役的话题不回到话题池，其余内容仍只经池中话题的读取方法交出。
         """
+        topic = self._get_including_retired(belong_to, topic_id)
+        return None if topic is None else topic.topic_generated_memory_ids
+
+    def get_folds(
+        self, belong_to: WorkspaceIdentity, topic_id: str
+    ) -> tuple[TopicFold, ...] | None:
+        """话题当前的折叠记录；退役话题的日志删除之前同样交出，话题不存在时返回 ``None``。"""
+        topic = self._get_including_retired(belong_to, topic_id)
+        return None if topic is None else topic.folds
+
+    def _get_including_retired(
+        self, belong_to: WorkspaceIdentity, topic_id: str
+    ) -> TopicData | None:
+        """池中的话题，或日志还在的退役话题。"""
         with self._lock:
             topic = _owned(self._topics.get(topic_id), belong_to)
             if topic is None:
                 topic = _owned(self._retired.get(topic_id), belong_to)
-            return None if topic is None else topic.topic_generated_memory_ids
+            return topic
 
     # ========== 写入 ==========
 
@@ -188,7 +204,7 @@ class ShortTermMemoryStore:
     ) -> TopicData | None:
         """把从折叠位置开始的 ``folded_block_ids`` 这几轮折叠，``summary`` 只是这一次的摘要。
 
-        这几轮不从折叠位置开始时构造校验失败。
+        退役话题的日志删除之前同样追加。这几轮不从折叠位置开始时构造校验失败。
         """
         record = TopicFoldRecord(
             at=_now(),
@@ -196,7 +212,7 @@ class ShortTermMemoryStore:
             summary=summary,
             covers_earlier_folds=False,
         )
-        return self._append(belong_to, topic_id, record, apply_fold)
+        return self._append(belong_to, topic_id, record, apply_fold, include_retired=True)
 
     def append_settled(
         self, belong_to: WorkspaceIdentity, topic_id: str, *, settled_until: int

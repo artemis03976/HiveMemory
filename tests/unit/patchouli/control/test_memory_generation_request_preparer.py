@@ -94,9 +94,9 @@ class TestSettlementMaterial:
         assert _fold_requests(bus) == []
 
     @pytest.mark.asyncio
-    async def test_one_shot_material_uses_the_fold_perception_wrote(self):
-        """一次性生成需要折叠：把冻结的交互与折叠记录交给感知，以交回的这一次折叠组装材料，材料是
-        各次折叠的摘要加折叠之后的原文，不带进展记录，冻结的折叠记录不变。"""
+    async def test_one_shot_material_uses_the_folds_perception_returns(self):
+        """一次性生成需要折叠：把冻结的交互与折叠记录交给感知，以交回的全部折叠记录组装材料，材料
+        是各次折叠的摘要加最后一次折叠之后的原文，不带进展记录，冻结的折叠记录不变。"""
         spec = _settlement()
         frozen = spec.interaction_input
         fold = TopicFold(
@@ -104,7 +104,7 @@ class TestSettlementMaterial:
             summary="这一次的摘要",
             folded_at=1.0,
         )
-        bus = make_generation_bus(fold=fold)
+        bus = make_generation_bus(folds=(*frozen.folds, fold))
 
         prepared = await make_request_preparer(bus, settlement_folds=True).prepare(spec)
 
