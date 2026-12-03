@@ -1,9 +1,7 @@
-"""root Topic API：授权后调用话题列表、沉淀并退役与删除的公共路由，并为一轮确定话题。
+"""root Topic API：话题列表、沉淀并退役、删除，以及为一轮确定话题；每次调用在入口 root 授权一次。
 
-确定话题服务于写入：写入派发需要这一轮最终所在的话题。任务进程按 Gateway 的
-决定确认已有话题或在第一次写入时建立新话题；外部 harness 的一轮在 HiveMemory
-没有任务进程，由系统在方法内以 PASSIVE_MEMORY 路由后建立。每次调用都在入口
-root 授权一次。
+确定话题服务于写入派发：任务进程按 Gateway 的决定确认已有话题，或在第一次写入时建立新话题；
+外部 harness 的一轮没有任务进程，在方法内以 PASSIVE_MEMORY 路由。
 """
 
 from __future__ import annotations
@@ -128,15 +126,13 @@ class RootTopicService:
     ) -> DeterminedTopic | None:
         """以 root 授权为一轮确认或建立话题，返回真实话题；不检索。
 
-        ``topic_source`` 是任务进程已有的 Gateway 决定，或一轮待路由的外部
-        交互。后者先查这一轮的进度：已应用的返回它实际所在的话题；已提交、
-        仍在应用的不返回话题（返回 ``None``），所在的话题要等应用完成才确定，
-        此时重新路由会让写入与这一轮落在不同的话题；否则以 PASSIVE_MEMORY 路由。
+        外部交互（``PassiveTurnRouting``）先查这一轮的进度：已应用的返回它实际所在的话题；
+        仍在应用的返回 ``None``，这时重新路由会让写入与这一轮落在不同的话题；否则以
+        PASSIVE_MEMORY 路由。
 
-        目标是已有话题时确认它存在并刷新驻留，是 ``NEW_TOPIC`` 时建立（池满时先让
-        最久没用的话题退役），这一轮的用户消息作为新话题的摘要：外部交互取它
-        自己的 ``message``，Gateway 的决定不带原始消息，由调用方以 ``user_message``
-        给出。Gateway 与话题准备的异常原样传出。
+        已有话题确认存在并刷新驻留；``NEW_TOPIC`` 时建立（池满时先退役最久没用的话题），
+        以这一轮的用户消息作摘要：外部交互取它的 ``message``，按 Gateway 的决定时由调用方
+        以 ``user_message`` 给出。Gateway 与话题准备的异常原样传出。
         """
         scope = self._authorizer.authorize_root(actor, target_workspace)
         if isinstance(topic_source, PassiveTurnRouting):

@@ -1,11 +1,7 @@
-"""第一代共享查询分析 Engine 原语。
+"""共享查询分析 Engine 原语，属于 Resolver 的私有实现。
 
 一次 LLM 调用同时完成意图识别、指代消解与查询重写、检索关键词提取，
-并在复合意图时给出可选的子意图列表。
-
-技术债说明：该 Engine 当前覆盖了 QueryUnderstanding / IntentClassifier /
-IntentDecomposer 三个候选能力边界，属于第一代 Resolver 的私有实现细节，
-后续按观测数据决定是否拆分。
+复合意图时再给出子意图列表。
 """
 
 from __future__ import annotations
@@ -82,8 +78,7 @@ class QueryUnderstandingEngine:
     def _render_topic_context(self, topic_data: TopicData | None) -> str:
         """话题背景：标题、话题摘要、最近一条进展记录与交互记录最近几轮，正文按同一上限截断。
 
-        进展记录与每轮的用户消息从开头截；回复从这一轮最后一条助手正文开始往前取，最后一条通常是
-        完成的汇报，从开头截留下的往往只是过程播报。截掉了内容的地方写上截断提示。
+        回复从最后一条助手正文往前取，其余从开头截。
         """
         if topic_data is None:
             return ""

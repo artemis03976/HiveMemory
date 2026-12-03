@@ -1,8 +1,6 @@
-"""一轮外部交互的话题路由：root 交互 API 与 root 话题 API 共用。
+"""一轮外部交互的 PASSIVE_MEMORY 话题路由，root 交互 API 与 root 话题 API 共用。
 
-外部 harness 的一轮在 HiveMemory 没有任务进程，它的话题由系统以 Gateway 的
-PASSIVE_MEMORY 模式路由。路由只是 root 方法内部的一步，调用方已在方法入口
-完成 root 授权，这里沿用同一个 scope，不另行授权。
+路由是 root 方法内部的一步：沿用方法入口 root 授权得到的 scope，不另行授权。
 """
 
 from __future__ import annotations
@@ -24,9 +22,8 @@ if TYPE_CHECKING:
 class PassiveTurnRouting:
     """一轮待路由的外部交互：用户消息与最近几轮。
 
-    最近一轮所在的话题供话题路由失败时续接：已知时直接写在最后一轮的
-    ``topic_id`` 上；不知道而最近一轮有交互标识时给出
-    ``previous_interaction_id``，路由前查它的进度取得应用后实际所在的话题。
+    最近一轮的话题供续接上一轮：已知时写在最后一轮的 ``topic_id`` 上，否则可给出
+    ``previous_interaction_id``，路由前查它应用后所在的话题。
     """
 
     message: str

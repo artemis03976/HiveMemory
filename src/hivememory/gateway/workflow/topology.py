@@ -107,17 +107,14 @@ def build_gateway_workflow(
         selected: TopicRoutingInput,
     ) -> TopicRoutingResult:
         if selected.designated_topic_id is not None:
-            # 用户为这一轮指定了话题：在候选中就直接取用，不交给模型；不在候选中时拒绝，
-            # 这不是路由失败，不进入续接上一轮的兜底。
+            # 用户指定的话题在候选中就直接取用；不在时拒绝，这不算路由失败，不走续接上一轮的兜底。
             if any(t.topic_id == selected.designated_topic_id for t in selected.topic_snapshots):
                 return TopicRoutingResult(topic_id=selected.designated_topic_id)
             raise DesignatedTopicUnavailableError(
                 details={"topic_id": selected.designated_topic_id}
             )
         if not selected.raw_message.strip():
-            # 用户消息为空的一轮（外部 harness 中被后台通知、子 Agent 交回等唤醒的
-            # 续作）没有可供模型判断的内容，交给模型时它多半会新建话题；这样的续作
-            # 几乎总在处理上一轮发起的工作，因此直接续接上一轮的话题。
+            # 用户消息为空的一轮是被唤醒的续作：交给模型多半会新建话题，而它几乎总在接着上一轮做。
             return _previous_topic_or_new(selected)
         if topic_router is None:
             raise RecoverableGatewayError("Topic Router 未装配")
@@ -256,11 +253,9 @@ def _continue_previous_topic(
 
 
 def _previous_topic_or_new(selected: TopicRoutingInput) -> TopicRoutingResult:
-    """续接上一轮所在的话题，没有可续接的话题时新建。
+    """续接上一轮所在的话题（相邻轮次大多仍在同一话题上），它不在本次候选中时新建。
 
-    同一会话的相邻轮次大多仍在同一话题上；只有上一轮的话题仍在本次的
-    候选话题中才续接，已退役或被删除的话题不会被续接。会话的第一轮、
-    上一轮所在的话题未知或候选话题读取失败时新建。
+    第一轮、上一轮的话题未知、已退役或删除、候选读取失败时都新建。
     """
     previous = selected.session_turns[-1].topic_id if selected.session_turns else None
     candidate_ids = {snapshot.topic_id for snapshot in selected.topic_snapshots}

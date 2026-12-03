@@ -90,7 +90,7 @@ class TopicRouterEngine:
         payload: object,
         topic_snapshots: Sequence[TopicSnapshot],
     ) -> TopicRoutingResult:
-        """只读 ``target_topic`` 与 ``reason``；模型多给的字段（例如新话题的标题）忽略。"""
+        """只读 ``target_topic`` 与 ``reason``，模型多给的字段忽略。"""
         if not isinstance(payload, dict):
             raise TopicRouterError("Topic Router 未返回 JSON object")
         topic_id = payload.get("target_topic")
