@@ -15,7 +15,7 @@ related_contracts:
   - docs/architecture/boundaries.md
 related_docs:
   - docs/workspace/README.md
-last_reviewed: 2026-12-03
+last_reviewed: 2026-12-04
 ---
 
 # Gateway 话题与查询分析
@@ -54,7 +54,7 @@ Provider 负责读取和类型验证，不做决策。Patchouli 若返回非 tup
 
 ## 3. Topic Router：只做选择
 
-`TopicRouterEngine` 接收原始消息、候选 `TopicSnapshot` 和会话 `session_turns`。候选话题在提示词中每个一行：`topic_id`、标题与话题摘要；话题写过进展记录时，再加最近一条进展记录的节选（截到 200 字符）。话题的折叠摘要不进入路由：它只给一次性生成沉淀时读。还没有命名的话题，这一行是“新建话题”与它的第一条用户消息；新话题的标题与摘要不由路由写，而由 Patchouli 在话题收到交互之后命名（[短期记忆](../architecture/short-term-memory.md)第 4.7 节）。路由的输出只有选择，它只允许返回：
+`TopicRouterEngine` 接收原始消息、候选 `TopicSnapshot` 和会话 `session_turns`。候选话题在提示词的 `<active_topics>` 块中各是一个 `<topic>` 元素：话题标识与标题是 `id`、`title` 属性，子元素是话题摘要（`<summary>`）、最近一条进展记录的节选（`<latest_progress>`，写过进展记录时，截到 200 字符）与最后一轮的节选（`<last_turn>`，收到过交互时，取自快照的 `last_turn_excerpt`：用户消息从开头截，回复从最后一条助手正文往前取，各 200 字符）。最后一轮补上菜单缺的“话题眼下在做什么”：标题与摘要只在命名时写一次，进展记录又落后于最近几轮。它也让路由认出本会话上一轮所在的话题：那个话题的最后一轮通常就是会话最近轮次中的最后一轮，两处的 `<user>`、`<assistant>` 由同一个函数生成，写法相同，所以不另外标注前一轮所在的话题；多个会话同时写同一个话题、最后一轮来自别的会话时，对应只能靠内容判断。话题的折叠摘要不进入路由：它只给一次性生成沉淀时读。还没有命名的话题，标题是“新建话题”，摘要是它的第一条用户消息；新话题的标题与摘要不由路由写，而由 Patchouli 在话题收到交互之后命名（[短期记忆](../architecture/short-term-memory.md)第 4.7 节）。路由的输出只有选择，它只允许返回：
 
 - 候选列表中的一个 `topic_id`；
 - `NEW_TOPIC`。
@@ -106,7 +106,7 @@ Tier 2：纯函数派生 retrieval plan
 
 Tier 0 只覆盖低成本、高确定性的规则，命中时覆盖模型给出的意图。
 
-Topic Router 与 QueryUnderstanding 的模型消息都只有 system 与当前输入两条：最近会话轮次与话题菜单一样渲染为编号列表（`prompts/gateway.py` 的 `render_session_turns`，每轮一个条目，`User:` 与 `Assistant:` 各占一行，多行内容续行缩进），放在 system 提示词的“当前会话最近轮次”段落中，并注明只用于理解指代与省略、不需要回答。会话轮次不作为对话消息发送：以用户/助手消息提供时，真实模型会接着对话回答用户而不是完成分析，JSON 输出随之为空，两项分析都会降级。消息经组合根注入的共享 LLM 服务以完整调用发出。请求参数由 `gateway.llm` 经模型注册表解析得到，两个 Engine 使用同一个模型，都追加 JSON 输出要求（[System 组合根](../system/composition.md#13-llm-bundle)）。Tier 1 的 `QueryUnderstandingEngine` 共享一次 LLM 调用，同时产生意图、重写与关键词。这是第一代实现的成本/延迟取舍，不是永久规定。Engine 还能解析 `sub_intents`，但 Resolver 当前没有把它投影到公共 `UserQueryAnalysisResult`，因此没有下游消费者，也不能被描述为已支持复合意图执行。
+Topic Router 与 QueryUnderstanding 的模型消息都只有 system 与当前输入两条：最近会话轮次渲染为 `<session_recent_turns>` 块中按先后编号的 `<turn>` 元素（`prompts/gateway.py` 的 `render_session_turns`；每轮的 `<user>` 与 `<assistant>` 由 `render_turn_body` 生成，回复保留原来的换行），话题菜单是同样写法的 `<active_topics>` 块，两个外层元素写在提示词模板里，块内没有内容时写“无”。正文转义 `&`、`<`、`>`，属性另外转义引号：会话内容常含类似标签的文字，字面上的闭合标签会提前结束元素。Topic Router 的提示词注明会话最近轮次用于理解指代与省略、也用于判断这一轮接着哪个话题；QueryUnderstanding 的提示词只用于前者；两者都注明不需要回答。会话轮次不作为对话消息发送：以用户/助手消息提供时，真实模型会接着对话回答用户而不是完成分析，JSON 输出随之为空，两项分析都会降级。消息经组合根注入的共享 LLM 服务以完整调用发出。请求参数由 `gateway.llm` 经模型注册表解析得到，两个 Engine 使用同一个模型，都追加 JSON 输出要求（[System 组合根](../system/composition.md#13-llm-bundle)）。Tier 1 的 `QueryUnderstandingEngine` 共享一次 LLM 调用，同时产生意图、重写与关键词。这是第一代实现的成本/延迟取舍，不是永久规定。Engine 还能解析 `sub_intents`，但 Resolver 当前没有把它投影到公共 `UserQueryAnalysisResult`，因此没有下游消费者，也不能被描述为已支持复合意图执行。
 
 路由到已有话题时，QueryUnderstanding 的输入另带该话题的辅助背景：标题、话题摘要、最近一条进展记录（`latest progress:`），以及交互记录中最近若干轮（`context_block_limit`，默认 3）的用户消息与回复正文，不随一次性沉淀写回的折叠变少，各截断到 `context_text_limit` 字符（默认 200），截法与上面的会话最近轮次相同：用户消息从开头截，回复从最后一条助手正文开始往前取。这两段文字由逻辑块从本轮事件读取，不另存；思考与工具过程不进入 Gateway 的提示词。
 
@@ -174,7 +174,8 @@ WRITE 表达式和简单寒暄正则直接写在代码中，语言覆盖有限�
 - `tests/unit/gateway/test_context_provider.py`
 - `tests/unit/gateway/test_workflow.py`（话题路由失败或用户消息为空时续接上一轮；指定的话题在候选中时直接取用，不在时拒绝、不走兜底）
 - `tests/unit/gateway/test_analysis_resolver.py`
-- `tests/unit/engines/gateway/test_topic_router.py`
+- `tests/unit/engines/gateway/test_topic_router.py`（候选话题渲染为 `<topic>`，带进展节选与最后一轮，属性转义）
+- `tests/unit/prompts/test_gateway_prompt.py`（会话最近轮次渲染为编号的 `<turn>`，正文转义）
 - `tests/unit/engines/gateway/test_query_understanding.py`
 - `tests/unit/engines/gateway/test_interceptors.py`
 - `tests/unit/workspace/process/test_gateway_chat_flow.py`（任务进程按检索计划预检索）
