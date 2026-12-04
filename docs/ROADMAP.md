@@ -108,8 +108,9 @@ v0.8 重新设计记忆从短期到中期的流转。三层的含义不变：短
 - 路由与命名分开（已完成）：路由只为一轮交互选择话题；新话题以这一轮的用户消息建立，收到第一轮交互之后由 Patchouli 读回复命名一次，路由凭命名写下的标题与摘要认出它。
 - 交互提交队列只管交互（已完成）：话题的维护离开队列，由感知直接执行；命名照同样的方式作为话题的一种维护。
 - 折叠只为一次性生成服务（已完成）：折叠离开话题的生命周期，只在一次性生成沉淀时、在生成任务里压缩材料并写回话题，后一次沉淀接着前面的折叠往后折；话题的维护只剩写进展记录与命名，都不占用话题。主动写入改读话题的进展记录与最近几轮，写进展记录直接读原文；馆长沉淀与记忆提取关闭时不折叠。话题路由的诊断实验（历史导入）排在它之后。
+- 菜单为每个话题带上最后一轮（已成型）：路由的菜单为每个候选话题带上最新的一轮，与会话最近几轮组成 T 型上下文，本会话上一轮所在的话题由原文认出，不另外标注（[计划](./plans/topic-router-menu-latest-turn.md)）。
 
-三个方向都已完成，事实见[短期记忆](./architecture/short-term-memory.md)（命名见第 4.7 节，折叠见[第 4.4 节](./architecture/short-term-memory.md#44-折叠)）、[记忆生成](./patchouli/generation.md#32-mode-b主动-write)与 [Gateway 分析](./gateway/analysis.md#3-topic-router只做选择)，完成的计划见 [Archived Plans](./archive/plans/README.md)。
+前三个方向都已完成，事实见[短期记忆](./architecture/short-term-memory.md)（命名见第 4.7 节，折叠见[第 4.4 节](./architecture/short-term-memory.md#44-折叠)）、[记忆生成](./patchouli/generation.md#32-mode-b主动-write)与 [Gateway 分析](./gateway/analysis.md#3-topic-router只做选择)，完成的计划见 [Archived Plans](./archive/plans/README.md)。
 
 ## 4. 版本之外的工作与候选方向
 
