@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import html
 from collections.abc import Sequence
 
 from hivememory.config.gateway import TopicRouterConfig
@@ -12,7 +13,11 @@ from hivememory.engines.gateway.llm import json_analysis_params
 from hivememory.engines.gateway.models import TopicRoutingResult
 from hivememory.i18n import resolve_language
 from hivememory.infrastructure.llm.base import BaseLLMService, LLMRequestParams
-from hivememory.prompts.gateway import get_topic_router_system_prompt, render_session_turns
+from hivememory.prompts.gateway import (
+    get_topic_router_system_prompt,
+    render_session_turns,
+    render_turn_body,
+)
 from hivememory.utils.json_parser import JSONParseError, parse_llm_json
 
 
@@ -74,15 +79,32 @@ class TopicRouterEngine:
 
     @staticmethod
     def _render_topics(topic_snapshots: Sequence[TopicSnapshot]) -> str:
-        """候选话题每个一行：标题与话题摘要，有进展记录时再加最近一条的节选。"""
+        """候选话题渲染为 ``<topic>`` 元素：标识与标题在属性里，子元素是话题摘要、最近一条进展记录
+        的节选（写过进展记录时）与最后一轮的节选（收到过交互时），正文与属性都转义。
+
+        最后一轮补上菜单缺的“话题眼下在做什么”：标题与摘要只在命名时写一次，进展记录又滞后于
+        最近几轮。本会话上一轮所在话题的最后一轮通常就是会话最近轮次中的最后一轮，模型由此认出它。
+        """
         if not topic_snapshots:
             return ""
         lines: list[str] = []
         for snapshot in topic_snapshots:
-            line = f"- {snapshot.topic_id}: {snapshot.topic_title} | {snapshot.topic_summary}"
+            lines.append(
+                f'<topic id="{html.escape(snapshot.topic_id)}" '
+                f'title="{html.escape(snapshot.topic_title)}">'
+            )
+            lines.append(f"<summary>{html.escape(snapshot.topic_summary, quote=False)}</summary>")
             if snapshot.progress_record:
-                line += f" | {topic_excerpt(snapshot.progress_record[-1].text)}"
-            lines.append(line)
+                progress = topic_excerpt(snapshot.progress_record[-1].text)
+                lines.append(
+                    f"<latest_progress>{html.escape(progress, quote=False)}</latest_progress>"
+                )
+            last_turn = snapshot.last_turn_excerpt
+            if last_turn is not None:
+                lines.append("<last_turn>")
+                lines.append(render_turn_body(last_turn.user, last_turn.assistant))
+                lines.append("</last_turn>")
+            lines.append("</topic>")
         return "\n".join(lines)
 
     @staticmethod

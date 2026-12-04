@@ -92,6 +92,10 @@ class TopicSnapshot(BaseModel):
         default_factory=tuple,
         description="进展记录还没有覆盖到的交互中最近的几轮的节选，按轮次先后",
     )
+    last_turn_excerpt: TopicTurnExcerpt | None = Field(
+        default=None,
+        description="最后一轮的节选，截法与未整理轮次的节选相同；话题还没有收到交互时为空",
+    )
 
     model_config = ConfigDict(frozen=True, use_enum_values=True)
 
@@ -289,12 +293,14 @@ class TopicData(BaseModel):
             )
         first_excerpt = max(self.recorded_until, self.interaction_count - UNRECORDED_TURN_EXCERPTS)
         unrecorded_turns = tuple(
-            TopicTurnExcerpt(
-                turn_number=index + 1,
-                user=topic_excerpt(block.user_message),
-                assistant=truncate_turn_reply(block.turn_events, TURN_EXCERPT_MAX_CHARS),
-            )
+            _turn_excerpt(index + 1, block)
             for index, block in enumerate(self.interactions[first_excerpt:], start=first_excerpt)
+        )
+        # 最后一轮的节选不取自未整理轮次：进展记录覆盖到最后一轮时那里为空，最后一轮却仍在。
+        last_turn_excerpt = (
+            _turn_excerpt(self.interaction_count, self.interactions[-1])
+            if self.interactions
+            else None
         )
         return TopicSnapshot(
             topic_id=self.topic_id,
@@ -310,7 +316,17 @@ class TopicData(BaseModel):
             progress_record=self.progress_record,
             unrecorded_turn_count=self.interaction_count - self.recorded_until,
             unrecorded_turns=unrecorded_turns,
+            last_turn_excerpt=last_turn_excerpt,
         )
+
+
+def _turn_excerpt(turn_number: int, block: LogicalBlock) -> TopicTurnExcerpt:
+    """一轮的节选：用户消息从开头截，回复从最后一条助手正文往前取，各截到话题池节选的长度。"""
+    return TopicTurnExcerpt(
+        turn_number=turn_number,
+        user=topic_excerpt(block.user_message),
+        assistant=truncate_turn_reply(block.turn_events, TURN_EXCERPT_MAX_CHARS),
+    )
 
 
 # 话题句柄，与记忆 alias 共用读取入口：``topic:<话题 id>`` 读进展记录的索引，``#<n>`` 读第 n 条

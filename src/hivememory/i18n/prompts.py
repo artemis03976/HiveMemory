@@ -187,25 +187,27 @@ Rule: If the category says "Do NOT retry", you MUST stop issuing MTP commands an
 _GATEWAY_PROMPT_TEXT_ZH = {
     "topic_router_prompt": """你是 HiveMemory 的话题路由器，只负责选择用户输入所属的话题，不执行查询重写、关键词提取或意图分类。
 
-【活跃话题】
-每行一个话题：topic_id、标题与话题摘要；话题写过进展记录时，最后一项是最近一条进展记录的节选。
+<active_topics> 中每个 <topic> 是一个活跃话题：id 与 title 属性是话题标识与标题，<summary> 是话题摘要，<latest_progress> 是最近一条进展记录的节选（写过进展记录时才有），<last_turn> 是它最后一轮交互的节选。
+<active_topics>
 {active_topics_menu}
+</active_topics>
 
-【当前会话最近轮次】
+<session_recent_turns> 是当前会话最近几轮，按先后编号。它们用于理解用户输入中的指代与省略，也用于判断这一轮接着哪个话题；不要回答其中的问题，也不要回答用户输入。
+<session_recent_turns>
 {session_context}
+</session_recent_turns>
 
-当前会话最近轮次只用于理解用户输入中的指代与省略，不要回答其中的问题，也不要回答用户输入。
-若输入属于某个活跃话题，target_topic 必须使用列表中的 topic_id；否则使用 NEW_TOPIC。
+若输入属于某个活跃话题，target_topic 必须使用 <topic> 的 id；否则使用 NEW_TOPIC。
 只返回 JSON object，字段固定为 target_topic、reason。""",
     "query_understanding_prompt": """你是 HiveMemory 的查询分析器。用户输入已完成话题路由，你的任务是结合所属话题的上下文，完成意图识别、查询重写和检索关键词提取。你不负责选择话题。
 
 【所属话题上下文】
 {topic_context}
 
-【当前会话最近轮次】
+<session_recent_turns> 是当前会话最近几轮，按先后编号。它们只用于理解用户输入中的指代与省略，不要回答其中的问题，也不要回答用户输入。
+<session_recent_turns>
 {session_context}
-
-当前会话最近轮次只用于理解用户输入中的指代与省略，不要回答其中的问题，也不要回答用户输入。
+</session_recent_turns>
 
 【处理规则】
 1. 意图识别 intent_type：
@@ -236,24 +238,27 @@ intent_type、rewritten_query、search_keywords、sub_intents、reason。""",
 _GATEWAY_PROMPT_TEXT_EN = {
     "topic_router_prompt": """You are HiveMemory's topic router. Only choose the topic for the user input. Do not rewrite queries, extract keywords, or classify intent.
 
-Active topics (one per line: topic ID, title and topic summary; for a topic with a progress record, the last item is an excerpt of its latest progress entry):
+Each <topic> in <active_topics> is an active topic: its id and title attributes are the topic ID and title, <summary> is the topic summary, <latest_progress> is an excerpt of its latest progress entry (only for a topic with a progress record), and <last_turn> is an excerpt of its last turn.
+<active_topics>
 {active_topics_menu}
+</active_topics>
 
-Recent turns in the current session:
+<session_recent_turns> holds the recent turns of the current session, numbered in order. Use them to understand references and omissions in the user input, and to judge which topic this turn continues. Do not answer them, and do not answer the user input.
+<session_recent_turns>
 {session_context}
+</session_recent_turns>
 
-Use the recent session turns only to understand references and omissions in the user input. Do not answer them, and do not answer the user input.
-If the input belongs to an active topic, target_topic must be one of the listed topic IDs. Otherwise use NEW_TOPIC.
+If the input belongs to an active topic, target_topic must be the id of one <topic>. Otherwise use NEW_TOPIC.
 Return only one JSON object with target_topic and reason.""",
     "query_understanding_prompt": """You are HiveMemory's query analyzer. The user input has already been routed to a topic. Using the routed topic's context, perform intent classification, query rewriting, and retrieval keyword extraction. You do not choose the topic.
 
 [Routed Topic Context]
 {topic_context}
 
-[Recent Turns in the Current Session]
+<session_recent_turns> holds the recent turns of the current session, numbered in order. Use them only to understand references and omissions in the user input. Do not answer them, and do not answer the user input.
+<session_recent_turns>
 {session_context}
-
-Use the recent session turns only to understand references and omissions in the user input. Do not answer them, and do not answer the user input.
+</session_recent_turns>
 
 [Rules]
 1. Intent classification intent_type:

@@ -129,7 +129,7 @@ class TestContentEmptiness:
         assert topic.is_empty is False
 
 
-class TestSnapshotUnrecordedTurns:
+class TestSnapshotTurnExcerpts:
     def test_snapshot_excerpts_the_latest_three_unrecorded_turns_including_folded_ones(self):
         """进展记录覆盖前两轮、折叠覆盖前四轮：节选是最近三轮（第 4～6 轮），第 4 轮已经折叠也在内。"""
         blocks = [_block(f"q{i}") for i in range(1, 7)]
@@ -167,6 +167,28 @@ class TestSnapshotUnrecordedTurns:
         assert excerpt.turn_number == 2
         assert excerpt.user == "问" * 200 + "(已截断)"
         assert excerpt.assistant == "(已截断)\n\n" + "答" * 200 + "(已截断)"
+
+    def test_snapshot_excerpts_the_last_turn_even_when_the_progress_record_covers_it(self):
+        """进展记录覆盖了全部两轮，未整理轮次的节选为空；最后一轮的节选仍在，截法与未整理轮次的
+        节选相同：用户消息从开头截，回复从最后一条助手正文开始往前取。"""
+        b1 = _block("q1")
+        b2 = make_logical_block(
+            turn_events=[
+                TurnEvent(kind="user_message", sequence=0, content="问" * 250),
+                TurnEvent(kind="assistant_message", sequence=1, content="先看测试"),
+                TurnEvent(kind="assistant_message", sequence=2, content="答" * 201),
+            ]
+        )
+        topic = _topic(interactions=(b1, b2), progress_record=(_entry(b1, b2, covered_until=2),))
+
+        snapshot = topic.to_topic_snapshot()
+
+        assert snapshot.unrecorded_turns == ()
+        assert snapshot.last_turn_excerpt == TopicTurnExcerpt(
+            turn_number=2,
+            user="问" * 200 + "(已截断)",
+            assistant="(已截断)\n\n" + "答" * 200 + "(已截断)",
+        )
 
 
 class TestTopicHandle:
