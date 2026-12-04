@@ -12,11 +12,11 @@ last_reviewed: 2026-12-02
 
 ## 实施中（`active`）
 
-当前没有。
+- [话题路由：菜单为每个话题带上最后一轮](./topic-router-menu-latest-turn.md)：菜单为每个候选话题带上最新的一轮，与会话最近几轮组成 T 型上下文
 
 ## 已成型（`planned`）
 
-- [话题路由：菜单为每个话题带上最后一轮](./topic-router-menu-latest-turn.md)：菜单为每个候选话题带上最新的一轮，与会话最近几轮组成 T 型上下文
+当前没有。
 
 ## 未成型（`draft`）
 

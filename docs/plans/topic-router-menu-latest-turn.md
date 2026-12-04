@@ -1,6 +1,6 @@
 ---
 title: 话题路由：菜单为每个话题带上最后一轮
-status: planned
+status: active
 owner: gateway
 target: v0.8.2
 scope: topic-router-menu-latest-turn-t-shaped-context
@@ -296,3 +296,12 @@ python scripts/status_map.py check
 - [Gateway 分析](../gateway/analysis.md)：第 2 节会话最近轮次的写法，第 3 节候选菜单的内容与写法。
 - [短期记忆](../architecture/short-term-memory.md)：第 4.7 节中路由读到的候选话题，第 5 节中路由看到的内容。
 - [数据模型](../architecture/data-model.md)：话题快照带出的节选。
+
+## 13. 实施与收尾记录
+
+- 2026-12-04 开始实施，分支 `docs/topic-router-menu-latest-turn-plan`。
+- 阶段一：`TopicSnapshot` 新增 `last_turn_excerpt`（`TopicTurnExcerpt`），由 `TopicData.to_topic_snapshot` 为最后一个交互生成；未整理轮次的节选与它共用同一个生成函数。快照的测试类改名为按节选组织，新增“进展记录覆盖到最后一轮时仍带最后一轮的节选”的用例。HTTP 投影没有改动。
+- 阶段二：Gateway 提示词模块新增 `render_turn_body`，生成一轮的 `<user>` 与 `<assistant>`，正文转义，会话最近轮次与候选话题的最后一轮共用它，保证两处写法相同；`render_session_turns` 改为编号的 `<turn>`；话题路由引擎的候选话题改为 `<topic>`，属性转义；两个外层元素写在中英两份提示词模板里，渲染函数只出其中的元素，没有内容时模板中照旧填“无”。查询分析提示词的会话一段随之改写，用途仍只是理解指代与省略。
+- 测试：改写 `test_gateway_prompt.py` 的会话渲染用例与 `test_topic_router.py` 的候选话题渲染用例；计划没有列出的 `tests/integration/workspace/test_session_context.py` 断言了旧的编号列表写法，同步改为新写法。
+- 核对：用实现后的代码渲染第 3.5 节示例的同一轮，与示例所依据的完整渲染逐字一致。
+- 验证：`pytest tests/unit tests/integration -q --tb=short -m "not live_llm and not e2e and not slow and not real_infra" -n auto --cov=hivememory --cov-fail-under=85` 3673 passed、1 skipped，覆盖率 95.02%；`ruff`、`black --check`、`mypy`、`status_map.py check`、`git diff --check` 通过。
