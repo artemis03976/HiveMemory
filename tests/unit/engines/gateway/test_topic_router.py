@@ -8,7 +8,7 @@ import pytest
 
 from hivememory.config.gateway import TopicRouterConfig
 from hivememory.core.errors import ModelProviderError
-from hivememory.core.models import TopicProgressEntry, TopicSnapshot
+from hivememory.core.models import TopicProgressEntry, TopicSnapshot, TopicTurnExcerpt
 from hivememory.engines.gateway.models import TopicRoutingResult
 from hivememory.engines.gateway.topic_router import (
     TopicRouterEngine,
@@ -54,9 +54,10 @@ def _progress_entry(text: str, covered_until: int) -> TopicProgressEntry:
 
 
 @pytest.mark.asyncio
-async def test_candidate_topics_show_the_summary_and_an_excerpt_of_the_latest_progress_entry():
-    """候选话题每个一行：标题与话题摘要，写过进展记录时再加最近一条的节选（截到 200 个字符，
-    截掉了内容时写上截断提示）。"""
+async def test_candidate_topics_render_as_topic_elements_with_latest_progress_and_last_turn():
+    """候选话题渲染为 <topic>：标识与标题在属性里，属性中的引号转义；写过进展记录时带最近一条的
+    节选（截到 200 个字符，截掉了内容时写上截断提示），收到过交互时带最后一轮的节选；都没有时只有
+    话题摘要。"""
     llm = ScriptedLLMService('{"target_topic":"topic-1","reason":"延续"}')
     router = TopicRouterEngine(
         config=TopicRouterConfig(), llm_service=llm, llm_params=DEFAULT_LLM_PARAMS
@@ -69,12 +70,15 @@ async def test_candidate_topics_show_the_summary_and_an_excerpt_of_the_latest_pr
             TopicSnapshot(
                 last_update=1_700_000_000.0,
                 topic_id="topic-1",
-                topic_title="Gateway",
+                topic_title='Gateway "拆分"',
                 topic_summary="拆分话题路由",
                 workspace_identity=workspace,
                 progress_record=(
                     _progress_entry("讨论了拆分方式", 2),
                     _progress_entry("定" * 250, 4),
+                ),
+                last_turn_excerpt=TopicTurnExcerpt(
+                    turn_number=5, user="继续拆", assistant="已拆出路由"
                 ),
             ),
             TopicSnapshot(
@@ -89,8 +93,14 @@ async def test_candidate_topics_show_the_summary_and_an_excerpt_of_the_latest_pr
 
     system_prompt = llm.calls[-1].messages[0]["content"]
     assert (
-        "- topic-1: Gateway | 拆分话题路由 | " + "定" * 200 + "(已截断)\n"
-        "- topic-2: 部署 | 发布流程\n"
+        "<active_topics>\n"
+        '<topic id="topic-1" title="Gateway &quot;拆分&quot;">\n'
+        "<summary>拆分话题路由</summary>\n"
+        "<latest_progress>" + "定" * 200 + "(已截断)</latest_progress>\n"
+        "<last_turn>\n<user>继续拆</user>\n<assistant>已拆出路由</assistant>\n</last_turn>\n"
+        "</topic>\n"
+        '<topic id="topic-2" title="部署">\n<summary>发布流程</summary>\n</topic>\n'
+        "</active_topics>"
     ) in system_prompt
     assert "讨论了拆分方式" not in system_prompt
 

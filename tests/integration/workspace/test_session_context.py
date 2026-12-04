@@ -229,7 +229,8 @@ async def test_gateway_routes_and_rewrites_with_session_history_without_exportin
         assert [message["role"] for message in call.messages] == ["system", "user"]
         assert call.messages[1]["content"] == "它怎么重启？"
         assert (
-            "1. User: Docker 容器已启动\n   Assistant: 可以继续配置" in call.messages[0]["content"]
+            "<user>Docker 容器已启动</user>\n<assistant>可以继续配置</assistant>"
+            in call.messages[0]["content"]
         )
     assert "Docker" in llm.calls[0].messages[0]["content"]
     assert "session_turns" not in result.decision.model_dump()

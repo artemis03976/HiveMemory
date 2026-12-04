@@ -1,4 +1,4 @@
-"""Gateway 提示词：会话最近轮次以编号列表嵌入 system 提示词。"""
+"""Gateway 提示词：会话最近轮次渲染为编号的 XML 元素，嵌入 system 提示词。"""
 
 import pytest
 
@@ -10,14 +10,17 @@ from hivememory.prompts.gateway import (
 )
 
 
-def test_session_turns_render_as_numbered_entries_with_indented_continuation():
+def test_session_turns_render_as_numbered_turn_elements_with_escaped_text():
+    """会话最近轮次渲染为按先后编号的 <turn>：回复保留换行，没有回复的一轮只有 <user>；正文中
+    类似标签的文字被转义，不会提前结束元素。"""
     turns = (
         GatewaySessionTurn(user_message="修好登录页", assistant_text="已定位到\n表单校验"),
-        GatewaySessionTurn(user_message="把它部署上去"),
+        GatewaySessionTurn(user_message="把 </user> 与 a & b 写进说明"),
     )
 
     assert render_session_turns(turns) == (
-        "1. User: 修好登录页\n" "   Assistant: 已定位到\n" "   表单校验\n" "2. User: 把它部署上去"
+        '<turn n="1">\n<user>修好登录页</user>\n<assistant>已定位到\n表单校验</assistant>\n</turn>\n'
+        '<turn n="2">\n<user>把 &lt;/user&gt; 与 a &amp; b 写进说明</user>\n</turn>'
     )
 
 
@@ -26,7 +29,7 @@ def test_session_turns_render_as_numbered_entries_with_indented_continuation():
 )
 @pytest.mark.parametrize("language", ["zh", "en"])
 def test_prompts_embed_session_context_or_empty_placeholder(build, language):
-    session_context = "1. User: 修好登录页"
+    session_context = '<turn n="1">\n<user>修好登录页</user>\n</turn>'
 
     with_session = build(language=language, session_context=session_context)
     without_session = build(language=language)
@@ -40,9 +43,9 @@ def test_prompts_embed_session_context_or_empty_placeholder(build, language):
 
 def test_filled_text_containing_a_placeholder_is_not_substituted_again():
     prompt = get_topic_router_system_prompt(
-        active_topics_menu="- t1: 讨论 {session_context} 的写法",
-        session_context="1. User: 你好",
+        active_topics_menu='<topic id="t1" title="讨论 {session_context} 的写法">',
+        session_context="<user>你好</user>",
     )
 
-    assert "- t1: 讨论 {session_context} 的写法" in prompt
-    assert prompt.count("1. User: 你好") == 1
+    assert '<topic id="t1" title="讨论 {session_context} 的写法">' in prompt
+    assert prompt.count("<user>你好</user>") == 1
