@@ -16,7 +16,6 @@ related_docs:
   - docs/patchouli/memory-library.md
   - docs/archive/plans/v0.7.3-topic-active-write-precedence.md
   - docs/todo/generation-dedup-decision-signal.md
-  - docs/todo/cross-conversation-topic-placement.md
   - docs/todo/passive-extraction-volume-and-retention.md
   - docs/archive/ideas/unified-interaction-memory.md
   - docs/archive/ideas/pending-intent-migration.md
@@ -88,7 +87,7 @@ owner 对记忆来源的定位与判断：
 
 只含调研的这四个话题上，Mode A 没有贡献主动写入之外的新记忆（唯一另立的收尾门与已有内容重复）。它的实际作用是触发合并，改写 agent 写入的记忆（第 2.3 节）。
 
-dsh-agent-soul 是一个例外，但原因不在生成：它的第一轮被落进了另一段 Claude Code 会话的话题（[跨会话落位 Todo](../../todo/cross-conversation-topic-placement.md)），结算时材料混合了 4 轮 Claude Code 与 1 轮调研。这一次 Mode A 只从调研轮次提取了一条 agent 在回答里提到、但没有写入的环境事实（Windows 沙箱下目录写入被拒，用 `icacls /reset` 恢复），其余草稿都来自 Claude Code 的轮次，其中 2 条重复了 Claude Code 同一话题里主动写入的用户偏好。第 3.2 节的回放中，同一份材料再跑一次，Mode A 就复现了 9 条调研写入。
+dsh-agent-soul 是一个例外，但原因不在生成：它的第一轮被落进了另一段 Claude Code 会话的话题（跨会话落位 Todo（已删除，最后版本在 `f8fd7112`）），结算时材料混合了 4 轮 Claude Code 与 1 轮调研。这一次 Mode A 只从调研轮次提取了一条 agent 在回答里提到、但没有写入的环境事实（Windows 沙箱下目录写入被拒，用 `icacls /reset` 恢复），其余草稿都来自 Claude Code 的轮次，其中 2 条重复了 Claude Code 同一话题里主动写入的用户偏好。第 3.2 节的回放中，同一份材料再跑一次，Mode A 就复现了 9 条调研写入。
 
 ### 2.3 合并按新旧定主次，被动草稿成了骨架
 
@@ -246,7 +245,7 @@ Work Queue Runtime 已经把分类的原因写进工作记录并由 `work.failed
 
 - 同一个发现写进多条主动写入：属于 agent 写法，已由 DeeperResearch 工作区的 repo-deep-dive skill 改写处理（2026-11-02，不在本仓库）。
 - Mode A 在调研话题上仍然完整提取一遍，E 只在查重之后丢弃，模型调用的成本不变。
-- dsh-agent-soul 的调研被落进 Claude Code 话题，见[跨会话落位 Todo](../../todo/cross-conversation-topic-placement.md)；它不改变本文的结论。
+- dsh-agent-soul 的调研被落进 Claude Code 话题，见跨会话落位 Todo（已删除，最后版本在 `f8fd7112`）；它不改变本文的结论。
 
 ## 6. 验证方式与指标
 
@@ -333,5 +332,5 @@ v0.7.3 的三份计划都已实施并归档，本文不再跟踪以下事项：
 | 两种生成方式在统一架构中的兼容 | [统一的交互记忆](./unified-interaction-memory.md)（候选方向） |
 | 多条提取后被动提取的膨胀与低留存 | [被动提取膨胀 Todo](../../todo/passive-extraction-volume-and-retention.md) |
 | 第 5 节搁置项：Mode A 在调研话题上仍完整提取一遍 | 不单独跟踪；模型调用的成本随上一项的方向一并考虑 |
-| 第 5 节搁置项：跨会话落位 | [跨会话落位 Todo](../../todo/cross-conversation-topic-placement.md) |
+| 第 5 节搁置项：跨会话落位 | 跨会话落位 Todo（已删除，最后版本在 `f8fd7112`） |
 | 附录的处置建议 | 由 owner 经管理入口执行，不再跟踪；Gliding Horse 的记忆已由 owner 于 2026-11-04 依据调研报告重建 |

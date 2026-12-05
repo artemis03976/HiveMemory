@@ -13,7 +13,6 @@ related_docs:
   - docs/contracts/mcp.md
   - docs/help/claude-code-plugin.md
   - docs/ideas/task-process-table-and-registration-entry.md
-  - docs/todo/cross-conversation-topic-placement.md
 code_paths:
   - integrations/hivememory/connector/claude_code/
   - integrations/hivememory/connector/core/sync.py
@@ -84,7 +83,7 @@ last_reviewed: 2026-11-08
 非目标：
 
 - 回填已经丢失的续作。升级之后，每份会话记录至多补交游标之后的那一段（第 6 节）。
-- 派生会话第一轮的跨会话话题路由：它和其他会话的第一轮一样，由 Gateway 按交接说明判断，相关问题见 [Todo](../../todo/cross-conversation-topic-placement.md)。
+- 派生会话第一轮的跨会话话题路由：它和其他会话的第一轮一样，由 Gateway 按交接说明判断，相关问题见 Todo（已删除，最后版本在 `f8fd7112`）。
 - 把一次 Monitor 产生的多次事件合并为一轮。
 - Import Bus 的请求格式与 MCP 契约：空用户消息与 `subagent_message` 都已在现有契约内。
 - dsh 插件与 pi 扩展的代码不改动，它们从服务端规则自然受益。
@@ -180,7 +179,7 @@ ruff check . && black --check .
 
 - **依赖未公开的格式**：`turnOrigin` 的取值、`isMeta` 的 `peer` 条目，以及 `origin.handbackReportText` 都不是 Claude Code 公开承诺的格式。字段变化时唤醒条目不再被识别，退回到续作丢失的状态。
 - **Monitor 的轮次很碎**：一次 Monitor 调用可能产生多次事件，每次唤醒都是一轮。这些轮次续接在同一话题中，不新增话题，但交互数会增加。
-- **派生会话的话题可能归错**：它的第一轮只凭交接说明路由，可能落进别的会话的话题（[Todo](../../todo/cross-conversation-topic-placement.md)），也可能新开一个话题。
+- **派生会话的话题可能归错**：它的第一轮只凭交接说明路由，可能落进别的会话的话题（Todo（已删除，最后版本在 `f8fd7112`）），也可能新开一个话题。
 - **长时间后台任务**：上一轮的话题已经结算或被驱逐时，续作会新开一个无标题的话题。
 - **字段缺失的版本**：唤醒条目在旧版 Claude Code 中可能不带 `turnOrigin`，这类续作仍然丢失。本机记录中带 `turnOrigin` 的唤醒最早来自 2.1.304。
 

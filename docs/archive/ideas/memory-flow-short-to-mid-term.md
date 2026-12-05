@@ -41,7 +41,6 @@ related_docs:
   - docs/patchouli/artifacts.md
   - docs/todo/generation-dedup-decision-signal.md
   - docs/todo/passive-extraction-volume-and-retention.md
-  - docs/todo/cross-conversation-topic-placement.md
 last_reviewed: 2026-11-28
 ---
 
@@ -212,7 +211,7 @@ owner 每天实际使用 HiveMemory，这本身就是现成的长程试验场；
 - 读的一侧：日常路径上怎样送达、怎样从读者反推好的写入、使用中的反馈，只零星提过（[库的形状](../../plans/memory-library-shape-and-index.md)第 2.1 节）。
 - 现有记忆的去向：新流转上线时，旧库要不要重新整理、重新归类、挂进索引，没有讨论。
 - 被动记忆保留“进行中”的措辞、细节过细：不单独打补丁，随流转的重新设计处理；数量与保留率见[被动提取数量 Todo](../../todo/passive-extraction-volume-and-retention.md)。
-- 话题归并由 LLM 判定、不能保证合理：由[跨会话话题 Todo](../../todo/cross-conversation-topic-placement.md)跟踪。
+- 话题归并由 LLM 判定、不能保证合理：由跨会话话题 Todo（已删除，最后版本在 `f8fd7112`）跟踪。
 
 ## 6. 与其他文档的关系
 
