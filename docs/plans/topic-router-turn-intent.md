@@ -1,6 +1,6 @@
 ---
 title: 话题路由：先判断这一轮的意图，再选话题
-status: planned
+status: active
 owner: gateway
 target: v0.8.2
 scope: topic-router-turn-intent-in-prompt
@@ -202,3 +202,11 @@ python scripts/status_map.py check
 
 - [Gateway 分析](../gateway/analysis.md)：第 3 节写明路由先判断这一轮的意图再选话题、话题的粒度、理由先于选择，以及说明排在两个块之前的理由；“`reason` 只作观测”改为没有读取方（工作流的投影只取话题标识）；末段“不判断意图”改为不做检索意图的分类。
 - [短期记忆](../architecture/short-term-memory.md)：第 3 节“话题”一条写明粒度；第 5 节“由谁判断”写明路由先判断这一轮是继续、开启还是回到，承接上一轮的情境不等于继续。
+
+## 13. 实施与收尾记录
+
+- 2026-12-04 开始实施，分支 `docs/topic-router-turn-intent-plan`。
+- 阶段一：`i18n/prompts.py` 中英两份路由提示词改为第 3.4 节的写法。渲染函数、路由引擎与查询分析的提示词没有改动。
+- 测试：`test_gateway_prompt.py` 新增按中英两种语言参数化的排列用例。对改动前的提示词运行时两种语言都失败，改动后通过；现有的路由引擎与提示词用例没有改写。
+- 核对：用实现后的代码渲染两份模板，与第 3.4 节的中英全文逐字一致。
+- 验证：`pytest tests/unit tests/integration -q --tb=short -m "not live_llm and not e2e and not slow and not real_infra" -n auto --cov=hivememory --cov-fail-under=85` 3675 passed、1 skipped，覆盖率 95.02%；13 条警告都是 starlette 与 pydantic 的弃用提示，与本改动无关。`ruff`、`black --check`、`mypy`、`status_map.py check`、`git diff --check` 通过。
