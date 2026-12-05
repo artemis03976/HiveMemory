@@ -140,7 +140,7 @@ Patchouli 的权威据此落在记录上：谁说的、何时、依据什么、�
 - [写入意图的后续方向](./pending-intent-migration.md)（2026-11-16 已归档）：结算对账、意图持久化与"完整的生成材料"会落在断言层；生成材料的问题现由 v0.8 [写入链路](../../plans/memory-flow-write-path.md)第 5 节跟踪。
 - [全链路原始资料保存](../../ideas/PatchouliPageFoldingRawEvidenceDesign.md)与 [Turn 内上下文折叠](../../ideas/long-running-agent-intra-turn-context-folding.md)：分别对应轨迹层的保存承诺与长程 run 的分段。
 - 记忆价值体系的重新设计（[ROADMAP](../../ROADMAP.md) 第 4.7 节）："谁断言的、带着什么意图"是价值信号的一部分。
-- [导入轮次的跨会话话题路由 Todo](../../todo/cross-conversation-topic-placement.md)：时间线按会话划分后，材料不再跨会话混合，但话题路由本身仍要处理。
+- 导入轮次的跨会话话题路由 Todo（已删除，最后版本在 `f8fd7112`）：时间线按会话划分后，材料不再跨会话混合，但话题路由本身仍要处理。
 
 ## 7. 升级为计划的条件
 

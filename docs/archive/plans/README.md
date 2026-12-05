@@ -19,7 +19,6 @@ last_reviewed: 2026-12-04
 - 历史会话记录导入：让原始记录进入话题：原始会话记录按时间导入试验实例，话题机制照生产跑一遍；配置只由 HiveMemory 决定：2026-12-02，PR #265；删除前最后版本在 `04a554e4`；[把历史会话记录导入试验实例的话题](../../help/history-import.md)、[运行时事件与可观测性](../../components/observability.md)、[配置](../../system/configuration.md#2-来源与优先级)
 - 短期记忆：折叠只为一次性生成服务：折叠离开话题的生命周期，只在一次性生成沉淀时、在生成任务里压缩材料；主动写入改读进展记录与最近几轮，写进展记录读原文：2026-12-03，PR #266；删除前最后版本在 `804fe4e8`；[短期记忆](../../architecture/short-term-memory.md#44-折叠)、[记忆生成](../../patchouli/generation.md#31-mode-a被动观察--archive)
 - 话题路由：菜单为每个话题带上最后一轮：候选话题带上最后一轮的节选，与会话最近几轮组成 T 型上下文，菜单与会话最近轮次改用 XML 分块：2026-12-04，PR #267；删除前最后版本在 `6d21c7b0`；[Gateway 分析](../../gateway/analysis.md#3-topic-router只做选择)、[短期记忆](../../architecture/short-term-memory.md#5-一轮交互属于哪个话题)
-- 话题路由：先判断这一轮的意图，再选话题：提示词写明话题的粒度，路由先判断这一轮是继续、开启还是回到再选话题，理由先于选择，不变的说明排在菜单与会话块之前：2026-12-04，PR #268；删除前最后版本在 `8f1b74c9`；[Gateway 分析](../../gateway/analysis.md#3-topic-router只做选择)、[短期记忆](../../architecture/short-term-memory.md#5-一轮交互属于哪个话题)
 
 ## v0.8.1
 

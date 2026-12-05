@@ -10,7 +10,6 @@ related_docs:
   - docs/gateway/analysis.md
   - docs/architecture/short-term-memory.md
   - docs/system/import-bus.md
-  - docs/todo/cross-conversation-topic-placement.md
 ---
 
 # Decision Model 技术调研与 HiveMemory 话题路由评估
@@ -65,7 +64,7 @@ TypeSafe 的 **Jev 1.14**、Google 的 **Gemini Decision 1** 和 OpenAI 的 **GP
 
 **一次模型判断能看到什么。** Gateway 通过 Patchouli 取得当前 Workspace 中可见的活跃话题快照，默认不含空话题。每项给出 ID、标题、话题摘要，有进展记录时再附最近一条的前 200 字符（超长加省略号）。路由读取本轮用户消息和最近会话轮次（默认最多 3 轮用户／助手文本）。上一轮的 `topic_id` 供确定性续接使用，不渲染进提示词。系统在选定已有话题后才读取它的完整话题数据。给每个供应商比较时，应固定在这个时点和这些信息上。[Gateway 分析](../gateway/analysis.md) · [候选来源](../../src/hivememory/gateway/context.py) · [路由器](../../src/hivememory/engines/gateway/topic_router.py) · [节选规则](../../src/hivememory/core/models/topic.py)
 
-**为什么错一次会影响后面。** 仓库留有一个 v0.8.1 发布前的实际案例。dsh 新会话要求用 repo-deep-dive 调研 dsh-agent-soul，另一个 Claude Code 话题讨论的是 dsh 调研记忆质量和 repo-deep-dive 工具改进。首轮被并入后者，沉淀时 4 轮 Claude Code 与 1 轮 dsh 进入了同一份材料。历史问题记录还列出 9 条主动写入的贡献者多了 Claude Code。今天跨会话继续同一项工作仍是预期行为。判断归属时，需要看工作对象、目标和前后动作是否接得上。把真实延续拆成新话题同样会切断按话题读取进展的连续性，并占用有限的驻留名额。[历史案例与证据入口](../todo/cross-conversation-topic-placement.md) · [短期记忆](../architecture/short-term-memory.md)
+**为什么错一次会影响后面。** 仓库留有一个 v0.8.1 发布前的实际案例。dsh 新会话要求用 repo-deep-dive 调研 dsh-agent-soul，另一个 Claude Code 话题讨论的是 dsh 调研记忆质量和 repo-deep-dive 工具改进。首轮被并入后者，沉淀时 4 轮 Claude Code 与 1 轮 dsh 进入了同一份材料。历史问题记录还列出 9 条主动写入的贡献者多了 Claude Code。今天跨会话继续同一项工作仍是预期行为。判断归属时，需要看工作对象、目标和前后动作是否接得上。把真实延续拆成新话题同样会切断按话题读取进展的连续性，并占用有限的驻留名额。历史案例与证据入口（已删除，最后版本在 `f8fd7112`） · [短期记忆](../architecture/short-term-memory.md)
 
 以下是根据历史案例构造的一对评测题。两题共用候选“评估 dsh 调研记忆质量并改进 repo-deep-dive”，假定其余候选都无关。表内是人工预期，没有模型输出。
 
@@ -109,6 +108,6 @@ TypeSafe 的 **Jev 1.14**、Google 的 **Gemini Decision 1** 和 OpenAI 的 **GP
 - 按每千次完整路由估算**成本**，包含决策、命名、复判和实际发生的重试。分别报告已有话题直接通过、回到生成式路由、新建三类的调用次数及端到端 P50/P95、超时率和故障兜底率。v0.8.1 默认话题步骤预算为 3 秒，整次 Gateway 为 8 秒，串行复判和命名共享剩余时间。[Gateway 默认时限](../../src/hivememory/config/gateway.py)
 - 检验**对短期记忆的影响**需要观察错误如何累积。另选多轮轨迹按原时间顺序回放（保留同一 Workspace 各会话的交错），让每套策略产生自己的后续候选和新题描述。观察无关交互混入同一话题、同一工作散落几个话题，以及进展记录是否仍能接回原任务。把第一处路由错误和后续受影响轮次分开。
 
-**采纳判断。** 最有说服力的结果，是在相近的真实跨会话续接率下，相对于现行路由稳定减少误并，且加上复判与命名后仍满足时间预算。如果只有明确续接的子集达到这个条件，应用范围就限于该子集。如果改进判据后的现行路由取得同样收益，优先采用更简单的改动。如果错误集中在候选缺失或进展失真，下一项工作应针对话题可见性或描述质量。跨会话判据的现有项目入口是[跨会话话题归属 Todo](../todo/cross-conversation-topic-placement.md)。
+**采纳判断。** 最有说服力的结果，是在相近的真实跨会话续接率下，相对于现行路由稳定减少误并，且加上复判与命名后仍满足时间预算。如果只有明确续接的子集达到这个条件，应用范围就限于该子集。如果改进判据后的现行路由取得同样收益，优先采用更简单的改动。如果错误集中在候选缺失或进展失真，下一项工作应针对话题可见性或描述质量。跨会话判据原来的项目入口是跨会话话题归属 Todo（已删除，最后版本在 `f8fd7112`）。
 
 **本地核验。** 对发布标签与当前检出的 Gateway 相关源码核对后，运行 `pytest tests/unit/engines/gateway/test_topic_router.py tests/unit/gateway/test_workflow.py tests/unit/prompts/test_gateway_prompt.py -q`，36 项通过，覆盖候选约束、新题元数据、指定话题、空消息、被动导入、失败续接及提示词材料。这些是行为契约测试。真实语义质量、厂商端点在部署网络中的可用性和整体收益仍待上述回放验证。[路由器测试](../../tests/unit/engines/gateway/test_topic_router.py) · [工作流测试](../../tests/unit/gateway/test_workflow.py) · [提示词测试](../../tests/unit/prompts/test_gateway_prompt.py)

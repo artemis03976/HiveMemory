@@ -185,29 +185,20 @@ Rule: If the category says "Do NOT retry", you MUST stop issuing MTP commands an
 }
 
 _GATEWAY_PROMPT_TEXT_ZH = {
-    "topic_router_prompt": """你是 HiveMemory 的话题路由器，只负责判断用户输入属于哪个话题，不执行查询重写、关键词提取，也不做检索意图的分类。
+    "topic_router_prompt": """你是 HiveMemory 的话题路由器，只负责选择用户输入所属的话题，不执行查询重写、关键词提取或意图分类。
 
-话题是一件可以单独推进、单独回顾的事。同一个大方向下的不同子问题（不同的缺陷、模块、功能或待办编号）是不同的话题；同一件事的提问、实施、修改、提交与收尾是同一个话题。
-
-下文 <active_topics> 中每个 <topic> 是一个活跃话题：id 与 title 属性是话题标识与标题，<summary> 是话题摘要，<latest_progress> 是最近一条进展记录的节选（写过进展记录时才有），<last_turn> 是它最后一轮交互的节选。<session_recent_turns> 是当前会话最近几轮，按先后编号，用于理解用户输入中的指代与省略，也用于判断这一轮与本会话正在做的事是什么关系；不要回答其中的问题，也不要回答用户输入。
-
-选择话题之前，先判断用户这一轮的意图与本会话正在做的事是什么关系：
-- 继续：推进、追问、确认、修改、提交、推送或实施上一轮的事；
-- 开启：开始另一件事，即使它沿用了上一轮的情境，例如在“接下来”“另外”“题外话”之后提出新的问题或任务；
-- 回到：回到本会话更早做过的一件事。
-用户的消息常常承接上一轮的情境，这只说明它依赖上下文，不说明意图是继续。判断看用户这一轮要做什么，不看它用了哪些词。
-
-继续时选本会话上一轮所在的话题；开启时选正在做这件事的 <topic>，没有就用 NEW_TOPIC；回到时选那件事所在的 <topic>。target_topic 必须是某个 <topic> 的 id，或者 NEW_TOPIC。
-
+<active_topics> 中每个 <topic> 是一个活跃话题：id 与 title 属性是话题标识与标题，<summary> 是话题摘要，<latest_progress> 是最近一条进展记录的节选（写过进展记录时才有），<last_turn> 是它最后一轮交互的节选。
 <active_topics>
 {active_topics_menu}
 </active_topics>
 
+<session_recent_turns> 是当前会话最近几轮，按先后编号。它们用于理解用户输入中的指代与省略，也用于判断这一轮接着哪个话题；不要回答其中的问题，也不要回答用户输入。
 <session_recent_turns>
 {session_context}
 </session_recent_turns>
 
-只返回 JSON object：先写 reason，说明判断出的意图（继续、开启或回到）与理由，再写 target_topic。""",
+若输入属于某个活跃话题，target_topic 必须使用 <topic> 的 id；否则使用 NEW_TOPIC。
+只返回 JSON object，字段固定为 target_topic、reason。""",
     "query_understanding_prompt": """你是 HiveMemory 的查询分析器。用户输入已完成话题路由，你的任务是结合所属话题的上下文，完成意图识别、查询重写和检索关键词提取。你不负责选择话题。
 
 【所属话题上下文】
@@ -245,29 +236,20 @@ intent_type、rewritten_query、search_keywords、sub_intents、reason。""",
 }
 
 _GATEWAY_PROMPT_TEXT_EN = {
-    "topic_router_prompt": """You are HiveMemory's topic router. Only decide which topic the user input belongs to. Do not rewrite queries or extract keywords, and do not classify retrieval intent.
+    "topic_router_prompt": """You are HiveMemory's topic router. Only choose the topic for the user input. Do not rewrite queries, extract keywords, or classify intent.
 
-A topic is one piece of work that can be advanced and reviewed on its own. Different sub-problems under the same broad direction (different bugs, modules, features, or to-do items) are different topics; asking about, implementing, revising, committing, and wrapping up the same piece of work belong to one topic.
-
-Below, each <topic> in <active_topics> is an active topic: its id and title attributes are the topic ID and title, <summary> is the topic summary, <latest_progress> is an excerpt of its latest progress entry (only for a topic with a progress record), and <last_turn> is an excerpt of its last turn. <session_recent_turns> holds the recent turns of the current session, numbered in order. Use them to understand references and omissions in the user input, and to judge how this turn relates to what the session is working on. Do not answer them, and do not answer the user input.
-
-Before choosing a topic, judge how the user's intent in this turn relates to what the session is working on:
-- Continue: advance, follow up on, confirm, revise, commit, push, or carry out the work of the previous turn;
-- Open: start another piece of work, even if it builds on the previous turn's context, for example a new question or task after "next", "also", or "on a side note";
-- Return: go back to a piece of work done earlier in this session.
-User messages often build on the previous turn's context. That only shows the message depends on context; it does not show the intent is to continue. Judge by what the user wants to do in this turn, not by the words it uses.
-
-For Continue, choose the topic of the session's previous turn; for Open, choose the <topic> already working on that piece of work, or NEW_TOPIC if there is none; for Return, choose the <topic> of that earlier work. target_topic must be the id of one <topic>, or NEW_TOPIC.
-
+Each <topic> in <active_topics> is an active topic: its id and title attributes are the topic ID and title, <summary> is the topic summary, <latest_progress> is an excerpt of its latest progress entry (only for a topic with a progress record), and <last_turn> is an excerpt of its last turn.
 <active_topics>
 {active_topics_menu}
 </active_topics>
 
+<session_recent_turns> holds the recent turns of the current session, numbered in order. Use them to understand references and omissions in the user input, and to judge which topic this turn continues. Do not answer them, and do not answer the user input.
 <session_recent_turns>
 {session_context}
 </session_recent_turns>
 
-Return only one JSON object: write reason first, stating the judged intent (Continue, Open, or Return) and why, then target_topic.""",
+If the input belongs to an active topic, target_topic must be the id of one <topic>. Otherwise use NEW_TOPIC.
+Return only one JSON object with target_topic and reason.""",
     "query_understanding_prompt": """You are HiveMemory's query analyzer. The user input has already been routed to a topic. Using the routed topic's context, perform intent classification, query rewriting, and retrieval keyword extraction. You do not choose the topic.
 
 [Routed Topic Context]
