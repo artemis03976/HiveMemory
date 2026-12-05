@@ -41,6 +41,23 @@ def test_prompts_embed_session_context_or_empty_placeholder(build, language):
     assert without_session == with_session.replace(session_context, empty)
 
 
+@pytest.mark.parametrize("language", ["zh", "en"])
+def test_topic_router_prompt_keeps_every_instruction_before_the_blocks(language):
+    """菜单块与会话块每轮都变，提供商的前缀缓存只命中开头不变的部分：说明全部排在菜单块之前，
+    两个块之间只有标签，会话块之后只剩输出格式一句。"""
+    prompt = get_topic_router_system_prompt(
+        language=language, active_topics_menu="MENU", session_context="SESSION"
+    )
+
+    menu_end = prompt.index("MENU") + len("MENU")
+    session_start = prompt.index("SESSION")
+    assert prompt[menu_end:session_start] == "\n</active_topics>\n\n<session_recent_turns>\n"
+    after_blocks = prompt[session_start + len("SESSION") :].removeprefix(
+        "\n</session_recent_turns>\n\n"
+    )
+    assert after_blocks and "\n" not in after_blocks
+
+
 def test_filled_text_containing_a_placeholder_is_not_substituted_again():
     prompt = get_topic_router_system_prompt(
         active_topics_menu='<topic id="t1" title="讨论 {session_context} 的写法">',
