@@ -78,7 +78,7 @@ class ShortTermMemoryStore:
 
     退役的话题离开话题池，日志保留到最后一次沉淀完成后删除；其间只有 :meth:`append_settled`、
     :meth:`append_generated_memories`、:meth:`get_generated_memories`、:meth:`append_fold`、
-    :meth:`get_folds` 与 :meth:`delete` 还能找到它。
+    :meth:`get_folds`、:meth:`topic_of_interaction` 与 :meth:`delete` 还能找到它。
     """
 
     def __init__(self, port: ShortTermStoragePort) -> None:
@@ -86,6 +86,9 @@ class ShortTermMemoryStore:
         # 话题 ID 全局唯一，读取时再核对 Workspace 归属。
         self._topics: dict[str, TopicData] = {}
         self._retired: dict[str, TopicData] = {}
+        # 交互标识 → 收下这一轮的话题，覆盖日志还在的话题（池中的与等最后一次沉淀的退役话题）。
+        # 交互提交队列只在进程内，重启之后由这里回答一轮交互落在哪个话题；启动时从日志重建。
+        self._interaction_topics: dict[str, str] = {}
         # 保护“读当前值 → 追加 → 替换”的原子性。
         self._lock = threading.RLock()
 
@@ -123,6 +126,14 @@ class ShortTermMemoryStore:
         """话题当前的折叠记录；退役话题的日志删除之前同样交出，话题不存在时返回 ``None``。"""
         topic = self._get_including_retired(belong_to, topic_id)
         return None if topic is None else topic.folds
+
+    def topic_of_interaction(self, belong_to: WorkspaceIdentity, interaction_id: str) -> str | None:
+        """收下这一轮交互的话题；只认日志还在、属于 ``belong_to`` 的话题，找不到时返回 ``None``。"""
+        with self._lock:
+            topic_id = self._interaction_topics.get(interaction_id)
+            if topic_id is None or self._get_including_retired(belong_to, topic_id) is None:
+                return None
+            return topic_id
 
     def _get_including_retired(
         self, belong_to: WorkspaceIdentity, topic_id: str
@@ -181,7 +192,11 @@ class ShortTermMemoryStore:
             interaction_id=interaction_id,
             model_used=model_used,
         )
-        return self._append(belong_to, topic_id, record, apply_interaction)
+        with self._lock:
+            written = self._append(belong_to, topic_id, record, apply_interaction)
+            if written is not None and interaction_id is not None:
+                self._interaction_topics[interaction_id] = topic_id
+            return written
 
     def append_fold(
         self,
@@ -279,6 +294,11 @@ class ShortTermMemoryStore:
             self._port.delete(topic_id)
             self._topics.pop(topic_id, None)
             self._retired.pop(topic_id, None)
+            self._interaction_topics = {
+                interaction_id: owner
+                for interaction_id, owner in self._interaction_topics.items()
+                if owner != topic_id
+            }
             return True
 
     def _append[R: TopicLogRecord](
@@ -319,11 +339,11 @@ class ShortTermMemoryStore:
         topics: list[TopicData] = []
         retired: list[tuple[TopicData, TopicRetiredRecord]] = []
         rejected: list[str] = []
+        interaction_topics: dict[str, str] = {}
         for topic_id, lines in self._port.read_all().items():
             try:
-                topic, retired_record = replay_topic_log(
-                    topic_id, [decode_topic_record(line) for line in lines]
-                )
+                records = [decode_topic_record(line) for line in lines]
+                topic, retired_record = replay_topic_log(topic_id, records)
             except ValueError:
                 rejected_file = self._port.reject(topic_id)
                 logger.error(
@@ -340,9 +360,16 @@ class ShortTermMemoryStore:
                 retired.append((topic, retired_record))
             else:
                 self._port.delete(topic_id)
+                continue
+            interaction_topics.update(
+                (record.interaction_id, topic_id)
+                for record in records
+                if isinstance(record, TopicInteractionRecord) and record.interaction_id is not None
+            )
         with self._lock:
             self._topics.update((topic.topic_id, topic) for topic in topics)
             self._retired.update((topic.topic_id, topic) for topic, _ in retired)
+            self._interaction_topics.update(interaction_topics)
         return LoadedTopicLogs(topics=topics, retired=retired, rejected_files=rejected)
 
     async def check_health(self) -> StorageHealthComponent:

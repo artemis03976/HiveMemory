@@ -65,6 +65,20 @@ class TopicManagementService:
             return None
         return topic_data
 
+    async def topic_of_interaction(
+        self,
+        *,
+        identity_scope: IdentityScope,
+        interaction_id: str,
+    ) -> str | None:
+        """收下这一轮交互的话题标识，只在目标 Workspace 的话题中找。"""
+        scope = require_identity_scope(identity_scope)
+        return await self._bus.request(
+            PatchouliLocalRoutes.TOPIC_OF_INTERACTION,
+            interaction_id,
+            belong_to=scope.workspace_identity,
+        )
+
     async def settle_and_retire_topic(
         self,
         *,

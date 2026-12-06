@@ -55,8 +55,8 @@ def _new_topic_outcome() -> GatewayDecisionOutcome:
 class _Harness:
     """被测 root 交互 API 与它所在的 Patchouli 提交队列，以及 Gateway 替身的输入与回答。
 
-    应用函数把交互应用到请求的话题（``NEW_TOPIC`` 建立为 ``topic-new``）；
-    ``apply_failures`` 中的异常依次让应用失败，``apply_gate`` 不为空时应用
+    应用函数把交互应用到请求的话题（``NEW_TOPIC`` 建立为 ``topic-new``），并像话题日志一样
+    在 ``received`` 中记下交互标识落在哪个话题；``apply_failures`` 中的异常依次让应用失败，``apply_gate`` 不为空时应用
     等它放行。``waiting`` 在 root API 开始等待已接纳的交互时置位。
     """
 
@@ -66,6 +66,7 @@ class _Harness:
     gateway_outcome: object = field(default_factory=_new_topic_outcome)
     gateway_calls: list[dict] = field(default_factory=list)
     applied: list[dict] = field(default_factory=list)
+    received: dict[str, str] = field(default_factory=dict)
     apply_failures: list[Exception] = field(default_factory=list)
     apply_gate: asyncio.Event | None = None
     waiting: asyncio.Event = field(default_factory=asyncio.Event)
@@ -100,7 +101,9 @@ async def harness() -> AsyncIterator[_Harness]:
         if ref[0].apply_failures:
             raise ref[0].apply_failures.pop(0)
         target = kwargs["target_topic_id"]
-        return "topic-new" if target == "NEW_TOPIC" else target
+        topic_id = "topic-new" if target == "NEW_TOPIC" else target
+        ref[0].received[kwargs["interaction_id"]] = topic_id
+        return topic_id
 
     queue = InteractionSubmissionQueue(apply)
     submissions = InteractionSubmissionService(interaction_queue=queue)
@@ -112,6 +115,11 @@ async def harness() -> AsyncIterator[_Harness]:
         return await submissions.wait_interaction(**kwargs)
 
     bus.register(PatchouliRoutes.INTERACTION_WAIT, wait)
+
+    async def topic_of_interaction(*, identity_scope, interaction_id):
+        return ref[0].received.get(interaction_id)
+
+    bus.register(PatchouliRoutes.TOPIC_OF_INTERACTION, topic_of_interaction)
 
     async def gateway(message, **kwargs):
         ref[0].gateway_calls.append({"message": message, **kwargs})
@@ -254,8 +262,9 @@ async def test_failed_turn_is_rerouted_and_resubmitted(harness):
 
 @pytest.mark.asyncio
 async def test_previous_interaction_topic_continues_last_session_turn(harness):
-    """给出上一轮的交互标识时，Gateway 收到的最后一轮带上它应用后实际所在的话题，供路由失败时续接。"""
-    await harness.submit("topic-prev", interaction_id="import_0")
+    """给出上一轮的交互标识时，Gateway 收到的最后一轮带上收下它的话题，供续接上一轮；上一轮在
+    后端重启之前应用、提交队列已不记得它时，同样由话题日志查到。"""
+    harness.received["import_0"] = "topic-prev"
     await harness.submit(
         PassiveTurnRouting(
             message="这一轮",

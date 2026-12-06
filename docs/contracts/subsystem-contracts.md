@@ -18,7 +18,7 @@ related_contracts:
 related_docs:
   - docs/workspace/README.md
   - docs/system/import-bus.md
-last_reviewed: 2026-12-03
+last_reviewed: 2026-12-06
 ---
 
 # 子系统公共契约
@@ -62,7 +62,7 @@ process(
 ) -> GatewayProcessResult
 ```
 
-`GatewaySessionTurn`（`core.protocol.gateway`）是交给 Gateway 的最近若干轮：`user_message`、`assistant_text` 与该轮实际所在话题的 `topic_id`（不知道时为空）。它不携带会话 ID 或授权身份；`topic_id` 不进入模型提示词，只在话题路由失败时使用：Gateway 续接最近一轮的话题（该话题仍在本次的候选话题中时），否则按新话题兜底。任务进程从会话轮次的话题标注取得所在的话题；Import Bus 取上一轮写入时确定的话题，否则由 root API 在提交或确定话题的方法内查询上一轮的交互进度，取得它应用成功后实际所在的话题（第 3.6 节）。
+`GatewaySessionTurn`（`core.protocol.gateway`）是交给 Gateway 的最近若干轮：`user_message`、`assistant_text` 与该轮实际所在话题的 `topic_id`（不知道时为空）。它不携带会话 ID 或授权身份；`topic_id` 不进入模型提示词，只在话题路由失败时使用：Gateway 续接最近一轮的话题（该话题仍在本次的候选话题中时），否则按新话题兜底。任务进程从会话轮次的话题标注取得所在的话题；Import Bus 取上一轮写入时确定的话题，否则由 root API 在提交或确定话题的方法内，以上一轮的交互标识经 `patchouli.public.topic.of_interaction` 查收下它的话题（第 3.6 节）。
 
 `designated_topic_id` 是用户为这一轮指定的话题，只由任务进程从 chat 请求的 `topic_id` 传入，Import Bus 不传。它在本次候选话题中时，决定的 `target_topic_id` 就是它，不调用话题路由模型；不在候选中时 Gateway 抛出 `DesignatedTopicUnavailableError`（`gateway.topic.designated_unavailable`，Workspace 领域错误），不返回决定，也不按话题路由失败兜底（[Gateway 工作流](../gateway/workflow.md#22-decision-前缀)、[错误模型](./error-model.md#42-gateway)）。
 
@@ -203,7 +203,7 @@ interaction.wait(*, identity_scope, interaction_id, timeout_seconds: float | Non
 root API 的提交交互 `submit_interaction(*, target_workspace, participant, payload, interaction_id, origin, topic, timeout_seconds=None, actor)` 在入口 root 授权一次，目标不是 `system` 驻留的 Workspace 时在任何查询、路由与提交之前拒绝。方法内依次：
 
 1. 按 `interaction_id` 查进度：已应用或超出保留窗口的直接返回此前已接纳的结局；仍在应用的等待到终态或时限，等待的结果（包括应用失败）作为这次的结局交回。两者都不再路由与提交：重新路由可能选中另一个话题，让同一交互的再次提交被队列判为冲突。
-2. 只有未接纳或应用失败的交互才确定目标并提交。话题来源 `topic` 三选一：已确定的真实话题标识（任务进程冻结的派发话题，或 Import Bus 写入时确定的话题）；Gateway 的决定，目标为 `NEW_TOPIC` 时话题在交互应用时建立；一轮待路由的外部交互（`PassiveTurnRouting`：用户消息、最近几轮，以及上一轮所在的话题或上一轮的交互标识），由方法以 Gateway 的 `PASSIVE_MEMORY` 模式路由，只给出上一轮的交互标识时先查它的进度，取得它应用后实际所在的话题。
+2. 只有未接纳或应用失败的交互才确定目标并提交。话题来源 `topic` 三选一：已确定的真实话题标识（任务进程冻结的派发话题，或 Import Bus 写入时确定的话题）；Gateway 的决定，目标为 `NEW_TOPIC` 时话题在交互应用时建立；一轮待路由的外部交互（`PassiveTurnRouting`：用户消息、最近几轮，以及上一轮所在的话题或上一轮的交互标识），由方法以 Gateway 的 `PASSIVE_MEMORY` 模式路由，只给出上一轮的交互标识时先经 `patchouli.public.topic.of_interaction` 查收下它的话题：话题日志记着每一轮的交互标识，进程重启之后同样查得到。
 3. 交给 `interaction.submit` 提交并等待应用，返回结局。
 
 Gateway 的异常原样传出，可恢复与否由调用方判断；`PASSIVE_MEMORY` 返回命令结果、已接纳的交互在等待时查不到都是契约违约，以 `RuntimeError` 传播。
@@ -394,7 +394,7 @@ Import Bus 由 System 拥有：`ImportBusService` 只认证系统的 root 工作
 
 - **交互标识**：`import_` 加上对（principal、user、Agent、来源、外部会话、外部轮次）规范化序列取 SHA-256 的前 32 位十六进制。同一轮重发得到同一标识，队列据此幂等；纳入认证通过的 actor，使代表不同用户或 Agent 的连接器不会撞号。
 - **串行与查重**：同一（user、Agent、来源、外部会话）在单进程内按到达顺序串行，串行范围包含封口与那一次 root 提交（其中依次是进度查询、Gateway、提交与等待应用）；不同会话可以并发。没有输出的轮次在门内直接跳过，不查进度。其余轮次由 root API 的提交交互先查询进度：已应用（`succeeded`）或接纳过但结局已超出保留窗口（`unknown`）时返回 `duplicate`；仍在应用（`pending`）只继续等待，不再路由与提交——Gateway 的路由结果随提交写入，重新路由可能得到不同的提交而被队列判为冲突；未提交或应用失败的轮次才调用 Gateway 并（再次）提交。该契约不扩展为跨进程排序或持久化 mailbox。
-- **话题路由**：`session_turns` 取请求中最近若干轮的最后 `gateway.context_preparation.session_turn_limit` 轮；最近一轮带外部标识时，Import Bus 推导它的交互标识，取它写入时确定的话题，否则把交互标识交给 root API，由方法查询它应用成功后实际所在的话题，作为该轮的 `topic_id`。新话题以这一轮的用户消息建立，应用之后由 Patchouli 命名。
+- **话题路由**：`session_turns` 取请求中最近若干轮的最后 `gateway.context_preparation.session_turn_limit` 轮；最近一轮带外部标识时，Import Bus 推导它的交互标识，取它写入时确定的话题，否则把交互标识交给 root API，由方法向 Patchouli 查收下它的话题，作为该轮的 `topic_id`。新话题以这一轮的用户消息建立，应用之后由 Patchouli 命名。
 - **写入与读当前话题时确定话题**：`ImportBusService.place_turn(turn, *, actor, target_workspace) -> str` 为仍在进行的一轮（`InFlightTurn`：来源、外部会话与外部轮次、用户消息、最近几轮）确定话题并返回该话题的真实 id，供 MCP 写入与更新作为派发话题，也供 MCP 读 `topic:current` 时换成真实句柄。它与导入一样由系统经 root API 以 root 授权执行，使用同一交互标识推导与同一串行门：已确定话题时直接返回；否则经 root API 的为一轮确定话题，这一轮已应用时返回它所在的话题，已提交仍在应用时不返回话题、Import Bus 以 `apply_pending` 拒绝，其余以 `PASSIVE_MEMORY` 路由、经 `patchouli.public.topic.prepare` 确认或建立话题，Import Bus 登记已确定的话题。MCP 入口在 actor API 授权写入、更新或读取之后才请求确定话题。已确定话题的轮次回流时以该话题提交、不调用 Gateway，提交被接纳后取走登记（[Import Bus](../system/import-bus.md#47-写入与读当前话题时确定话题)）。
 - **事件**：导入的事件与 `TurnEvent` 同形（[数据模型](../architecture/data-model.md#49-交互记录turnevent-与-interactionpayload)），请求校验阶段执行同样的事件规则与一轮的不变量。助手正文、思考与调用可以带响应序号 `response_index`，原样转写，harness 没有记下响应边界时不带；旧服务端不认识这个字段，服务端须先于连接器升级。`verb` 只接受 `SEARCH`、`READ`、`WRITE`、`UPDATE`，只标在 HiveMemory 自身 MCP 工具的调用上，`READ` 与 `UPDATE` 必须带作用对象；生成视图对检索与读取只留一行摘要、不再渲染取回的记忆，写入与更新不渲染；其他外部工具调用只带 `tool_name`。用户消息由服务端写成序号为 0 的事件。
 

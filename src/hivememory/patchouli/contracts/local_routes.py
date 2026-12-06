@@ -267,6 +267,13 @@ class PatchouliLocalRoutes:
         """读取本话题生成的记忆；退役话题的日志删除之前同样交出，话题不存在时为空值。"""
         raise NotImplementedError  # 仅声明签名，不执行此函数。
 
+    @route("topic.of_interaction")
+    async def TOPIC_OF_INTERACTION(
+        interaction_id: str, *, belong_to: WorkspaceIdentity
+    ) -> str | None:
+        """收下这一轮交互的话题标识；只认日志还在的话题，找不到时为空值。"""
+        raise NotImplementedError  # 仅声明签名，不执行此函数。
+
     @route("topic.record_generated_memories")
     async def TOPIC_RECORD_GENERATED_MEMORIES(
         topic_id: str,
@@ -375,6 +382,7 @@ class PatchouliLocalRoutes:
         TOPIC_PREPARE,
         TOPIC_GET,
         TOPIC_GET_GENERATED_MEMORIES,
+        TOPIC_OF_INTERACTION,
         TOPIC_RECORD_GENERATED_MEMORIES,
         TOPIC_FOLD,
         TOPIC_RECORD_SETTLED,
