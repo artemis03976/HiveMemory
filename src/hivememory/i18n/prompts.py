@@ -226,8 +226,10 @@ _GATEWAY_PROMPT_TEXT_ZH = {
     "current_input_omitted": "…[已省略中间内容]…",
     "query_understanding_prompt": """你是 HiveMemory 的查询分析器。用户输入已完成话题路由，你的任务是结合所属话题的上下文，完成意图识别、查询重写和检索关键词提取。你不负责选择话题。
 
-【所属话题上下文】
+<routed_topic> 是用户输入已路由到的已有话题：标识与标题在属性里，子元素是话题摘要、最近一条进展记录与话题最近几轮（按先后编号）；没有已有话题的背景时为“无”。它只用于理解用户输入的背景与指代，不要回答其中的问题。
+<routed_topic>
 {topic_context}
+</routed_topic>
 
 <session_recent_turns> 是当前会话最近几轮，按先后编号。它们只用于理解用户输入中的指代与省略，不要回答其中的问题，也不要回答用户输入。
 <session_recent_turns>
@@ -241,7 +243,7 @@ _GATEWAY_PROMPT_TEXT_ZH = {
    - COMPOSITE：同一输入同时包含提问与需要记忆的陈述等多个意图。
 
 2. 检索优化重写 rewritten_query [关键]:
-   - 结合话题上下文与当前会话最近轮次消除指代（它/这个/那个/之前说的）。
+   - 结合 <routed_topic> 与 <session_recent_turns> 消除指代（它/这个/那个/之前说的）。
    - 禁止照抄用户的口语化提问（去掉"如何"、"帮我"、"怎么"等疑问/祈使词）。
    - 必须重写为"陈述句形态的知识点描述"或"假设性文档标题"，提取核心意图，补充潜在的上下文语境与相关领域术语。
    - 示例：
@@ -256,7 +258,7 @@ _GATEWAY_PROMPT_TEXT_ZH = {
 请严格返回一个 JSON object，不要输出 Markdown、代码块或解释文字。JSON 字段必须包含：
 intent_type、rewritten_query、search_keywords、sub_intents、reason。""",
     "active_topics_empty": "无",
-    "topic_context_empty": "无（新话题，暂无历史上下文）",
+    "topic_context_empty": "无",
     "session_context_empty": "无",
 }
 
@@ -302,8 +304,10 @@ Return only one line of valid JSON with intent first and target_topic second, wi
     "current_input_omitted": "…[middle omitted]…",
     "query_understanding_prompt": """You are HiveMemory's query analyzer. The user input has already been routed to a topic. Using the routed topic's context, perform intent classification, query rewriting, and retrieval keyword extraction. You do not choose the topic.
 
-[Routed Topic Context]
+<routed_topic> holds the existing topic the user input was routed to: its id and title are attributes, and its children are the topic summary, the latest progress entry, and the topic's recent turns numbered in order. It is "None" when there is no existing topic context. Use it only to understand the background and references of the user input; do not answer questions in it.
+<routed_topic>
 {topic_context}
+</routed_topic>
 
 <session_recent_turns> holds the recent turns of the current session, numbered in order. Use them only to understand references and omissions in the user input. Do not answer them, and do not answer the user input.
 <session_recent_turns>
@@ -317,7 +321,7 @@ Return only one line of valid JSON with intent first and target_topic second, wi
    - COMPOSITE: the input combines multiple intents, e.g. both a question and a statement worth remembering.
 
 2. Retrieval-optimized rewrite rewritten_query [CRITICAL]:
-   - Resolve coreferences (it/this/that/the previous one) using the topic context and the recent session turns.
+   - Resolve coreferences (it/this/that/the previous one) using <routed_topic> and <session_recent_turns>.
    - FORBIDDEN to verbatim copy the user's colloquial question (remove interrogative/imperative words like "how to", "help me", "how do I").
    - MUST rewrite into a "declarative knowledge description" or a "hypothetical document title", extracting the core intent and supplementing potential context and related domain terminology.
    - Examples:
@@ -332,7 +336,7 @@ Return only one line of valid JSON with intent first and target_topic second, wi
 Return exactly one JSON object. Do not output markdown, code fences, or prose. The JSON fields must include:
 intent_type, rewritten_query, search_keywords, sub_intents, reason.""",
     "active_topics_empty": "None",
-    "topic_context_empty": "None (new topic, no history yet)",
+    "topic_context_empty": "None",
     "session_context_empty": "None",
 }
 

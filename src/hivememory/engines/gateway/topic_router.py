@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import html
 from collections.abc import Sequence
 
 from hivememory.config.gateway import TopicRouterConfig
@@ -18,6 +17,7 @@ from hivememory.prompts.gateway import (
     get_topic_router_user_prompt,
     render_current_input,
     render_session_turns,
+    render_topic_element,
     render_turn_body,
 )
 from hivememory.utils.json_parser import JSONParseError, parse_llm_json
@@ -120,26 +120,28 @@ class TopicRouterEngine:
 
     @staticmethod
     def _render_topic(snapshot: TopicSnapshot, tag: str) -> str:
-        """一个候选话题渲染为 ``tag`` 元素：标识与标题在属性里，子元素是话题摘要、最近一条进展记录
-        的节选（写过进展记录时）与最后一轮的节选（收到过交互时），正文与属性都转义。
+        """一个候选话题渲染为 ``tag`` 元素：最近一条进展记录取节选（写过进展记录时），轮次只有最后
+        一轮的节选（收到过交互时）。
 
         最后一轮说明话题眼下在做什么：标题与摘要只在命名时写一次，进展记录又落后于最近几轮。
         """
-        lines = [
-            f'<{tag} id="{html.escape(snapshot.topic_id)}" '
-            f'title="{html.escape(snapshot.topic_title)}">',
-            f"<summary>{html.escape(snapshot.topic_summary, quote=False)}</summary>",
-        ]
-        if snapshot.progress_record:
-            progress = topic_excerpt(snapshot.progress_record[-1].text)
-            lines.append(f"<latest_progress>{html.escape(progress, quote=False)}</latest_progress>")
+        latest_progress = (
+            topic_excerpt(snapshot.progress_record[-1].text) if snapshot.progress_record else None
+        )
         last_turn = snapshot.last_turn_excerpt
-        if last_turn is not None:
-            lines.append("<last_turn>")
-            lines.append(render_turn_body(last_turn.user, last_turn.assistant))
-            lines.append("</last_turn>")
-        lines.append(f"</{tag}>")
-        return "\n".join(lines)
+        turns = (
+            f"<last_turn>\n{render_turn_body(last_turn.user, last_turn.assistant)}\n</last_turn>"
+            if last_turn is not None
+            else None
+        )
+        return render_topic_element(
+            tag,
+            topic_id=snapshot.topic_id,
+            title=snapshot.topic_title,
+            summary=snapshot.topic_summary,
+            latest_progress=latest_progress,
+            turns=turns,
+        )
 
     @staticmethod
     def _validate_result(

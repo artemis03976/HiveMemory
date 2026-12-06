@@ -102,9 +102,9 @@ async def test_analyze_parses_shared_result_and_renders_context() -> None:
 
 @pytest.mark.asyncio
 async def test_topic_context_has_the_latest_progress_entry_and_no_fold_summary() -> None:
-    """话题背景依次是标题、话题摘要、最近一条进展记录与交互记录最近几轮，正文都按
-    context_text_limit 从开头截断，回复只取最后一条助手消息，截掉了内容的地方写上截断提示；
-    折叠摘要与更早的进展记录不在其中。"""
+    """话题背景是 <routed_topic> 中的话题元素：标识与标题在属性里，子元素依次是话题摘要、最近
+    一条进展记录与交互记录最近几轮，正文都按 context_text_limit 从开头截断，回复只取最后一条
+    助手消息，截掉了内容的地方写上截断提示；折叠摘要与更早的进展记录不在其中。"""
     llm = ScriptedLLMService('{"intent_type":"RAG","rewritten_query":"重写结果"}')
     engine = QueryUnderstandingEngine(
         config=UserQueryAnalysisConfig(context_block_limit=1, context_text_limit=6),
@@ -116,8 +116,17 @@ async def test_topic_context_has_the_latest_progress_entry_and_no_fold_summary()
 
     system_prompt = llm.calls[-1].messages[0]["content"]
     assert (
-        "Docker 部署\n排查 Docker 部署问题\nlatest progress: 决定把内存限(已截断)\n"
-        "user: 那个报错怎么(已截断)\nassistant: 可以增加内存(已截断)"
+        "<routed_topic>\n"
+        '<topic id="topic-1" title="Docker 部署">\n'
+        "<summary>排查 Docker 部署问题</summary>\n"
+        "<latest_progress>决定把内存限(已截断)</latest_progress>\n"
+        "<recent_turns>\n"
+        '<turn n="1">\n'
+        "<user>那个报错怎么(已截断)</user>\n<assistant>可以增加内存(已截断)</assistant>\n"
+        "</turn>\n"
+        "</recent_turns>\n"
+        "</topic>\n"
+        "</routed_topic>"
     ) in system_prompt
     assert "已定位到内存溢出" not in system_prompt
     assert "定位到容器内存溢出" not in system_prompt
@@ -136,7 +145,13 @@ async def test_recent_turns_come_from_the_interaction_record_including_folded_on
     await engine.analyze("那个报错怎么修？", topic_data=_build_topic_data())
 
     system_prompt = llm.calls[-1].messages[0]["content"]
-    assert "user: 容器启动就退出\nassistant: 看一下日志\nuser: 那个报错怎么修？" in system_prompt
+    assert (
+        "<recent_turns>\n"
+        '<turn n="1">\n<user>容器启动就退出</user>\n<assistant>看一下日志</assistant>\n</turn>\n'
+        '<turn n="2">\n<user>那个报错怎么修？</user>\n<assistant>可以增加内存限制</assistant>\n'
+        "</turn>\n"
+        "</recent_turns>"
+    ) in system_prompt
 
 
 @pytest.mark.asyncio
@@ -192,11 +207,9 @@ async def test_analyze_respects_configurable_context_limits() -> None:
     await engine.analyze("查询", topic_data=_build_topic_data())
 
     system_prompt = llm.calls[-1].messages[0]["content"]
-    # block_limit=0 时不渲染任何历史轮次
-    assert "user: " not in system_prompt
-    assert "assistant: " not in system_prompt
-    # 标题与摘要仍渲染
-    assert "Docker 部署" in system_prompt
+    # block_limit=0 时不渲染任何历史轮次，标题与摘要仍渲染
+    assert "<recent_turns>" not in system_prompt
+    assert '<topic id="topic-1" title="Docker 部署">' in system_prompt
 
     engine = QueryUnderstandingEngine(
         config=UserQueryAnalysisConfig(context_block_limit=1, context_text_limit=4),
@@ -223,7 +236,7 @@ async def test_analyze_respects_configurable_context_limits() -> None:
 
     system_prompt = llm.calls[-1].messages[0]["content"]
     # text_limit=4 时历史文本被截断
-    assert "user: 上一轮用" in system_prompt
+    assert "<user>上一轮用(已截断)</user>" in system_prompt
     assert "上一轮用户输入的很长内容" not in system_prompt
 
 

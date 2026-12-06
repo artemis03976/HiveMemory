@@ -86,19 +86,22 @@ def test_topic_router_user_prompt_without_previous_topic_omits_the_block(languag
 
 
 @pytest.mark.parametrize("language", ["zh", "en"])
-def test_query_understanding_prompt_embeds_session_context_or_empty_placeholder(language):
+def test_query_understanding_prompt_embeds_materials_or_empty_placeholders(language):
+    """话题背景与会话轮次各在自己的外层元素中；没有时同一位置换成“无”，与其他块的写法一致。"""
+    topic_context = '<topic id="t1" title="登录页">\n<summary>修登录页</summary>\n</topic>'
     session_context = '<turn n="1">\n<user>修好登录页</user>\n</turn>'
 
-    with_session = get_query_understanding_system_prompt(
-        language=language, session_context=session_context
+    with_materials = get_query_understanding_system_prompt(
+        language=language, topic_context=topic_context, session_context=session_context
     )
-    without_session = get_query_understanding_system_prompt(language=language)
+    without_materials = get_query_understanding_system_prompt(language=language)
 
-    assert session_context in with_session
-    assert "{session_context}" not in with_session
-    # 没有会话轮次时，同一位置换成“无”的占位文本，其余内容不变。
+    assert f"<routed_topic>\n{topic_context}\n</routed_topic>" in with_materials
+    assert f"<session_recent_turns>\n{session_context}\n</session_recent_turns>" in with_materials
     empty = "无" if language == "zh" else "None"
-    assert without_session == with_session.replace(session_context, empty)
+    assert without_materials == (
+        with_materials.replace(topic_context, empty).replace(session_context, empty)
+    )
 
 
 def test_filled_text_containing_a_placeholder_is_not_substituted_again():
