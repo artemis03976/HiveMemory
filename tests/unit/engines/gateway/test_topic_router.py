@@ -15,6 +15,7 @@ from hivememory.engines.gateway.topic_router import (
     TopicRouterEngine,
     TopicRouterError,
 )
+from hivememory.infrastructure.llm.base import LLMCompletion, LLMUsage
 from tests.helpers.llm import DEFAULT_LLM_PARAMS, ScriptedLLMService, ScriptedResult
 from tests.helpers.workspace import make_identity_scope
 
@@ -40,11 +41,15 @@ def _router(*payloads: ScriptedResult) -> tuple[TopicRouterEngine, ScriptedLLMSe
 
 @pytest.mark.asyncio
 async def test_topic_router_selects_a_listed_topic() -> None:
-    router, llm = _router('{"intent":"continue","target_topic":"topic-1"}')
+    """选中候选中的话题，并带回提供商报告的这次调用的用量。"""
+    usage = LLMUsage(total_tokens=1230, prompt_tokens=1200, cached_prompt_tokens=1024)
+    router, llm = _router(
+        LLMCompletion(text='{"intent":"continue","target_topic":"topic-1"}', usage=usage)
+    )
 
     result = await router.route("继续实现", topic_snapshots=(_snapshot("topic-1"),))
 
-    assert result == TopicRoutingResult(topic_id="topic-1")
+    assert result == TopicRoutingResult(topic_id="topic-1", usage=usage)
     # 组件参数原样沿用，只追加 JSON 输出要求。
     assert llm.calls[-1].params == DEFAULT_LLM_PARAMS.model_copy(update={"json_output": True})
 

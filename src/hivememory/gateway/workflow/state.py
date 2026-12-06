@@ -20,6 +20,7 @@ from hivememory.engines.gateway.models import InterceptorResult
 from hivememory.gateway.analysis import UserQueryAnalysisResult
 from hivememory.gateway.context import CandidateTopics
 from hivememory.gateway.workflow.steps import GatewayStepResult
+from hivememory.infrastructure.llm.base import LLMUsage
 
 
 class ExecutionStateStatus(str, Enum):
@@ -64,6 +65,8 @@ class GatewayExecutionState:
     command_parse_result: CommandParseResult | None = None
     flow_end_reason: str | None = None
     topic_id: str | None = None
+    # 话题路由向模型要到有效选择时的用量；只写进终态事件，不进入快照与决策。
+    topic_routing_usage: LLMUsage | None = None
     routed_topic_data: TopicData | None = None
     user_query_analysis: UserQueryAnalysisResult | None = None
     status: ExecutionStateStatus = ExecutionStateStatus.RUNNING
@@ -77,6 +80,7 @@ class GatewayExecutionState:
             "l1_result",
             "command_parse_result",
             "topic_id",
+            "topic_routing_usage",
             "routed_topic_data",
             "user_query_analysis",
         }

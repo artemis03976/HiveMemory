@@ -39,6 +39,7 @@ from hivememory.gateway.workflow import (
     RecoverableGatewayError,
 )
 from hivememory.gateway.workflow.topology import build_gateway_workflow
+from hivememory.infrastructure.llm.base import LLMUsage
 from tests.helpers.workspace import make_identity_scope
 
 
@@ -290,6 +291,36 @@ async def test_declared_fallbacks_form_a_complete_conservative_decision() -> Non
     steps = list(completed["step_durations_ms"])
     assert len(steps) == 5
     assert [fallback["step_id"] for fallback in completed["fallbacks"]] == steps[1:]
+    # 话题不是模型选的，终态事件不带路由用量。
+    assert "topic_routing_usage" not in completed
+
+
+@pytest.mark.asyncio
+async def test_completed_event_reports_topic_routing_usage() -> None:
+    """话题路由由模型选出话题时，终态事件带上这次调用的输入、缓存命中与总 token 数。"""
+    events = RecordingRuntimeEventSink()
+    router = _Router()
+    router.route = AsyncMock(
+        return_value=TopicRoutingResult(
+            topic_id="topic-1",
+            usage=LLMUsage(total_tokens=1230, prompt_tokens=1200, cached_prompt_tokens=1024),
+        )
+    )
+    workflow = _make_workflow(provider=_Provider(), router=router, events=events)
+
+    await workflow.run(
+        "继续实现 Gateway",
+        identity_scope=make_identity_scope(user_id="u1"),
+        ingress_mode=GatewayIngressMode.PASSIVE_MEMORY,
+    )
+
+    completed = events.events[-1]
+    assert completed.event_type == RuntimeEventType.GATEWAY_WORKFLOW_COMPLETED.value
+    assert completed.data["topic_routing_usage"] == {
+        "prompt_tokens": 1200,
+        "cached_prompt_tokens": 1024,
+        "total_tokens": 1230,
+    }
 
 
 @pytest.mark.parametrize(

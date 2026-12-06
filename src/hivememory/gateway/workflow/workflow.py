@@ -27,6 +27,7 @@ from hivememory.gateway.workflow.steps import (
     GatewayWorkflowStep,
     RecoverableGatewayError,
 )
+from hivememory.infrastructure.llm.base import LLMUsage
 
 logger = logging.getLogger(__name__)
 
@@ -111,6 +112,7 @@ class GatewayWorkflow:
                 self._emit_completed(
                     outcome,
                     step_records,
+                    state.topic_routing_usage,
                     started_at,
                     workspace_id=workspace_id,
                 )
@@ -151,6 +153,7 @@ class GatewayWorkflow:
             self._emit_completed(
                 outcome,
                 step_records,
+                state.topic_routing_usage,
                 started_at,
                 workspace_id=workspace_id,
             )
@@ -175,7 +178,7 @@ class GatewayWorkflow:
                     "step_id": current_step_id,
                     "completed_steps": completed_steps,
                     "duration_ms": _elapsed_ms(started_at),
-                    **_step_summary(step_records),
+                    **_step_summary(step_records, state.topic_routing_usage),
                 },
             )
             raise
@@ -282,6 +285,7 @@ class GatewayWorkflow:
         self,
         outcome: GatewayProcessResult,
         step_records: list[tuple[str, float, str | None]],
+        routing_usage: LLMUsage | None,
         started_at: float,
         *,
         workspace_id: str,
@@ -290,7 +294,7 @@ class GatewayWorkflow:
             "duration_ms": _elapsed_ms(started_at),
             "completed_steps": len(step_records),
             "outcome_kind": outcome.kind,
-            **_step_summary(step_records),
+            **_step_summary(step_records, routing_usage),
         }
         if outcome.kind == "decision":
             data.update(
@@ -324,9 +328,16 @@ class GatewayWorkflow:
         )
 
 
-def _step_summary(step_records: list[tuple[str, float, str | None]]) -> dict[str, Any]:
-    """终态事件中的各步耗时与发生过的降级；降级很少出现，平时 ``fallbacks`` 为空列表。"""
-    return {
+def _step_summary(
+    step_records: list[tuple[str, float, str | None]], routing_usage: LLMUsage | None
+) -> dict[str, Any]:
+    """终态事件中的各步耗时与发生过的降级；降级很少出现，平时 ``fallbacks`` 为空列表。
+
+    话题路由向模型要到有效选择时另带 ``topic_routing_usage``；规则续接、指定话题、降级与
+    命令都没有这一项，有没有它就说明这一轮是不是由模型选的话题。命中率在离线汇总时按
+    缓存命中的输入 token 之和除以输入 token 之和计算，所以这里只记 token 数。
+    """
+    summary: dict[str, Any] = {
         "step_durations_ms": {step_id: duration for step_id, duration, _ in step_records},
         "fallbacks": [
             {"step_id": step_id, "reason": reason}
@@ -334,6 +345,13 @@ def _step_summary(step_records: list[tuple[str, float, str | None]]) -> dict[str
             if reason is not None
         ],
     }
+    if routing_usage is not None:
+        summary["topic_routing_usage"] = {
+            "prompt_tokens": routing_usage.prompt_tokens,
+            "cached_prompt_tokens": routing_usage.cached_prompt_tokens,
+            "total_tokens": routing_usage.total_tokens,
+        }
+    return summary
 
 
 def _elapsed_ms(started_at: float) -> float:

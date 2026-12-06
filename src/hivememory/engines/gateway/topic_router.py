@@ -80,7 +80,9 @@ class TopicRouterEngine:
             payload = parse_llm_json(content)
         except JSONParseError as exc:
             raise TopicRouterError("Topic Router 返回无效 JSON") from exc
-        return self._validate_result(payload, topic_snapshots)
+        return TopicRoutingResult(
+            topic_id=self._validate_result(payload, topic_snapshots), usage=completion.usage
+        )
 
     def _user_prompt(
         self,
@@ -143,8 +145,9 @@ class TopicRouterEngine:
     def _validate_result(
         payload: object,
         topic_snapshots: Sequence[TopicSnapshot],
-    ) -> TopicRoutingResult:
-        """只读 ``target_topic``：模型先写的 ``intent`` 只是让它先写出判断，与多给的字段一样不读取。"""
+    ) -> str:
+        """校验并返回选中的话题标识。只读 ``target_topic``：模型先写的 ``intent`` 只是让它先写出
+        判断，与多给的字段一样不读取。"""
         if not isinstance(payload, dict):
             raise TopicRouterError("Topic Router 未返回 JSON object")
         topic_id = payload.get("target_topic")
@@ -153,7 +156,7 @@ class TopicRouterEngine:
         allowed_ids = {snapshot.topic_id for snapshot in topic_snapshots}
         if topic_id != "NEW_TOPIC" and topic_id not in allowed_ids:
             raise TopicRouterError("Topic Router 返回了候选列表之外的话题")
-        return TopicRoutingResult(topic_id=topic_id)
+        return topic_id
 
 
 __all__ = ["TopicRouterEngine", "TopicRouterError"]

@@ -14,7 +14,7 @@ related_contracts:
   - docs/contracts/error-model.md
 related_docs:
   - docs/workspace/README.md
-last_reviewed: 2026-12-01
+last_reviewed: 2026-12-06
 ---
 
 # Gateway 固定工作流
@@ -155,6 +155,8 @@ Gateway 不接收 Chat Run 的取消句柄，也不轮询取消状态。Chat app
 
 Workflow 在组合根注入的 publisher 上发布 started、completed 和 failed RuntimeEvent，不逐步发事件：一次处理走固定的几步，绝大多数步骤耗时可以忽略、也不降级，逐步发事件只会让事件量成倍增长。各步的结果汇总在终态事件的 `data` 中：`step_durations_ms` 是按执行顺序的各步耗时，`fallbacks` 是发生过的降级（步骤名与原因），平时为空列表。终态事件另记录 outcome kind 与总耗时；命令结果还记录 `command_id`（解析失败时为解析出的命令名）；failed 另记录出错的步骤。原生 task cancellation 直接离开 Gateway，不发终态事件，也不伪装成 failed 观测：Gateway 事件归入所在的运行（任务进程或一轮导入），由那次运行的终态收尾。
 
+话题路由由模型选出话题时，终态事件还带这次调用的 token 用量：输入 token 数、其中命中提供商上下文缓存的部分（提供商没有报告时为 0）与总 token 数。路由的提示词按前缀缓存排布，命中多少直接决定它的延迟与花费，调试时需要看到。规则续接上一轮、取用指定的话题、路由降级与命令结果都没有这一项，所以有没有它就说明这一轮的话题是不是模型选的。事件只记 token 数，命中率在离线汇总时用命中之和除以输入之和：各次的输入长短不一，取各次比例的平均会让短请求与长请求同样有分量，与提供商按 token 计费的口径也对不上。
+
 RuntimeEvent sink 失败不得改变 Gateway 结果。观测字段也不进入公共 outcome。关于 RuntimeEvent 的统一边界见 [运行时事件与可观测性](../components/observability.md)。
 
 ## 8. 当前限制
@@ -166,7 +168,8 @@ RuntimeEvent sink 失败不得改变 Gateway 结果。观测字段也不进入�
 - 话题路由兜底续接上一轮时，用户恰在故障期间换了话题，这一轮会被归入旧话题；
 - 指定话题只认本次候选话题（与话题池列表一样默认不含空话题）：候选话题读取降级为空（例如存储暂时不可用）时，任何指定都以 `gateway.topic.designated_unavailable` 拒绝，调用方无法把它与话题确实已退役区分开；
 - 取消依赖被调用协程正确响应 asyncio cancellation，不能保证终止外部提供商已经接收的请求；
-- RuntimeEvent 可以解释发生了 fallback，但公共调用方不会直接得到逐 Step 诊断。
+- RuntimeEvent 可以解释发生了 fallback，但公共调用方不会直接得到逐 Step 诊断；
+- 话题路由的模型调用已经返回、回复却没有通过校验（JSON 无效、缺少目标话题或选了候选之外的话题）时，这次调用的 token 用量不进入事件；步骤超时时调用被取消，拿不到提供商报告的用量，提供商仍可能计费。
 
 这些限制与未来 Job Queue、动态任务编排不是同一问题。只有当 Gateway 入口决策本身出现稳定的并行需求时，才应扩展当前拓扑；不能为了未来 Agent 任务图而提前把 Gateway 变成通用工作流引擎。
 

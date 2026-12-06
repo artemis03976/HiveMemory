@@ -84,7 +84,7 @@ Provider 负责读取和类型验证，不做决策。Patchouli 若返回非 tup
 - 候选列表中的一个 `topic_id`；
 - `NEW_TOPIC`。
 
-结果只带话题标识。模型的输出多出其他字段（意图，或按旧的输出写出的理由、新话题的标题与摘要）时忽略，不算失败。模型返回候选列表外 ID、非 object 或缺少 target 时，Engine 抛出 `TopicRouterError`。LLM 服务报告的提供商失败（`ModelProviderError`，含超窗与提供商没有返回文本）和模型 JSON 解析失败也转为该能力错误，再由 workflow 按下文的兜底选择话题；未知程序错误、投影失败与取消继续传播。QueryUnderstanding 使用同样的窄分类，不把全部 Exception 当作模型不可用；两个 Engine 都不识别提供商 SDK 的异常类型。
+结果带选中的话题标识；调用了模型时，另带提供商报告的这次调用的 token 用量。用量只用于观测：workflow 把它写进终态事件，前缀缓存命中多少从这里看（[固定工作流](./workflow.md#7-观测不是控制面)第 7 节），它不进入决定。模型的输出多出其他字段（意图，或按旧的输出写出的理由、新话题的标题与摘要）时忽略，不算失败。模型返回候选列表外 ID、非 object 或缺少 target 时，Engine 抛出 `TopicRouterError`。LLM 服务报告的提供商失败（`ModelProviderError`，含超窗与提供商没有返回文本）和模型 JSON 解析失败也转为该能力错误，再由 workflow 按下文的兜底选择话题；未知程序错误、投影失败与取消继续传播。QueryUnderstanding 使用同样的窄分类，不把全部 Exception 当作模型不可用；两个 Engine 都不识别提供商 SDK 的异常类型。
 
 话题路由失败（能力错误、步骤超时或整次请求 deadline 在这一步耗尽）时，workflow 的兜底是续接上一轮：`session_turns` 最近一轮的 `topic_id` 仍在本次候选话题中时，路由到该话题；会话的第一轮、上一轮所在的话题未知、该话题已退役或被删除而不在候选中，或候选话题读取本身已降级为空时，按 `NEW_TOPIC` 兜底。同一会话的相邻轮次大多仍在同一话题上，续接比每次失败都新建话题归错的代价小；代价是用户恰在故障期间换话题时，这一轮会被归入旧话题。只认候选中的话题，保证兜底不会落到已经不存在的话题上。这一兜底在 Gateway 内实现，任务进程与 Import Bus 共用。
 
