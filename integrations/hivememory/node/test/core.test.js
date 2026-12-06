@@ -3,7 +3,7 @@ import { test } from 'node:test'
 
 import { HiveMemoryClient } from '../core/client.js'
 import { configFromEnv } from '../core/config.js'
-import { truncateReply } from '../core/memory-tools.js'
+import { capRecentText, finalAssistantMessage } from '../core/memory-tools.js'
 import { HARNESS as DSH } from '../dsh/index.js'
 import { HARNESS } from '../pi/index.js'
 
@@ -116,25 +116,20 @@ test('MCP failures are raised with a readable reason', async () => {
   await assert.rejects(new HiveMemoryClient(CONFIG, failing.fetchImpl).listTools(), /bad request/)
 })
 
-// 最后一条通常是工作完成的汇报；从整段回复的开头截，留下的只是过程播报。截掉了内容的地方写上
-// 截断提示，提示不计入字数。
-test('reply truncation starts from the last assistant message and keeps the beginning of each', () => {
-  const reply = messages => truncateReply([
-    { kind: 'tool_call', sequence: 1, content: '' },
-    ...messages.map((content, index) => ({ kind: 'assistant_message', sequence: index + 2, content })),
-  ])
+// 最后一条通常是工作完成的汇报，之前的多是过程播报；工具调用不算回复。
+test('the recent reply is only the last assistant message', () => {
+  const events = [
+    { kind: 'assistant_message', sequence: 1, content: '先读一下' },
+    { kind: 'tool_call', sequence: 2, content: '' },
+    { kind: 'assistant_message', sequence: 3, content: '结论' },
+  ]
 
-  // 都放得下：按先后以空行拼接，没有截断提示。
-  assert.equal(reply(['先读一下', '结论']), '先读一下\n\n结论')
-  // 最后一条本身放不下：只留它开头的部分，结尾写提示；更早的不取，开头单独一段写提示。
-  assert.equal(reply(['过程', '汇'.repeat(2500)]), `(truncated)\n\n${'汇'.repeat(2000)}(truncated)`)
-  // 最后一条放得下、前一条放不下：前一条只留开头并写提示，剩下的字数扣掉拼接用的空行。
-  assert.equal(
-    reply(['程'.repeat(500), '汇'.repeat(1990)]),
-    `${'程'.repeat(8)}(truncated)\n\n${'汇'.repeat(1990)}`,
-  )
-  // 最后一条恰好占满：更早的整条不取，只在开头写提示。
-  assert.equal(reply(['过程', '汇'.repeat(1999)]), `(truncated)\n\n${'汇'.repeat(1999)}`)
-  // 按字符计，不切开代理对。
-  assert.equal(reply(['😀'.repeat(2500)]), `${'😀'.repeat(2000)}(truncated)`)
+  assert.equal(finalAssistantMessage(events), '结论')
+  assert.equal(finalAssistantMessage([{ kind: 'tool_call', sequence: 1, content: '' }]), '')
+})
+
+// 长度与截断提示由 HiveMemory 渲染时决定，这里只截到传输上限，不写提示。
+test('recent text is capped by characters without splitting surrogate pairs or adding a marker', () => {
+  assert.equal(capRecentText('😀'.repeat(4001)), '😀'.repeat(4000))
+  assert.equal(capRecentText('短'), '短')
 })

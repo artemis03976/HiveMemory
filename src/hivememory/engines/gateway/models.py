@@ -21,7 +21,6 @@ class TopicRoutingResult(BaseModel):
     """TopicRouterEngine 的唯一输出。"""
 
     topic_id: str = "NEW_TOPIC"
-    reason: str = ""
 
     model_config = ConfigDict(frozen=True)
 

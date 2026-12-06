@@ -45,7 +45,7 @@ related_plans:
   - docs/archive/plans/codex-plugin-integration.md
   - docs/archive/plans/pi-plugin-integration.md
   - docs/archive/plans/claude-code-wake-turns.md
-last_reviewed: 2026-12-03
+last_reviewed: 2026-12-06
 ---
 
 # Import Bus
@@ -96,7 +96,7 @@ Import Bus 只向记忆网络输入：它不检索记忆，也不向调用方返
 | `user_message` | 该轮的用户消息 |
 | `events` | 用户消息之后的事件，与 `TurnEvent` 同形（[数据模型](../architecture/data-model.md#49-交互记录turnevent-与-interactionpayload)）：`kind`（`assistant_message`、`thought`、`subagent_message`、`tool_call`）、`sequence`（从 1 起严格递增）、`content`；`subagent_message` 是被委托的子 Agent 结束时交回的消息，只带 `content`；助手正文、思考与工具调用可以带 `response_index`（来自这一轮第几次模型响应，从 1 起，要么三种事件都带、要么都不带，随 `sequence` 单调不减）；工具调用另带轮内唯一的 `action_id`、`tool_name` 或 `verb`、`targets`、`tool_args`，有结局时带成对的 `status` 与 `result` |
 | `model_used` | 实际使用的模型名，可为空 |
-| `recent_turns` | 该轮之前的若干轮（`user_message`、`assistant_text`、可选 `external_turn_id`），只供 Gateway 路由，不进入交互记录 |
+| `recent_turns` | 该轮之前的若干轮（`user_message`、`assistant_text`、可选 `external_turn_id`；`assistant_text` 是该轮最后一条助手消息），只供 Gateway 路由，不进入交互记录；长度由服务端渲染提示词时截 |
 
 - 服务端把 `user_message` 写成序号为 0 的 `user_message` 事件；回复正文不单独上传，由事件中的助手正文得到。
 - 一次工具调用与它的结局是同一个 `tool_call` 事件：`status` 为 `success`，出错为 `error`，`result` 是结果正文；会话记录没有记下结果的调用不带结局（第 8.3 节）。
@@ -299,7 +299,7 @@ hook 同步运行但只做本地工作（登记会话记录、写结束记录、
 - 助手内容块 `text` → `assistant_message`，`thinking` → `thought`（没有正文的跳过：较新的模型默认只在本地记录签名），`tool_use` → `tool_call`（`action_id` 为调用标识，`tool_args` 为输入；本插件自身 MCP 工具的四种调用名归一化为 `SEARCH`、`READ`、`WRITE`、`UPDATE` 能力调用，不上传调用名，读取的 `aliases` 与更新的 `alias` 移出参数作为 `targets`，写入与更新的 `turn` 去掉；调用名由插件名与 server 名两个常量按 Claude Code 的规则拼出，其他工具写 `tool_name`）。`aliases` 不是非空的字符串列表、`alias` 不是非空字符串时（模型传错了参数，MCP server 已以工具错误拒绝），读取与更新按普通工具写出，否则服务端会因缺少作用对象拒绝整轮。用户条目中的 `tool_result` 按 `tool_use_id` 补全到同一轮的调用上，作为它的结局（`is_error` 为真时 `status` 为 `error`，否则为 `success`；`result` 为结果正文），找不到调用的结果跳过。同一条消息并行发出多个调用时，Claude Code 有时只记下最后一个的结果，其余调用因此没有结局，模型其实收到了它们的结果。同一条 API 消息按内容块分条增量写入，重复的块按消息标识与块位置去重，工具调用与结果按调用标识去重。
 - 响应序号：一条 API 消息是一次模型响应，助手正文、思考与调用的 `response_index` 按消息标识（`message.id`，缺失时取条目的 `uuid`）在本轮第一次写出事件的顺序从 1 编号，同一条消息分成的多个条目共用一个序号，没有写出事件的消息（例如只有思考签名）不占序号。在 owner 本机 1,218 轮会话记录上，同一消息的块从不出现在后一条消息之后，序号因此总是单调不减。
 - 回复正文不随轮次上传，服务端从助手消息事件得到；`model_used` 取最后一条助手条目的模型（`<synthetic>` 除外）。
-- `recent_turns` 取该轮之前最近三轮已确认轮次的用户消息、回复正文与 `external_turn_id`；用户消息与回复各截断到 2000 字符，避免一轮过大的内容拖着后续轮次一起超过请求体上限。用户消息从开头截，回复从这一轮最后一条助手正文开始往前取，与 HiveMemory 截自己会话的最近轮次规则相同（[Gateway 分析](../gateway/analysis.md)）。`PreToolUse` 补上的轮次信息以同一函数构造这些字段。
+- `recent_turns` 取该轮之前最近三轮已确认轮次的用户消息、这一轮最后一条助手消息与 `external_turn_id`。两段文字原样上传，只从开头截到 4,000 字的传输上限，避免一轮过大的内容拖着后续轮次一起超过请求体上限；截掉时不写提示：话题路由与查询分析读到的长度与截断提示由服务端渲染时决定（[Gateway 分析](../gateway/analysis.md)第 2 节），4,000 大于其中任何一处，被连接器截过的文字到服务端总会再被截一次。`PreToolUse` 补上的轮次信息以同一函数构造这些字段。
 - 子代理的条目记在单独的会话记录中，主会话记录里的子代理条目（`isSidechain`）也跳过：子代理中的写入事件不随主会话的一轮导入，主会话只导入委托子代理的那次工具调用。
 
 ### 8.4 结束判定与游标
@@ -363,7 +363,7 @@ hook 同步运行但只做本地工作（登记会话记录、写结束记录、
 | `node/dsh/turns.js` | 会话事件到导入轮次与在途轮次的投影、结局映射 |
 | `node/dsh/sync.js` | 同步循环与按会话保存的水位 |
 | `node/dsh/tools.js` | 记忆工具定义 |
-| `node/core/` | 与 pi 扩展共用：按 harness 取值的配置、MCP 调用与导入提交及结果分类、状态、日志、记忆工具的回声规则与最近轮次的截断 |
+| `node/core/` | 与 pi 扩展共用：按 harness 取值的配置、MCP 调用与导入提交及结果分类、状态、日志、记忆工具的回声规则与最近轮次的取法 |
 
 ### 9.2 触发与读取
 
@@ -441,7 +441,7 @@ hook 只做本地工作，网络提交交给后台同步进程，规则与第 8.
 - `UserMessage` 的文本是用户消息，一轮中有多条时按顺序以空行拼接，图片写占位；每条先按 Claude Code 连接器的同一张表去掉宿主附加的块（第 8.3 节），去掉后为空的不计入。模型输入中注入的环境上下文不在其中；提问工具的回答 `<send_user_message_question_reply>` 不在表中，原样保留。`AgentMessage` → `assistant_message`；`Reasoning` → `thought`（有原文取原文，否则取摘要，都没有时跳过）；`McpToolCall`、`CommandExecution`、`DynamicToolCall`、`FileChange`、`WebSearch` → `tool_call`（结局取条目状态，MCP 结果带 `isError` 时为 `error`）；等待子 Agent 的 `CollabAgentToolCall` 中已完成的子 Agent 消息 → `subagent_message`，其他子 Agent 调用 → `tool_call`。其他类型的条目不读取。
 - 不写响应序号：`item_completed` 条目只带自身的标识，没有每次模型请求的边界，并行调用按完成顺序写出，Codex 的轮次因此整轮一段。
 - 回声标记：`McpToolCall` 的 `server` 为 `hivememory` 时，四个记忆工具按 Claude Code 连接器的同一规则写为能力调用（第 8.3 节）。识别只看 server 名与工具名：用户在自己的配置中覆盖这个 server（第 10.5 节）时，Codex 记下的调用不带插件 ID。
-- `recent_turns` 的取法与截断与第 8.3 节相同。
+- `recent_turns` 的取法与第 8.3 节相同。
 
 ### 10.4 结局
 
@@ -504,7 +504,7 @@ pi 的会话记录是一棵树：条目以 `id` 与 `parentId` 相连，`/tree` 
 - 事件：助手消息的 `text` 块写为 `assistant_message`，有正文的 `thinking` 块写为 `thought`，`toolCall` 块写为 `tool_call`，结局按 `toolCallId` 取对应的工具结果消息（`isError` 为真时为 `error`），图片写占位；系统消息、其他扩展注入的消息、压缩与分支摘要、上下文编辑、模型切换等条目不读取。`model_used` 取最后一条助手消息的模型。
 - 响应序号：每条助手消息是一次模型响应，它的正文、思考与调用都带这一轮中它的序号（第几条助手消息，从 1 起）。
 - 回声标记：本扩展四个记忆工具的调用按第 8.3 节的同一规则写为能力调用；工具由扩展注册，工具名就是识别依据。
-- 最近轮次：当前分支上、这一轮开始之前最近三条本会话结束标记对应的轮次，截断与第 8.3 节相同。写入与读当前话题时补上的轮次信息以同一函数从同样的条目构造。
+- 最近轮次：当前分支上、这一轮开始之前最近三条本会话结束标记对应的轮次，取法与第 8.3 节相同。写入与读当前话题时补上的轮次信息以同一函数从同样的条目构造。
 
 | `agent_settled` 与最后一条助手消息 | 结局 |
 |:---|:---|

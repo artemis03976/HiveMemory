@@ -103,7 +103,7 @@ async def test_analyze_parses_shared_result_and_renders_context() -> None:
 @pytest.mark.asyncio
 async def test_topic_context_has_the_latest_progress_entry_and_no_fold_summary() -> None:
     """话题背景依次是标题、话题摘要、最近一条进展记录与交互记录最近几轮，正文都按
-    context_text_limit 截断，回复从最后一条助手正文开始往前取，截掉了内容的地方写上截断提示；
+    context_text_limit 从开头截断，回复只取最后一条助手消息，截掉了内容的地方写上截断提示；
     折叠摘要与更早的进展记录不在其中。"""
     llm = ScriptedLLMService('{"intent_type":"RAG","rewritten_query":"重写结果"}')
     engine = QueryUnderstandingEngine(
@@ -117,7 +117,7 @@ async def test_topic_context_has_the_latest_progress_entry_and_no_fold_summary()
     system_prompt = llm.calls[-1].messages[0]["content"]
     assert (
         "Docker 部署\n排查 Docker 部署问题\nlatest progress: 决定把内存限(已截断)\n"
-        "user: 那个报错怎么(已截断)\nassistant: (已截断)\n\n可以增加内存(已截断)"
+        "user: 那个报错怎么(已截断)\nassistant: 可以增加内存(已截断)"
     ) in system_prompt
     assert "已定位到内存溢出" not in system_prompt
     assert "定位到容器内存溢出" not in system_prompt

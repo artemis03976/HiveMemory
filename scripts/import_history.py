@@ -108,8 +108,7 @@ from connector.core.sync import (
     MAX_SERVER_ERRORS,
     RECENT_TEXT_LIMIT,
     STALE_SECONDS,
-    truncated_reply,
-    truncated_text,
+    final_assistant_message,
     turn_info,
 )
 from connector.core.transcript import TranscriptReader, TranscriptTurn, read_entries
@@ -483,8 +482,8 @@ def import_turn(
         "turn_id": item.turn.turn_id,
         "path": str(item.path),
         "started_at": item.started_at,
-        "user_message": truncated_text(item.turn.user_message, RECENT_TEXT_LIMIT),
-        "reply": truncated_reply(item.turn.events),
+        "user_message": item.turn.user_message[:RECENT_TEXT_LIMIT],
+        "reply": final_assistant_message(item.turn.events)[:RECENT_TEXT_LIMIT],
         "context": [turn_key(item.source, earlier.turn_id) for earlier in item.previous],
         "submit": {
             "kind": result.kind,

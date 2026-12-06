@@ -31,11 +31,9 @@ from hivememory.components.trace_context import (
 )
 from hivememory.core.errors import OperationDeniedError, ThreadEndedError, WorkspaceDomainError
 from hivememory.core.models import (
-    TURN_TEXT_MAX_CHARS,
     IdentityScope,
     MemoryAtom,
-    truncate_text,
-    truncate_turn_reply,
+    final_assistant_message,
 )
 from hivememory.core.protocol.gateway import (
     GatewayDecision,
@@ -659,10 +657,11 @@ class TaskProcessRunner:
 
 
 def _gateway_session_turn(turn: ConversationTurn) -> GatewaySessionTurn:
-    """会话的一轮交给 Gateway 时的样子：用户消息与回复截断，与外部 harness 上传的最近几轮相同。"""
+    """会话的一轮交给 Gateway 时的样子：用户消息与最后一条助手消息，与外部 harness 上传的最近几轮
+    相同；不在这里截，路由与查询分析渲染时各自截到自己的长度。"""
     return GatewaySessionTurn(
-        user_message=truncate_text(turn.payload.user_message, TURN_TEXT_MAX_CHARS),
-        assistant_text=truncate_turn_reply(turn.payload.turn_events, TURN_TEXT_MAX_CHARS),
+        user_message=turn.payload.user_message,
+        assistant_text=final_assistant_message(turn.payload.turn_events),
         topic_id=turn.topic_id,
     )
 

@@ -9,7 +9,6 @@ from hivememory.config.gateway import SystemGatewayConfig
 from hivememory.config.workspace import WorkspaceSessionConfig
 from hivememory.core.models import (
     OMNI_DOLL_PROFILE,
-    TURN_TEXT_MAX_CHARS,
     ActorIdentity,
     TopicSnapshot,
     TurnEvent,
@@ -128,12 +127,9 @@ async def test_interleaved_sessions_share_topic_but_not_cpu_or_gateway_history()
 
 
 @pytest.mark.asyncio
-async def test_gateway_receives_session_turns_truncated_like_external_recent_turns():
-    """交给 Gateway 的会话轮次截断：用户消息从开头截，回复从最后一条助手正文开始往前取。
-
-    外部 harness 上传的最近几轮由连接器这样截；HiveMemory 自己的会话不截时，一轮很长的回复会
-    整段进入路由与查询分析的提示词。
-    """
+async def test_gateway_receives_session_turns_as_user_message_and_last_assistant_message():
+    """交给 Gateway 的会话轮次是用户消息与最后一条助手消息，与外部 harness 上传的最近几轮相同；
+    这里不截，话题路由与查询分析渲染时各自截到自己的长度。"""
     access = make_access_composition(
         [make_actor_access_record(agent_id="a"), make_actor_access_record(agent_id="system")]
     )
@@ -176,13 +172,14 @@ async def test_gateway_receives_session_turns_truncated_like_external_recent_tur
         await collect_events(service, handle)
 
     [previous] = gateway_history[-1]
-    assert previous.user_message == "问" * TURN_TEXT_MAX_CHARS + "(已截断)"
-    assert previous.assistant_text == "(已截断)\n\n" + "汇" * TURN_TEXT_MAX_CHARS + "(已截断)"
+    assert previous.user_message == "问" * 2500
+    assert previous.assistant_text == "汇" * 2500
 
 
 @pytest.mark.asyncio
 async def test_gateway_routes_and_rewrites_with_session_history_without_exporting_it():
-    """真实 workflow 将同一会话历史嵌入两个 Engine 的 system 提示词，菜单保留，公共决定不携带历史。"""
+    """真实 workflow 把同一会话历史交给两个 Engine：话题路由把它与候选话题、本轮输入写进 user
+    消息，查询分析把它写进 system 提示词；两者都不把它作为对话消息发送，公共决定不携带历史。"""
     bus = GlobalSystemBus()
     scope = make_identity_scope()
     topic = TopicSnapshot(
@@ -202,7 +199,7 @@ async def test_gateway_routes_and_rewrites_with_session_history_without_exportin
     bus.register(PatchouliRoutes.TOPIC_LIST_ACTIVE, topics)
     bus.register(PatchouliRoutes.TOPIC_GET_DATA, get_topic)
     llm = ScriptedLLMService(
-        '{"target_topic":"topic-1","reason":"会话指代 Docker"}',
+        '{"intent":"open","target_topic":"topic-1"}',
         '{"intent_type":"RAG","rewritten_query":"Docker 容器如何重启","search_keywords":["Docker"]}',
     )
     service = GatewayService(
@@ -223,14 +220,15 @@ async def test_gateway_routes_and_rewrites_with_session_history_without_exportin
     )
     assert result.decision.target_topic_id == "topic-1"
     assert result.decision.rewritten_query == "Docker 容器如何重启"
-    assert len(llm.calls) == 2
-    for call in llm.calls:
-        # 会话历史只作参考材料出现在 system 提示词里，不作为对话消息发送。
-        assert [message["role"] for message in call.messages] == ["system", "user"]
-        assert call.messages[1]["content"] == "它怎么重启？"
-        assert (
-            "<user>Docker 容器已启动</user>\n<assistant>可以继续配置</assistant>"
-            in call.messages[0]["content"]
-        )
-    assert "Docker" in llm.calls[0].messages[0]["content"]
+    session_turn = "<user>Docker 容器已启动</user>\n<assistant>可以继续配置</assistant>"
+    router_call, analysis_call = llm.calls
+    # 会话历史只作参考材料，两次调用都只有 system 与一条 user 消息。
+    assert [message["role"] for message in router_call.messages] == ["system", "user"]
+    assert [message["role"] for message in analysis_call.messages] == ["system", "user"]
+    router_input = router_call.messages[1]["content"]
+    assert session_turn in router_input
+    assert '<topic id="topic-1" title="Docker">' in router_input
+    assert "<current_input>\n它怎么重启？\n</current_input>" in router_input
+    assert session_turn in analysis_call.messages[0]["content"]
+    assert analysis_call.messages[1]["content"] == "它怎么重启？"
     assert "session_turns" not in result.decision.model_dump()

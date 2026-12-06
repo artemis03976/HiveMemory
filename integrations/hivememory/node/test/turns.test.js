@@ -127,7 +127,7 @@ test('the import carries identity, outcome and recent turns from the current bra
   assert.deepEqual(body.recent_turns, [{ user_message: 'first', assistant_text: 'reply t1', external_turn_id: 't1' }])
 })
 
-test('the recent reply is taken from the last assistant message backwards', () => {
+test('the recent reply is only the last assistant message', () => {
   const session = new PiSession()
   runTurn(session, 't1', { body: s => s.assistant([{ type: 'text', text: '播'.repeat(2500) }]) })
   runTurn(session, 't2')
@@ -135,7 +135,7 @@ test('the recent reply is taken from the last assistant message backwards', () =
   const turns = sessionTurns(session.entries, session.sessionId)
   const [recent] = importBody(session.entries, session.sessionId, turns.at(-1), 'pi').recent_turns
 
-  assert.equal(recent.assistant_text, `${'播'.repeat(1990)}(truncated)\n\nreply t1`)
+  assert.equal(recent.assistant_text, 'reply t1')
 })
 
 test('the turn info at write time matches the fields the import later carries', () => {

@@ -13,7 +13,9 @@ from hivememory.core.models import FrozenDict, freeze_mapping
 class GatewaySessionTurn(BaseModel):
     """Gateway 分析专用的会话轮次；不携带会话 ID 或授权身份。
 
-    ``topic_id`` 是该轮实际所在的话题，只用于续接上一轮，不知道时为空；提示词不渲染它。
+    ``assistant_text`` 是该轮最后一条助手消息。交给 Gateway 时两段文字都不截，话题路由与查询分析
+    渲染时各自截到自己的长度。``topic_id`` 是该轮实际所在的话题，用于续接上一轮与单独给出上一轮
+    所在的话题，不知道时为空。
     """
 
     user_message: str

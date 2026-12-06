@@ -25,7 +25,7 @@
  *   模型切换等条目不读取。
  */
 
-import { RECENT_TURNS, toolCallFields, truncate, truncateReply } from '../core/memory-tools.js'
+import { RECENT_TURNS, capRecentText, finalAssistantMessage, toolCallFields } from '../core/memory-tools.js'
 
 // 导入轮次与写入时轮次信息中的来源标识。
 export const SOURCE = 'pi'
@@ -110,8 +110,8 @@ function turnInfo(byId, sessionId, turnId, userMessage, fromId) {
     external_turn_id: turnId,
     user_message: userMessage,
     recent_turns: previous.map(earlier => ({
-      user_message: truncate(earlier.userMessage),
-      assistant_text: truncateReply(earlier.events),
+      user_message: capRecentText(earlier.userMessage),
+      assistant_text: capRecentText(finalAssistantMessage(earlier.events)),
       // 服务端据此查出上一轮实际所在的话题，话题路由失败时续接。
       external_turn_id: earlier.turnId,
     })),

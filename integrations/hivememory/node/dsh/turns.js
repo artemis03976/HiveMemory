@@ -39,7 +39,7 @@
  * - 不认识的事件类型与内容块一律跳过，不报错。
  */
 
-import { RECENT_TURNS, toolCallFields, truncate, truncateReply } from '../core/memory-tools.js'
+import { RECENT_TURNS, capRecentText, finalAssistantMessage, toolCallFields } from '../core/memory-tools.js'
 
 // 导入轮次与写入时轮次信息中的来源标识。
 export const SOURCE = 'dsh'
@@ -120,8 +120,8 @@ export function turnInfo(sessionId, turns, index) {
     external_turn_id: String(turn.number),
     user_message: turn.userMessage,
     recent_turns: previous.map(earlier => ({
-      user_message: truncate(earlier.userMessage),
-      assistant_text: truncateReply(earlier.events),
+      user_message: capRecentText(earlier.userMessage),
+      assistant_text: capRecentText(finalAssistantMessage(earlier.events)),
       // 服务端据此查出上一轮实际所在的话题，话题路由失败时续接。
       external_turn_id: String(earlier.number),
     })),

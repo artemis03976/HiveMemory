@@ -16,7 +16,6 @@ import os
 import threading
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
 
 import pytest
 from connector.claude_code.reader import HARNESS as CLAUDE_CODE
@@ -31,7 +30,6 @@ from connector.core.sync import (
     RECENT_TEXT_LIMIT,
     STALE_SECONDS,
     TranscriptSync,
-    truncated_reply,
 )
 from connector.core.transcript import complete_size
 
@@ -522,12 +520,12 @@ def test_recent_turns_come_from_confirmed_turns_before_the_cursor(tmp_path):
     ]
 
 
-def test_recent_turn_text_is_truncated_for_routing_context(tmp_path):
-    """最近轮次只供路由理解上文：过长的正文截断，避免拖着后续轮次超过请求体上限。用户消息从开头
-    截；回复从最后一条助手正文开始往前取，最后一条本身就超过上限时，之前的过程播报不上传。"""
+def test_recent_turns_carry_the_last_assistant_message_and_cap_long_text_without_a_marker(tmp_path):
+    """最近轮次只上传用户消息与最后一条助手消息，之前的过程播报不并进来；过长的文字截到传输上限，
+    不写截断提示：长度与提示由 HiveMemory 渲染时决定。"""
     log = _log(tmp_path)
     log.prompt("p1", "长" * (RECENT_TEXT_LIMIT + 100))
-    log.assistant(text("先看测试"), text("汇" * (RECENT_TEXT_LIMIT + 100)), message_id="msg-p1")
+    log.assistant(text("先看测试"), text("结论"), message_id="msg-p1")
     log.turn("p2")
     log.turn("p3")
     transport = FakeTransport()
@@ -537,34 +535,8 @@ def test_recent_turn_text_is_truncated_for_routing_context(tmp_path):
     sync.sync(str(log.path))
 
     [recent] = transport.bodies[1]["recent_turns"]
-    assert recent["user_message"] == "长" * RECENT_TEXT_LIMIT + "(truncated)"
-    assert recent["assistant_text"] == "(truncated)\n\n" + "汇" * RECENT_TEXT_LIMIT + "(truncated)"
-
-
-@pytest.mark.parametrize(
-    ("messages", "expected"),
-    [
-        # 都放得下：按先后以空行拼接，没有截断提示。
-        (["先读一下", "结论"], "先读一下\n\n结论"),
-        # 最后一条本身放不下：只留它开头的部分，结尾写提示；更早的不取，开头单独一段写提示。
-        (["过程", "汇" * 2500], "(truncated)\n\n" + "汇" * RECENT_TEXT_LIMIT + "(truncated)"),
-        # 最后一条放得下、前一条放不下：前一条只留开头并写提示，剩下的字数扣掉拼接用的空行。
-        (["程" * 500, "汇" * 1990], "程" * 8 + "(truncated)\n\n" + "汇" * 1990),
-        # 最后一条恰好占满：更早的整条不取，只在开头写提示。
-        (["过程", "汇" * 1999], "(truncated)\n\n" + "汇" * 1999),
-    ],
-    ids=["all-fit", "last-too-long", "earlier-clipped", "earlier-dropped"],
-)
-def test_truncated_reply_starts_from_the_last_assistant_message(messages, expected):
-    """回复从最后一条助手正文开始往前取，每一条从它的开头截；截掉了内容的地方写上截断提示，
-    提示不计入字数；工具调用不算回复。"""
-    events: list[dict[str, Any]] = [{"kind": "tool_call", "sequence": 1, "content": ""}]
-    events += [
-        {"kind": "assistant_message", "sequence": index, "content": message}
-        for index, message in enumerate(messages, start=2)
-    ]
-
-    assert truncated_reply(events) == expected
+    assert recent["user_message"] == "长" * RECENT_TEXT_LIMIT
+    assert recent["assistant_text"] == "结论"
 
 
 def test_rewritten_transcript_resumes_after_last_confirmed_turn(tmp_path):

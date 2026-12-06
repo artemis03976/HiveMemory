@@ -11,8 +11,8 @@ from pydantic import BaseModel, ConfigDict, Field, field_serializer, model_valid
 
 from hivememory.core.models.interaction import (
     TurnRecord,
+    final_assistant_message,
     truncate_text,
-    truncate_turn_reply,
     turn_reply_text,
     turn_user_message,
 )
@@ -321,11 +321,11 @@ class TopicData(BaseModel):
 
 
 def _turn_excerpt(turn_number: int, block: LogicalBlock) -> TopicTurnExcerpt:
-    """一轮的节选：用户消息从开头截，回复从最后一条助手正文往前取，各截到话题池节选的长度。"""
+    """一轮的节选：用户消息与最后一条助手消息各从开头截到话题池节选的长度。"""
     return TopicTurnExcerpt(
         turn_number=turn_number,
         user=topic_excerpt(block.user_message),
-        assistant=truncate_turn_reply(block.turn_events, TURN_EXCERPT_MAX_CHARS),
+        assistant=topic_excerpt(final_assistant_message(block.turn_events)),
     )
 
 
