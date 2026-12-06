@@ -23,7 +23,7 @@ class PassiveTurnRouting:
     """一轮待路由的外部交互：用户消息与最近几轮。
 
     最近一轮的话题供续接上一轮：已知时写在最后一轮的 ``topic_id`` 上，否则可给出
-    ``previous_interaction_id``，路由前查它应用后所在的话题。
+    ``previous_interaction_id``，路由前向 Patchouli 查收下它的话题。
     """
 
     message: str
@@ -45,13 +45,13 @@ async def route_passive_turn(
     """
     session_turns = routing.session_turns
     if routing.previous_interaction_id is not None and session_turns:
-        previous = await global_bus.request(
-            PatchouliRoutes.INTERACTION_STATUS,
+        previous_topic_id = await global_bus.request(
+            PatchouliRoutes.TOPIC_OF_INTERACTION,
             identity_scope=scope,
             interaction_id=routing.previous_interaction_id,
         )
-        if previous is not None and previous.topic_id is not None:
-            last = session_turns[-1].model_copy(update={"topic_id": previous.topic_id})
+        if previous_topic_id is not None:
+            last = session_turns[-1].model_copy(update={"topic_id": previous_topic_id})
             session_turns = (*session_turns[:-1], last)
     result = await global_bus.request(
         GatewayPublicRoutes.PROCESS,

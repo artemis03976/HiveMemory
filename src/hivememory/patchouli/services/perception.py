@@ -559,6 +559,12 @@ class PerceptionFamiliar:
         """本话题生成的记忆，退役话题的日志删除之前同样交出；话题不存在时为 ``None``。"""
         return self._store.get_generated_memories(belong_to, topic_id)
 
+    async def topic_of_interaction(
+        self, interaction_id: str, *, belong_to: WorkspaceIdentity
+    ) -> str | None:
+        """收下这一轮交互的话题；话题日志记着每一轮的交互标识，进程重启之后同样查得到。"""
+        return self._store.topic_of_interaction(belong_to, interaction_id)
+
     async def fold(
         self,
         topic_id: str,

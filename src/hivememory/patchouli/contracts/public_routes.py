@@ -154,6 +154,17 @@ class PatchouliRoutes:
         """无副作用读取调用方可见的完整话题数据。"""
         raise NotImplementedError  # 仅声明签名，不执行此函数。
 
+    @route("patchouli.public.topic.of_interaction")
+    async def TOPIC_OF_INTERACTION(
+        *, identity_scope: IdentityScope, interaction_id: str
+    ) -> str | None:
+        """收下这一轮交互的话题标识；只认目标 Workspace 中日志还在的话题，找不到时为空值。
+
+        话题日志记着每一轮的交互标识，进程重启之后同样查得到。外部会话的下一轮据此续接上一轮
+        所在的话题。
+        """
+        raise NotImplementedError  # 仅声明签名，不执行此函数。
+
     @route("patchouli.public.memory.retrieve")
     async def MEMORY_RETRIEVE(request: RetrievalRequest) -> list[MemoryAtom]:
         """语义检索 backing（能力层授权 ``memory.search``），返回完整原子列表。"""
@@ -312,6 +323,7 @@ class PatchouliRoutes:
         AGENT_PROFILE_SEED_PRESETS,
         TOPIC_LIST_ACTIVE,
         TOPIC_GET_DATA,
+        TOPIC_OF_INTERACTION,
         MEMORY_RETRIEVE,
         MEMORY_RETRIEVE_BY_ALIASES,
         GET_AGENT_PROFILE,

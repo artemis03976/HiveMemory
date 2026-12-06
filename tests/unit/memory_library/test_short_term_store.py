@@ -205,6 +205,26 @@ def test_load_sorts_logs_into_pool_retired_and_rejected(tmp_path):
     assert remaining == {live.topic_id, pending.topic_id}
 
 
+def test_interaction_topic_is_found_by_interaction_id_while_the_log_exists(tmp_path):
+    """按交互标识查到收下这一轮的话题：读回日志之后仍查得到（交互提交队列只在进程内，重启后靠它），
+    话题退役、日志还在时仍查得到，删除之后与其他 Workspace 都查不到。"""
+    writer = _store(tmp_path)
+    topic = writer.create(_MAIN)
+    writer.append_interaction(_MAIN, topic.topic_id, block=_block("q1"), interaction_id="i-1")
+
+    store = _store(tmp_path)
+    store.load()
+    after_restart = store.topic_of_interaction(_MAIN, "i-1")
+    from_other_workspace = store.topic_of_interaction(_OTHER, "i-1")
+    store.retire(_MAIN, topic.topic_id, reason=TriggerReason.LRU_EVICTION)
+    after_retire = store.topic_of_interaction(_MAIN, "i-1")
+    store.delete(_MAIN, topic.topic_id)
+
+    assert (after_restart, after_retire) == (topic.topic_id, topic.topic_id)
+    assert from_other_workspace is None
+    assert store.topic_of_interaction(_MAIN, "i-1") is None
+
+
 def test_non_empty_listing_keeps_only_topics_with_interactions(tmp_path):
     """include_empty=False 按内容判断：还没有接收交互的话题不列出。"""
     store = _store(tmp_path)

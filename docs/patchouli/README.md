@@ -22,7 +22,7 @@ related_contracts:
   - docs/architecture/boundaries.md
 related_docs:
   - docs/workspace/README.md
-last_reviewed: 2026-12-03
+last_reviewed: 2026-12-06
 ---
 
 # Patchouli
@@ -122,7 +122,8 @@ Patchouli 的公开路由不保存跨调用的 scope 或身份。任务进程的
 
 Import Bus 是 System 的用例，把外部 harness 已经结束的一轮交互导入记忆网络；按外部会话串行、封口与可重试错误由它负责，查重、Gateway 路由与等待应用在它调用的 root API 方法内完成。它以与任务进程共用的封口函数把整轮记录封口为结构化 `InteractionPayload`，经 root API 交给 Patchouli 的公开路由，不持有提交队列：
 
-- `patchouli.public.interaction.status` 回答该交互在提交队列中的进度（`pending`、`succeeded` 附实际所在的话题、`failed`、`unknown`，未接纳时为空），root API 据此查重，并取上一轮实际所在的话题供 Gateway 话题路由失败时续接；
+- `patchouli.public.interaction.status` 回答该交互在提交队列中的进度（`pending`、`succeeded` 附实际所在的话题、`failed`、`unknown`，未接纳时为空），root API 据此查重；
+- `patchouli.public.topic.of_interaction` 回答一轮交互被哪个话题收下（只认日志还在的话题，找不到时为空），root API 据此取上一轮所在的话题，供外部会话的下一轮续接；
 - `patchouli.public.interaction.submit` 以来源 `import_bus` 提交并等待应用到终态或 `import_bus.apply_wait_seconds`，Gateway 判定新建话题时以这一轮的用户消息建立话题，Import Bus 只在应用成功后才确认这一轮；
 - `patchouli.public.interaction.wait` 等待已接纳、仍在应用的交互，重发时 root API 以它继续等待上一次提交；
 - `patchouli.public.topic.prepare` 为外部 harness 写入时的一轮确认或建立话题。

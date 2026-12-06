@@ -154,6 +154,10 @@ class PatchouliBridge:
                 self._public_api.topics.get_topic_data,
             ),
             RouteBinding.of(
+                PatchouliRoutes.TOPIC_OF_INTERACTION,
+                self._public_api.topics.topic_of_interaction,
+            ),
+            RouteBinding.of(
                 PatchouliRoutes.MEMORY_RETRIEVE,
                 self._public_api.memory.retrieve,
             ),

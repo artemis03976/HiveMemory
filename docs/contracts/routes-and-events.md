@@ -135,6 +135,7 @@ Patchouli 公共 handler 验证 scope 后拆分身份，内部服务、引擎与
 | `patchouli.public.get_agent_profile` | `get_agent_profile` | agent alias | 可以执行的 `AgentProfile`；缺失抛 `ResourceNotFoundError`，文件不合格或已停用抛 `ProfileResolutionError`（[错误模型](./error-model.md#45-memory-输入校验与存储错误)） |
 | `patchouli.public.topic.list_active` | `list_active_topics` | `identity_scope`、`include_empty` | `tuple[TopicSnapshot, ...]` |
 | `patchouli.public.topic.get_data` | `get_topic_data` | `identity_scope`、topic id | `TopicData | None`：只交出话题池中的话题，越域、已退役与已删除的都为 `None`；调用方是 Gateway 与 workspace 读取视图（agent 读话题句柄） |
+| `patchouli.public.topic.of_interaction` | `topic_of_interaction` | `identity_scope`、interaction id | `str | None`：收下这一轮交互的话题标识，只认目标 Workspace 中日志还在的话题（池中的，与等最后一次沉淀的退役话题），找不到时为 `None`；由话题日志回答，进程重启之后同样查得到；调用方是 root API 为外部交互路由时查上一轮所在的话题 |
 | `patchouli.public.topic.prepare` | `TopicManagementService.prepare_topic` | `identity_scope`、`target_topic_id`、这一轮的 `user_message` | 真实话题标识；已有话题确认存在并刷新驻留（不存在抛 `ResourceNotFoundError`），`NEW_TOPIC` 以标题“新建话题”、摘要为 `user_message`（压成一行、截到 200 字）建立新话题，池满时先按 LRU 结算（候选都被占用抛 `TopicBusyError`）；不检索 |
 | `patchouli.public.topic.settle_and_retire` | `settle_and_retire_topic` | `identity_scope`、`topic_id` | `TopicSettleResult` |
 | `patchouli.public.topic.delete` | `delete_topic` | `identity_scope`、topic id | `TopicDeleteResult` |

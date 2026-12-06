@@ -131,6 +131,8 @@ class _Harness:
     gateway_calls: list[dict] = field(default_factory=list)
     prepare_calls: list[dict] = field(default_factory=list)
     applied: list[tuple[InteractionPayload, dict]] = field(default_factory=list)
+    # 话题日志的替身：应用成功的交互标识落在哪个话题。
+    received: dict[str, str] = field(default_factory=dict)
 
     async def ingest(self, turn: ImportedTurn):
         return await self.ingestor.ingest(
@@ -182,13 +184,20 @@ async def _harness(
 
     async def recording_apply(payload, **kwargs):
         harness_ref[0].applied.append((payload, kwargs))
-        return await apply_handler(payload, **kwargs)
+        topic_id = await apply_handler(payload, **kwargs)
+        harness_ref[0].received[kwargs["interaction_id"]] = topic_id
+        return topic_id
 
     queue = InteractionSubmissionQueue(recording_apply, policy=queue_policy)
     submissions = InteractionSubmissionService(interaction_queue=queue)
     bus.register(PatchouliRoutes.INTERACTION_SUBMIT, submissions.submit_interaction)
     bus.register(PatchouliRoutes.INTERACTION_STATUS, submissions.interaction_status)
     bus.register(PatchouliRoutes.INTERACTION_WAIT, submissions.wait_interaction)
+
+    async def topic_of_interaction(*, identity_scope, interaction_id):
+        return harness_ref[0].received.get(interaction_id)
+
+    bus.register(PatchouliRoutes.TOPIC_OF_INTERACTION, topic_of_interaction)
 
     async def default_gateway(**kwargs):
         return GatewayDecisionOutcome(decision=_decision())
@@ -398,7 +407,7 @@ async def test_routing_input_carries_user_message_and_truncated_recent_turns() -
 
 @pytest.mark.asyncio
 async def test_last_recent_turn_carries_its_applied_topic_for_continuation() -> None:
-    """最近一轮带外部标识时，Gateway 收到它实际所在的话题，供路由失败时续接。"""
+    """最近一轮带外部标识时，Gateway 收到收下它的话题，供续接上一轮。"""
     async with _harness() as harness:
         first = await harness.ingest(_turn(external_turn_id="prompt-1"))
         await harness.queue.wait(first.interaction_id, timeout=2)
