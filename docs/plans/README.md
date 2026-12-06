@@ -3,7 +3,7 @@ title: Plans
 status: current
 owner: project
 scope: plan-rules-and-navigation-by-maturity
-last_reviewed: 2026-12-04
+last_reviewed: 2026-12-06
 ---
 
 # Plans

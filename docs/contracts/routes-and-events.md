@@ -30,7 +30,7 @@ related_contracts:
 related_docs:
   - docs/workspace/README.md
   - docs/system/import-bus.md
-last_reviewed: 2026-12-03
+last_reviewed: 2026-12-06
 ---
 
 # 公开路由与事件
@@ -312,7 +312,7 @@ Alice 在创建根 frame 前可推送 `context_compaction`，经 CPU 事件 sink
 | `user_message` | 该轮的用户消息；服务端写成序号为 0 的 `user_message` 事件 |
 | `events` | 用户消息之后的事件，与 `TurnEvent` 同形（[数据模型](../architecture/data-model.md#49-交互记录turnevent-与-interactionpayload)），`sequence` 从 1 起严格递增；`kind` 为 `assistant_message`、`thought`、`subagent_message` 或 `tool_call`，另有 `content`；`subagent_message` 是 harness 中被委托的子 Agent 结束时交回的消息，只带 `content`。助手正文、思考与工具调用可以带 `response_index`（来自这一轮第几次模型响应，从 1 起；一轮之内要么三种事件都带、要么都不带，随 `sequence` 单调不减），harness 没有记下响应边界时不带。工具调用必带轮内唯一的 `action_id`，带 `tool_name`、`tool_args`，有结局时带成对的 `status`（`success`，出错为 `error`）与 `result`。`verb` 只接受 `SEARCH`、`READ`、`WRITE`、`UPDATE`，只为 HiveMemory 自身 MCP 工具的调用设置（[MCP 记忆访问](./mcp.md#6-连接器调用名轮次信息与回声标记)），与 `tool_name` 互斥；`READ` 与 `UPDATE` 必须带非空的 `targets`。不接受 `produced_aliases`：写入与更新返回的 pending alias 只留在工具结果中 |
 | `model_used` | 实际使用的模型名，可为空；回复正文不单独上传，由事件中的助手正文得到 |
-| `recent_turns` | 该轮之前最近的若干轮（`user_message`、`assistant_text`、可选的 `external_turn_id`），只供 Gateway 路由，不进入交互载荷 |
+| `recent_turns` | 该轮之前最近的若干轮（`user_message`、`assistant_text`、可选的 `external_turn_id`；`assistant_text` 是该轮最后一条助手消息），只供 Gateway 路由，不进入交互载荷 |
 
 请求以 `X-Principal-ID` 声明连接器的 principal、以 `Authorization: Bearer` 携带接入凭据；用户与 Workspace 选择仍只来自统一请求头。
 

@@ -93,9 +93,8 @@ async def test_first_entry_writes_none_for_the_previous_record():
 
 @pytest.mark.asyncio
 async def test_naming_material_is_the_first_three_turns_with_user_message_and_reply_clipped():
-    """只读最先 3 轮；每轮的用户消息从开头截到 2,000 个字符，回复从最后一条助手正文开始往前取，
-    这里最后一条本身就超过上限，之前的过程播报不进材料；工具调用不进材料；用户消息为空的一轮照样
-    列出。标题与摘要去掉首尾空白后交回。"""
+    """只读最先 3 轮；每轮的用户消息与最后一条助手消息各从开头截到 2,000 个字符，之前的过程播报
+    与工具调用不进材料；用户消息为空的一轮照样列出。标题与摘要去掉首尾空白后交回。"""
     llm = ScriptedLLMService('{"title": " 修复失败的测试 ", "summary": " 排查并修复单元测试 "}')
     first = make_logical_block(
         turn_events=[
@@ -131,7 +130,7 @@ async def test_naming_material_is_the_first_three_turns_with_user_message_and_re
     assert user == (
         "[话题最先的几轮交互]\n"
         "[Turn 1]\n[User]: " + "问" * 2000 + "(已截断)\n"
-        "[Assistant]: (已截断)\n\n" + "答" * 2000 + "(已截断)\n\n"
+        "[Assistant]: " + "答" * 2000 + "(已截断)\n\n"
         "[Turn 2]\n[User]: \n[Assistant]: 后台任务完成了\n\n"
         "[Turn 3]\n[User]: 第三轮\n[Assistant]: 好"
     )

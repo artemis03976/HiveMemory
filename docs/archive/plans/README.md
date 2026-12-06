@@ -3,7 +3,7 @@ title: Archived Plans
 status: current
 owner: project
 scope: completed-or-superseded-plans
-last_reviewed: 2026-12-04
+last_reviewed: 2026-12-06
 ---
 
 # Archived Plans
@@ -19,6 +19,7 @@ last_reviewed: 2026-12-04
 - 历史会话记录导入：让原始记录进入话题：原始会话记录按时间导入试验实例，话题机制照生产跑一遍；配置只由 HiveMemory 决定：2026-12-02，PR #265；删除前最后版本在 `04a554e4`；[把历史会话记录导入试验实例的话题](../../help/history-import.md)、[运行时事件与可观测性](../../components/observability.md)、[配置](../../system/configuration.md#2-来源与优先级)
 - 短期记忆：折叠只为一次性生成服务：折叠离开话题的生命周期，只在一次性生成沉淀时、在生成任务里压缩材料；主动写入改读进展记录与最近几轮，写进展记录读原文：2026-12-03，PR #266；删除前最后版本在 `804fe4e8`；[短期记忆](../../architecture/short-term-memory.md#44-折叠)、[记忆生成](../../patchouli/generation.md#31-mode-a被动观察--archive)
 - 话题路由：菜单为每个话题带上最后一轮：候选话题带上最后一轮的节选，与会话最近几轮组成 T 型上下文，菜单与会话最近轮次改用 XML 分块：2026-12-04，PR #267；删除前最后版本在 `6d21c7b0`；[Gateway 分析](../../gateway/analysis.md#3-topic-router只做选择)、[短期记忆](../../architecture/short-term-memory.md#5-一轮交互属于哪个话题)
+- 话题路由：按上下文独立性判断、单列上一轮的话题与压缩会话轮次：离开前文也能单独回顾的事才是新话题，模型先判断意图再选话题，单列本会话上一轮所在的话题，固定说明独占 system；一轮回复的节选只取最后一条助手消息，会话最近几轮由路由渲染时截短，插件只上传原文：2026-12-06，PR #270；计划与实施在同一个 PR 中，计划正文在该 PR 的提交 `38bddb24`；[Gateway 分析](../../gateway/analysis.md#3-topic-router只做选择)、[短期记忆](../../architecture/short-term-memory.md#5-一轮交互属于哪个话题)、[Import Bus](../../system/import-bus.md)
 
 ## v0.8.1
 

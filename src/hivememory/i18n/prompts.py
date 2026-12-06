@@ -185,20 +185,45 @@ Rule: If the category says "Do NOT retry", you MUST stop issuing MTP commands an
 }
 
 _GATEWAY_PROMPT_TEXT_ZH = {
-    "topic_router_prompt": """你是 HiveMemory 的话题路由器，只负责选择用户输入所属的话题，不执行查询重写、关键词提取或意图分类。
+    "topic_router_prompt": """你是 HiveMemory 的话题路由器，只负责判断当前用户输入属于哪个话题，不执行查询重写、关键词提取或检索意图分类。
 
-<active_topics> 中每个 <topic> 是一个活跃话题：id 与 title 属性是话题标识与标题，<summary> 是话题摘要，<latest_progress> 是最近一条进展记录的节选（写过进展记录时才有），<last_turn> 是它最后一轮交互的节选。
-<active_topics>
-{active_topics_menu}
-</active_topics>
+话题粒度：
+- 离开前文也能独立推进、独立回顾的事，才是新话题；
+- 同一件事的推进、追问、顺带排查、修改、提交、打包与收尾，都留在同一个话题；
+- 边界模糊时，优先留在当前话题，不轻易拆碎。
 
-<session_recent_turns> 是当前会话最近几轮，按先后编号。它们用于理解用户输入中的指代与省略，也用于判断这一轮接着哪个话题；不要回答其中的问题，也不要回答用户输入。
+输入结构（位于 user 消息中）：
+- <other_topics>：其他活跃话题（按固定顺序排列，仅作候选）；
+- <session_prev_topic>：本会话上一轮所在的话题（会话首轮或该话题已离开池时无此块）；
+- <session_recent_turns>：本会话最近几轮，仅用于理解指代与判断延续，不要回答；
+- <current_input>：本轮用户输入，不要回答。
+
+判断步骤：
+先判断本轮意图（intent）：
+- continue：继续 <session_prev_topic> 的事，包括推进、追问、确认、顺带排查、修改、提交、推送、打包与收尾，或离开前文读不懂的短指令；
+- open：开启一件离开前文也能独立推进、独立回顾的新事（例如明确转向另一项任务、另一话题或题外话）；
+- return：明确回到 <other_topics> 中的某件旧事。
+
+选择规则：
+- continue 时，target_topic 必须选 <session_prev_topic> 的 id；
+- open 时，若 <other_topics> 已有正在做这件事的话题则选其 id，否则选 NEW_TOPIC；
+- return 时，选 <other_topics> 中对应话题的 id；
+- 没有 <session_prev_topic> 时（如会话首轮），只能选 open 或 return，从 <other_topics> 中选对应 id，没有正在做同一件事的就选 NEW_TOPIC。
+
+只输出一行合法 JSON，先写 intent 再写 target_topic，不要输出其他字段、解释或代码块：
+{"intent":"continue|open|return","target_topic":"<topic_id或NEW_TOPIC>"}""",
+    "topic_router_user_template": """<other_topics>
+{other_topics_menu}
+</other_topics>
+{session_prev_topic_block}
 <session_recent_turns>
 {session_context}
 </session_recent_turns>
 
-若输入属于某个活跃话题，target_topic 必须使用 <topic> 的 id；否则使用 NEW_TOPIC。
-只返回 JSON object，字段固定为 target_topic、reason。""",
+<current_input>
+{current_input}
+</current_input>""",
+    "current_input_omitted": "…[已省略中间内容]…",
     "query_understanding_prompt": """你是 HiveMemory 的查询分析器。用户输入已完成话题路由，你的任务是结合所属话题的上下文，完成意图识别、查询重写和检索关键词提取。你不负责选择话题。
 
 【所属话题上下文】
@@ -236,20 +261,45 @@ intent_type、rewritten_query、search_keywords、sub_intents、reason。""",
 }
 
 _GATEWAY_PROMPT_TEXT_EN = {
-    "topic_router_prompt": """You are HiveMemory's topic router. Only choose the topic for the user input. Do not rewrite queries, extract keywords, or classify intent.
+    "topic_router_prompt": """You are HiveMemory's topic router. Only choose which topic the current user input belongs to. Do not rewrite queries, extract keywords, or classify retrieval intent.
 
-Each <topic> in <active_topics> is an active topic: its id and title attributes are the topic ID and title, <summary> is the topic summary, <latest_progress> is an excerpt of its latest progress entry (only for a topic with a progress record), and <last_turn> is an excerpt of its last turn.
-<active_topics>
-{active_topics_menu}
-</active_topics>
+Topic granularity:
+- A new topic is a piece of work or discussion that can be advanced and reviewed independently without relying on the preceding context;
+- Continuing, following up on, troubleshooting along the way, editing, committing, packaging, or wrapping up the same matter stays in the same topic;
+- When the boundary is ambiguous, prefer staying in the current topic rather than splitting into small fragments.
 
-<session_recent_turns> holds the recent turns of the current session, numbered in order. Use them to understand references and omissions in the user input, and to judge which topic this turn continues. Do not answer them, and do not answer the user input.
+Input blocks (in the user message):
+- <other_topics>: other active topics in fixed order (candidates only);
+- <session_prev_topic>: the topic of the previous turn in this session (omitted on the first turn or when that topic left the pool);
+- <session_recent_turns>: recent turns of this session, used only to resolve references and judge continuity; do not answer them;
+- <current_input>: the current user input; do not answer it.
+
+Decision steps:
+First judge this turn's intent:
+- continue: continuing <session_prev_topic>, including advancing, asking follow-ups, confirming, troubleshooting along the way, editing, committing, pushing, packaging, wrapping up, or short commands that depend on prior context;
+- open: starting a new matter that can be advanced and reviewed independently of the preceding context (e.g., explicitly switching to another task, subject, or tangent);
+- return: explicitly returning to an earlier matter in <other_topics>.
+
+Selection rules:
+- For continue, target_topic must be the id of <session_prev_topic>;
+- For open, choose the id in <other_topics> already working on that same matter, or NEW_TOPIC if none;
+- For return, choose the matching id in <other_topics>;
+- When <session_prev_topic> is absent (e.g., first turn of a session), choose open or return: pick a matching id from <other_topics>, or NEW_TOPIC if none.
+
+Return only one line of valid JSON with intent first and target_topic second, with no extra fields, explanation, or code fences:
+{"intent":"continue|open|return","target_topic":"<topic_id or NEW_TOPIC>"}""",
+    "topic_router_user_template": """<other_topics>
+{other_topics_menu}
+</other_topics>
+{session_prev_topic_block}
 <session_recent_turns>
 {session_context}
 </session_recent_turns>
 
-If the input belongs to an active topic, target_topic must be the id of one <topic>. Otherwise use NEW_TOPIC.
-Return only one JSON object with target_topic and reason.""",
+<current_input>
+{current_input}
+</current_input>""",
+    "current_input_omitted": "…[middle omitted]…",
     "query_understanding_prompt": """You are HiveMemory's query analyzer. The user input has already been routed to a topic. Using the routed topic's context, perform intent classification, query rewriting, and retrieval keyword extraction. You do not choose the topic.
 
 [Routed Topic Context]

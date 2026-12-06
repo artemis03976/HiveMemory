@@ -7,8 +7,8 @@
 渲染并标上轮次号。进展记录按量触发，这段原文的长度已被限住，所以不读折叠摘要。
 
 命名：话题建立时标题是“新建话题”、摘要是第一轮的用户消息，用户消息为空或含糊时话题路由认不出
-它。命名读最先几轮的用户消息与回复（截法与交给话题路由的最近几轮相同，不含工具调用与思考），写出
-标题与一句话摘要；两项交回前截断，因为路由菜单与话题列表直接展示它们。
+它。命名读最先几轮的用户消息与每轮最后一条助手消息（各从开头截，不含工具调用与思考），写出标题与
+一句话摘要；两项交回前截断，因为路由菜单与话题列表直接展示它们。
 """
 
 from __future__ import annotations
@@ -23,9 +23,9 @@ from hivememory.core.models import (
     TURN_TEXT_MAX_CHARS,
     LogicalBlock,
     TopicProgressEntry,
+    final_assistant_message,
     topic_excerpt,
     truncate_text,
-    truncate_turn_reply,
 )
 from hivememory.engines.perception.material import format_turn_material, render_numbered_turn
 from hivememory.i18n import get_progress_record_prompt_text, get_topic_naming_prompt_text
@@ -148,8 +148,9 @@ class TopicWriter:
 
 
 def _render_naming_turn(number: int, block: LogicalBlock) -> str:
-    """命名材料中的一轮：截断之后的用户消息与回复，前面标上轮次号。"""
-    reply = f"[Assistant]: {truncate_turn_reply(block.turn_events, TURN_TEXT_MAX_CHARS)}"
+    """命名材料中的一轮：截断之后的用户消息与最后一条助手消息，前面标上轮次号。"""
+    last_message = final_assistant_message(block.turn_events)
+    reply = f"[Assistant]: {truncate_text(last_message, TURN_TEXT_MAX_CHARS)}"
     material = format_turn_material(truncate_text(block.user_message, TURN_TEXT_MAX_CHARS), [reply])
     return f"[Turn {number}]\n{material}"
 

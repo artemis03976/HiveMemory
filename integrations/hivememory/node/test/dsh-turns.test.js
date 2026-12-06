@@ -223,16 +223,16 @@ test('identity and recent turns come from the session and the closed turns befor
   })
 })
 
-test('recent turn texts are truncated by characters without splitting surrogate pairs', () => {
-  const long = '😀'.repeat(2001)
+test('recent turn texts are capped by characters without a truncation marker', () => {
+  const long = '😀'.repeat(4001)
   const log = new SessionLog().turn(1, long).startTurn(2).user('next')
 
   const [recent] = turnInfo(log.id, sessionTurns(log.snapshot()), 1).recent_turns
 
-  assert.equal(recent.user_message, `${'😀'.repeat(2000)}(truncated)`)
+  assert.equal(recent.user_message, '😀'.repeat(4000))
 })
 
-test('the recent reply is taken from the last assistant message backwards', () => {
+test('the recent reply is only the last assistant message', () => {
   const log = new SessionLog()
     .startTurn(1)
     .user('fix it')
@@ -244,5 +244,5 @@ test('the recent reply is taken from the last assistant message backwards', () =
 
   const [recent] = turnInfo(log.id, sessionTurns(log.snapshot()), 1).recent_turns
 
-  assert.equal(recent.assistant_text, `${'播'.repeat(1994)}(truncated)\n\ndone`)
+  assert.equal(recent.assistant_text, 'done')
 })

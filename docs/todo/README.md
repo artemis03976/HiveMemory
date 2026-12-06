@@ -3,7 +3,7 @@ title: Todo
 status: current
 owner: project
 scope: small-defects-and-technical-debt-rules-and-index
-last_reviewed: 2026-11-24
+last_reviewed: 2026-12-05
 ---
 
 # Todo
@@ -20,6 +20,7 @@ last_reviewed: 2026-11-24
 - [WorkspaceAsset Store 中没有生产调用方的方法](./workspace-asset-store-unused-methods.md)：只在测试中调用的方法，逐个补上使用方或删除；
 - [多条提取后被动提取的记忆膨胀与低留存](./passive-extraction-volume-and-retention.md)：被动提取新建过多、留存偏低的证据与度量；
 - [用户消息为空的一轮不开新话题](./empty-message-turns-open-no-topic.md)：新话题只由明确的用户请求开启，空消息的一轮没有可续接的话题时不新建；
+- [查询分析的话题背景改用 XML 分块](./query-understanding-topic-context-xml.md)：话题背景仍是逐行纯文本、标签写死为英文，改成与话题路由相同的 XML 元素；
 - [Agent Profile 以 ModelSelection 表达模型选择](./agent-profile-model-selection.md)：Profile 的模型参数改用 ModelSelection；
 - [推理模型重新加载时的事件循环停顿](./model-reload-event-loop-stall.md)：模型重新加载期间其他请求被阻塞数秒；
 - [生成查重的决策信号](./generation-dedup-decision-signal.md)：dense top-1 余弦分不开同一工作与同项目的其他记忆；

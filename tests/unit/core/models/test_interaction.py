@@ -1,4 +1,4 @@
-"""轮次事件的单元测试：单个事件的字段规则、一轮事件集的不变量、回复正文与它的截断。"""
+"""轮次事件的单元测试：单个事件的字段规则、一轮事件集的不变量、回复正文与最后一条助手消息。"""
 
 from __future__ import annotations
 
@@ -8,9 +8,8 @@ import pytest
 from pydantic import ValidationError
 
 from hivememory.core.models import (
-    TURN_TEXT_MAX_CHARS,
     TurnEvent,
-    truncate_turn_reply,
+    final_assistant_message,
     turn_reply_text,
     validate_turn_events,
 )
@@ -199,29 +198,15 @@ def test_reply_text_joins_assistant_messages_in_sequence_order_with_blank_lines(
     assert turn_reply_text([_user()]) == ""
 
 
-@pytest.mark.parametrize(
-    ("messages", "expected"),
-    [
-        # 都放得下：与回复正文相同，没有截断提示。
-        (["先读一下", "结论"], "先读一下\n\n结论"),
-        # 最后一条本身放不下：只留它开头的部分，结尾写提示；更早的不取，开头单独一段写提示。
-        (["过程", "汇" * 2500], "(已截断)\n\n" + "汇" * TURN_TEXT_MAX_CHARS + "(已截断)"),
-        # 最后一条放得下、前一条放不下：前一条只留开头并写提示，剩下的字数扣掉拼接用的空行。
-        (["程" * 500, "汇" * 1990], "程" * 8 + "(已截断)\n\n" + "汇" * 1990),
-        # 最后一条恰好占满：更早的整条不取，只在开头写提示。
-        (["过程", "汇" * 1999], "(已截断)\n\n" + "汇" * 1999),
-    ],
-    ids=["all-fit", "last-too-long", "earlier-clipped", "earlier-dropped"],
-)
-def test_truncated_reply_starts_from_the_last_assistant_message(messages, expected):
-    """截断从最后一条助手正文开始往前取，每一条从它的开头截；截掉了内容的地方写上截断提示，
-    提示不计入字数。
-
-    最后一条通常是工作完成的汇报；从整段回复的开头截，留下的只是过程播报。
-    """
-    events = [_user()] + [
-        TurnEvent(kind="assistant_message", sequence=index, content=message)
-        for index, message in enumerate(messages, start=1)
+def test_final_assistant_message_is_the_last_assistant_message_by_sequence():
+    """只给模型看一轮回复的一部分时取最后一条助手消息（按序号，不按列表顺序）；之前的助手消息与
+    子 Agent 的报告都不并进来，没有助手消息时为空串。"""
+    events = [
+        _user(),
+        TurnEvent(kind="assistant_message", sequence=4, content="结论"),
+        TurnEvent(kind="assistant_message", sequence=2, content="先读一下"),
+        TurnEvent(kind="subagent_message", sequence=5, content="子 Agent 的报告"),
     ]
 
-    assert truncate_turn_reply(events, TURN_TEXT_MAX_CHARS) == expected
+    assert final_assistant_message(events) == "结论"
+    assert final_assistant_message([_user()]) == ""

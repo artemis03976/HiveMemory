@@ -61,7 +61,7 @@ class _Provider:
 
 class _Router:
     def __init__(self) -> None:
-        self.route = AsyncMock(return_value=TopicRoutingResult(topic_id="topic-1", reason="匹配"))
+        self.route = AsyncMock(return_value=TopicRoutingResult(topic_id="topic-1"))
 
 
 class _Resolver:

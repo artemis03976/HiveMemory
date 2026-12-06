@@ -149,9 +149,8 @@ class TestSnapshotTurnExcerpts:
         )
 
     def test_snapshot_excerpts_cut_long_messages_and_skip_recorded_turns(self):
-        """只剩一轮没有整理时只节选这一轮；超过 200 个字符的用户消息与回复截断，截掉了内容的地方
-        写上截断提示。回复从最后一条助手正文开始往前取，这里最后一条本身就超过 200 个字符，之前的
-        过程播报不在节选中。"""
+        """只剩一轮没有整理时只节选这一轮；超过 200 个字符的用户消息与回复从开头截，截掉了内容的
+        地方在结尾写上截断提示。回复只取最后一条助手消息，开头不为之前的过程播报写提示。"""
         b1 = _block("q1")
         b2 = make_logical_block(
             turn_events=[
@@ -166,17 +165,17 @@ class TestSnapshotTurnExcerpts:
 
         assert excerpt.turn_number == 2
         assert excerpt.user == "问" * 200 + "(已截断)"
-        assert excerpt.assistant == "(已截断)\n\n" + "答" * 200 + "(已截断)"
+        assert excerpt.assistant == "答" * 200 + "(已截断)"
 
     def test_snapshot_excerpts_the_last_turn_even_when_the_progress_record_covers_it(self):
         """进展记录覆盖了全部两轮，未整理轮次的节选为空；最后一轮的节选仍在，截法与未整理轮次的
-        节选相同：用户消息从开头截，回复从最后一条助手正文开始往前取。"""
+        节选相同。最后一条助手消息很短时也只取它，之前的过程播报不并进来。"""
         b1 = _block("q1")
         b2 = make_logical_block(
             turn_events=[
                 TurnEvent(kind="user_message", sequence=0, content="问" * 250),
                 TurnEvent(kind="assistant_message", sequence=1, content="先看测试"),
-                TurnEvent(kind="assistant_message", sequence=2, content="答" * 201),
+                TurnEvent(kind="assistant_message", sequence=2, content="完成"),
             ]
         )
         topic = _topic(interactions=(b1, b2), progress_record=(_entry(b1, b2, covered_until=2),))
@@ -185,9 +184,7 @@ class TestSnapshotTurnExcerpts:
 
         assert snapshot.unrecorded_turns == ()
         assert snapshot.last_turn_excerpt == TopicTurnExcerpt(
-            turn_number=2,
-            user="问" * 200 + "(已截断)",
-            assistant="(已截断)\n\n" + "答" * 200 + "(已截断)",
+            turn_number=2, user="问" * 200 + "(已截断)", assistant="完成"
         )
 
 
