@@ -22,6 +22,8 @@ from hivememory.infrastructure.llm.base import BaseLLMService, LLMRequestParams
 from hivememory.prompts.gateway import (
     get_query_understanding_system_prompt,
     render_session_turns,
+    render_topic_element,
+    render_turn_body,
 )
 from hivememory.utils.json_parser import JSONParseError, parse_llm_json
 
@@ -85,27 +87,40 @@ class QueryUnderstandingEngine:
         return self._validate_result(payload)
 
     def _render_topic_context(self, topic_data: TopicData | None) -> str:
-        """话题背景：标题、话题摘要、最近一条进展记录与交互记录最近几轮，正文按同一上限截断。
+        """话题背景渲染为 ``<topic>`` 元素，写法与话题路由的候选话题相同：最近一条进展记录与
+        交互记录最近几轮的正文按同一上限从开头截，最近几轮在 ``<recent_turns>`` 中按先后编号。
 
-        每一轮的回复只取最后一条助手消息；各段都从开头截。
+        每一轮的回复只取最后一条助手消息。
         """
         if topic_data is None:
             return ""
-        lines: list[str] = [f"{topic_data.topic_title}"]
-        if topic_data.topic_summary:
-            lines.append(topic_data.topic_summary)
         text_limit = self._config.context_text_limit
-        if topic_data.progress_record:
-            latest = truncate_text(topic_data.progress_record[-1].text, text_limit)
-            lines.append(f"latest progress: {latest}")
-        for block in topic_data.recent_blocks(self._config.context_block_limit):
-            user_text = truncate_text(block.user_message, text_limit)
-            assistant_text = truncate_text(final_assistant_message(block.turn_events), text_limit)
-            if user_text:
-                lines.append(f"user: {user_text}")
-            if assistant_text:
-                lines.append(f"assistant: {assistant_text}")
-        return "\n".join(lines)
+        latest_progress = (
+            truncate_text(topic_data.progress_record[-1].text, text_limit)
+            if topic_data.progress_record
+            else None
+        )
+        blocks = topic_data.recent_blocks(self._config.context_block_limit)
+        turns = None
+        if blocks:
+            elements = [
+                f'<turn n="{index}">\n'
+                + render_turn_body(
+                    truncate_text(block.user_message, text_limit),
+                    truncate_text(final_assistant_message(block.turn_events), text_limit),
+                )
+                + "\n</turn>"
+                for index, block in enumerate(blocks, 1)
+            ]
+            turns = "<recent_turns>\n" + "\n".join(elements) + "\n</recent_turns>"
+        return render_topic_element(
+            "topic",
+            topic_id=topic_data.topic_id,
+            title=topic_data.topic_title,
+            summary=topic_data.topic_summary,
+            latest_progress=latest_progress,
+            turns=turns,
+        )
 
     @staticmethod
     def _validate_result(payload: object) -> QueryUnderstandingResult:

@@ -106,10 +106,39 @@ def render_session_turns(
     return "\n".join(elements)
 
 
+def render_topic_element(
+    tag: str,
+    *,
+    topic_id: str,
+    title: str,
+    summary: str,
+    latest_progress: str | None,
+    turns: str | None,
+) -> str:
+    """一个话题渲染为 ``tag`` 元素：标识与标题在属性里，子元素是话题摘要、最近一条进展记录（写过
+    进展记录时）与调用方渲染好的轮次元素（有轮次时），正文与属性都转义。
+
+    话题路由的候选话题与查询分析的话题背景都用它，同一个话题在两处的写法相同；进展记录截多长、
+    带哪几轮由调用方决定。
+    """
+    lines = [
+        f'<{tag} id="{html.escape(topic_id)}" title="{html.escape(title)}">',
+        f"<summary>{html.escape(summary, quote=False)}</summary>",
+    ]
+    if latest_progress is not None:
+        lines.append(
+            f"<latest_progress>{html.escape(latest_progress, quote=False)}</latest_progress>"
+        )
+    if turns is not None:
+        lines.append(turns)
+    lines.append(f"</{tag}>")
+    return "\n".join(lines)
+
+
 def render_turn_body(user_message: str, assistant_text: str) -> str:
     """一轮的 ``<user>`` 与 ``<assistant>`` 元素，正文转义；没有回复时只有 ``<user>``。
 
-    会话最近轮次与候选话题的最后一轮都用它，同一轮在两处的写法相同。
+    会话最近轮次、候选话题的最后一轮与话题背景的最近几轮都用它，同一轮在各处的写法相同。
     """
     lines = [f"<user>{html.escape(user_message, quote=False)}</user>"]
     if assistant_text:
@@ -129,5 +158,6 @@ __all__ = [
     "get_topic_router_user_prompt",
     "render_current_input",
     "render_session_turns",
+    "render_topic_element",
     "render_turn_body",
 ]
