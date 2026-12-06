@@ -54,6 +54,7 @@ last_reviewed: 2026-11-20
 
 这些事项没有归档文件，历史由版本控制保留：
 
+- “用户消息为空的一轮不开新话题”：2026-12-06 升级为[话题路由：新话题只由明确的请求开启](../../plans/topic-opened-by-explicit-request.md)，删除前的最后版本见 commit `445289b5`；
 - “导入轮次被落进另一个外部会话的话题”：2026-12-04 删除。话题按内容跨会话归并是有意的设计（[短期记忆](../../architecture/short-term-memory.md#3-基本概念)），owner 决定不再作为问题考虑。删除前的最后版本见 commit `f8fd7112`；
 - “Memory 可见性策略前端组件”：2026-11-11 并入[管理页修改记忆可见性](../plans/memory-visibility-management.md)计划（已归档），TEAM 不开放，删除前的最后版本见 commit `3cfdec9d`；
 - “建立前端身份状态所有权”：2026-11-09 删除。后端拒绝的呈现已修复，见[状态与传输](../../frontend/state-and-transports.md#31-http-错误解析)；身份切换时的持久化、失效与清理不再单独追踪，owner 决定出现登录或 Workspace 切换时再计划。删除前的最后版本见 commit `3cfdec9d`；

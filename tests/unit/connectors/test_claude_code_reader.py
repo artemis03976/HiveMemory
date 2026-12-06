@@ -18,6 +18,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
 from connector.claude_code.reader import (
     HARNESS,
     MCP_SERVER_NAME,
@@ -314,10 +315,16 @@ def test_interrupt_marker_ends_turn_without_opening_another(tmp_path):
 
 
 def test_wakes_open_turns_but_injected_content_does_not(tmp_path):
-    """后台通知、子 Agent 交回与宿主消息开启新轮，轮次标识取它的 uuid；注入的内容不开启。"""
+    """后台通知、子 Agent 交回与宿主消息开启新轮，轮次标识取它的 uuid；注入的内容，以及会话中
+    之后只有宿主附加块的 host_synthetic 条目不开启。"""
     log = TranscriptWriter(tmp_path / "s.jsonl")
     log.turn("p1")
     log.user_text("技能说明正文", sourceToolUseID="toolu-skill", turnCompanion=True)
+    log.user_text(
+        "<system-reminder>\nLinked sessions now: ai (idle).\n</system-reminder>",
+        turnOrigin="host_synthetic",
+        parentUuid="x",
+    )
     log.prompt(
         "notice", "<task-notification>完成</task-notification>", turnOrigin="task_notification"
     )
@@ -359,14 +366,16 @@ def test_wakes_open_turns_but_injected_content_does_not(tmp_path):
     ]
 
 
-def test_spawned_session_brief_is_the_first_user_message(tmp_path):
-    """派生会话的第一条交接说明（没有 parentUuid）作为用户消息，去掉 system-reminder。"""
+@pytest.mark.parametrize("origin", ["sdk", "host_synthetic"])
+def test_spawned_session_brief_is_the_first_user_message(tmp_path, origin):
+    """由另一个会话开出的会话，开出它的会话写下的开始请求（没有 parentUuid）开启第一轮并作为
+    用户消息，去掉 system-reminder：派生会话的交接说明为 sdk，桌面端开出的会话为 host_synthetic。"""
     log = TranscriptWriter(tmp_path / "s.jsonl")
     log.raw(type="queue-operation", operation="enqueue")
     log.prompt(
         "brief",
         "<system-reminder>\nLinked sessions now: ai (idle).\n</system-reminder>\n\n修好登录页的报错",
-        turnOrigin="sdk",
+        turnOrigin=origin,
     )
     log.assistant(text("已修复"), message_id="m1")
 

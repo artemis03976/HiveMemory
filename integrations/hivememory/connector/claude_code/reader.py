@@ -12,15 +12,18 @@
   ``task_notification``（后台命令完成、Monitor 事件）、``peer``（后台子 Agent
   交回报告或其他会话发来的消息，条目标为 ``isMeta``）与 ``sdk``（宿主注入的
   消息：派生会话的第一条交接说明，以及之后的宿主事件）是 agent 空闲时把它
-  唤醒的消息，唤醒之后的工作同样是一轮。agent 正在工作时插入的同类消息不带
+  唤醒的消息，唤醒之后的工作同样是一轮。由另一个会话开出的会话，第一条用户条目
+  是开出它的会话写下的开始请求（``sdk`` 或 ``host_synthetic``，没有
+  ``parentUuid``），它开启第一轮；之后带 ``parentUuid`` 的 ``host_synthetic``
+  条目只有宿主附加的块，不开启新轮。agent 正在工作时插入的同类消息不带
   ``turnOrigin``（只有 ``origin``），并入进行中的一轮；没有该字段的其他文本
   用户条目是 Claude Code 注入的内容（技能说明、中断标记等），都不开启新轮。
   轮次标识取开启它的条目的 ``uuid``，外部会话标识取它的 ``sessionId``（缺失时
   取会话记录文件名，Claude Code 以会话标识命名会话记录），开始时间取它的
   ``timestamp``。
-- 用户消息：由人发出的消息取正文；派生会话的第一条交接说明（``sdk`` 条目，
-  没有 ``parentUuid``）作为用户消息，它就是这个会话要做的事；两者都去掉宿主
-  附加的块（``connector.core.user_message``）。其他唤醒没有用户消息。
+- 用户消息：由人发出的消息取正文；会话的开始请求作为用户消息，它就是这个会话
+  要做的事；两者都去掉宿主附加的块（``connector.core.user_message``）。其他
+  唤醒没有用户消息。
   子 Agent 交回的报告（``peer``，不论是否开启新轮）在出现位置写为子 Agent
   消息事件，正文取 ``origin`` 中的报告
   原文；它不并入用户消息，因为话题路由读取用户消息全文，而报告可能很长。
@@ -80,6 +83,9 @@ _INTERRUPT_MARKER = re.compile(r"^\[Request interrupted by user[^\]]*\]$")
 
 # 在 agent 空闲时开启一次模型运行、但不是由人发出的用户条目的 ``turnOrigin``。
 _WAKE_ORIGINS = frozenset({"task_notification", "peer", "sdk"})
+# 由另一个会话开出的会话，第一条用户条目（没有 ``parentUuid``）是开出它的会话写下的开始请求：
+# 派生会话的交接说明为 ``sdk``，Claude 桌面端从一个会话开出的新会话为 ``host_synthetic``。
+_STARTING_REQUEST_ORIGINS = frozenset({"sdk", "host_synthetic"})
 _SYNTHETIC_MODEL = "<synthetic>"
 
 # 与 .claude-plugin/plugin.json 的 name 和 .mcp.json 的 server 名保持一致。
@@ -234,7 +240,7 @@ def _opens_turn(entry: dict[str, Any]) -> bool:
     if any(block.get("type") == "tool_result" for block in blocks):
         return False
     origin = entry.get("turnOrigin")
-    if origin in _WAKE_ORIGINS:
+    if origin in _WAKE_ORIGINS or _starting_request(entry):
         return True
     if origin != "human" or _skipped(entry) or _interrupt_marker(blocks):
         return False
@@ -257,11 +263,18 @@ def _blocks(entry: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def _opening_message(entry: dict[str, Any]) -> str:
-    """开启一轮的条目给出的用户消息；唤醒没有用户消息，派生会话的交接说明除外。"""
-    origin = entry.get("turnOrigin")
-    if origin == "human" or (origin == "sdk" and entry.get("parentUuid") is None):
+    """开启一轮的条目给出的用户消息；唤醒没有用户消息，会话的开始请求除外。"""
+    if entry.get("turnOrigin") == "human" or _starting_request(entry):
         return strip_injected(_prompt_text(entry))
     return ""
+
+
+def _starting_request(entry: dict[str, Any]) -> bool:
+    """由另一个会话开出的会话的开始请求：它开启第一轮，正文就是这个会话要做的事。
+
+    会话中之后的 ``host_synthetic`` 条目都带 ``parentUuid``，只有宿主附加的块，不开启新轮。
+    """
+    return entry.get("turnOrigin") in _STARTING_REQUEST_ORIGINS and entry.get("parentUuid") is None
 
 
 def _add_peer_message(turn: _TurnBuilder, entry: dict[str, Any]) -> None:
