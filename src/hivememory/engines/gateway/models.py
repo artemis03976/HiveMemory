@@ -7,6 +7,7 @@ from enum import Enum
 from pydantic import BaseModel, ConfigDict, Field
 
 from hivememory.core.protocol.gateway import CommandParseResult, IntentType
+from hivememory.infrastructure.llm.base import LLMUsage
 
 
 class GatewayIntent(str, Enum):
@@ -21,6 +22,13 @@ class TopicRoutingResult(BaseModel):
     """TopicRouterEngine 的唯一输出。"""
 
     topic_id: str = "NEW_TOPIC"
+    usage: LLMUsage | None = Field(
+        default=None,
+        description=(
+            "这次路由向模型要到有效选择时，提供商报告的用量，只用于观测；没有调用模型、"
+            "或提供商没有报告时为 None"
+        ),
+    )
 
     model_config = ConfigDict(frozen=True)
 

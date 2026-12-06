@@ -265,7 +265,7 @@ def _previous_topic_or_new(selected: TopicRoutingInput) -> TopicRoutingResult:
 
 
 def _project_topic_routing(output: TopicRoutingResult) -> dict[str, object | None]:
-    return {"topic_id": output.topic_id}
+    return {"topic_id": output.topic_id, "topic_routing_usage": output.usage}
 
 
 def _select_routed_topic_input(snapshot: GatewayStateSnapshot) -> RoutedTopicInput:
