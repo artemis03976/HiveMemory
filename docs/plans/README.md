@@ -3,7 +3,7 @@ title: Plans
 status: current
 owner: project
 scope: plan-rules-and-navigation-by-maturity
-last_reviewed: 2026-12-04
+last_reviewed: 2026-12-05
 ---
 
 # Plans
@@ -16,7 +16,7 @@ last_reviewed: 2026-12-04
 
 ## 已成型（`planned`）
 
-当前没有。
+- [话题路由：按上下文独立性判断、单列上一轮的话题与压缩会话轮次](./topic-router-intent-and-session-compaction.md)：路由先判断这一轮的意图再选话题，单独给出本会话上一轮所在的话题，固定说明独占 system；一轮回复的节选只取最后一条助手消息，会话最近几轮由路由渲染时压到 300 / 150 字
 
 ## 未成型（`draft`）
 

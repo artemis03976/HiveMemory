@@ -10,7 +10,7 @@ updates:
   - docs/ideas/
   - docs/todo/
   - docs/archive/plans/
-last_reviewed: 2026-12-03
+last_reviewed: 2026-12-05
 ---
 
 # HiveMemory 开发路线图
@@ -109,8 +109,9 @@ v0.8 重新设计记忆从短期到中期的流转。三层的含义不变：短
 - 交互提交队列只管交互（已完成）：话题的维护离开队列，由感知直接执行；命名照同样的方式作为话题的一种维护。
 - 折叠只为一次性生成服务（已完成）：折叠离开话题的生命周期，只在一次性生成沉淀时、在生成任务里压缩材料并写回话题，后一次沉淀接着前面的折叠往后折；话题的维护只剩写进展记录与命名，都不占用话题。主动写入改读话题的进展记录与最近几轮，写进展记录直接读原文；馆长沉淀与记忆提取关闭时不折叠。话题路由的诊断实验（历史导入）排在它之后。
 - 菜单为每个话题带上最后一轮（已完成）：路由的菜单为每个候选话题带上最新的一轮，与会话最近几轮组成 T 型上下文，本会话上一轮所在的话题由原文认出，不另外标注；菜单与会话最近轮次改用 XML 分块。
+- 按上下文独立性判断、单列上一轮的话题与压缩会话轮次（已成型，[计划](./plans/topic-router-intent-and-session-compaction.md)）：离开前文也能单独回顾的事才是新话题，模型先判断这一轮继续、开启还是回到，再选话题；本会话上一轮所在的话题单独给出；固定说明独占 system，候选按标识排序，以命中前缀缓存；一轮回复的节选只取最后一条助手消息，会话最近几轮由路由渲染时截短。
 
-四个方向都已完成，事实见[短期记忆](./architecture/short-term-memory.md)（命名见第 4.7 节，折叠见[第 4.4 节](./architecture/short-term-memory.md#44-折叠)，路由读到什么见第 5 节）、[记忆生成](./patchouli/generation.md#32-mode-b主动-write)与 [Gateway 分析](./gateway/analysis.md#3-topic-router只做选择)，完成的计划见 [Archived Plans](./archive/plans/README.md)。
+前四个方向已完成，事实见[短期记忆](./architecture/short-term-memory.md)（命名见第 4.7 节，折叠见[第 4.4 节](./architecture/short-term-memory.md#44-折叠)，路由读到什么见第 5 节）、[记忆生成](./patchouli/generation.md#32-mode-b主动-write)与 [Gateway 分析](./gateway/analysis.md#3-topic-router只做选择)，完成的计划见 [Archived Plans](./archive/plans/README.md)。
 
 ## 4. 版本之外的工作与候选方向
 
