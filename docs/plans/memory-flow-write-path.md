@@ -21,14 +21,14 @@ related_docs:
   - docs/patchouli/perception.md
   - docs/archive/ideas/unified-interaction-memory.md
   - docs/ideas/short-term-memory-and-context-compaction.md
-last_reviewed: 2026-12-01
+last_reviewed: 2026-12-07
 ---
 
 # 记忆核心：写入链路
 
 ## 0. 文档性质
 
-本文属于 v0.8 记忆核心，内容是写入链路的设计：对照已有记忆的判断与修订、主动写入的背景与短期记忆、时间线、什么值得写、结算时 Patchouli 做什么、来源，写入与维护的边界，以及两条写入路径在哪里汇合。v0.8 的目标与顺序见 [ROADMAP](../ROADMAP.md) 第 3 节，库的形状见[库的形状、图索引与保存形态](./memory-library-shape-and-index.md)，类型见[类型体系](../ideas/memory-type-system.md)，外部项目与文章的事实见[外部参考](../research/memory-core-external-references.md)。
+本文属于 v0.8 记忆核心，内容是写入链路的设计：对照已有记忆的判断与修订、主动写入的背景与短期记忆、时间线、内化与交付、结算时 Patchouli 做什么、来源，写入与维护的边界，以及两条写入路径在哪里汇合。v0.8 的目标与顺序见 [ROADMAP](../ROADMAP.md) 第 3 节，库的形状见[库的形状、图索引与保存形态](./memory-library-shape-and-index.md)，类型见[类型体系](../ideas/memory-type-system.md)，外部项目与文章的事实见[外部参考](../research/memory-core-external-references.md)。
 
 正文是已定的设计，候选设计标“候选”；已经实现的部分以当前事实文档为准，本文只链接。
 
@@ -130,11 +130,9 @@ last_reviewed: 2026-12-01
 
 **现状**：Import Bus 按外部会话串行导入、按交互标识去重；`TurnEvent` 有序号，并记下来自本轮第几次模型响应（[数据模型](../architecture/data-model.md#49-交互记录turnevent-与-interactionpayload)）；InteractionArtifact 保存全部交互原文。**差距**：“已经切过的段又来了迟到事件”的规则还没有，由[长 Turn Idea](../ideas/long-running-agent-intra-turn-context-folding.md)跟踪。
 
-### 2.4 什么值得写
+### 2.4 内化与交付
 
 **设计**：动态检索加载记忆是有意的选择，保留从索引到正文的渐进式披露。内化有一半落在交付上：模型的权重不变，一段知识“属于 agent”只能表现为需要的时候，它以能直接用上的形式出现在上下文里。
-
-**开放问题：什么值得写成记忆**，在孵化中。它决定馆长的提示词与被动结算的产出量，也关系到记忆价值体系的重新设计（[ROADMAP](../ROADMAP.md) 第 4.7 节）。
 
 ## 3. Patchouli 的角色
 
@@ -164,7 +162,6 @@ last_reviewed: 2026-12-01
 - 修订与“助手正文中的事实”的提示词只在 HaluMem 的试跑上看过，没有在日常结算材料上检查。
 - 只读中期库中的记忆本身，不读其他话题的原始轨迹、冷藏库与版本记录。
 - 同一 Workspace 的两次馆长结算可以同时运行，彼此看不到对方暂存的记忆。
-- 写什么由馆长的提示词决定，判据仍开放（第 2.4 节）。
 
 ### 3.2 保存来源与能力分级（候选）
 
