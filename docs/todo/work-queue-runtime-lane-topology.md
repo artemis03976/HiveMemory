@@ -1,19 +1,19 @@
 ---
 title: Work Queue Runtime Lane Topology
-status: deferred
+status: todo
 owner: system
 scope: work-queue-runtime-lane-composition
 related_docs:
   - docs/components/runtime-and-bus.md
   - docs/archive/plans/v0.6.1-local-work-queue-runtime.md
-last_reviewed: 2026-08-16
+last_reviewed: 2026-12-07
 ---
 
 # Work Queue Runtime 多 lane 拓扑技术债
 
 ## 当前结论
 
-该问题暂缓，不进入当前 Work Queue 实施顺序，也不是 Q5 SQLite 的前置条件。
+该问题暂缓，不进入当前 Work Queue 实施顺序，也不是持久化 WorkStore（单机 SQLite 是优先候选）的前置条件。
 
 生产装配目前为“一套业务队列一套 Runtime/Store”：`InteractionSubmissionQueue` 与
 `MemoryGenerationQueue` 各自只注册一条 lane，并分别管理启动、drain 与停止。通用
@@ -38,7 +38,7 @@ Runtime 内部能力，还是由更外层的多个单 lane Runtime 组合负责�
 1. 出现必须共享 Store、连接、启动停止或健康状态的多业务 lane；
 2. 出现跨 lane 公平调度、容量协调或 head-of-line blocking 的真实需求；
 3. multi-lane registry 引发可复现的生命周期、shutdown 或状态隔离缺陷；
-4. Q5 SQLite 的连接与事务拓扑要求多个 lane 共享同一 Runtime；
+4. 做持久化的 WorkStore 时，连接与事务拓扑要求多个 lane 共享同一 Runtime；
 5. Runtime/Supervisor 的维护成本已能通过重复缺陷或显著测试负担证明。
 
 ## 评审问题
@@ -55,4 +55,4 @@ Runtime 内部能力，还是由更外层的多个单 lane Runtime 组合负责�
 - Runtime、Supervisor、Store 与业务 queue 的所有权和生命周期一致；
 - 公共 API 与测试只保留被选拓扑真实需要的 lane 能力；
 - Interaction Submission 与 Memory Generation 仍能独立 backpressure、retry、cancel、drain 和 shutdown；
-- 更新 Local Work Queue 计划及相关运行时契约，不同时混入 SQLite schema 或业务迁移修改。
+- 更新运行时机制文档（[运行时机制](../components/runtime-and-bus.md)）及相关运行时契约，不同时混入 SQLite schema 或业务迁移修改。

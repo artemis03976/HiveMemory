@@ -16,7 +16,7 @@ related_ideas:
   - docs/archive/ideas/pending-intent-migration.md
 related_todos:
   - docs/todo/conversation-compact-command.md
-last_reviewed: 2026-11-24
+last_reviewed: 2026-12-07
 ---
 
 # 长时间运行 Agent 的 Turn 内上下文折叠
@@ -25,9 +25,9 @@ last_reviewed: 2026-11-24
 
 话题的进展、一轮之内什么时候写进展记录的一条、在段的边界上折叠，以及会话压缩与话题的关系，集中在[短期记忆](./short-term-memory-and-context-compaction.md)：长 turn 下的短期记忆管理由那份设计一并承担，是短期记忆 V2 的内容（V1 以整轮为单位，见该文第 1.5 节），本文是 V2 在事件接收、分段、封口与恢复一侧的候选设计；Session → Topic 完整资料 → Artifact 的原始数据保存链集中在[全链路原始证据 Idea](./PatchouliPageFoldingRawEvidenceDesign.md)。本文只讨论未结束 turn 的事件流接入、语义分段、独立覆盖进度、超大事件和封口恢复，不重复定义进展记录、通用压缩算法或证据存储。
 
-**前台与后台分开**：前台对话与后台的记忆 Topic 管理是两项独立的工作。前台的上下文压缩归 CPU，用户以 `/compact` 触发（[会话 `/compact` 指令 Todo](../todo/conversation-compact-command.md)）；后台的 Topic 管理继续使用 page folding。本文分别讨论 CPU 的 turn 内执行视图与 Patchouli 的未结束交互资料视图，两边各自推进，不能串成前一级 compact 完成后再交给后一级 folding 的流水线。
+**前台与后台分开**：前台对话与后台的记忆 Topic 管理是两项独立的工作。前台的上下文压缩归 CPU，用户以 `/compact` 触发（[会话 `/compact` 指令 Todo](../todo/conversation-compact-command.md)）；后台的 Topic 管理是写进展记录、沉淀与退役；折叠只在一次性生成沉淀时、在生成任务里压缩材料，不是话题的一种维护（[短期记忆](../architecture/short-term-memory.md#44-折叠)第 4.4 节）。本文分别讨论 CPU 的 turn 内执行视图与 Patchouli 的未结束交互资料视图，两边各自推进，不能串成前一级 compact 完成后再交给后一级 folding 的流水线。
 
-**增量接收只服务长 turn**：时间线保留为顺序与身份的骨架，流式降级为按需追平（v0.8 [写入链路 Idea](../plans/memory-flow-write-path.md)第 2.3 节）。轮次结束遥遥无期的长 turn、又有使用者需要更早看到事实，是需要更早送到的情形之一，也是本文的对象：仍保留一轮 Interaction 的概念，Topic 侧接收更原子的输入结构，以免一轮对话或执行过长导致上下文爆炸；当前轮已接收的消息可以作为生成材料，但不等于提前结算（第 10.1 节）。接收这些输入需要 Patchouli 侧先有容器保存关联信息并供生成取出；容器是话题本身，还是第 3.1 节那样单独接收未结束 Interaction 的容器，还没有决定（第 13 节问题 1）；短期记忆的单位是话题，交互按内容跨会话归并进话题。话题按需建立：第一次写入时建立，否则在接受交互时建立（[外部会话 Idea](./external-session-and-topic-projection.md)第 10 节）。主动写入生成时只有话题已完成的轮次、当前一轮不在其中，这个问题由[写入链路 Idea](../plans/memory-flow-write-path.md)第 2.2 节跟踪。
+**增量接收只服务长 turn**：时间线保留为顺序与身份的骨架，流式降级为按需追平（v0.8 [写入链路计划](../plans/memory-flow-write-path.md)第 2.3 节）。轮次结束遥遥无期的长 turn、又有使用者需要更早看到事实，是需要更早送到的情形之一，也是本文的对象：仍保留一轮 Interaction 的概念，Topic 侧接收更原子的输入结构，以免一轮对话或执行过长导致上下文爆炸；当前轮已接收的消息可以作为生成材料，但不等于提前结算（第 10.1 节）。接收这些输入需要 Patchouli 侧先有容器保存关联信息并供生成取出；容器是话题本身，还是第 3.1 节那样单独接收未结束 Interaction 的容器，还没有决定（第 13 节问题 1）；短期记忆的单位是话题，交互按内容跨会话归并进话题。话题按需建立：第一次写入时建立，否则在接受交互时建立（[外部会话 Idea](./external-session-and-topic-projection.md)第 10 节）。主动写入生成时只有话题已完成的轮次、当前一轮不在其中，这个问题由[写入链路计划](../plans/memory-flow-write-path.md)第 2.2 节跟踪。
 
 ## 0. 核心判断与升级门槛
 
@@ -42,7 +42,7 @@ last_reviewed: 2026-11-24
 ```text
 accepted interaction events
   ├─ CPU execution view -> execution checkpoint + recent execution context
-  └─ Patchouli received materials -> open-turn material view + Topic page folding
+  └─ Patchouli received materials -> open-turn material view + one-shot settlement folding
 
 raw records / source references -> Session / Topic complete materials -> Artifact
 ```
@@ -59,7 +59,7 @@ CPU 可能已处理但 Patchouli 尚未收到某条事件。CPU compact 的回�
 
 ## 1. 背景与当前约束
 
-当前主路径以完整 turn 为基本摄入单位：任务进程在 CPU 执行结束后封口 `InteractionPayload`，Import Bus 在外部 harness 的一轮结束后导入；Perception 把其中的事件集封装为一个 `TurnRecord` 与一个 `LogicalBlock`。Topic Page Folding 发生在 blocks 已经进入 Topic 工作集之后，详见[短期记忆](../architecture/short-term-memory.md)。
+当前主路径以完整 turn 为基本摄入单位：任务进程在 CPU 执行结束后封口 `InteractionPayload`，Import Bus 在外部 harness 的一轮结束后导入；Perception 把其中的事件集封装为一个 `TurnRecord` 与一个 `LogicalBlock`。折叠只在一次性生成沉淀时、在生成任务里对沉淀冻结的交互进行，详见[短期记忆](../architecture/short-term-memory.md#44-折叠)第 4.4 节。
 
 这套模型适用于“一个 turn 在一次模型上下文内自然结束”的常规对话，但面对长时间运行 Agent 会出现四类张力：
 
@@ -446,7 +446,7 @@ summary 自身最终也会溢出，必须拥有独立预算、版本和再压缩
 
 ## 14. 跨入口上下文的已知缺口与专项范围
 
-本节维护跨入口 managed-context、未结束 turn 和原子事件流的专项问题。一般性的 CPU compact、Topic page folding 边界与优化由[短期记忆](./short-term-memory-and-context-compaction.md)维护，Session → Topic 资料 → Artifact 的保存由[全链路原始证据 Idea](./PatchouliPageFoldingRawEvidenceDesign.md)维护；前台 compact 并不都属于长 turn。
+本节维护跨入口 managed-context、未结束 turn 和原子事件流的专项问题。一般性的 CPU compact 与一次性生成沉淀时的折叠，其边界与优化由[短期记忆](./short-term-memory-and-context-compaction.md)维护，Session → Topic 资料 → Artifact 的保存由[全链路原始证据 Idea](./PatchouliPageFoldingRawEvidenceDesign.md)维护；前台 compact 并不都属于长 turn。
 
 ### 14.1 已知缺口
 

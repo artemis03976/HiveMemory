@@ -18,7 +18,7 @@ related_documents:
   - docs/workspace/README.md
   - docs/patchouli/memory-library.md
   - docs/alice/orchestration.md
-last_reviewed: 2026-11-20
+last_reviewed: 2026-12-07
 ---
 
 # AE2 与 HiveMemory 的架构同构性
@@ -135,7 +135,7 @@ Alice 的映射是目前最强的一组：
 - `ExecutionFrame` 是任务 PCB；
 - Alice Orchestrator 是当前调度器；
 - PendingAtom 是作业内的延迟写入与中间产物；
-- Patchouli finalize/settlement 是结果重新进入长期事实系统的提交边界。
+- Patchouli 生成链对写入意图的结算，以及交互记录的提交与应用，是结果重新进入长期事实系统的提交边界。
 
 `ExecutionFrame` 保存 `run_id`、`frame_id`、父子关系、Identity、working history、事件序列和迭代进度，使 `CALL` 后能够恢复同一个主帧，详见 [Agent Runtime](../alice/agent-runtime.md)。PendingAtom 则允许当前 run 读取自己的写入意图，却不会让半完成执行直接污染正式记忆，详见 [PendingAtom](../alice/pending-atom.md)。
 
@@ -501,7 +501,7 @@ AE2 可以统一搬运多种材料，但输入、配方、存储和机器仍然�
 6. `EXECUTE` 能力的来源、信任级别、审批和资源限制由谁维护？
 7. 跨 Workspace 的写入是否允许直接修改目标资产，还是必须通过 proposal/review/settlement？
 8. 多 Agent 并发时，资源配额如何传播到子帧、后台任务和重试？权限作用域的传播已实施：CALL 子线程以被调用方身份按其白名单运行，后台任务与重试从载荷恢复资源归属与发起者，见[执行线程](../workspace/execution-threads.md#63-子线程以被调用方身份运行)与[身份与授权](../workspace/identity-and-authorization.md#62-后台任务和重试)；进程能否持有白名单的子集见[身份与访问体系 Idea](./identity-and-access-model.md#p-4a-进程能否持有白名单的子集) P-4a。
-9. Harness-to-Harness 委派的共同最小契约应由 MTP 扩展、MCP、进程协议还是独立 Capability API 承载？外部 harness 访问 HiveMemory 的一侧已决定：多种传输各由操作适配器归一到同一能力层，支持 MCP 的 harness 以 MCP 访问记忆（[外部 Actor Idea](./external-actor-registration-and-runtime-access.md#e-2-运行时访问的传输承载) E-2 选项 C）；HiveMemory 驱动外部 harness 的方式见同节 E-2a。
+9. Harness-to-Harness 委派的共同最小契约应由 MTP 扩展、MCP、进程协议还是独立 Capability API 承载？外部 harness 访问 HiveMemory 的一侧已决定：多种传输各由操作适配器归一到同一能力层，支持 MCP 的 harness 以 MCP 访问记忆（[外部 Actor Idea](./external-actor-registration-and-runtime-access.md#e-2-运行时访问的传输承载) E-2）；HiveMemory 驱动外部 harness 的方式见同节 E-2a。
 10. 主网如何验证子网“完成了任务”，而不把自然语言声明当成成功证明？
 11. 软件子网是否需要统一 Manifest，还是只要求符合公共 Capability Contract？
 12. 应用级 Workspace Memory 与全局用户 Memory 如何分层、挂载和撤销？

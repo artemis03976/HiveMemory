@@ -36,7 +36,7 @@ related_docs:
   - docs/archive/plans/unified-identity-authorization-entry.md
   - docs/archive/plans/workspace-asset-ownership-split.md
   - docs/archive/plans/memory-visibility-management.md
-last_reviewed: 2026-11-20
+last_reviewed: 2026-12-07
 ---
 
 # 身份与访问体系
@@ -76,7 +76,7 @@ last_reviewed: 2026-11-20
 - 个人配置不进入仓库：两个生效文件不受版本控制，仓库只发布 `*.example.yaml` 模板，默认路径的生效文件缺失时从模板生成。
 - 运行时收回的操作：线程描述中的操作快照不随之更新，收回的操作在调用时由即时授权拒绝。
 
-**现状**：已实现，见[认证与访问登记](../workspace/authentication.md#2-两类访问登记)第 2 节与第 8 节（运行时编辑的生效时点）。主配置的热更新不在这条线上，见 [ROADMAP](../ROADMAP.md) 第 5.5 节“配置热更新”。
+**现状**：已实现，见[认证与访问登记](../workspace/authentication.md#2-两类访问登记)第 2 节与第 8 节（运行时编辑的生效时点）。主配置的热更新不在这条线上，已经实现，见 [System 配置](../system/configuration.md#21-个人覆盖与保存)第 2.1 节。
 
 ## 4. 调用方证明
 
