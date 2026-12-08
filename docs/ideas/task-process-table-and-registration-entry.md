@@ -13,7 +13,7 @@ related_docs:
   - docs/ideas/external-actor-registration-and-runtime-access.md
   - docs/ideas/execution-environment.md
   - docs/system/import-bus.md
-last_reviewed: 2026-11-20
+last_reviewed: 2026-12-07
 ---
 
 # 任务进程表与任务请求唯一注册入口
@@ -79,7 +79,7 @@ controller 模式下所有任务进程共用 Gateway 分析 → 预检索 → Ac
 
 **设计**：这一阶段先不考虑被动请求，避免现在做好的接口被后续设计推翻；入口的形状以后可能需要调整。被动请求只存在于 controller 模式，触发器的认证见[身份与访问体系 Idea](./identity-and-access-model.md#p-5-被动请求的认证) P-5。
 
-**现状**：plugin 模式有性质相近的情形：Claude Code 的后台任务（后台命令、Monitor 等）完成、后台子 Agent 交回或宿主注入消息时唤醒 Agent 续作，续作不由用户即时发出。连接器让唤醒开启新的一轮，用户消息为空的一轮续接上一轮的话题（[Import Bus](../system/import-bus.md#83-轮次的切分与映射)第 8.3 节）。
+**现状**：plugin 模式有性质相近的情形：Claude Code 的后台任务（后台命令、Monitor 等）完成、后台子 Agent 交回或宿主注入消息时唤醒 Agent 续作，续作不由用户即时发出。连接器让唤醒开启新的一轮，用户消息为空的一轮续接上一轮的话题；由另一个会话开出的会话，开出它的会话写下的开始请求同样开启第一轮，并作为这一轮的用户消息（[Import Bus](../system/import-bus.md#83-轮次的切分与映射)第 8.3 节）。
 
 ## 3. 开放问题
 
@@ -97,10 +97,6 @@ controller 模式下所有任务进程共用 Gateway 分析 → 预检索 → Ac
 ### Q-5a 命令在进程中何时、由谁运行
 
 命令所在的请求注册为进程，Gateway 只解析命令，命令系统后置，内置命令现在不执行（[全局命令](../gateway/commands.md)）。命令的运行位置随命令系统一并决定，候选没有列出。[会话 `/compact` 指令 Todo](../todo/conversation-compact-command.md) 依赖这一决定。
-
-### Q-5b `PASSIVE_MEMORY` 模式的去留
-
-已决定并实现：Gateway 的 `PASSIVE_MEMORY` 模式只服务于 Import Bus，只取话题路由，不检索、不运行查询分析；当前行为见 [Import Bus](../system/import-bus.md)，当时的理由见[已归档的计划](../archive/plans/v0.7.1-import-bus-redesign.md)。
 
 ### Q-7 进程表是否收录后台任务
 
@@ -123,7 +119,7 @@ Alice 在进程内运行，进程能取消它，也知道它何时结束。外�
 
 ### plugin 模式与进程模型的交界
 
-- plugin 模式不建进程，它提交的 `InteractionPayload` 中 `interaction_id` 怎样取值，已决定并实现：连接器为每一轮提供重发时不变的外部标识，服务端按认证得到的 principal、来源、外部会话与该轮外部标识推导带 `import_` 前缀的 `interaction_id`，与 `process_id` 分属不同命名空间，并在路由之前以该标识查重（[Import Bus](../system/import-bus.md)）。
+- plugin 模式不建进程，交互的 `interaction_id` 由服务端从接入来源、参与者、外部会话与该轮的外部标识推导，与 `process_id` 分属不同命名空间（[Import Bus](../system/import-bus.md#43-交互标识与串行)第 4.3 节）。
 - 同一 harness 同时以 plugin 模式上报对话、又以 controller 模式运行任务进程时，交互记录如何避免重复：仍开放。只在两种模式并存时出现，controller 模式现为候选方向（[外部 Actor Idea](./external-actor-registration-and-runtime-access.md#11-两种接入模式owner2026-09-27) 1.1），不阻塞当前计划。
 
 ## 4. 相关文档
@@ -135,5 +131,5 @@ Alice 在进程内运行，进程能取消它，也知道它何时结束。外�
 | [执行环境 Idea](./execution-environment.md) | 执行环境的选择（T-8）决定 CPU 分配记入进程记录的内容 |
 | [外部会话与 Topic 投影 Idea](./external-session-and-topic-projection.md) | 会话承载对话连续性；话题不再预建（其第 10 节），不再是 2.1、2.2 的前提：2.1 仍因会话与 `done` 需要实际所在的话题而未实施，2.2 要先改变主线程的派生时点 |
 | [外部 Actor Idea](./external-actor-registration-and-runtime-access.md) | controller 模式使用本文的进程模型（Q-3b、Q-8），plugin 模式不建进程 |
-| [Import Bus](../system/import-bus.md) | Q-5b 与 plugin 模式 `interaction_id` 推导的当前行为 |
+| [Import Bus](../system/import-bus.md) | Gateway 的 `PASSIVE_MEMORY` 模式只服务于 Import Bus、只取话题路由；plugin 模式 `interaction_id` 推导的当前行为 |
 | [Chat Run 生命周期后续候选](../archive/ideas/chat-run-lifecycle-follow-ups.md)（已归档，不再跟踪） | 进程生命周期的其他候选改进 |

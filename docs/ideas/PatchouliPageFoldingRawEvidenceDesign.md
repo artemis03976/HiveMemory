@@ -20,14 +20,14 @@ related_ideas:
 related_docs:
   - docs/archive/plans/v0.7.2-generation-material-and-raw-evidence.md
   - docs/archive/todo/generation-material-filtering-and-truncation.md
-last_reviewed: 2026-12-01
+last_reviewed: 2026-12-07
 ---
 
 # 从 ConversationSession 到 Topic 与 Memory Artifact 的原始资料保存
 
 本文是原始资料保存的设计：**ConversationSession 保存完整对话，Topic 保存已交接的完整资料，记忆生成阶段冻结相应来源 Artifact，再由 Memory 引用。** 从 Topic 往后的部分已经实现（第 0 节），交到 Topic 之前的环节与保存承诺是候选设计；会话原始数据是否持久化另行计划，本文不以新增独立原始记录仓库为前提。
 
-当前能力以 [Workspace](../workspace/README.md)、[短期记忆](../architecture/short-term-memory.md)、[Artifacts 与来源追踪](../patchouli/artifacts.md)和[记忆生成](../patchouli/generation.md)为准。Alice compact、Topic page folding 的算法、预算与检查点集中在[短期记忆](./short-term-memory-and-context-compaction.md)。本文维护原始资料的保存、交接与来源生命周期。正文是已定的设计，候选设计标“候选”。
+当前能力以 [Workspace](../workspace/README.md)、[短期记忆](../architecture/short-term-memory.md)、[Artifacts 与来源追踪](../patchouli/artifacts.md)和[记忆生成](../patchouli/generation.md)为准。Alice compact 的算法与检查点见 [Agent Runtime](../alice/agent-runtime.md#31-会话上下文视图)与[会话资源](../workspace/sessions.md)；话题的折叠只在一次性生成沉淀时、在生成任务里压缩材料（[短期记忆](../architecture/short-term-memory.md#44-折叠)第 4.4 节），它的候选设计在[短期记忆 Idea](./short-term-memory-and-context-compaction.md)第 6.1 节。本文维护原始资料的保存、交接与来源生命周期。正文是已定的设计，候选设计标“候选”。
 
 ## 0. Topic 之后的原始证据保存与生成材料
 
@@ -63,7 +63,7 @@ last_reviewed: 2026-12-01
 | Session | [ConversationSessionService](../../src/hivememory/workspace/sessions/service.py)按封口顺序保存 `ConversationTurn` 与 payload 深拷贝；有容量限制，同会话只允许一个进程认领；删除不级联 Topic/Memory，关闭时清空（[会话资源](../workspace/sessions.md)） | 进程内记录，没有编辑、回退、分支或会话持久化；保存范围受 payload 与生产者实际输出约束 |
 | 主动交接 | [交互封口](../../src/hivememory/core/protocol/sealing.py)组装 `InteractionPayload`；任务进程对有输出的 completed/cancelled/failed 封口、写入会话并提交交互 | 只在轮次封口时交接；Session 写入与 Patchouli 应用不是跨系统原子事务 |
 | Topic | [PerceptionFamiliar](../../src/hivememory/patchouli/services/perception.py)按顺序保存全部交互记录与折叠记录，折叠只推进折叠位置；一次性生成的材料在沉淀任务里由二者推出 | 每个话题一条只追加的日志，发生时落盘，正常关闭与进程崩溃之后都读回（不 fsync，断电可能丢失最后几行）；退役前保存全部记录，没有容量上限以外的背压（[短期记忆](../architecture/short-term-memory.md#7-保存与重启)） |
-| 沉淀与生成 | [TopicSettleMaterial](../../src/hivememory/engines/perception/models.py)冻结全部记录，不按入口价值标记筛选；[生成协调器](../../src/hivememory/patchouli/control/memory_generation/coordinator.py)构建模型视图与 `InteractionArtifactInput`；主动写入取话题的进展记录与最近几轮 | 一次性生成读折叠摘要，不读取已折叠的原文；模型选择不能证明全部资料已保存 |
+| 沉淀与生成 | [TopicSettleMaterial](../../src/hivememory/engines/perception/models.py)冻结全部记录，不按入口价值标记筛选；[生成协调器](../../src/hivememory/patchouli/control/memory_generation/coordinator.py)接纳时冻结 `InteractionArtifactInput`，沉淀的模型视图在生成任务执行时由[准备请求](../../src/hivememory/patchouli/control/memory_generation/request_preparer.py)按沉淀方式构建；主动写入取话题的进展记录与最近几轮 | 一次性生成读折叠摘要，不读取已折叠的原文；模型选择不能证明全部资料已保存 |
 | 来源 Artifact | [InteractionArtifactBuilder](../../src/hivememory/engines/artifacts/interaction.py)冻结交到它的全部记录，覆盖已折叠的轮次；来源 InteractionArtifact 在生成之前捕获 | 捕获是 best-effort，不能据此宣称完整证据必然保存；强制写入的 Memory version artifact 是另一项承诺 |
 
 Session 是进程内资源，不跨重启恢复；Topic 的日志跨重启读回，Artifact 已有文件保存能力。
@@ -89,7 +89,7 @@ flowchart TD
 | 位置 | 候选保存责任 | 生命周期边界 |
 |:---|:---|:---|
 | ConversationSession | 实际接收的完整对话、顺序、交互结局及来源关联，服务于会话连续性与未来编辑能力 | workspace 管理会话资源，compact 不修改原记录；会话删除与关闭不自动删除已交接资料 |
-| Topic 完整资料集合 | 归入该 Topic 的原始交互与相关资料，正文或稳定引用均可；按话题组织，不复制整个 Session | Patchouli 管理接收、保留、冻结与释放；完整资料不随 page folding 的工作窗口裁剪而消失 |
+| Topic 完整资料集合 | 归入该 Topic 的原始交互与相关资料，正文或稳定引用均可；按话题组织，不复制整个 Session | Patchouli 管理接收、保留、冻结与释放；完整资料不随折叠而消失 |
 | Artifact | 冻结生成时关联的来源材料与覆盖范围，作为稳定证据 | Patchouli 管理不可变快照及引用；可复用既有 Interaction/Document Artifact，不在本文新增固定类型 |
 | Memory | 可提炼、合并、修订的知识结果，通过来源引用关联证据 | Memory 变化不回写原始记录；Memory 是否保留与证据是否保留分别决定 |
 
@@ -99,11 +99,11 @@ flowchart TD
 
 ## 4. 完整资料与一次性生成的材料
 
-Topic 完整资料保存“有哪些来源材料”；一次性生成的材料（折叠摘要加折叠位置之后的原文）回答“这一次生成看什么”。两者独立演进：page folding 只推进折叠位置，既不决定原文是否值得保存，也不自动宣告该段材料已被物化为正式记忆。
+Topic 完整资料保存“有哪些来源材料”；一次性生成的材料（折叠摘要加折叠位置之后的原文）回答“这一次生成看什么”。两者独立演进：折叠只推进折叠位置，既不决定原文是否值得保存，也不自动宣告该段材料已被物化为正式记忆。
 
 这不要求 active blocks 始终保留全部历史：把所有正文留在同一个活跃输入中，Perception 就要同时管理模型窗口和资料保全，settlement extractor 仍可能超出上下文窗口。在 Topic 所有权下分开完整资料与工作窗口已经实现：Topic 按顺序保存全部交互记录与折叠记录，折叠只推进折叠位置，一次性生成的材料在沉淀任务里由二者推出（[短期记忆](../architecture/short-term-memory.md)）。
 
-Alice compact 和 Topic folding 可以复用 token 计算、分段与摘要校验等机制，但拥有独立覆盖范围、检查点和保留策略。Alice 已压缩的进度不能证明 Patchouli 已接收资料，Topic 已折叠也不能证明 Memory 已生成。详细设计由[压缩 Idea](./short-term-memory-and-context-compaction.md)维护。
+Alice compact 和 Topic folding 可以复用 token 计算、分段与摘要校验等机制，但拥有独立覆盖范围、检查点和保留策略。Alice 已压缩的进度不能证明 Patchouli 已接收资料，Topic 已折叠也不能证明 Memory 已生成。详细设计由[短期记忆 Idea](./short-term-memory-and-context-compaction.md)维护。
 
 外部 harness 交付的 summary/checkpoint 应标明来源、覆盖范围与已知损失，作为辅助资料保存，不能冒充未提供的原始事件，也不能直接覆盖 Topic 的既有摘要。对于未知事件、多模态引用或无法形成完整 action 的片段，保存原事件与报告投影缺口优先于静默丢弃。
 
@@ -182,7 +182,7 @@ Memory 关联来源 Artifact，不把原始对话嵌入每条知识正文。一�
 
 ### 9.1 范围的划分
 
-本文维护原文保存、跨入口 provenance、生成与删除的生命周期。token/block 联合预算、摘要增长、超大 block 与 summary-only Topic 等压缩问题由[短期记忆 Idea](./short-term-memory-and-context-compaction.md)维护；前台的跨入口上下文缺口由[长时间运行 Agent Idea](./long-running-agent-intra-turn-context-folding.md)第 14 节维护。Alice 的对话历史来自 Session，Topic folding 面向 Patchouli 的分析与生成。
+本文维护原文保存、跨入口 provenance、生成与删除的生命周期。折叠的 token/block 联合预算、摘要增长与超大 block 等问题由[短期记忆 Idea](./short-term-memory-and-context-compaction.md)第 6.1 节维护；前台的跨入口上下文缺口由[长时间运行 Agent Idea](./long-running-agent-intra-turn-context-folding.md)第 14 节维护。Alice 的对话历史来自 Session；话题的折叠只服务一次性生成沉淀时的材料，Gateway 的分析、写进展记录、主动写入与馆长都不读折叠摘要。
 
 ### 9.2 保留的资料链问题
 

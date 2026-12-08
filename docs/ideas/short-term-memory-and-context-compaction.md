@@ -29,15 +29,15 @@ related_current:
   - docs/system/import-bus.md
   - docs/contracts/mcp.md
 related_ideas:
-  - docs/plans/memory-flow-write-path.md
   - docs/ideas/long-running-agent-intra-turn-context-folding.md
   - docs/ideas/external-session-and-topic-projection.md
   - docs/ideas/PatchouliPageFoldingRawEvidenceDesign.md
 related_docs:
+  - docs/plans/memory-flow-write-path.md
   - docs/research/agent-context-compaction-research.md
 related_todos:
   - docs/todo/conversation-compact-command.md
-last_reviewed: 2026-12-03
+last_reviewed: 2026-12-07
 ---
 
 # 短期记忆：话题的进展及其维护
@@ -197,9 +197,9 @@ todo 与 plan 的渲染设计待定，取决于各家harness的实现细节与�
 
 | 议题 | 候选 |
 |:---|:---|
-| 预算 | 同时约束已有折叠摘要、保留后缀与渲染开销；计数与块数联合使用，按实际的读取请求分别校验，不能把话题的软水位当作最终请求上限 |
+| 预算 | 同时约束已有折叠摘要、保留后缀与渲染开销；计数与块数联合使用，按一次性生成实际的请求校验，不能把折叠阈值当作最终请求上限 |
 | 工具证据 | 从实际工具结果选取关键返回值与验证结论，保留原文定位，不要求把所有日志重新内联 |
-| 跨入口 | 按实际来源与能力处理材料；主动、被动或连接器名称不直接决定是否折叠 |
+| 跨入口 | 已实现（见上）：是否折叠只看沉淀方式与记忆提取是否开着，在装配时决定一次，与交互来自哪个入口或连接器无关；主动写入读进展记录与最近几轮，不经折叠 |
 | 观测 | 记录资料规模、内联规模、摘要规模、耗时与失败原因；观测不替代领域结果 |
 
 **现状与差距**：

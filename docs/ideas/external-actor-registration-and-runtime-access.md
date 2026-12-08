@@ -14,7 +14,7 @@ code_paths:
   - src/hivememory/server/deps.py
   - src/hivememory/server/routers/import_bus.py
   - src/hivememory/workspace/contracts/
-  - integrations/claude-code/connector/claude_code/reader.py
+  - integrations/hivememory/connector/claude_code/reader.py
   - src/hivememory/engines/perception/material.py
   - src/hivememory/mcp_server/server.py
   - src/hivememory/workspace/intents/registry.py
@@ -28,7 +28,7 @@ related_docs:
   - docs/VISION.md
   - docs/ideas/execution-environment.md
   - docs/archive/ideas/execution-thread-definition.md
-last_reviewed: 2026-11-20
+last_reviewed: 2026-12-07
 ---
 
 # 外部 Actor 的接入登记与运行时访问
@@ -37,7 +37,7 @@ last_reviewed: 2026-11-20
 
 本文是外部 Actor（外部 agent harness）接入 HiveMemory 的设计：如何登记、运行时如何访问、操作适配器的边界，以及仍开放的问题。plugin 模式已经实现，当前事实见 [MCP 记忆访问](../contracts/mcp.md)与 [Import Bus](../system/import-bus.md)；controller 模式是候选方向。正文是已定的设计，候选设计标“候选”。
 
-- 问题编号沿用原编号（E-x、P-x、Q-x、T-x）。文中的“总 Idea”指已重写为[第五代架构 Idea](./fifth-generation-architecture.md)的《Workspace 网络与任务进程架构》Idea（commit `6add90f`），“执行单元 Idea”的前提与 T-x 编号指[执行环境 Idea](./execution-environment.md)在 commit `a384688` 中的版本；执行线程的当前事实见 [执行线程](../workspace/execution-threads.md)。
+- 问题编号沿用原编号（E-x、P-x、Q-x、T-x）：P-x 在[第五代架构 Idea](./fifth-generation-architecture.md)与[身份与访问体系 Idea](./identity-and-access-model.md)中，Q-x 在[任务进程 Idea](./task-process-table-and-registration-entry.md)中，T-x 在[执行环境 Idea](./execution-environment.md)中；执行线程的当前事实见 [执行线程](../workspace/execution-threads.md)。
 - **术语**：本文的 adapter 即**操作适配器**（operation adapter），定义见 3.4；1.2 中执行侧面由执行单元（CPU 的常驻实例）承担，实现执行单元的代码称**驱动**。两者的分层见[第五代架构 Idea](./fifth-generation-architecture.md)第 2 节的执行一侧用语。
 
 ## 1. 问题
@@ -69,7 +69,7 @@ last_reviewed: 2026-11-20
 | 能力层（资源操作与授权） | 共用 | 共用 |
 | 任务进程与注册入口 | 不使用：外部 harness 的任务对 HiveMemory 不可见 | 使用：外部 harness 与 Alice 同为进程中的 CPU |
 | 身份 | 入口每次调用认证得到工作 actor，只在本次调用内，与管理员直接通道相同（[认证与访问登记](../workspace/authentication.md#4-工作-actor-的角色与持有位置)；[第五代架构 Idea](./fifth-generation-architecture.md) P-9） | 进程记录持有执行者与系统的 root 工作 actor |
-| 记忆域访问 | 外部 harness 经 MCP 调用能力层 | 外部 harness 同样可经 MCP 调用能力层；例如 ACP 在创建会话时允许客户端提供 MCP server，HiveMemory 可以提供绑定进程的操作适配器端点（这类由执行单元回到进程的通道见执行单元 Idea T-4） |
+| 记忆域访问 | 外部 harness 经 MCP 调用能力层 | 外部 harness 同样可经 MCP 调用能力层；例如 ACP 在创建会话时允许客户端提供 MCP server，HiveMemory 可以提供绑定进程的操作适配器端点（这是一条由执行单元回到进程的回调通道） |
 | 交互记录的回流 | 经 Import Bus（[Import Bus](../system/import-bus.md)） | 任务进程自行提交（[任务进程](../workspace/task-process.md)） |
 | HiveMemory 能否发起任务 | 不能 | 能；被动请求（定时任务、队列任务）只能在此模式下存在 |
 | 对外部 harness 的控制 | 无 | 任务边界：actor 选择、输入、生命周期与取消、执行轨迹回流；harness 内部的 loop、工具、上下文压缩与子 agent 派生仍由其自身管理（子 agent 不被识别为执行线程，见 E-5） |
@@ -102,10 +102,10 @@ last_reviewed: 2026-11-20
 | 接入侧面 | 该 harness 以哪个调用来源（principal）接入、经哪种操作适配器（3.4）、可以声称哪些用户身份 | System 接入登记（`SystemActorAccessEntry`，2.1） | 认证网关第一阶段；harness 回调能力层时的认证 |
 | 执行侧面 | 任务进程如何驱动该 harness 执行（驱动类型及其配置） | 执行单元：CPU 端口的一个常驻实现，由驱动代码配出 | 任务进程的 Actor 执行阶段 |
 
-- 运行时仍是两个注册表，按方向分开：入站认证属于 System，出站执行属于任务进程。System 装载登记后分别构造两者并注入使用方，与总 Idea D-5 的做法一致。
+- 运行时仍是两个注册表，按方向分开：入站认证属于 System，出站执行属于任务进程。System 装载登记后分别构造两者并注入使用方，与“下层定义端口、System 实现并注入”的做法一致。
 - 由此，任务进程调用 CPU 采用对象端口：端口由 workspace 定义，CPU 实现，组合根注入，不采用总线路由契约（[子系统公共契约](../contracts/subsystem-contracts.md)第 4.1 节）。
 - 登记的来源与生效时点见[身份与访问体系 Idea](./identity-and-access-model.md#3-principal-登记的来源与生效时点e-1)第 3 节（E-1）；现状见 2.1。
-- 并非每个参与者都有两个侧面（分析）：plugin 模式的 harness 与管理员直接通道只有接入侧面；Alice 两个侧面都有，执行侧面是内置的；测试 CPU 只有执行侧面。只有接入侧面的参与者不称 CPU（执行单元 Idea T-6）。
+- 并非每个参与者都有两个侧面（分析）：plugin 模式的 harness 与管理员直接通道只有接入侧面；Alice 两个侧面都有，执行侧面是内置的；测试 CPU 只有执行侧面。只有接入侧面的参与者不称 CPU，CPU 只指执行单元。
 - 驱动与执行单元（分析）：驱动是代码，按协议而不是按 harness 编写，例如一个 ACP 驱动可以覆盖所有支持 ACP 的 harness；执行单元由登记数据配出，登记包括选用的驱动、驱动配置与绑定的 principal。能否不写代码就加入一个新 harness 取决于 E-2a：采用通用协议时，只需新增一条登记；按各家 SDK 或 CLI 适配时，每家至少需要一个驱动。入站方向的 `adapters` 字段已经是“代码定义种类、登记数据引用种类”的形态。
 - actor 不固定对应某个 CPU：agent 与执行环境解耦（执行环境 Idea 前提 9、10），用户在对话开始前分别选择 agent 与执行环境，选择执行环境不是 workspace 的能力，倾向由系统层级控制、在 CPU 分配时决定 backend（E-6a）；选择的承载、默认值与可用范围见执行环境 Idea T-8。
 - 仍待决：登记记录的结构，以及它与 Workspace Actor 访问登记的关系（E-1a，同在身份与访问体系 Idea 第 3 节）。
@@ -143,15 +143,15 @@ plugin 模式已经实现。本节只列与本文开放问题相关的现状，�
 |:---|:---|:---|
 | Import Bus | 外部 bot/harness 自己对话，把已发生的交互交给系统（完整记录或流式事件） | 实时 turn 边界、buffer、flush、背压与重发 |
 | 主动资源交互 | 外部 Actor 按需搜索/读取、提交写入或修订意图、观察结果 | 结构化资源引用、显式授权、提交与结果语义；无需先发一条 user 消息 |
-| 历史对话导入 | 把已有消息与工具轨迹保真导入，再按策略形成记忆 | 批次、历史发生时间、来源、重复导入、分支/编辑与恢复，不重放实时副作用（与总 Idea Q-13 相关） |
+| 历史对话导入 | 把已有消息与工具轨迹保真导入，再按策略形成记忆 | 批次、历史发生时间、来源、重复导入、分支/编辑与恢复，不重放实时副作用 |
 
-Import Bus 不在 user turn 开始时返回记忆 context，取得记忆属于主动资源交互（总 Idea 前提 2.3）。plugin 模式使用 Import Bus 与主动资源交互两条路线，不建进程；controller 模式下，外部 harness 作为进程中的 CPU 经能力层进行主动资源交互。历史对话导入的范围见总 Idea Q-13。
+Import Bus 不在 user turn 开始时返回记忆 context，取得记忆属于主动资源交互（[Import Bus](../system/import-bus.md)）。plugin 模式使用 Import Bus 与主动资源交互两条路线，不建进程；controller 模式下，外部 harness 作为进程中的 CPU 经能力层进行主动资源交互。Import Bus 只接收实时或刚结束的交互，历史对话导入另设通道（[已归档的 Import Bus Idea](../archive/ideas/import-bus.md)第 2 节）。
 
 三条路线可以共享身份映射、资源引用、来源模型和 Patchouli 领域能力，但不共享全部会话规则、状态机或成功条件；消息能够序列化并不能证明处理流程等价。
 
 ### 3.2 主动调用与自动交接是两个维度
 
-本节主要针对 plugin 模式（1.1）；controller 模式下，交互记录由任务进程一侧处理（任务进程 Idea Q-14）。
+本节主要针对 plugin 模式（1.1）；controller 模式下，交互记录由任务进程一侧处理（[任务进程](../workspace/task-process.md)）。
 
 使用路线与“Actor 主动工具调用 / 自动交接”是不同维度。search/read/write/update 可由工具触发；完整交互结束后提交记录自动触发，不交给模型自行决定是否调用保存工具。同一检索或提交操作不因触发方式不同而走不同的能力。按 3.4，操作适配器只归一化收到的操作请求，不自行发起操作，自动交接因此不属于操作适配器，由 plugin 模式的连接器随 Import Bus 承担。
 
@@ -170,7 +170,7 @@ Import Bus 不在 user turn 开始时返回记忆 context，取得记忆属于�
 
 **定义**（E-3a）：操作适配器（operation adapter）把某种协议中的一次操作请求，归一化为 workspace 统一能力层 API 的一次调用，并把结果与错误映射回该协议。
 
-- 例：MTP READ 与 MCP 的 `memory_read` 都归一化为同一项 actor 操作；管理员操作同样遵循归一化原则，经 HTTP 映射到能力层。管理员与 agent 因身份与操作意图不同，映射到不同的 API 面（总 Idea 15.7），归一化的逻辑相同。
+- 例：MTP READ 与 MCP 的 `memory_read` 都归一化为同一项 actor 操作；管理员操作同样遵循归一化原则，经 HTTP 映射到能力层。管理员与 agent 因身份与操作意图不同，映射到不同的 API 面，归一化的逻辑相同。
 - 职责：协议翻译；一次操作映射到一个能力方法；把结果与错误映射回协议。
 - 操作适配器不直接调用能力层，而是把协议请求解析为固定类型的操作请求，经 workspace 的单一操作入口调用能力层；请求与能力方法一一对应，对 actor 暴露的操作、操作请求、能力层 API 与 `WorkspaceOperation` 是同一套操作列表。HTTP 管理侧理论上也采用这一形态，暂不迁移。见[子系统公共契约](../contracts/subsystem-contracts.md)第 4.6 节。
 - 能力层分为 actor API 与 root API。外部 Actor（含 plugin 模式的 harness）只能使用 actor API，其操作列表翻译为 MCP 工具时不含 CALL；管理员（唯一的 root 角色 `system`）经 HTTP 调用 root API。见[能力层](../workspace/capability.md#1-三个调用面)第 1 节。
@@ -180,11 +180,11 @@ Import Bus 不在 user turn 开始时返回记忆 context，取得记忆属于�
 
 **不属于操作适配器的职责**：
 
-- **身份**：操作适配器不产生身份。入口一侧的认证由认证网关完成；进程内的发起者由执行单元与进程补全（执行单元 Idea 前提 1、4），身份如何随调用到达授权点见执行单元 Idea T-1、T-4。
-- **触发时机**：交互结束时自动提交记录（3.2）是自行发起操作，不是对收到的操作请求的归一化。controller 模式下交互记录由任务进程封口（[任务进程 Idea](./task-process-table-and-registration-entry.md) Q-14），plugin 模式由连接器随 Import Bus 承担。
-- **任务请求**：HTTP 上的任务请求进入唯一注册入口、创建任务进程，不是能力层的操作，由请求入口承担（执行单元 Idea 前提 7）。
+- **身份**：操作适配器不产生身份。入口一侧的认证由认证网关完成；进程内的发起者由执行单元与进程补全，actor 不在工具调用中自报身份；身份如何随调用到达授权点见[执行线程](../workspace/execution-threads.md)。
+- **触发时机**：交互结束时自动提交记录（3.2）是自行发起操作，不是对收到的操作请求的归一化。controller 模式下交互记录由任务进程封口（[任务进程](../workspace/task-process.md)），plugin 模式由连接器随 Import Bus 承担。
+- **任务请求**：HTTP 上的任务请求进入唯一注册入口、创建任务进程，不是能力层的操作，由请求入口承担。
 
-**边界的判据**：归一化的目标必须是能力层已有的方法。外部操作无法表达为一次能力调用时，扩展能力层的方法，而不是在操作适配器中实现领域语义；例如 MTP READ 的 pending、redirect 等结果需要由能力层提供（总 Idea 15.5）。操作适配器可以持有与协议相关的状态，例如绑定进程时会话到进程的对应关系；是否持有状态不是判据。
+**边界的判据**：归一化的目标必须是能力层已有的方法。外部操作无法表达为一次能力调用时，扩展能力层的方法，而不是在操作适配器中实现领域语义；例如 MTP READ 的 pending、redirect 等结果需要由能力层提供。操作适配器可以持有与协议相关的状态，例如绑定进程时会话到进程的对应关系；是否持有状态不是判据。
 
 不采用以机制界定 adapter 的判据（“adapter 只做五件事：协议翻译、认证交接、一次操作调用一个能力方法、错误映射、决定触发时机”；“需要 resolver、cache、lease 或 registry，组合多个领域步骤，解释资源 policy，持有平面状态，即属于能力层”）：其中的认证交接与决定触发时机不是归一化；后一条以机制而不是目的界定 adapter，实际回答的是“什么代码属于能力层”。
 
@@ -202,14 +202,14 @@ Import Bus 不在 user turn 开始时返回记忆 context，取得记忆属于�
 | 能力 | 内容 | 限制 |
 |:---|:---|:---|
 | Memory search/read | 结构化引用、内容或编译视图、已有的版本与来源信息 | 使用 Actor 可见读取，不使用管理 bypass |
-| Profile read | AgentProfileStore 中的 Agent Profile 定义与授权语义 | 读取不等于实例化 Agent、改变调用方身份或已应用 system prompt；客户端可以不采用定义（与总 Idea P-10 相关）；Profile 不承载权限，操作由访问登记的白名单控制，对所有 CPU 生效（总 Idea 15.4） |
+| Profile read | AgentProfileStore 中的 Agent Profile 定义与授权语义 | 读取不等于实例化 Agent、改变调用方身份或已应用 system prompt；客户端可以不采用定义；Profile 不承载权限，操作由访问登记的白名单控制，对所有 CPU 生效 |
 | Attachment read | 解析已有授权 ref、READY 检查、必要的内容快照 | lease 在服务内管理，不把 lease 对象跨网络传递 |
 | Write/update intent | 显式提交内容、目标、理由与来源引用 | Patchouli 决定生成、合并、修订或丢弃；不把日志自动当作写入命令 |
 | Pending read/resolve | 登记后读取意图与状态，结算后解析原引用 | 当前事实见 [读取视图与写入意图](../workspace/read-view-and-write-intents.md)；记忆任务的观察是只供 `system` 的 root API，不自动授予内容读取权 |
 
 **设计**：外部 Actor 保留读取 Agent Profile 的能力。Profile 移出中期库、成为 AgentProfileStore 中的文件之后（[MemoryLibrary 与存储层](../patchouli/memory-library.md#15-agent-profile人偶图纸)第 1.5 节），读取的对象是这份定义，而不再是一条记忆原子；它不经记忆检索返回，要有自己的读取方式。
 
-能力层是否覆盖执行类操作见总 Idea P-3。
+能力层是否覆盖执行类操作见[第五代架构 Idea](./fifth-generation-architecture.md) P-3。
 
 ### 3.6 协议必须说明的语义
 
@@ -283,7 +283,7 @@ Import Bus 不在 user turn 开始时返回记忆 context，取得记忆属于�
 - 不包含：harness 主动调用记忆（操作适配器）、工具调用的事件呈现、Profile 应用结果的报告、harness 的子 agent、第二个 harness。
 - 阻塞问题：本文 E-2a；[任务进程 Idea](./task-process-table-and-registration-entry.md#q-8-外部执行单元的进程) Q-8；[执行环境 Idea](./execution-environment.md) T-7、T-8、T-11。候选 harness 的程序化接口见[接口调研需求](../research/harness-interface-survey.md)与[资料快照](../research/harness-interface-survey-snapshot.md)（2026-10-20，模型实测待验证）。
 - 不阻塞这一步（分析）：harness 不回调 HiveMemory，也不需要登记外部来源，E-2 主问题、E-3b、[身份与访问体系 Idea](./identity-and-access-model.md#p-1-经网络接入的执行者如何证明身份) P-1b 与 P-1c、[身份与授权](../workspace/identity-and-authorization.md#8-已知限制)第 8 节的 `system` 声明规则都不涉及；只回传正文与终态字段时，T-10 的三个选项行为相同。
-- 后续步骤（候选）：harness 经绑定线程的操作适配器主动使用记忆，需要 E-3b 中绑定线程的适配器（T-4）与 P-1b（E-2 主问题已决定，`system` 声明规则已以 `allow_system_actor` 落实），T-10 需要在此之前决定；Profile 应用结果的报告（P-10a，与 T-7b 相互约束）与前端呈现；E-2a 若选通用协议，接入第二个 harness 验证驱动的通用性。Q-3b 只在外部协议直接发起任务时才需要；P-3 随执行基座考虑（暂不考虑，见 ROADMAP 第 5.4 节）。验收方向见 ROADMAP 第 5.6 节。
+- 后续步骤（候选）：harness 经绑定线程的操作适配器主动使用记忆，需要 E-3b 中绑定线程的适配器与 P-1b（E-2 主问题已决定，`system` 声明规则已以 `allow_system_actor` 落实），T-10 需要在此之前决定；Profile 应用结果的报告（P-10a，与 T-7b 相互约束）与前端呈现；E-2a 若选通用协议，接入第二个 harness 验证驱动的通用性。Q-3b 只在外部协议直接发起任务时才需要；P-3 随执行基座考虑（暂不考虑，见 ROADMAP 第 5.4 节）。验收方向见 ROADMAP 第 5.6 节。
 
 ### E-1 接入登记的来源与生效时点
 
@@ -306,7 +306,7 @@ Import Bus 不在 user turn 开始时返回记忆 context，取得记忆属于�
 ### E-3 adapter 的判据与代码位置
 
 - **E-3a 判据**：以归一化定义操作适配器，判据是归一化的目标必须是能力层已有的方法（3.4）。
-- **E-3b 代码位置**：MCP 的操作适配器放在与 `server` 同层的独立入口包 `mcp_server`；MTP 的操作适配器留在 `agent_runtime`。controller 模式下绑定线程的适配器（T-4）随该模式另行考虑。
+- **E-3b 代码位置**：MCP 的操作适配器放在与 `server` 同层的独立入口包 `mcp_server`；MTP 的操作适配器留在 `agent_runtime`。controller 模式下绑定线程的适配器随该模式另行考虑。
   - 两者不放在一起的理由：
     - 分层：MTP 的动词由 Alice 的 agent loop 调用，放到 `server` 同层后 Alice 无法导入；MCP 适配器要经认证网关取得工作 actor、经门面取得操作入口，放不进子系统层。
     - 两者位于执行线程的两侧：MTP 适配器在执行线程内运行，只持有提交函数 `OperationSubmitter`，取不到线程句柄或工作 actor；MCP 适配器位于网络入口，没有线程，每次调用经网关认证一次（P-9c）。
@@ -320,19 +320,19 @@ Import Bus 不在 user turn 开始时返回记忆 context，取得记忆属于�
 
 ### E-5 外部执行单元的执行线程
 
-**背景**：按执行单元 Idea 前提 3、4，执行单元认识其全部执行线程，并为每个线程的工具调用补上发起人。Alice 的线程（frame）在进程内，可以直接观察；主流外部 harness 大多自带子 agent，controller 模式下 HiveMemory 只能经驱动与回调通道（执行单元 Idea T-4）看到 harness 交出的信息。本问题只涉及 controller 模式，plugin 模式不建进程（1.1）。
+**背景**：执行单元认识其全部执行线程，并为每个线程的工具调用补上发起人。Alice 的线程（frame）在进程内，可以直接观察；主流外部 harness 大多自带子 agent，controller 模式下 HiveMemory 只能经驱动与回调通道看到 harness 交出的信息。本问题只涉及 controller 模式，plugin 模式不建进程（1.1）。
 
 **设计**：作为最坏打算，忽视外部 harness 的子线程派生行为。一个进程内的所有 actor 共享主线程的身份，外部执行单元发起的全部操作都记在主线程的 actor 名下。子问题 E-5a（子线程的可见性）因此取“外部执行单元一律只有主线程”，E-5b（线程标记跨网络）不再需要。
 
-- **理由**：外部 harness 的子 agent 派生难以控制，至少在现阶段实现难度远大于收益。这也是坚持自行实现一套 agent 执行环境（Alice）的原因之一：自己的执行环境可以在派生时确定子线程的身份（执行单元 Idea T-1）。
+- **理由**：外部 harness 的子 agent 派生难以控制，至少在现阶段实现难度远大于收益。这也是坚持自行实现一套 agent 执行环境（Alice）的原因之一：自己的执行环境可以在派生时确定子线程的身份。
 - **依据**（分析，按 [ACP 仓库文档](https://github.com/agentclientprotocol/agent-client-protocol)核对，2026-10-06）：
   - 驱动认不出派生调用：ACP 的 `tool_call` 通知带 `toolCallId`、`title`、`kind`、`status` 等字段，不标识所调用的工具；标识工具的 `name` 字段仍是 [RFD 提案](https://github.com/agentclientprotocol/agent-client-protocol/blob/main/docs/rfds/tool-call-name.mdx)。该提案指出从 `title` 或 `rawInput` 推断工具“脆弱且依赖实现”，并且 ACP 不赋予工具名任何授权语义。判断“这是一次派生、目标是谁”只能按 harness 分别编写规则。
   - 来不及拦截：`tool_call` 通知是事后报告；只有 harness 对该工具发出 `session/request_permission`（协议中为 MAY）时，驱动才能在派生发生前介入。
   - 无法签发身份：harness 自己的子 agent 类型不是 HiveMemory 登记的 agent，没有 Agent Profile，也没有访问登记，无法通过 Workspace 准入（E-6a）。
 - **影响**（分析）：
   - 外部 harness 子 agent 发起的读取与写入意图，以主线程 actor 的权限授权，来源也记为主线程的 actor。Alice 则不同：每个线程持有自己的工作 actor，CALL 子线程以被调用方的身份运行（[执行线程](../workspace/execution-threads.md#63-子线程以被调用方身份运行)）。
-  - 在 HiveMemory 看来，外部执行单元只有主线程一个 actor；执行单元 Idea T-1a、T-1b、T-2a 只涉及 Alice。
-  - 外部执行单元不经过派生授权（执行单元 Idea T-3）；子 agent 能做什么只受主线程 actor 的白名单与资源 policy 约束。
+  - 在 HiveMemory 看来，外部执行单元只有主线程一个 actor；子线程怎样派生、之后的调用怎样对应到线程、何时结束，只涉及 Alice。
+  - 外部执行单元不经过派生授权；子 agent 能做什么只受主线程 actor 的白名单与资源 policy 约束。
   - 失效条件：出现能在协议中可靠标识派生调用、并允许子 agent 使用独立端点的 harness 或协议版本，且接入它的收益足够时，重新讨论。
 - **接入外部 harness 时再考虑**：Alice 的子线程随 CALL 返回结束；外部 harness 既无法探测子 agent 的结束时点，也不一定能取得创建时点，子线程可能根本不会创建，这一点与停止时它在收到取消通知前的行为一起考虑，见已归档的[执行线程 Idea](../archive/ideas/execution-thread-definition.md)第 3.1、3.3 节；Alice 一侧的现状见 [Alice 编排](../alice/orchestration.md#8-失败取消与降级)第 8 节。
 
@@ -340,11 +340,11 @@ Import Bus 不在 user turn 开始时返回记忆 context，取得记忆属于�
 
 ### E-6 actor 与执行单元的对应
 
-按 E-5，外部执行单元只有主线程；本问题只涉及外部执行单元的主线程以哪个 actor 运行，以及 Alice 的 CALL 目标能否落在外部执行单元。按执行单元 Idea 前提 3，actor 是执行线程，CPU 是执行单元。
+按 E-5，外部执行单元只有主线程；本问题只涉及外部执行单元的主线程以哪个 actor 运行，以及 Alice 的 CALL 目标能否落在外部执行单元。actor 是执行线程，CPU 是执行单元。
 
 - **E-6a 外部 harness 的定位**：harness 实例是一个执行单元，其中运行的 actor 由用户选择；agent 与执行环境分别由用户选择（执行环境 Idea 前提 9、10）。外部 harness 不是一个单独的 agent，而是一个执行环境；可以在其上应用 Agent Profile，外部协议是否支持另当别论。主线程以用户选择的 agent 运行。
   - 不采用：harness 本身作为一个 actor（有自己的 `agent_id` 与 Profile），由驱动构成执行单元。
-  - 影响（分析）：Profile 的执行参数在外部 harness 上只能尽力应用，应用结果的承载见总 Idea P-10a；ACP 的 `session/new` 未见系统提示词字段，模型只能在 harness 声明的配置项中选择（执行环境 Idea 前提 9 的分析）。组合的有效性见执行环境 Idea T-7。
+  - 影响（分析）：Profile 的执行参数在外部 harness 上只能尽力应用，应用结果的承载见[第五代架构 Idea](./fifth-generation-architecture.md) P-10a；ACP 的 `session/new` 未见系统提示词字段，模型只能在 harness 声明的配置项中选择（执行环境 Idea 前提 9 的分析）。组合的有效性见执行环境 Idea T-7。
 - **E-6b CALL 的目标位于另一个执行单元**：不允许。CALL 只能派生本执行单元能够运行的 actor，被调用方在父线程所在的执行环境中以自己的 Profile 运行。理由：agent 不再绑定执行环境，“CALL 的目标映射到另一个执行单元”不再自然发生；执行环境只由用户在对话开始前选择，CALL 无法为子线程选择另一执行环境。影响（分析）：一个任务进程只对应一个执行单元，CPU 分配仍是每个进程一次。
 
 ### E-7 plugin 模式下记忆到达 harness 的方式
@@ -364,7 +364,7 @@ Import Bus 不在 user turn 开始时返回记忆 context，取得记忆属于�
 **用户与偏好的全局部分怎样到达 harness**：类型体系的用户一侧中，USER_PROFILE 与 Preference 的全局部分对所有 agent 生效，适合常驻（[v0.8 类型体系 Idea](./memory-type-system.md)第 7.3 节）。这一块是 harness 插件的问题，不是类型体系的问题：harness 也可能有自己的记忆，强制注入要看插件能接受多大程度的提示词干预；不能注入时，引导 agent 在对话开始时主动获取，用主动阅读绕开注入的麻烦。
 
 - **设计**：先走主动读取，仍在选项 A 之内，不开新的例外。
-- 现状：MCP 的 `memory_search` 只接受一个检索字符串（[MCP 入口](../../src/hivememory/mcp_server/server.py)），不能按类型列出记忆，agent 只能靠查询碰巧命中，主动读取现在还不可靠。注入的通道已经存在，并且不碰 harness 自己的记忆文件：Claude Code 插件有 SessionStart hook（现在只登记会话），Claude Code 允许 SessionStart hook 向上下文追加内容；Codex 插件也有 SessionStart hook，能否追加内容待核实；dsh 与 pi 插件在系统提示词中注入 MCP 的使用说明（[hooks 配置](../../integrations/hivememory/hooks/hooks.json)）。
+- 现状：MCP 的 `memory_search` 只接受一个检索字符串（[MCP 入口](../../src/hivememory/mcp_server/server.py)），不能按类型列出记忆，agent 只能靠查询碰巧命中，主动读取现在还不可靠。注入的通道已经存在，并且不碰 harness 自己的记忆文件：Claude Code 插件有 SessionStart hook（登记会话；会话压缩之后向上下文追加这个会话所在话题的指针，见[短期记忆](../architecture/short-term-memory.md#63-推送会话压缩之后的指针)第 6.3 节），Claude Code 允许 SessionStart hook 向上下文追加内容；Codex 插件也有 SessionStart hook，能否追加内容待核实；dsh 与 pi 插件在系统提示词中注入 MCP 的使用说明（[hooks 配置](../../integrations/hivememory/hooks/hooks.json)）。
 - 候选设计：
   - 主动读取的前提：MCP 能按类型列出 USER_PROFILE 与 Preference 的全局部分（给检索加类型参数，或单独的读取入口，在计划中确定）。
   - 读取到的内容写明：与项目指令冲突时以项目指令为准，并向用户指出冲突。
@@ -388,7 +388,7 @@ Import Bus 不在 user turn 开始时返回记忆 context，取得记忆属于�
 
 ### P-1c 与 P-9c 身份证明与不建进程的访问 context
 
-两个问题位于[第五代架构 Idea](./fifth-generation-architecture.md) 第 5 节，都不易回退：P-1c 决定外部调用方的身份由谁证明，P-9c 决定 actor API 是否接受进程之外的访问。
+P-1c 位于[身份与访问体系 Idea](./identity-and-access-model.md)第 4 节，P-9c 位于[第五代架构 Idea](./fifth-generation-architecture.md)第 5 节，两者都不易回退：P-1c 决定外部调用方的身份由谁证明，P-9c 决定 actor API 是否接受进程之外的访问。
 
 #### P-1c 身份证明的实现位置
 
@@ -409,10 +409,10 @@ Import Bus 不在 user turn 开始时返回记忆 context，取得记忆属于�
 
 | 问题 | 位置 | 关系 |
 |:---|:---|:---|
-| P-1 经网络接入的 Actor 每次请求如何证明身份 | [身份与访问体系 Idea](./identity-and-access-model.md#p-1-经网络接入的执行者如何证明身份) P-1 | 运行时访问的身份证明；P-1a 已决定：注册前经认证网关验证身份，此后每次请求重新校验（总 Idea 15.2）；P-1c 已决定，见第 4 节“P-1c 与 P-9c” |
+| P-1 经网络接入的 Actor 每次请求如何证明身份 | [身份与访问体系 Idea](./identity-and-access-model.md#p-1-经网络接入的执行者如何证明身份) P-1 | 运行时访问的身份证明；P-1a 已决定：注册前经认证网关验证身份，此后每次请求重新校验；P-1c 已决定，见第 4 节“P-1c 与 P-9c” |
 | P-3 能力层是否覆盖执行类操作 | [第五代架构 Idea](./fifth-generation-architecture.md) P-3 | 外部 Actor 可调用的操作范围（3.5） |
 | P-9c 不建进程的 actor 访问如何进入 actor API | 同上 | plugin 模式的访问不建进程（1.1）；已决定，见第 4 节“P-1c 与 P-9c” |
-| P-10 Agent Profile 的能力描述是否与 MTP 解耦 | 同上 | 外部 Actor 如何理解 Profile；已决定：权限由能力层的操作控制（总 Idea 15.4），P-10a 仍待决 |
+| P-10 Agent Profile 的能力描述是否与 MTP 解耦 | 同上 | 外部 Actor 如何理解 Profile；已决定：权限由能力层的操作控制，P-10a 仍待决 |
 | Q-8 外部 CPU 的进程 | [任务进程 Idea](./task-process-table-and-registration-entry.md#q-8-外部执行单元的进程) | 外部 Actor 的调用与进程的关系、回收与取消；只涉及 controller 模式（1.1） |
 | Import Bus 后续方向 | [已归档的 Import Bus Idea](../archive/ideas/import-bus.md)第 2 节 | 流式监听、历史导入另设通道；完整交互记录的接收已实现，各方向的去向见其归档说明 |
-| T-1–T-6 执行单元与执行线程 | [执行线程](../workspace/execution-threads.md) | T-1（子线程身份在派生时确定）、T-2（每个线程一份身份）与 T-6（只有接入侧面的参与者不称 CPU）已决定；外部执行单元不识别子线程，见 E-5；回调通道与操作适配器的绑定（T-4）关系到 E-3b；T-1a、T-1b、T-2a 只涉及 Alice |
+| 执行单元与执行线程 | [执行线程](../workspace/execution-threads.md) | 子线程的身份在派生时确定、每个线程一份身份、只有接入侧面的参与者不称 CPU，均已决定；外部执行单元不识别子线程，见 E-5；回调通道与操作适配器的绑定关系到 E-3b；子线程的派生、调用归属与结束只涉及 Alice |

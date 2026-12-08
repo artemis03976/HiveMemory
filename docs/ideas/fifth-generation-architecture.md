@@ -19,7 +19,7 @@ related_docs:
   - docs/ideas/external-actor-registration-and-runtime-access.md
   - docs/archive/ideas/pending-intent-migration.md
   - docs/system/import-bus.md
-last_reviewed: 2026-11-20
+last_reviewed: 2026-12-07
 ---
 
 # 第五代架构：Workspace 网络
@@ -284,13 +284,13 @@ flowchart TB
 
 ### 3.9 上下文与记忆材料分离
 
-**理念**：执行者使用的对话上下文由会话（ConversationSession）提供，原样积累；Topic 只为记忆生成服务，是记忆的历史材料来源。会话不是记忆的材料来源。
+**理念**：执行者使用的对话上下文由会话（ConversationSession）提供，原样积累；Topic 是记忆的历史材料来源，它的进展只经 agent 的读取与会话压缩之后的指针回到前台，不控制对话上下文（[短期记忆](../architecture/short-term-memory.md)第 6 节）。会话不是记忆的材料来源。
 
 **为什么**：第四代的 Topic 同时承担对话上下文与记忆材料。前台对话需要连续、原样、可压缩，后台生成需要按主题聚合、可折叠、可结算，两种需要在同一个对象上互相牵制。
 
 **约束**：
 
-- Gateway 的话题路由只服务于后台为交互确定 Topic；
+- Gateway 的话题路由只为一轮交互确定 Topic（写入、读当前话题与交互提交都用它的结果），不改变对话上下文；
 - 会话压缩由执行单元负责，不改写记忆材料；
 - 生成材料取自 Topic 及同步到 Patchouli 的交互，不读取会话。
 

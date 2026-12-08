@@ -22,7 +22,7 @@ class EventType(str, Enum):
     记忆生命周期事件类型
 
     各事件对应的生命力变化:
-    - HIT: 被动检索命中，+5 生命力
+    - HIT: 检索把记忆交付给 Agent，只刷新访问时间，生命力不变
     - CITATION: 主动引用，+20 生命力，重置时间衰减
     - FEEDBACK_POSITIVE: 用户正面反馈，+50 生命力
     - FEEDBACK_NEGATIVE: 用户负面反馈，-50 生命力，-50% 置信度

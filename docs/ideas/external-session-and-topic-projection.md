@@ -16,14 +16,14 @@ related_docs:
   - docs/todo/conversation-compact-command.md
   - docs/archive/ideas/unified-interaction-memory.md
   - docs/archive/plans/import-bus-authorization-in-capability-layer.md
-last_reviewed: 2026-11-24
+last_reviewed: 2026-12-07
 ---
 
 # 外部会话消息的接收与 Topic 投影
 
 ## 0. 文档性质
 
-本文是会话、交互输入与 Topic 之间关联与交接的设计，要解决的问题是：Topic 体系要能接收外部 Actor 的会话消息。正文是已定的设计，候选设计标“候选”；已经实现的部分以当前事实文档为准。
+本文是会话、交互输入与 Topic 之间关联与交接的设计，要解决的问题是：Topic 体系要能接收外部 Actor 的会话消息。正文写要实现的设计，不代表已经决定做；候选设计标“候选”；已经实现的部分以当前事实文档为准。
 
 - **已经实现**：ConversationSession 承接 Alice 的会话资源（[会话资源](../workspace/sessions.md)）；主动链路与 Import Bus 共用封口函数，提交同一种 `InteractionPayload`，经 root API 的“提交交互”（[任务进程](../workspace/task-process.md)第 8 节、[Import Bus](../system/import-bus.md)）；话题按需建立（第 10 节）。
 - **仍是候选**：外部输入的事件表达、顺序与封口语义，面向外部的结果查询，以及 controller 模式下的会话交接。
@@ -53,7 +53,7 @@ last_reviewed: 2026-11-24
 | 会话操作 | 新建与恢复控制对外会话连续性；会话内 compact 的语义与“不设跨会话交接摘要”由[短期记忆](./short-term-memory-and-context-compaction.md#81-已完成的范围)维护 |
 | Topic 与 Session | Topic 不绑定 Session，workspace 共享一个 Topic 池；Gateway 的路由候选为整个 workspace 的 Topic。同一主题在不同会话中的讨论路由到同一个 Topic，记忆材料的语义保持连贯。Session 与 Topic 之间只有路由关联：会话包含若干进程，每个进程的交互记录路由到某个 Topic |
 | 跨会话连续性 | 用户有意分开的会话，靠中期与长期记忆接续；想回到原来的话题时恢复原会话 |
-| Gateway 的会话提示 | 由 Gateway 识别“本轮消息属于另一个会话的话题”，向用户提议恢复已有的会话或新开会话；放到后续版本，现在 Gateway 的话题路由只服务于后台的 Topic 路由 |
+| Gateway 的会话提示 | 由 Gateway 识别“本轮消息属于另一个会话的话题”，向用户提议恢复已有的会话或新开会话；放到后续版本；现在 Gateway 的话题路由只为一轮确定话题，不做会话提示 |
 | 前端 | 左侧是 session 列表（新建、恢复、重命名、加载历史）；没有“当前 Topic”；`topic_info` 是异步的记忆标注（进程结束后得知本轮归入了哪个 Topic）；Topic 池在记忆面板，作为短期库的整理视图，保留 settle 与 delete 管理 |
 
 **影响**：
@@ -68,9 +68,9 @@ last_reviewed: 2026-11-24
 - **会话压缩**：由[短期记忆](./short-term-memory-and-context-compaction.md)维护，本文只保留外部会话与 CPU 能力之间的关联。
 - **执行环境与外部 harness**：外部会话的恢复和压缩依赖 harness 的能力；会话绑定执行环境的选择见[执行环境 Idea](./execution-environment.md) T-8a，同一 harness 会话切换 Agent 是尽力应用另一份 Profile（第五代架构 P-10a）。面向外部输入的模型演进留给 controller 模式。
 - **会话持久化**：会话只在进程内保存，跨后端重启恢复要另行立项。
-- **Gateway 会话提示**：最近 N 轮与每轮 Topic 关联可以为它提供输入，但提示判断还没有实现；会话 ID 不需要进入 Patchouli。不能用上一轮 Topic 强制偏置路由，否则不利于识别属于另一个会话的内容；提议本身不改变用户的上下文。
-  - **路由上下文的矛盾**（开放）：会话中指代不清的输入（如“把它修好”）只有结合会话上下文才能路由到正确的话题；会话提示却要求路由不受会话惯性影响，才能识别“本轮属于另一个会话的话题”。话题路由不带会话、只看消息与话题菜单时，指代衔接不上；先做依赖上一轮会话内容的意图理解，或在路由中带入会话，会话提示就无法生效。这一矛盾自话题路由与查询理解拆成两步时就存在。现状偏向指代消解：两项分析都接收最近 N 轮；路由器的候选话题每个一行，写标题、话题摘要与最近一条进展记录的节选，各话题最后一轮的原文不进入路由。
-  - **实测约束**：会话轮次以用户/助手对话消息交给分析模型时，真实模型会接着对话回答用户，JSON 模式下返回空白，两项分析随之降级；现在改为与话题菜单同形的编号列表，嵌入 system 提示词（[Gateway 分析](../gateway/analysis.md)第 4.1 节）。以后提供会话上下文时同样不能使用对话消息的形式。
+- **Gateway 会话提示**：最近 N 轮与每轮 Topic 关联可以为它提供输入，但提示判断还没有实现；会话 ID 不需要进入 Patchouli。现在的话题路由单列本会话上一轮所在的话题，边界模糊时留在原话题，这对识别属于另一个会话的内容不利（见下一条）；提议本身不改变用户的上下文。
+  - **路由上下文的矛盾**（开放）：会话中指代不清的输入（如“把它修好”）只有结合会话上下文才能路由到正确的话题；会话提示却要求路由不受会话惯性影响，才能识别“本轮属于另一个会话的话题”。话题路由不带会话、只看消息与话题菜单时，指代衔接不上；先做依赖上一轮会话内容的意图理解，或在路由中带入会话，会话提示就无法生效。这一矛盾自话题路由与查询理解拆成两步时就存在。路由一侧已经定下：两项分析都接收最近几轮，话题路由的模型先判断这一轮是继续上一轮的事（`continue`，包括离开前文读不懂的短指令）、开启一件新事还是回到另一个已有话题，`continue` 必须选本会话上一轮所在的话题（[Gateway 分析](../gateway/analysis.md)第 3 节）。仍开放的是会话提示一侧：在这样的路由下怎样识别本轮属于另一个会话的话题。
+  - **实测约束**：会话轮次以用户/助手对话消息交给分析模型时，真实模型会接着对话回答用户，JSON 模式下返回空白，两项分析随之降级；所以会话轮次渲染为 `<session_recent_turns>` 块中按先后编号的轮次元素，写进提示词，不作为对话消息发送：话题路由写在 user 消息中，查询分析写在 system 提示词中（[Gateway 分析](../gateway/analysis.md)第 3、4.1 节）。以后提供会话上下文时同样不能使用对话消息的形式。
   - **候选方向**（需以真实模型实验验证）：把指代展开与路由分开。先用会话上下文只展开指代，能独立理解的输入原样保留；再以展开后的消息做不带会话的路由，会话惯性不进入路由判断；查询理解仍在路由之后进行。
 
 ## 1. 目标与非目标
@@ -92,7 +92,7 @@ Topic 的路由、提交、应用与资料交接集中在第 4 节定义。
 | ConversationPart | 不新建；扩展现有 TurnEvent | 有序消息、工具事件及其来源 |
 | SessionRef | 不作为必需包装；可信访问范围内使用 session_id | 跨范围寻址确有需要时可定义小型复合值类型 |
 | InteractionContext | 不新增通用容器 | 会话/来源关联归交互输入，授权归 A1 access |
-| TopicAssignment | 不要求独立实体；扩展既有应用记录与公开结果投影 | interaction_id → topic_id 的稳定关联及真实路由信息 |
+| TopicAssignment | 不要求独立实体；interaction_id → topic_id 的关联已记在话题日志中（[短期记忆](../architecture/short-term-memory.md)第 7 节），其余扩展公开结果投影 | interaction_id → topic_id 的稳定关联及真实路由信息 |
 
 减少的是重复内容、重复身份和重复状态所有者，不是限制 Python 类的数量。路由指令或只读查询结果可按实际契约定义小型值类型；不能因此再复制整份交互正文或创建同义生命周期。
 
@@ -195,7 +195,7 @@ TurnEvent 现有字段
 
 话题不预建：第一次写入或交互应用时建立，任何路径都不补偿；建立后没有接收交互的话题停下超过沉淀阈值时直接退役，或在池满时退役（第 10 节）。本节定义路由、提交、应用与资料交接，包含没有 Session 的主动意图场景，不意味着 Topic 属于 Session。公开方法、总线路由映射、operation 绑定和领域实现应在同一处定义；生成侧只引用本节，不另行决定路由关联的有效性或来源绑定。
 
-首版指令（候选）采用窄判别模型：`auto`、`continue(topic_id)`、`explicit(topic_id)` 和 `new`。交互路由处理形成稳定的 interaction_id → topic_id 关联，优先由现有应用记录持有，再通过授权的公开结果投影观察：
+首版指令（候选）采用窄判别模型：`auto`、`continue(topic_id)`、`explicit(topic_id)` 和 `new`。交互路由处理形成稳定的 interaction_id → topic_id 关联。这一关联已经由话题日志持有：收下一轮的那一行记着它的交互标识，Patchouli 的公开路由 `patchouli.public.topic.of_interaction` 据此回答一轮交互被哪个话题收下，只认日志还在的话题，进程重启之后同样查得到（[短期记忆](../architecture/short-term-memory.md)第 7 节）；面向外部时再通过授权的公开结果投影观察：
 
 ```text
 InteractionSubmitResult / 应用结果查询投影（扩展既有结果语义）
@@ -245,7 +245,7 @@ Session 服务保证输入去重和开放段的本地顺序；Patchouli applicat
 | 对象 | 表达什么 | 不代表什么 |
 |:---|:---|:---|
 | Topic identity/ref | Workspace 中的具体 Topic 身份 | 访问许可、资料版本或某次交互已应用 |
-| Topic 路由关联（assignment） | 交互与 Topic 的路由关联及可用路由来源信息，保存在应用记录或结果中；对已应用交互稳定 | 存在关联不单独证明 blocks 已应用 |
+| Topic 路由关联（assignment） | 交互与 Topic 的路由关联，记在话题日志中；可用路由来源信息保存在结果中；对已应用交互稳定 | 存在关联不单独证明 blocks 已应用 |
 | interaction receipt | 交互接纳、应用或失败及其关联结果 | Topic 的整个生命周期，也不等于 Memory 已生成 |
 | TopicData/资料快照 | 某一读取时点实际可用的 blocks、summary、bindings/provenance | 永远新鲜的内容、全部 Session 历史或完整原文档案；router_revision 也不是内容版本 |
 | 主动意图的 Topic 资料绑定 | 该意图实际选择的 Topic 来源及资料快照关联 | Session 的可变 route cursor |
