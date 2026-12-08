@@ -299,7 +299,7 @@ last_reviewed: 2026-12-07
 候选设计：
 
 - 归组：相似的经历不并成一条，交给图索引：经历是时间轴上的节点，再由空间轴上的主题节点连起来（[库的形状](../plans/memory-library-shape-and-index.md)第 2.2 节）。
-- 演化：跨多次经历的教训作为知识演化，并链接回那些经历作为依据，这一步属于维护（[写入链路](../plans/memory-flow-write-path.md)第 4 节）；Preference 中“逐渐了解”的部分，依据就是经历，例如连续三次拒绝辣菜推荐是三次经历。
+- 演化：跨多次经历的教训作为知识演化，并链接回那些经历作为依据，这一步属于维护（[中期库](../plans/memory-library-shape-and-index.md#4-生命周期维护)第 4 节）；Preference 中“逐渐了解”的部分，依据就是经历，例如连续三次拒绝辣菜推荐是三次经历。
 - 用途：工作流中，动手之前对照相似的经历；助手场景中，推荐与反馈的案例（[MealAssistant 产品规格](../applications/MealAssistantProductSpec.md)已把“用户对某次推荐的反馈”映射为 REFLECTION）、共同经历与对话的连续性、Preference 归纳的依据。时间轴的设计要把助手场景中未结的话头考虑进去，个人助手比工作流更需要“下次见面问一句面试怎么样了”。
 - 背景与经过留在一条经历里，只把用户说出的 Preference、Decision 与真正独立的知识拆出去，被动结算产出的碎片可能减少。
 

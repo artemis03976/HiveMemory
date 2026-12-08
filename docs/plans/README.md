@@ -20,8 +20,8 @@ last_reviewed: 2026-12-06
 
 ## 未成型（`draft`）
 
-- [记忆核心：写入链路](./memory-flow-write-path.md)：两条写入路径的汇合、主动写入的背景、Patchouli 作为馆长与保存来源
-- [记忆核心：库的形状、图索引与保存形态](./memory-library-shape-and-index.md)：中期库的形状、派生的时空图索引与记忆的保存形态
+- [记忆核心：写入链路](./memory-flow-write-path.md)：从短期到中期：两条写入路径的汇合、主动写入的背景、Patchouli 作为馆长与保存来源
+- [记忆核心：中期库的形状、索引与维护](./memory-library-shape-and-index.md)：中期库的形状、派生的时空图索引、读的一侧、记忆的保存形态与生命周期维护
 - [记忆核心：评测集](./memory-evaluation-benchmarks.md)：用公开评测集与 agent 工作流数据检验记忆核心，以及评判方式
 - [话题路由：新话题只由明确的请求开启](./topic-opened-by-explicit-request.md)：消除第一轮没有请求的会话：派生会话接上来源会话，没有请求也无处续接的一轮
 
