@@ -3,7 +3,7 @@ title: Todo
 status: current
 owner: project
 scope: small-defects-and-technical-debt-rules-and-index
-last_reviewed: 2026-12-05
+last_reviewed: 2026-12-07
 ---
 
 # Todo
@@ -29,7 +29,9 @@ last_reviewed: 2026-12-05
 - [会话 `/compact` 指令](./conversation-compact-command.md)：由 CPU 会话上下文承担的 compact 指令；
 - [Work Queue Runtime 多 lane 拓扑技术债](./work-queue-runtime-lane-topology.md)：每套业务队列各自一套 Runtime 与 Store 的拓扑；
 - [PerceptionFamiliar 按机制拆分](./perception-familiar-split-by-mechanism.md)：话题的全部机制与维护的执行都在一个类里，按接收、生命周期与整理拆开；
-- [补齐 Alice Runtime 健康探针](./alice-health-probes.md)：健康检查只返回装配状态，不验证模型端点与运行中的 frame。
+- [补齐 Alice Runtime 健康探针](./alice-health-probes.md)：健康检查只返回装配状态，不验证模型端点与运行中的 frame；
+- [UPDATE 登记的基础版本与“基础已变”的提示](./update-base-version-and-base-changed-hint.md)：登记时的基础版本只作记录却仍是意图模型的必填字段，读取句柄的失败提示与实际条件不符；
+- [馆长沉淀在日常材料上的花费](./librarian-settle-cost-on-daily-material.md)：馆长一次沉淀的请求与 token 只在对照试验里量过，日常材料上没有基线。
 
 已完成的事项，以及升级为计划、并入计划或删除的事项，登记在 [Archived Todo](../archive/todo/README.md)。
 
