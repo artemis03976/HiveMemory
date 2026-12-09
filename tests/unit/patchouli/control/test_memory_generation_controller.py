@@ -29,6 +29,7 @@ from hivememory.engines.generation.models import (
     GenerationRequest,
     MergeFocus,
 )
+from hivememory.infrastructure.llm.base import LLMCompletion, LLMRequestParams, LLMUsage
 from hivememory.patchouli.contracts.local_events import PatchouliLocalEvents
 from hivememory.patchouli.contracts.local_routes import PatchouliLocalRoutes
 from hivememory.patchouli.contracts.memory_tasks import MemoryGenerationAdmissionStatus
@@ -49,6 +50,7 @@ from hivememory.patchouli.control.memory_generation.models import (
 from hivememory.patchouli.control.memory_generation.saved_work import write_saved_work
 from hivememory.patchouli.control.memory_generation.task_history import write_task_history
 from tests.helpers.generation_bus import make_generation_bus, make_request_preparer
+from tests.helpers.llm import ScriptedLLMService
 from tests.helpers.memory import make_memory_identity_scope
 from tests.helpers.sessions import make_logical_block
 
@@ -342,6 +344,50 @@ class TestMemoryGenerationTaskController:
             reason,
             reason,
             "MemoryMergeAbortedError",
+        )
+
+    @pytest.mark.asyncio
+    async def test_failed_task_event_keeps_the_usage_of_calls_made_before_a_timeout(self):
+        """生成在一次模型调用之后超时：memory.task.failed 带上超时之前已经完成的那次调用的用量。"""
+        recorder = RecordingRuntimeEventSink()
+        llm = ScriptedLLMService(
+            LLMCompletion(
+                text="step",
+                usage=LLMUsage(total_tokens=1300, prompt_tokens=1200, cached_prompt_tokens=1024),
+            )
+        )
+        never = asyncio.Event()
+
+        async def execute(route, spec, on_commit_started):
+            await llm.complete(
+                [{"role": "user", "content": "settle"}],
+                LLMRequestParams(model="deepseek/deepseek-flash"),
+            )
+            await never.wait()
+
+        controller = _controller(
+            bus=make_generation_bus(execute),
+            runtime_events=RuntimeEventPublisher(recorder),
+            queue_policy=QueuePolicy(capacity=4, max_concurrency=1, timeout_seconds=0.05),
+        )
+        await controller.start()
+
+        memory_task = await controller.submit_generation(_spec())
+        await controller.wait_task(memory_task.task_id)
+
+        (task_failed,) = [
+            e for e in recorder.events if e.event_type == RuntimeEventType.MEMORY_TASK_FAILED
+        ]
+        assert (task_failed.reason, task_failed.data["model_usage"]) == (
+            "memory_generation_timed_out",
+            {
+                "deepseek/deepseek-flash": {
+                    "calls": 1,
+                    "prompt_tokens": 1200,
+                    "cached_prompt_tokens": 1024,
+                    "total_tokens": 1300,
+                }
+            },
         )
 
     @pytest.mark.asyncio

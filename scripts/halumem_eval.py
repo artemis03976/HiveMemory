@@ -691,33 +691,41 @@ def metrics(run_dir: Path) -> dict[str, Any]:
     }
 
 
-LIBRARIAN_LOG = re.compile(r"馆长结算结束: .*steps=(\d+), .*total_tokens=(\d+)")
+LIBRARIAN_LOG = re.compile(r"馆长结算结束: .*steps=(\d+),")
+TASK_TERMINAL_EVENTS = {"memory.task.completed", "memory.task.failed", "memory.task.cancelled"}
 
 
 def instance_usage(run_dir: Path) -> dict[str, Any]:
-    """试验实例的用量：路由与生成任务的次数取自运行时事件，馆长的 token 取自每次结算的日志。
+    """试验实例的用量：路由与生成任务的次数，以及生成任务调用模型的 token，取自运行时事件；
+    馆长的步数取自每次结算的日志。
 
-    其余模型调用的 token 没有记录；精确的花费以提供商的账单为准。
+    生成任务的 token 是各任务终态事件所带用量的合计；没有一个终态事件带用量时为 ``None``，表示
+    这次运行没有记录。路由与评判之外的其余模型调用不计入；精确的花费以提供商的账单为准。
     """
     events: collections.Counter[str] = collections.Counter()
+    generation_tokens: int | None = None
     logs = run_dir / "instance" / "logs"
     for path in sorted(logs.glob("runtime-events.jsonl*")):
         for row in read_jsonl(path):
-            events[row.get("event_type", "")] += 1
-    librarian_steps = librarian_tokens = librarian_settlements = 0
+            event_type = row.get("event_type", "")
+            events[event_type] += 1
+            usage = (row.get("data") or {}).get("model_usage")
+            if event_type in TASK_TERMINAL_EVENTS and usage:
+                tokens = sum(totals["total_tokens"] for totals in usage.values())
+                generation_tokens = (generation_tokens or 0) + tokens
+    librarian_steps = librarian_settlements = 0
     for log in sorted(logs.glob("backend.log*")):
         for line in log.read_text(encoding="utf-8", errors="replace").splitlines():
             if match := LIBRARIAN_LOG.search(line):
                 librarian_settlements += 1
                 librarian_steps += int(match.group(1))
-                librarian_tokens += int(match.group(2))
     return {
         "routing_calls": events["gateway.workflow.completed"],
         "generation_tasks": events["memory.task.completed"] + events["memory.task.failed"],
         "failed_generation_tasks": events["memory.task.failed"],
+        "generation_tokens": generation_tokens,
         "librarian_settlements": librarian_settlements,
         "librarian_steps": librarian_steps,
-        "librarian_tokens": librarian_tokens,
     }
 
 
@@ -768,12 +776,13 @@ def report_table(runs: list[tuple[str, dict[str, Any], dict[str, Any]]]) -> str:
         ],
     )
     row(
-        "馆长步数 / token",
+        "生成任务 token",
         [
-            f"{m['instance_usage']['librarian_steps']} / {m['instance_usage']['librarian_tokens']}"
+            "—" if (tokens := m["instance_usage"]["generation_tokens"]) is None else str(tokens)
             for _, _, m in runs
         ],
     )
+    row("馆长步数", [str(m["instance_usage"]["librarian_steps"]) for _, _, m in runs])
     row("评判 token", [str(m["judge"]["tokens"]) for _, _, m in runs])
     return "\n".join(lines)
 

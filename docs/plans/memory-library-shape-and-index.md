@@ -12,19 +12,21 @@ code_paths:
   - src/hivememory/engines/artifacts/
 related_docs:
   - docs/plans/memory-flow-write-path.md
+  - docs/ideas/memory-three-tier-architecture.md
+  - docs/ideas/memory-core-evolution-slices.md
   - docs/ideas/memory-type-system.md
   - docs/research/memory-core-external-references.md
   - docs/patchouli/memory-library.md
   - docs/patchouli/artifacts.md
   - docs/governance/reliability/durability-and-recovery.md
-last_reviewed: 2026-12-07
+last_reviewed: 2026-12-09
 ---
 
 # 记忆核心：中期库的形状、索引与维护
 
 ## 0. 文档性质
 
-本文属于记忆核心，内容是中期库这一层的设计：平铺的库怎样限制写入与读取、派生的时空图索引、关系层、读的一侧、记忆的保存形态，以及生命周期维护。从短期到中期的写入见[写入链路](./memory-flow-write-path.md)；长期层不在本文范围。记忆核心的目标与顺序见 [ROADMAP](../ROADMAP.md) 第 3 节，三层存储的当前设计见 [MemoryLibrary 与存储层](../patchouli/memory-library.md)，外部项目与文章的事实见[外部参考](../research/memory-core-external-references.md)。
+本文属于记忆核心，内容是中期库这一层的设计：平铺的库怎样限制写入与读取、派生的时空图索引、关系层、读的一侧、记忆的保存形态，以及生命周期维护。从短期到中期的写入见[写入链路](./memory-flow-write-path.md)；长期层不在本文范围，三层整体分工、冷热归档与长期层的剥离见[三层架构 Idea](../ideas/memory-three-tier-architecture.md)，后续候选演进切片见[候选演进切片 Idea](../ideas/memory-core-evolution-slices.md)。记忆核心的目标与顺序见 [ROADMAP](../ROADMAP.md) 第 3 节，三层存储的当前设计见 [MemoryLibrary 与存储层](../patchouli/memory-library.md)，外部项目与文章的事实见[外部参考](../research/memory-core-external-references.md)。
 
 正文是已定的设计，候选设计标“候选”；已经实现的部分以当前事实文档为准。中期库的形状已经决定（第 2 节），时空图索引、关系层与保存形态都还没有实现；保存形态是阻塞问题（第 5 节）。
 
@@ -181,7 +183,7 @@ last_reviewed: 2026-12-07
 
 **设计**：内化有一半落在交付上：模型的权重不变，一段知识“属于 agent”只能表现为需要的时候，它以能直接用上的形式出现在上下文里。所以记忆动态检索加载，保留从索引到正文的渐进式披露（第 1 节）。
 
-本文中与读取有关的设计：相似度之外的读取方式，即用户偏好常驻、可用的 agent 可列举（第 2.1 节）；常驻的小索引作为入口（第 2.2 节）。日常路径上怎样送达、怎样从读者反推好的写入、使用中的反馈，还没有展开（第 6 节）。
+本文中与读取有关的设计：相似度之外的读取方式，即用户偏好常驻、可用的 agent 可列举（第 2.1 节）；常驻的小索引作为入口（第 2.2 节）。关于“内部结构与文本阅览面分离、工作态驱动向下激活与潜意识唤醒”的上位构想见[三层架构 Idea](../ideas/memory-three-tier-architecture.md)；日常路径上怎样送达、怎样从读者反推好的写入、使用中的反馈，还没有展开（第 6 节）。
 
 ## 3. 存储与保存形态
 
@@ -207,10 +209,10 @@ last_reviewed: 2026-12-07
 - **“文件为真相、允许直接编辑”的真实代价**：VCPToolBox 完整实现了这一形态（[外部参考](../research/memory-core-external-references.md)第 2 节），为此要做每个路径的代际号、等文件稳定后再读、提交前复核、按文件版本 CAS、为重命名准备的向量回收站、墓碑与全量对账，做完这些也只换来最终一致，并且只能单进程。它的文件主要由日记插件写入，人直接改文件是被容忍的，不是主路径。
 - **“索引不是真相”可能比“md 还是记忆原子”更根本**：可以让一个有事务的记录系统（sqlite 一类）保存内容与全部系统状态（生命周期、关系、验证状态、版本），Qdrant 降级为可以从它重建的索引：
   - 换嵌入模型、Qdrant 损坏或升级，都只需要重建索引；
-  - 中期到长期的归档可以变成“移出检索索引”，而不是跨存储搬运，archive 与 revive 不是事务的问题随之消失（[耐久性与故障恢复](../governance/reliability/durability-and-recovery.md#1-当前状态与问题证据)第 1 节）；MemoryLibrary 对长期层的定位本来就是“让低活跃记忆可以退出高成本索引”；
+  - 低活跃记忆退出热检索变成“状态切换并移出检索索引”，而不是跨存储搬运文件，archive 与 revive 不是事务的问题随之消失（[耐久性与故障恢复](../governance/reliability/durability-and-recovery.md#1-当前状态与问题证据)第 1 节）；MemoryLibrary 现有的冷归档定位本来就是“让低活跃记忆可以退出高成本索引”。在[三层架构 Idea](../ideas/memory-three-tier-architecture.md)的候选模型中，这一休眠状态（`dormant`）属于中期自身的冷热代谢，留在记录系统中可按强线索唤醒，与跨周期固化的长期记忆层分离；
   - 记忆原子与 Artifact 的提交可以进同一个事务，或者用 outbox 衔接。
 
-  这不改变长期层的概念与它自己的维护规则，只是物理存放的选择；长期层计划用 sqlite 存放，它正好可以是同一个记录系统。
+  这不改变既有长期归档的兼容性，只是物理存放的选择；未来独立的长期层也可共用同一个记录系统。
 - **新增的派生层都可以套用“同一事务标脏、查询时修复”**：常驻的分组描述、用户偏好文档（第 2.1 节）、跨经历归纳出的知识，都是从记忆派生、可以重建的东西。它们落后于事实时，用新鲜度水位就能保证不读到过期内容，不需要可靠的事件投递。LLM 生成的派生物做不到逐位相同，但“输入签名不变就不重建”仍然适用。
 - **先让派生物可以丢弃，一致性机制就可以很简单**：VCP 的维护者拒绝了 MVCC 加不可变 segment 的分代索引方案，理由是 ANN 本来就不是真相，那套机制都是多余的。
 - **额外的信号只在候选内重排，不改变召回**：VCP 的 Tag 图信号在一年里权限一再收紧，早期用图改写查询向量、直接决定召回谁，现在召回只用原始查询，图只能在 ANN 选出的候选内加一个上限约 0.21 的分；每次收紧都有记录在案的理由，例如弱的图证据把第 30 名推到第 1 名、大量真实查询整体退回 KNN。HiveMemory 今后加入关系、分组或使用状态等新信号时，守这一条。

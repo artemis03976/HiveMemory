@@ -40,6 +40,7 @@ from hivememory.core.models import (
     WorkspaceIdentity,
 )
 from hivememory.engines.generation.models import GenerationRequest
+from hivememory.infrastructure.llm.base import ModelUsageTally, tally_model_usage
 from hivememory.infrastructure.work_queue import InMemoryWorkStore
 from hivememory.patchouli.control.memory_generation.models import (
     InteractionArtifactInput,
@@ -313,7 +314,8 @@ class MemoryGenerationHandle(TaskHandle[MemoryGenerationResults]):
     """记忆生成工作被接纳后返回的类型化控制句柄。
 
     payload bytes 只用于同一 work identity 的进程内冲突检测，不作为任务状态
-    或对外工作定义暴露。
+    或对外工作定义暴露。``model_usage`` 是这项工作执行期间各模型的用量合计，执行中断时
+    已经完成的调用也在其中，供控制器发布领域终态。
     """
 
     def __init__(
@@ -326,6 +328,7 @@ class MemoryGenerationHandle(TaskHandle[MemoryGenerationResults]):
         super().__init__(work_id=work_id, queue=queue)
         self._payload_bytes = payload_bytes
         self._commit_started = False
+        self.model_usage = ModelUsageTally()
 
     def matches_payload(self, payload_bytes: bytes) -> bool:
         """判断重复 work identity 是否仍指向同一不可变 payload。"""
@@ -489,7 +492,8 @@ class MemoryGenerationHandler(WorkHandlerPort[_MemoryGenerationWork, str]):
 
         handle = self._handles[context.work_id]
         handle._record_execution_started()
-        results = await self._execute_generation(work.spec, handle._record_commit_started)
+        with tally_model_usage(handle.model_usage):
+            results = await self._execute_generation(work.spec, handle._record_commit_started)
         if not isinstance(results, list) or not all(
             isinstance(result, MemoryGenerationResult) for result in results
         ):

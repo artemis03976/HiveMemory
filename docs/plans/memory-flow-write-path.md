@@ -15,20 +15,22 @@ code_paths:
   - src/hivememory/agent_runtime/
 related_docs:
   - docs/plans/memory-library-shape-and-index.md
+  - docs/ideas/memory-three-tier-architecture.md
+  - docs/ideas/memory-core-evolution-slices.md
   - docs/ideas/memory-type-system.md
   - docs/research/memory-core-external-references.md
   - docs/patchouli/generation.md
   - docs/patchouli/perception.md
   - docs/archive/ideas/unified-interaction-memory.md
   - docs/ideas/short-term-memory-and-context-compaction.md
-last_reviewed: 2026-12-07
+last_reviewed: 2026-12-09
 ---
 
 # 记忆核心：写入链路
 
 ## 0. 文档性质
 
-本文属于记忆核心，内容是从短期到中期的写入链路的设计：对照已有记忆的判断与修订、主动写入的背景与短期记忆、时间线、结算时 Patchouli 做什么、来源、写入时为生命周期维护留下的接口，以及两条写入路径在哪里汇合。记忆核心的目标与原则见 [ROADMAP](../ROADMAP.md) 第 3 节；中期库的形状、读的一侧与生命周期维护见[中期库的形状、索引与维护](./memory-library-shape-and-index.md)，类型见[类型体系](../ideas/memory-type-system.md)，外部项目与文章的事实见[外部参考](../research/memory-core-external-references.md)。
+本文属于记忆核心，内容是从短期到中期的写入链路的设计：对照已有记忆的判断与修订、主动写入的背景与短期记忆、时间线、结算时 Patchouli 做什么、来源、写入时为生命周期维护留下的接口，以及两条写入路径在哪里汇合。记忆核心的目标与原则见 [ROADMAP](../ROADMAP.md) 第 3 节；三层整体定位与同构代谢模型见[三层架构 Idea](../ideas/memory-three-tier-architecture.md)，后续候选演进切片见[候选演进切片 Idea](../ideas/memory-core-evolution-slices.md)；中期库的形状、读的一侧与生命周期维护见[中期库的形状、索引与维护](./memory-library-shape-and-index.md)，类型见[类型体系](../ideas/memory-type-system.md)，外部项目与文章的事实见[外部参考](../research/memory-core-external-references.md)。
 
 正文是已定的设计，候选设计标“候选”；已经实现的部分以当前事实文档为准，本文只链接。
 

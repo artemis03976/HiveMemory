@@ -1,15 +1,21 @@
 """LLM 接口模块：带重试的完整调用只对提供商失败重试一次，超窗与程序错误不重试；工具调用的
-参数按约定解析为 JSON 对象。"""
+参数按约定解析为 JSON 对象；完整调用的用量记入当前任务的用量合计。"""
+
+import asyncio
 
 import pytest
 
 from hivememory.core.errors import ModelContextWindowExceededError, ModelProviderError
 from hivememory.infrastructure.llm.base import (
+    LLMCompletion,
     LLMRequestParams,
     LLMToolCall,
+    LLMUsage,
+    ModelUsageTally,
     complete_with_provider_retry,
+    tally_model_usage,
 )
-from tests.helpers.llm import ScriptedLLMService
+from tests.helpers.llm import ScriptedLLMService, text_completion
 
 
 @pytest.mark.parametrize(
@@ -70,3 +76,95 @@ async def test_non_retryable_failures_propagate_after_one_attempt(failure):
 
     assert raised.value is failure
     assert len(llm.calls) == 1
+
+
+def _reported(prompt_tokens: int, cached_prompt_tokens: int, total_tokens: int) -> LLMCompletion:
+    """提供商报告了用量的一次完整调用结果。"""
+    return LLMCompletion(
+        text="answer",
+        usage=LLMUsage(
+            prompt_tokens=prompt_tokens,
+            cached_prompt_tokens=cached_prompt_tokens,
+            total_tokens=total_tokens,
+        ),
+    )
+
+
+@pytest.mark.asyncio
+async def test_tally_holds_the_reported_usage_of_calls_made_inside_it():
+    """范围内的完整调用按模型分开累加；没有报告用量的调用与离开范围之后的调用不记入。"""
+    llm = ScriptedLLMService(
+        _reported(100, 80, 110),
+        _reported(200, 150, 230),
+        _reported(50, 0, 60),
+        text_completion("no usage reported"),
+        _reported(999, 999, 999),
+    )
+    flash = LLMRequestParams(model="deepseek/deepseek-flash")
+    pro = LLMRequestParams(model="deepseek/deepseek-v4-pro")
+    tally = ModelUsageTally()
+
+    with tally_model_usage(tally):
+        await llm.complete(MESSAGES, flash)
+        await llm.complete(MESSAGES, flash)
+        await llm.complete(MESSAGES, pro)
+        await llm.complete(MESSAGES, flash)
+    await llm.complete(MESSAGES, flash)
+
+    assert tally.as_event_data() == {
+        "deepseek/deepseek-flash": {
+            "calls": 2,
+            "prompt_tokens": 300,
+            "cached_prompt_tokens": 230,
+            "total_tokens": 340,
+        },
+        "deepseek/deepseek-v4-pro": {
+            "calls": 1,
+            "prompt_tokens": 50,
+            "cached_prompt_tokens": 0,
+            "total_tokens": 60,
+        },
+    }
+
+
+@pytest.mark.asyncio
+async def test_concurrent_tasks_keep_their_own_tallies():
+    """两个并发的任务各自设当前的合计，交错完成的调用只记入发起它的任务的合计。"""
+    llm = ScriptedLLMService(_reported(10, 0, 11), _reported(20, 0, 22), _reported(30, 0, 33))
+    first_called = asyncio.Event()
+    second_called = asyncio.Event()
+
+    async def first_task(tally: ModelUsageTally) -> None:
+        with tally_model_usage(tally):
+            await llm.complete(MESSAGES, PARAMS)
+            first_called.set()
+            await second_called.wait()
+            await llm.complete(MESSAGES, PARAMS)
+
+    async def second_task(tally: ModelUsageTally) -> None:
+        await first_called.wait()
+        with tally_model_usage(tally):
+            await llm.complete(MESSAGES, PARAMS)
+            second_called.set()
+
+    first, second = ModelUsageTally(), ModelUsageTally()
+    await asyncio.gather(first_task(first), second_task(second))
+
+    assert (first.as_event_data(), second.as_event_data()) == (
+        {
+            "test-model": {
+                "calls": 2,
+                "prompt_tokens": 40,
+                "cached_prompt_tokens": 0,
+                "total_tokens": 44,
+            }
+        },
+        {
+            "test-model": {
+                "calls": 1,
+                "prompt_tokens": 20,
+                "cached_prompt_tokens": 0,
+                "total_tokens": 22,
+            }
+        },
+    )

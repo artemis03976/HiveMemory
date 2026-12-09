@@ -8,7 +8,10 @@ related_current:
   - docs/patchouli/lifecycle.md
   - docs/patchouli/memory-library.md
   - docs/patchouli/retrieval.md
-last_reviewed: 2026-12-07
+related_docs:
+  - docs/ideas/memory-three-tier-architecture.md
+  - docs/ideas/memory-core-evolution-slices.md
+last_reviewed: 2026-12-09
 ---
 
 # 生命力分数计算：长期演进方向
@@ -19,7 +22,7 @@ last_reviewed: 2026-12-07
 
 当前三段式公式、四种强化事件、定期 gardening 和显式 archive/revive 已经落地，因此本文对它们的描述仍可作为问题背景。其余五个方向均未实现：`MetaData` 没有 per-memory `decay_rate`、review/salience 字段，Lifecycle 没有 Promoter 或 INTERFERENCE 事件，也没有持久化复习历史。
 
-其中“短→中→长逐层晋升”的原始设想与当前存储语义存在关键冲突。ShortTermMemoryStore 保存的是对话 topic buffers，并不是 MemoryAtom 的初级层；Generation 从结算材料生成 MemoryAtom 后直接写入 MidTerm；LongTerm 当前是退出普通检索热集合的 archive store，而不是高价值记忆的成熟层。未来若研究 consolidation，必须先定义“语义巩固”究竟意味着生成摘要、合并版本、冻结策略还是新的存储状态，不能直接复用现有 `archive/revive` 名称制造相反语义。
+其中“短→中→长逐层晋升”的原始设想与当前存储语义存在关键冲突。ShortTermMemoryStore 保存的是对话 topic buffers，并不是 MemoryAtom 的初级层；Generation 从结算材料生成 MemoryAtom 后直接写入 MidTerm；LongTerm 当前是退出普通检索热集合的 archive store，而不是高价值记忆的成熟层。关于这一冲突的上位解耦方向（把退出热索引的冷归档降级为中期自身的 `dormant` 休眠状态，让长期层回归跨周期固化与慢演化，并与短期 → 中期采用同构的“变冷 + 跨语境高频”按主题簇沉淀）见[三层架构、同构代谢与工作态驱动](./memory-three-tier-architecture.md)。未来若研究 consolidation，必须先定义“语义巩固”究竟意味着生成摘要、合并版本、冻结策略还是新的存储状态，不能直接复用现有 `archive/revive` 名称制造相反语义。
 
 这个 Idea 升级为 Plan 前至少需要：
 

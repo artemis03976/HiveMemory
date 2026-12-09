@@ -110,6 +110,7 @@ System 只创建一个 `LiteLLMService`，它是 `infrastructure.llm.base.BaseLL
 - 请求参数逐项传给 SDK，为 `None` 或为空的项不发送，凭证缺省时由 SDK 从环境变量读取；JSON 输出要求只在 SDK 明确报告不支持该参数时退回普通补全；
 - SDK 异常只在实现中转换为 `core.errors` 的中立错误，完整调用、流式启动与流式拉取采用同一转换，程序错误与取消原样传播，见[错误模型](../contracts/error-model.md#46-模型调用错误)；
 - 服务接口本身不重试。接口模块另提供 `complete_with_provider_retry(service, messages, params)`：建立在 `complete` 之上的完整调用，只对提供商失败重试一次（共两次请求），超窗、程序错误与取消不重试；是否采用由使用方决定，当前是 Patchouli 的记忆提取器与馆长（[Patchouli 生成](../patchouli/generation.md#51-重试边界)第 5.1 节）。
+- 一项工作需要知道自己调用模型花了多少时，由发布它终态事件的一方建立用量合计 `ModelUsageTally`，以 `tally_model_usage` 设为当前的合计；这期间经 `complete` 完成的每次完整调用，都把提供商报告的用量按模型标识（`LLMRequestParams.model`）记入：调用次数、输入 token、其中命中提供商上下文缓存的部分与总 token。合计靠上下文变量找到，调用方不必逐层交回用量，引擎也不需要知道有人在统计；工作被超时、失败或取消打断时，已经完成的调用仍在合计里，这正是逐层交回做不到的：失败时用量会随异常丢失。提供商没有报告用量的调用、失败的调用与流式调用不记入。现在建立合计的是生成队列的每个任务与话题的每件维护，合计随它们的终态事件发出（[事件契约](../contracts/routes-and-events.md#4-runtimeevent-观测契约)）；话题路由的用量另由 Gateway 交回，写在它的终态事件里。
 
 提供商 SDK 只在 `infrastructure/llm/` 中导入，接口模块 `base.py` 不依赖 SDK；除组合根外，引擎与子系统从 LLM 包只导入接口模块，不导入实现模块或包根。这三条由分层架构测试守护，使更换 SDK 或加入其他实现时，使用方不需要随之修改。
 
