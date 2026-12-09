@@ -12,6 +12,7 @@ last_reviewed: 2026-11-20
 
 此后完成的 Todo 在收尾时删除，不再存入本目录（[文档治理规范](../../DOCUMENTATION.md)第 10 节），只在这里登记一行：标题、完成日期、PR，以及删除前最后版本所在的 commit；仍约束当前实现的结论已写进当前事实文档，处置过程见该 PR 合并到主线的提交说明。
 
+- 馆长沉淀在日常材料上的花费：2026-12-09 完成，结果改写为治理基线[馆长沉淀花费与模型用量观测现状（2026-12-09）](../../governance/baselines/librarian-cost-and-model-usage-observation-2026-12-09.md)，文件删除，删除前最后版本在 commit `5eb05807`
 - 查询分析的话题背景改用 XML 分块：2026-12-06 完成，PR #272，文件删除，删除前最后版本在 commit `1562baf3`
 - 合并中止并留下重复：合并目标正等着被吸收，或两个合并同时写同一条记忆：2026-11-20 并入 v0.8.0 计划“写入时的更新：馆长修订、主动 UPDATE 与合并改用编辑集”，文件删除，删除前最后版本在 commit `9ab2b431`
 - [engines 对上层的既有导入](./engines-upward-imports.md)：2026-11-09，PR #207；[系统架构概览](../../architecture/overview.md)、[MemoryLibrary](../../patchouli/memory-library.md)

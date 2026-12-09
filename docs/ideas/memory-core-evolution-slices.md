@@ -20,7 +20,7 @@ related_docs:
   - docs/ideas/PatchouliPageFoldingRawEvidenceDesign.md
   - docs/ideas/lightweight-footprint.md
   - docs/ideas/experiment-field.md
-  - docs/todo/librarian-settle-cost-on-daily-material.md
+  - docs/governance/baselines/librarian-cost-and-model-usage-observation-2026-12-09.md
   - docs/todo/perception-familiar-split-by-mechanism.md
   - docs/todo/query-understanding-prefix-cache.md
   - docs/todo/update-base-version-and-base-changed-hint.md
@@ -63,7 +63,7 @@ last_reviewed: 2026-12-09
 
 | 切片 | 核心目标 | 主要依赖 | 对应的计划 / 阻塞 |
 | :--- | :--- | :--- | :--- |
-| 切片 0 | 补齐馆长（编辑集版）的 HaluMem 复测与日常花费基线 | 无（仅基于现状运行） | [评测集计划](../plans/memory-evaluation-benchmarks.md)、[馆长花费 Todo](../todo/librarian-settle-cost-on-daily-material.md) |
+| 切片 0 | 补齐馆长（编辑集版）的 HaluMem 复测与日常花费基线 | 无（仅基于现状运行） | [评测集计划](../plans/memory-evaluation-benchmarks.md)、[馆长花费基线](../governance/baselines/librarian-cost-and-model-usage-observation-2026-12-09.md) |
 | 切片 1 | 引入事务型记录系统底座，Qdrant 退化为可重建热索引，冷热归档状态化 | 无 | 解开 [中期库计划](../plans/memory-library-shape-and-index.md) 的 `storage-form` |
 | 切片 2 | 退役话题留存为经历节点并与记忆挂钩，接通短 → 中时间轴 | 切片 1 | [中期库计划](../plans/memory-library-shape-and-index.md) 时空图索引第一步 |
 | 切片 3 | 补齐馆长生产缺口并评估替代 `one_shot`，对齐主动写入与被动结算 | 切片 0（切片 1 可提供原子提交） | 解开 [写入链路计划](../plans/memory-flow-write-path.md) 的 `path-meet` |
@@ -78,7 +78,7 @@ last_reviewed: 2026-12-09
 - **解决什么问题**：当前默认沉淀仍是已冻结的 `one_shot`，许多登记的痛点（被动提取膨胀、dense top-1 误合并、折叠复杂度）都来自旧机制；而新机制“馆长 + 编辑集修订”合入后，既没有在 HaluMem 上复测更新幻觉率与准确度，也没有在日常材料上统计步数、前缀缓存命中率与费用。
 - **范围（候选）**：
   - 跑完编辑集修订之后的 HaluMem 对照评测，与第一次评测结果并排对照；
-  - 从使用馆长的日常实例日志汇总每次沉淀的步数、请求数、输入与缓存命中 token 及实际花费，填实 [馆长花费 Todo](../todo/librarian-settle-cost-on-daily-material.md)。
+  - 从使用馆长的日常实例日志汇总每次沉淀的步数、请求数、输入与缓存命中 token 及实际花费，结果见[馆长花费基线](../governance/baselines/librarian-cost-and-model-usage-observation-2026-12-09.md)。
 - **产出与决策作用**：直接回答“馆长目前是否足以接替 `one_shot` 成为默认主线”，并定位真实瓶颈（成本、提示词、还是缺少索引找不准旧记忆）。本切片不改生产架构，无需单独立项。
 
 ### 切片 1：事务型记录系统底座与冷热状态化
