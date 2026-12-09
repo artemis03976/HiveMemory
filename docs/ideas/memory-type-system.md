@@ -20,18 +20,19 @@ code_paths:
 related_docs:
   - docs/plans/memory-flow-write-path.md
   - docs/plans/memory-library-shape-and-index.md
+  - docs/ideas/memory-three-tier-architecture.md
   - docs/research/memory-core-external-references.md
   - docs/archive/ideas/memory-as-tool-skill-plugin-boundary.md
   - docs/ideas/external-actor-registration-and-runtime-access.md
   - docs/applications/MealAssistantProductSpec.md
-last_reviewed: 2026-12-07
+last_reviewed: 2026-12-09
 ---
 
 # 记忆核心：类型体系
 
 ## 0. 文档性质
 
-本文是记忆类型的设计：类型是做什么的、怎样判断一个区分该不该成为类型、已从类型中移出的三处，以及剩下的类型怎样划分。外部项目与文章的事实见[外部参考](../research/memory-core-external-references.md)。
+本文是记忆类型的设计：类型是做什么的、怎样判断一个区分该不该成为类型、已从类型中移出的三处，以及剩下的类型怎样划分。类型在整体记忆对象体与认识论分层中的位置见[三层架构、同构代谢与工作态驱动](./memory-three-tier-architecture.md)，外部项目与文章的事实见[外部参考](../research/memory-core-external-references.md)。
 
 正文是已定的设计，候选设计标“候选”；已经实现的部分以当前事实文档为准，本文只链接。
 
