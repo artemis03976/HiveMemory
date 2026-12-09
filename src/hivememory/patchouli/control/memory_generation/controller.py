@@ -854,6 +854,7 @@ class MemoryGenerationTaskController:
             snapshot,
             reason=failure.message if failure is not None else snapshot.cancel_reason,
             error_class=failure.error_class if failure is not None else None,
+            model_usage=entry.handle.model_usage if entry.handle is not None else None,
         )
 
     async def _publish_settlements(

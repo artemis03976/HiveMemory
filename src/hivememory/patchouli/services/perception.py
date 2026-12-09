@@ -144,6 +144,7 @@ from hivememory.core.protocol.models import InteractionPayload
 from hivememory.engines.perception.memory_perception_engine import MemoryPerceptionEngine
 from hivememory.engines.perception.models import TopicSettleMaterial, TriggerReason
 from hivememory.engines.perception.topic_writer import TopicWriter
+from hivememory.infrastructure.llm.base import ModelUsageTally, tally_model_usage
 from hivememory.patchouli.contracts.errors import TopicBusyError, TopicSettleAdmissionError
 from hivememory.patchouli.contracts.local_routes import PatchouliLocalRoutes
 from hivememory.patchouli.contracts.topic_management import TopicDeleteResult, TopicSettleResult
@@ -161,6 +162,12 @@ logger = logging.getLogger(__name__)
 
 def _elapsed_ms(started: float) -> int:
     return round((time.monotonic() - started) * 1000)
+
+
+def _model_usage_data(model_usage: ModelUsageTally) -> dict[str, object]:
+    """维护结局事件中的用量一项；没有调用模型时为空，事件不带这一项。"""
+    usage = model_usage.as_event_data()
+    return {"model_usage": usage} if usage else {}
 
 
 # 每种话题维护的事件类型与失败时的原因码；开始、写下与失败发的是同一类事件，结局在 status。
@@ -497,15 +504,19 @@ class PerceptionFamiliar:
     ) -> None:
         """执行一件话题维护；失败只记日志与事件，话题保持原样。
 
-        取消照常传播、不发结局事件：维护只在模型返回之后才写回，取消时什么也没写。
+        取消照常传播、不发结局事件：维护只在模型返回之后才写回，取消时什么也没写。结局事件带上
+        这件维护调用模型的用量（``model_usage``，没有调用模型时没有这一项），失败时是失败之前已经
+        完成的调用。
         """
         event_type, failure_reason = _MAINTENANCE_EVENTS[task]
         started = time.monotonic()
+        model_usage = ModelUsageTally()
         try:
-            if task == "progress_entry":
-                written = await self.write_progress_entry(belong_to, topic_id)
-            else:
-                written = await self.name_topic(belong_to, topic_id)
+            with tally_model_usage(model_usage):
+                if task == "progress_entry":
+                    written = await self.write_progress_entry(belong_to, topic_id)
+                else:
+                    written = await self.name_topic(belong_to, topic_id)
         except Exception as error:
             logger.warning(
                 "话题维护失败，话题保持原样: reason=%s, topic_id=%s",
@@ -518,12 +529,18 @@ class PerceptionFamiliar:
                 status="failed",
                 severity="warning",
                 reason=failure_reason,
-                data={"duration_ms": _elapsed_ms(started), "error_class": type(error).__name__},
+                data={
+                    "duration_ms": _elapsed_ms(started),
+                    "error_class": type(error).__name__,
+                    **_model_usage_data(model_usage),
+                },
             )
             return
         if written:
             self._topic_events(belong_to, topic_id).emit(
-                event_type, status="completed", data={"duration_ms": _elapsed_ms(started)}
+                event_type,
+                status="completed",
+                data={"duration_ms": _elapsed_ms(started), **_model_usage_data(model_usage)},
             )
 
     async def close_maintenance(self) -> None:

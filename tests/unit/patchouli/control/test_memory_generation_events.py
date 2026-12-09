@@ -6,6 +6,7 @@ import pytest
 from hivememory.components.events.bus import RecordingRuntimeEventSink
 from hivememory.components.events.publisher import RuntimeEventPublisher
 from hivememory.core.contracts.runtime_events import RuntimeEventType
+from hivememory.infrastructure.llm.base import LLMUsage, ModelUsageTally
 from hivememory.patchouli.control.memory_generation.events import (
     MemoryTaskEventEmitter,
 )
@@ -116,6 +117,31 @@ def test_terminal_event_maps_domain_status(
     assert event.severity == severity
     assert event.reason == "terminal-reason"
     assert event.data["reason"] == "terminal-reason"
+
+
+def test_terminal_event_carries_model_usage_only_when_a_model_was_called() -> None:
+    """执行期间调用过模型时终态载荷带按模型分开的用量；没有调用模型时没有这一项。"""
+    emitter, sink = _emitter()
+    called = ModelUsageTally()
+    called.add(
+        "deepseek/deepseek-flash",
+        LLMUsage(total_tokens=1300, prompt_tokens=1200, cached_prompt_tokens=1024),
+    )
+    snapshot = _snapshot(MemoryGenerationTaskStatus.COMPLETED)
+
+    emitter.terminal(snapshot, model_usage=called)
+    emitter.terminal(snapshot, model_usage=ModelUsageTally())
+
+    with_usage, without_usage = sink.events
+    assert with_usage.data["model_usage"] == {
+        "deepseek/deepseek-flash": {
+            "calls": 1,
+            "prompt_tokens": 1200,
+            "cached_prompt_tokens": 1024,
+            "total_tokens": 1300,
+        }
+    }
+    assert "model_usage" not in without_usage.data
 
 
 def test_cancel_requested_event_carries_reason_and_snapshot() -> None:

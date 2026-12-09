@@ -289,20 +289,15 @@ class Librarian:
         ]
         tool_calls: Counter[str] = Counter()
         revise_rejected = 0
-        total_tokens = prompt_tokens = cached_prompt_tokens = 0
         requests = steps = 0
         finished = False
         while steps < self._config.max_steps and not finished:
             requests += 1
             # 每次请求都重发整段对话；消息只往后追加、前缀不变，所以第二次起的输入大部分
-            # 可以命中提供商的上下文缓存，日志分开记下命中的部分。
+            # 可以命中提供商的上下文缓存。用量由模型服务记入这次沉淀任务的用量合计。
             completion = await complete_with_provider_retry(
                 self._llm_service, messages, self._llm_params
             )
-            if completion.usage is not None:
-                total_tokens += completion.usage.total_tokens
-                prompt_tokens += completion.usage.prompt_tokens
-                cached_prompt_tokens += completion.usage.cached_prompt_tokens
             messages.append(completion.assistant_message)
             if not completion.tool_calls:
                 steps += 1
@@ -336,16 +331,12 @@ class Librarian:
         # 读到过的条数与分了页的条数只是计数；读取的调用次数在 tool_calls 里。
         logger.log(
             logging.INFO if finished else logging.WARNING,
-            "馆长结算结束: end=%s, steps=%d, requests=%d, staged=%d, total_tokens=%d, "
-            "prompt_tokens=%d, cached_prompt_tokens=%d, tool_calls=%s, revised=%d, "
+            "馆长结算结束: end=%s, steps=%d, requests=%d, staged=%d, tool_calls=%s, revised=%d, "
             "revise_rejected=%d, toc_entries=%d, entries_read=%d, entries_paged=%d",
             "finish" if finished else "max_steps",
             steps,
             requests,
             len(run.staged),
-            total_tokens,
-            prompt_tokens,
-            cached_prompt_tokens,
             " ".join(f"{name}={count}" for name, count in sorted(tool_calls.items())),
             len(run.revisions),
             revise_rejected,

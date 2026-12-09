@@ -14,6 +14,10 @@ LLM 服务的中立接口与请求参数、调用结果、流式分块模型；�
 请求可以携带工具，让模型以原生工具调用作答；完整调用的结果交回工具调用与提供商返回的
 assistant 消息原样，调用方把这条消息追加进对话、为每个调用交回一条 ``tool`` 消息，再发
 下一次请求。不支持工具调用的模型由提供商拒绝请求，以提供商失败结束。
+
+完整调用交回提供商报告的用量；一项工作需要知道自己花了多少时，由发布它终态事件的一方建立
+``ModelUsageTally`` 并经 ``tally_model_usage`` 设为当前的合计，这期间的每次完整调用都记入它，
+调用方不必逐层交回用量。
 """
 
 from __future__ import annotations
@@ -21,7 +25,9 @@ from __future__ import annotations
 import json
 import logging
 from abc import ABC, abstractmethod
-from collections.abc import AsyncGenerator, Coroutine
+from collections.abc import AsyncGenerator, Coroutine, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import Any, Literal, overload
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -115,6 +121,47 @@ class LLMUsage(BaseModel):
     )
 
 
+class ModelUsageTally:
+    """一项工作期间各模型的用量合计：按模型标识分开记调用次数与 token 数。
+
+    发布这项工作终态事件的一方在工作开始时建立它，经 :func:`tally_model_usage` 设为当前的合计；
+    这期间经 :meth:`BaseLLMService.complete` 完成的每次完整调用都记入。调用完成一次记一次，所以
+    超时、失败或取消打断这项工作时，已经完成的调用仍在其中。提供商没有报告用量的调用、失败的
+    调用与流式调用不记入。
+    """
+
+    def __init__(self) -> None:
+        self._by_model: dict[str, dict[str, int]] = {}
+
+    def add(self, model: str, usage: LLMUsage) -> None:
+        """记入一次完整调用的用量。"""
+        totals = self._by_model.setdefault(
+            model,
+            {"calls": 0, "prompt_tokens": 0, "cached_prompt_tokens": 0, "total_tokens": 0},
+        )
+        totals["calls"] += 1
+        totals["prompt_tokens"] += usage.prompt_tokens
+        totals["cached_prompt_tokens"] += usage.cached_prompt_tokens
+        totals["total_tokens"] += usage.total_tokens
+
+    def as_event_data(self) -> dict[str, dict[str, int]]:
+        """按模型标识给出的合计，供终态事件的 ``model_usage``；没有记入任何调用时为空。"""
+        return {model: dict(totals) for model, totals in self._by_model.items()}
+
+
+_current_tally: ContextVar[ModelUsageTally | None] = ContextVar("model_usage_tally", default=None)
+
+
+@contextmanager
+def tally_model_usage(tally: ModelUsageTally) -> Iterator[None]:
+    """在这个范围内让 ``tally`` 成为当前的合计；范围内建立的任务随上下文继承它。"""
+    token = _current_tally.set(tally)
+    try:
+        yield
+    finally:
+        _current_tally.reset(token)
+
+
 class LLMCompletion(BaseModel):
     """一次完整调用的结果。
 
@@ -193,13 +240,24 @@ class BaseLLMService(ABC):
         消息除 ``role`` 与文本 ``content`` 之外，还可以是完整调用交回的 assistant 消息原样
         与 ``tool`` 消息。流首次拉取时才发出请求；流耗尽、被调用方关闭或在拉取时被取消，
         都会关闭底层响应，关闭失败只记录日志，不替换正在传播的异常或取消。流式调用不支持
-        工具，请求带工具时直接拒绝。
+        工具，请求带工具时直接拒绝。完整调用的用量记入当前的用量合计（有的话）。
         """
         if stream:
             if params.tools:
                 raise ValueError("Streaming calls do not support tools.")
             return self._stream(messages, params)
-        return self._complete(messages, params)
+        return self._complete_and_tally(messages, params)
+
+    async def _complete_and_tally(
+        self,
+        messages: list[dict[str, Any]],
+        params: LLMRequestParams,
+    ) -> LLMCompletion:
+        completion = await self._complete(messages, params)
+        tally = _current_tally.get()
+        if tally is not None and completion.usage is not None:
+            tally.add(params.model, completion.usage)
+        return completion
 
     @abstractmethod
     async def _complete(
@@ -244,6 +302,8 @@ __all__ = [
     "LLMTool",
     "LLMToolCall",
     "LLMUsage",
+    "ModelUsageTally",
     "complete_with_provider_retry",
+    "tally_model_usage",
     "tool_result_message",
 ]

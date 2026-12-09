@@ -65,6 +65,7 @@ owner 2026-11-03 决定把观测与日志作为版本之外的工作，随时可
 | 事件的消费与记录 | 前端的全局运行页（[运行页](../../frontend/run-view.md)），以及配置后单独写入的事件记录文件；开发脚本写到 `.hivememory/logs/runtime-events.jsonl`，`scripts/runtime_event_timeline.py` 按关联标识排时间线 |
 | 失败事件的原因码 | 失败事件都有稳定原因码，异常类名在 `data.error_class`（[事件契约](../../contracts/routes-and-events.md#44-失败与降级观测)第 4.4 节）；生成任务的原因码由失败分类按异常给出（2026-11-03） |
 | Gateway 的降级原因 | 步骤降级时在 warning 级别记录底层异常（2026-11-09），原因码仍在终态事件的步骤汇总中；workflow 整体失败的异常交给调用方，由任务进程或 Import Bus 记录 |
+| 模型用量 | 话题路由的用量在 Gateway 终态事件中（2026-12-06）；生成任务的终态事件与话题维护的结局按模型带用量合计，失败、超时与取消时是已经完成的调用（2026-12-09）。查询分析、Alice 与流式调用仍没有用量，提供商失败的调用拿不到用量；调用点逐个的现状见[馆长沉淀花费与模型用量观测现状](../baselines/librarian-cost-and-model-usage-observation-2026-12-09.md)基线 |
 | 内容进日志 | 2026-11-07 起不再记录：Gateway L1 拦截器的原始用户消息改为命令标识、解析状态或输入长度；感知应用交互时的用户消息、检索文本、WRITE 内容、UPDATE 指令、CALL 任务文本改为长度，记忆标题与修订 changelog 改为 `memory_id` |
 
 ## 4. 工作包

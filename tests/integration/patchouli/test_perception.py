@@ -48,6 +48,7 @@ from hivememory.engines.perception.fold_summary import RuleFoldSummaryWriter
 from hivememory.engines.perception.memory_perception_engine import MemoryPerceptionEngine
 from hivememory.engines.perception.models import TriggerReason
 from hivememory.engines.perception.topic_writer import TopicWriter
+from hivememory.infrastructure.llm.base import LLMCompletion, LLMUsage
 from hivememory.memory_library.adapters.short_term import JsonlShortTermStorage
 from hivememory.memory_library.stores import ShortTermMemoryStore
 from hivememory.patchouli.contracts.errors import TopicBusyError, TopicSettleAdmissionError
@@ -1436,7 +1437,7 @@ class TestTopicMaintenance:
     @pytest.mark.asyncio
     async def test_finished_maintenance_emits_its_topic_event(self, tmp_path):
         """写进展记录开始时发一次结局为 started 的同类事件；写下一条进展记录发出
-        topic.progress_recorded，结局为 completed，带耗时。"""
+        topic.progress_recorded，结局为 completed，带耗时与这件维护调用模型的用量。"""
         clock = _FakeClock()
         events = RecordingRuntimeEventSink()
         familiar, store, _, _ = _make_familiar(
@@ -1444,7 +1445,12 @@ class TestTopicMaintenance:
             clock=clock,
             settle_after=999999,
             progress_record_after=30,
-            writer_llm=ScriptedLLMService('{"entry": "讨论了发布顺序"}'),
+            writer_llm=ScriptedLLMService(
+                LLMCompletion(
+                    text='{"entry": "讨论了发布顺序"}',
+                    usage=LLMUsage(total_tokens=900, prompt_tokens=800, cached_prompt_tokens=512),
+                )
+            ),
             events=events,
         )
         scope = _identity_scope()
@@ -1457,8 +1463,17 @@ class TestTopicMaintenance:
 
         assert _maintenance_events(events) == [
             ("topic.progress_recorded", "started", None, []),
-            ("topic.progress_recorded", "completed", None, ["duration_ms"]),
+            ("topic.progress_recorded", "completed", None, ["duration_ms", "model_usage"]),
         ]
+        (completed,) = [event for event in events.events if event.status == "completed"]
+        assert completed.data["model_usage"] == {
+            "test-model": {
+                "calls": 1,
+                "prompt_tokens": 800,
+                "cached_prompt_tokens": 512,
+                "total_tokens": 900,
+            }
+        }
 
     @pytest.mark.asyncio
     async def test_failed_maintenance_is_reported_without_touching_the_topic(

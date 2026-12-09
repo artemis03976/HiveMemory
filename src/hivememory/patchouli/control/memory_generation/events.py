@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from hivememory.components.events.publisher import RuntimeEventPublisher
 from hivememory.core.contracts.runtime_events import RuntimeEventType
+from hivememory.infrastructure.llm.base import ModelUsageTally
 from hivememory.patchouli.control.memory_generation.models import (
     MemoryGenerationTask,
     MemoryGenerationTaskStatus,
@@ -51,13 +52,24 @@ class MemoryTaskEventEmitter:
         *,
         reason: str | None = None,
         error_class: str | None = None,
+        model_usage: ModelUsageTally | None = None,
     ) -> None:
-        """按领域终态发布完成、取消或失败事件；失败事件带原因码与异常类名。"""
+        """按领域终态发布完成、取消或失败事件；失败事件带原因码与异常类名。
+
+        执行期间调用过模型时，载荷另带 ``model_usage``：按模型标识分开的调用次数与 token 数，
+        失败、超时与取消时是中断之前已经完成的调用；没有调用模型时没有这一项。
+        """
 
         event_type = _TERMINAL_EVENT_TYPES.get(snapshot.status)
         if event_type is None:
             raise ValueError(f"Memory task status is not terminal: {snapshot.status.value}")
-        self._emit(event_type, snapshot, reason=reason, error_class=error_class)
+        self._emit(
+            event_type,
+            snapshot,
+            reason=reason,
+            error_class=error_class,
+            model_usage=model_usage,
+        )
 
     def cancel_requested(
         self,
@@ -81,7 +93,11 @@ class MemoryTaskEventEmitter:
         reason: str | None = None,
         message: str | None = None,
         error_class: str | None = None,
+        model_usage: ModelUsageTally | None = None,
     ) -> None:
+        data = memory_task_to_payload(snapshot, reason=reason, error_class=error_class)
+        if model_usage is not None and (usage := model_usage.as_event_data()):
+            data["model_usage"] = usage
         self._publisher.bind(
             task_type="background",
             task_id=snapshot.task_id,
@@ -92,7 +108,7 @@ class MemoryTaskEventEmitter:
             severity=("error" if event_type == RuntimeEventType.MEMORY_TASK_FAILED else "info"),
             reason=reason,
             message=message,
-            data=memory_task_to_payload(snapshot, reason=reason, error_class=error_class),
+            data=data,
         )
 
 
