@@ -3,7 +3,7 @@ title: Archived Plans
 status: current
 owner: project
 scope: completed-or-superseded-plans
-last_reviewed: 2026-12-06
+last_reviewed: 2026-12-10
 ---
 
 # Archived Plans
@@ -11,6 +11,10 @@ last_reviewed: 2026-12-06
 本目录保存 2026-11-18 之前已经完成或被替代、且当前事实已经合并进规范文档的实施计划，它们保持冻结。每条登记一行：归档日期、实现所在的 PR（未合并时为提交）与替代它的当前文档；实施过程、验收与决定见各计划自身的状态行与实施记录。
 
 此后完成的计划在收尾时删除，不再存入本目录（[文档治理规范](../../DOCUMENTATION.md)第 10 节），只在对应版本下登记一行：标题、完成日期、PR，以及删除前最后版本所在的 commit。计划正文用 `git show <commit>:docs/plans/<文件名>` 取回（计划与实施在同一个 PR 中时经该 PR 的提交取回），验收结果与实施中的发现见该 PR 合并到主线的提交说明，仍约束当前设计的决定已写进当前事实文档或 ADR。
+
+## v0.8.2 之后（版本未定）
+
+- 记忆生成：共享的原则提示词与提示词小评测集：五种生成模式共享一份原则提示词，写入三条“不要写”；几组代码各跑几次、成本低的提示词对照评测：2026-12-10，PR #278；计划与实施在同一个 PR 中，计划正文在该 PR 的提交 `c6b0dd73`；[记忆生成](../../patchouli/generation.md#3-三种生成模式)、[提示词小评测集](../../help/prompt-evaluation.md)
 
 ## v0.8.2
 

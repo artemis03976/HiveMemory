@@ -17,7 +17,11 @@ checkout 的 ``data/model_cache``，不重复下载。Qdrant 取 ``.hivememory/d
 
 用于历史导入的实例（``create --history-import``）让原始会话记录只进入话题：配置覆盖另外关闭
 记忆提取，把停下才触发的写进展记录与沉淀的时限调到导入期间不会到达，话题扫描每秒一次；导入
-来源允许 Claude Code 与 Codex 两个缺省 Agent。
+来源允许 Claude Code 与 Codex 两个缺省 Agent。开着生成的历史导入（规格的 ``history_generation``）
+不关闭记忆提取，其余相同：沉淀照常按积量与池满腾位置发生，导入方在窗口末尾沉淀话题池中剩下的话题。
+
+``settle_and_drain`` 与 ``list_memories`` 是驱动试验实例的脚本共用的两个管理请求：沉淀话题池中的
+全部话题并等生成任务结束，以及读出一个 Workspace 的全部记忆。
 
 子命令：
 
@@ -34,6 +38,8 @@ checkout 的 ``data/model_cache``，不重复下载。Qdrant 取 ``.hivememory/d
 from __future__ import annotations
 
 import argparse
+import asyncio
+import collections
 import contextlib
 import json
 import os
@@ -48,6 +54,7 @@ from collections.abc import Iterator
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 import httpx
 import yaml
@@ -101,6 +108,24 @@ INHERITED_ENV = frozenset(
     }
 )
 
+# 沉淀之后等生成任务结束的上限与轮询间隔；馆长一次沉淀最长约几分钟，合并任务排在它之后。
+SETTLE_TIMEOUT_SECONDS = 1800
+SETTLE_POLL_SECONDS = 2
+UNFINISHED_TASK_STATUSES = frozenset({"pending", "running"})
+MEMORY_PAGE_SIZE = 100
+
+# 带模型用量的运行时事件，按用量的去处：生成任务的终态与话题维护的结局带 ``model_usage``（按模型
+# 标识分开），话题路由完成的事件带 ``topic_routing_usage``（不带模型标识）。
+USAGE_PARTS = {
+    "memory.task.completed": "generation",
+    "memory.task.failed": "generation",
+    "memory.task.cancelled": "generation",
+    "topic.progress_recorded": "maintenance",
+    "topic.named": "maintenance",
+}
+ROUTING_EVENT = "gateway.workflow.completed"
+ROUTING_MODEL = "gateway"
+
 QDRANT_READY_SECONDS = 60
 # 后端就绪要等推理模型加载，首次启动可能要几分钟。
 BACKEND_READY_SECONDS = 600
@@ -115,7 +140,8 @@ class TrialSpec:
     """一个试验实例的规格；建立时写进 ``instance.json``，之后不再改变。
 
     ``agent_ids`` 是导入来源允许声明的 Agent；``history_import`` 表示实例用于历史导入，配置覆盖
-    另外写历史导入的几项。
+    另外写历史导入的几项；``history_generation`` 表示历史导入时不关闭记忆提取。它排在最后并有
+    缺省值：没有这一项的旧规格是不开生成的实例，照常读出。
     """
 
     users: tuple[str, ...]
@@ -128,6 +154,7 @@ class TrialSpec:
     qdrant_http_port: int
     qdrant_grpc_port: int
     log_level: str
+    history_generation: bool = False
 
 
 @dataclass(frozen=True)
@@ -215,7 +242,7 @@ def _write_yaml(path: Path, document: object) -> None:
 def _config_overlay(root: Path, spec: TrialSpec) -> dict[str, object]:
     """覆盖主配置中与试验有关的项；只改生成一侧，Gateway 与其余配置沿用主配置。
 
-    用于历史导入时另外关闭记忆提取、调远停下才触发的两个时限，并缩短话题扫描的间隔。
+    用于历史导入时另外调远停下才触发的两个时限、缩短话题扫描的间隔，不开生成时关闭记忆提取。
     """
     logs = root / "logs"
     generation: dict[str, object] = {"settle_mode": spec.settle_mode}
@@ -237,7 +264,8 @@ def _config_overlay(root: Path, spec: TrialSpec) -> dict[str, object]:
         "patchouli": patchouli,
     }
     if spec.history_import:
-        generation["extractor"] = {"enabled": False}
+        if not spec.history_generation:
+            generation["extractor"] = {"enabled": False}
         patchouli["perception"] = {
             "progress_record_after_seconds": HISTORY_IMPORT_IDLE_SECONDS,
             "settle_after_seconds": HISTORY_IMPORT_IDLE_SECONDS,
@@ -439,6 +467,97 @@ def serve(run_dir: Path) -> None:
             pass
     stop_file.unlink(missing_ok=True)
     print("stopped", flush=True)
+
+
+def management_headers(endpoints: InstanceEndpoints, user: str) -> dict[str, str]:
+    """以管理凭据访问一个用户的默认 Workspace。"""
+    return {"Authorization": f"Bearer {endpoints.management_token}", "X-User-ID": user}
+
+
+async def _get_json(
+    http: httpx.AsyncClient, path: str, headers: dict[str, str], **params: Any
+) -> Any:
+    response = await http.get(path, params=params, headers=headers)
+    if response.status_code != 200:
+        raise TrialInstanceError(f"GET {path} {response.status_code}: {response.text[:500]}")
+    return response.json()
+
+
+async def settle_and_drain(http: httpx.AsyncClient, headers: dict[str, str]) -> dict[str, int]:
+    """沉淀并退役 Workspace 话题池中的全部话题，等到生成任务（含之后的合并任务）都结束。
+
+    返回各状态的任务数。话题在沉淀之前被池满腾位置带走时返回 404，它的任务照样在任务列表里。
+    """
+    topics = await _get_json(http, "/api/v1/topics", headers)
+    for topic in topics["topics"]:
+        response = await http.post(f"/api/v1/topics/{topic['topic_id']}/settle", headers=headers)
+        if response.status_code not in (200, 404):
+            raise TrialInstanceError(f"沉淀失败 {response.status_code}: {response.text[:500]}")
+    deadline = time.monotonic() + SETTLE_TIMEOUT_SECONDS
+    while True:
+        tasks = (await _get_json(http, "/api/v1/memory-tasks", headers))["tasks"]
+        unfinished = [task for task in tasks if task["status"] in UNFINISHED_TASK_STATUSES]
+        if not unfinished:
+            return dict(collections.Counter(task["status"] for task in tasks))
+        if time.monotonic() > deadline:
+            raise TrialInstanceError(
+                f"{len(unfinished)} 个生成任务在 {SETTLE_TIMEOUT_SECONDS} 秒内没有结束"
+            )
+        await asyncio.sleep(SETTLE_POLL_SECONDS)
+
+
+async def list_memories(
+    http: httpx.AsyncClient, headers: dict[str, str]
+) -> dict[str, dict[str, Any]]:
+    """Workspace 中的全部记忆，按记忆标识。"""
+    result: dict[str, dict[str, Any]] = {}
+    cursor: str | None = None
+    while True:
+        params: dict[str, Any] = {"limit": MEMORY_PAGE_SIZE}
+        if cursor:
+            params["cursor"] = cursor
+        page = await _get_json(http, "/api/v1/memories", headers, **params)
+        for memory in page["memories"]:
+            result[memory["id"]] = memory
+        cursor = page.get("next_cursor")
+        if not cursor:
+            return result
+
+
+def usage_records(run_dir: Path) -> list[dict[str, Any]]:
+    """试验实例调用模型的用量，取自运行时事件：一个事件中的一个模型一条。
+
+    每条有 ``part``（``generation`` 是生成任务的终态，``maintenance`` 是话题维护的结局，
+    ``routing`` 是话题路由）、``model``、``timestamp``（UTC）、``calls``、``prompt_tokens``、
+    ``cached_prompt_tokens`` 与 ``output_tokens``。路由的用量不带模型标识，``model`` 记为
+    ``ROUTING_MODEL``。失败的生成任务与维护同样带着失败之前的用量。精确的花费以提供商的账单为准。
+    """
+    records: list[dict[str, Any]] = []
+    for path in sorted((data_root(run_dir) / "logs").glob("runtime-events.jsonl*")):
+        for line in path.read_text(encoding="utf-8").splitlines():
+            event = json.loads(line)
+            event_type, data = event.get("event_type", ""), event.get("data") or {}
+            if event_type in USAGE_PARTS and data.get("model_usage"):
+                usage_by_model = data["model_usage"]
+                part = USAGE_PARTS[event_type]
+            elif event_type == ROUTING_EVENT and data.get("topic_routing_usage"):
+                usage_by_model = {ROUTING_MODEL: {"calls": 1, **data["topic_routing_usage"]}}
+                part = "routing"
+            else:
+                continue
+            for model, totals in usage_by_model.items():
+                records.append(
+                    {
+                        "part": part,
+                        "model": model,
+                        "timestamp": event["timestamp"],
+                        "calls": totals.get("calls", 1),
+                        "prompt_tokens": totals["prompt_tokens"],
+                        "cached_prompt_tokens": totals["cached_prompt_tokens"],
+                        "output_tokens": totals["total_tokens"] - totals["prompt_tokens"],
+                    }
+                )
+    return records
 
 
 def is_running(spec: TrialSpec) -> bool:

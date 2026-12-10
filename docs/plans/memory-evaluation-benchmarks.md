@@ -14,7 +14,7 @@ code_paths:
 related_docs:
   - docs/ideas/memory-type-system.md
   - docs/ideas/lightweight-footprint.md
-last_reviewed: 2026-12-07
+last_reviewed: 2026-12-10
 ---
 
 # 记忆核心：评测集
@@ -36,6 +36,7 @@ last_reviewed: 2026-12-07
 - **读取**：外部 harness 经 MCP 的 `memory_search` 只传一句查询（[MCP 入口](../../src/hivememory/mcp_server/server.py)）；HiveMemory 只交出记忆，不负责作答。
 - **长程**：owner 每天实际使用 HiveMemory，这是现成的长程试验场，但只能验收已建成的机制（第 7 节）。
 - **HaluMem**：[`halumem_eval.py`](../../scripts/halumem_eval.py) 在一个独立的实例（[`trial_instance.py`](../../scripts/trial_instance.py)，自己的数据根与端口、每个用户一个 Workspace）上逐次会话导入 HaluMem 的对话、结算并取出写出的记忆，按官方协议判抽取与更新，汇总成报告；用法见[在 HaluMem 上评测记忆生成](../help/halumem-evaluation.md)。问答与依赖日期的题没有接入。
+- **提示词小评测集**：[`prompt_eval.py`](../../scripts/prompt_eval.py) 在两份冻结的小切片上同时运行几组代码、每组几次（seed）：HaluMem 几个用户的前几次会话（英文，判忠实，以及会话结束时的覆盖与官方的更新判法），以及会话记录快照中的一段时间窗口（中文，只判忠实）；按组汇总几个 seed 的均值与范围，用来对照提示词的改动，一次约一小时、几美元。用法见[提示词小评测集](../help/prompt-evaluation.md)。
 
 ## 3. 候选评测集
 
@@ -45,7 +46,7 @@ last_reviewed: 2026-12-07
 |:---|:---|:---|:---|
 | [LongMemEval](https://arxiv.org/abs/2410.10813)（ICLR 2025） | 信息抽取、跨会话推理、时间推理、知识更新、拒答五种能力 | 500 题；每题一份独立的历史，S 版约 40 次会话、约 115k token，M 版约 500 次会话；数据与代码公开 | 论文中长上下文模型在 S 版上下降 30%–60%，“全部历史直接交给模型”是现成的对照 |
 | [LoCoMo](https://arxiv.org/abs/2402.17753) | 长对话问答：单跳、多跳、时间、开放域与对抗 | 10 段对话，每段约 300 轮、最多 35 次会话；公开 | 一份独立[审计](https://penfieldlabs.substack.com/p/we-audited-locomo-64-of-the-answer)称 1,540 道非对抗题中 6.4% 的答案有误，LLM 判分偏宽；各家记忆厂商对彼此的分数有[争议](https://blog.getzep.com/lies-damn-lies-statistics-is-mem0-really-sota-in-agent-memory/) |
-| [HaluMem](https://arxiv.org/abs/2511.03506) | 逐个环节打分：抽取（完整度、准确度）、更新（幻觉率）、问答 | Medium 与 Long 两版，各 20 个用户、14,948 个标注的记忆要点、3,467 题，Long 版每个用户约 1M token；[Hugging Face](https://huggingface.co/datasets/IAAR-Shanghai/HaluMem) 发布，英文，许可 CC-BY-NC-ND | 记忆要点的粒度与 HiveMemory 的记忆不同，对照要靠模型判断 |
+| [HaluMem](https://arxiv.org/abs/2511.03506) | 逐个环节打分：抽取（完整度、准确度）、更新（幻觉率）、问答 | Medium 与 Long 两版，各 20 个用户、14,948 个标注的记忆要点、3,467 题，Long 版每个用户约 1M token；[Hugging Face](https://huggingface.co/datasets/IAAR-Shanghai/HaluMem) 发布，英文，许可 CC-BY-NC-ND | 记忆要点的粒度与 HiveMemory 的记忆不同，对照要靠模型判断；标准答案把助手按用户档案说出的内容算作用户的事实，与生成者的旁观者原则相反，这类要点在三个用户的前 20 次会话中约占更新要点的四成，在它的完整度与更新判法中多计为遗漏或幻觉 |
 | [MemoryAgentBench](https://arxiv.org/abs/2507.05257)（ICLR 2026） | 准确检索、部署中学习、长程理解、冲突消解（FactConsolidation） | Hugging Face 发布 | — |
 
 ### 3.2 agent 工作流

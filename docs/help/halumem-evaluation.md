@@ -9,7 +9,7 @@ code_paths:
   - scripts/replay/common.py
 related_contracts:
   - docs/system/import-bus.md
-last_reviewed: 2026-12-02
+last_reviewed: 2026-12-10
 ---
 
 # 在 HaluMem 上评测记忆生成
@@ -20,6 +20,10 @@ last_reviewed: 2026-12-02
 - [`halumem_eval.py`](../../scripts/halumem_eval.py)：取出官方评判提示词，驱动试验实例逐次会话写入记忆，判分并写出报告。
 
 评测只覆盖记忆的抽取与更新：完整度、准确度、不记干扰，以及更新的正确、幻觉与遗漏。问答与依赖日期的题不在其中，对话按轮导入，不带原始时间。选这个评测集的理由与评测结果见[评测集 Idea](../plans/memory-evaluation-benchmarks.md)第 6 节。
+
+改提示词时不必跑整个 Medium：[提示词小评测集](./prompt-evaluation.md)在几个用户的前几次会话上同时运行几组代码、每组几次，它的对话切片由本脚本驱动与判定。
+
+读数时注意一处口径：HaluMem 的标准答案把助手按用户档案说出的内容算作用户的事实，而生成者不把只出现在助手话里的内容写成用户的事实（[记忆生成](../patchouli/generation.md#3-三种生成模式)第 3 节）。这类要点的完整度与更新读数因此偏低；更新判法还会把库里留着的、用户说过的旧值计为幻觉。
 
 ## 1. 前置条件
 
@@ -35,7 +39,7 @@ HaluMem 的数据与官方评测代码都是 CC BY-NC-ND 4.0 许可：只做内�
 2. 从官方仓库（GitHub `MemTensor/HaluMem`）取得 `eval/eval_tools.py`，用 `prompts` 子命令取出三份评判提示词。脚本只解析源码中的字符串常量，不执行它：
 
    ```powershell
-   python scripts/halumem_eval.py prompts path\to\eval_tools.py .hivememory/lab/halumem/prompts
+   python scripts/halumem_eval.py prompts path\to\eval_tools.py .hivememory/lab/datasets/halumem/prompts
    ```
 
 数据集中的用户按行序编号，试验实例中的用户 id 是 `halumem-<两位编号>`，例如第 15 行是 `halumem-15`。
@@ -61,11 +65,11 @@ HaluMem 的数据与官方评测代码都是 CC BY-NC-ND 4.0 许可：只做内�
 `halumem_eval.py run` 会自己建立与启停实例，通常不需要单独操作。需要手动查看时：
 
 ```powershell
-python scripts/trial_instance.py create .hivememory/lab/runs/manual --users halumem-15
-python scripts/trial_instance.py serve .hivememory/lab/runs/manual
-python scripts/trial_instance.py status .hivememory/lab/runs/manual
-python scripts/trial_instance.py stop .hivememory/lab/runs/manual
-python scripts/trial_instance.py delete .hivememory/lab/runs/manual
+python scripts/trial_instance.py create .hivememory/lab/halumem/<版本>/manual --users halumem-15
+python scripts/trial_instance.py serve .hivememory/lab/halumem/<版本>/manual
+python scripts/trial_instance.py status .hivememory/lab/halumem/<版本>/manual
+python scripts/trial_instance.py stop .hivememory/lab/halumem/<版本>/manual
+python scripts/trial_instance.py delete .hivememory/lab/halumem/<版本>/manual
 ```
 
 `serve` 在前台运行，直到 Ctrl+C 或另一个终端里执行 `stop`；退出时先请后端正常关闭，超时才强制结束，再停 Qdrant。后端启动要加载嵌入与重排模型，就绪最多等 10 分钟。`delete` 删除整个运行目录，实例还在运行时拒绝。
@@ -73,7 +77,7 @@ python scripts/trial_instance.py delete .hivememory/lab/runs/manual
 ## 4. 运行评测
 
 ```powershell
-python scripts/halumem_eval.py run .hivememory/lab/datasets/halumem/HaluMem-Medium.jsonl .hivememory/lab/runs/eval-one-shot --users 15,0,19,3,6 --settle-mode one_shot
+python scripts/halumem_eval.py run .hivememory/lab/datasets/halumem/HaluMem-Medium.jsonl .hivememory/lab/halumem/<版本>/one-shot --users 15,0,19,3,6 --settle-mode one_shot
 ```
 
 - `--users`：逗号分隔的用户行序号；`--sessions`：每个用户最多处理的会话数，试跑时用（例如 `--sessions 10`）；`--concurrency`：同时处理的用户数，缺省 5。
@@ -87,17 +91,18 @@ python scripts/halumem_eval.py run .hivememory/lab/datasets/halumem/HaluMem-Medi
 ## 5. 判分与报告
 
 ```powershell
-python scripts/halumem_eval.py judge .hivememory/lab/datasets/halumem/HaluMem-Medium.jsonl .hivememory/lab/runs/eval-one-shot --prompts .hivememory/lab/halumem/prompts --judge-model gpt-6-luna --reasoning-effort none --concurrency 16
-python scripts/halumem_eval.py report .hivememory/lab/runs/eval-one-shot --compare .hivememory/lab/runs/eval-librarian
+python scripts/halumem_eval.py judge .hivememory/lab/datasets/halumem/HaluMem-Medium.jsonl .hivememory/lab/halumem/<版本>/one-shot --prompts .hivememory/lab/datasets/halumem/prompts --judge-model gpt-6-luna --reasoning-effort none --concurrency 16
+python scripts/halumem_eval.py report .hivememory/lab/halumem/<版本>/one-shot --compare .hivememory/lab/halumem/<版本>/librarian
 ```
 
 - **judge**：按官方协议列出全部评判调用，温度为 0，要求 JSON 输出，结果追加到 `<运行目录>/judged.jsonl`。
+  - 缺省判官方的三种：完整度（`integrity`）、准确度（`accuracy`）与更新（`update`）。`--kinds` 只判逗号分隔的几种，另有一种 `library`：每次会话的要点每 20 条一批，对照这次会话结束时的库（由驱动记下的每次会话的新建、改写与删除重建），记为记下了、只记下了被它取代的旧说法或没有记下。要点只在它还有效的时候判：早期的事实后来被更新取代、最终的库里是新说法，这是对的。完整度只对照这次会话新建与更新的记忆：馆长不动已经记下了这件事的记忆，这样的要点在完整度里算作没有记下，`library` 对照整个库补上这一点。
   - 评判模型与这次运行的生成模型相同时拒绝运行。
   - 推理模型可能只在关闭推理时接受温度，例如 `gpt-6-luna` 要 `--reasoning-effort none`；不给这个参数时不发送。
   - 随机抽约 10% 的调用再判一次，报告两次是否一致。
   - 可以续跑：已判过的调用跳过；提供商失败的调用不写入，再运行一次 `judge` 时补判。模型回了话但解析不出结果的，按无分写入。
-- **report**：按官方的口径汇总，写出 `<运行目录>/report.md` 与 `metrics.json`；`--compare` 把其他运行目录并排，`--ledger` 向一份账本文件追加一条摘要。
-- **用量**：报告记录话题路由的调用次数、生成任务数与生成任务调用模型的 token（来自试验实例的运行时事件，token 是各生成任务终态事件所带用量的合计）、馆长的步数（来自结算日志），以及评判的 token。话题路由的 token 不计入；运行时事件不带用量的运行，生成任务的 token 显示为“—”。花费以提供商的账单为准。
+- **report**：按官方的口径汇总，写出 `<运行目录>/report.md` 与 `metrics.json`；判过 `library` 时另有一节：非干扰要点记下、只有旧说法与没有记下的比例，按要点重要度加权的召回，更新要点记下新说法的比例，以及干扰要点被记下的比例；`--compare` 把其他运行目录并排，`--ledger` 向一份账本文件追加一条摘要。
+- **用量**：报告记录话题路由的调用次数、生成任务数与生成任务调用模型的 token（来自试验实例的运行时事件，token 是各生成任务终态事件所带用量的合计）、馆长的步数（来自结算日志），以及评判的 token。话题路由的 token 不计入；运行时事件不带用量的运行，生成任务的 token 显示为“—”。试验实例的用量另可按模型分出（`trial_instance.py` 的 `usage_records`：生成任务、话题维护与话题路由，各模型的输入、缓存命中与输出 token），提示词小评测集用它按价格换算花费。花费以提供商的账单为准。
 
 ## 6. 排查
 
