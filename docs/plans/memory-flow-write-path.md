@@ -23,7 +23,7 @@ related_docs:
   - docs/patchouli/perception.md
   - docs/archive/ideas/unified-interaction-memory.md
   - docs/ideas/short-term-memory-and-context-compaction.md
-last_reviewed: 2026-12-09
+last_reviewed: 2026-12-10
 ---
 
 # 记忆核心：写入链路
@@ -142,7 +142,7 @@ last_reviewed: 2026-12-09
 **差距**（[记忆生成](../patchouli/generation.md#8-当前限制)第 8 节）：
 
 - 不提名合并：一次性生成留下的相近记忆不会被它合并，两种方式的产出在库中混合。
-- 修订与“助手正文中的事实”的提示词只在 HaluMem 的试跑上看过，没有在日常结算材料上检查。
+- 修订与“助手正文中的事实”的提示词在日常材料上只检查过一天的会话记录（[提示词小评测集](../help/prompt-evaluation.md)的工作流切片，只判忠实，没有标准答案）。
 - 只读中期库中的记忆本身，不读其他话题的原始轨迹、冷藏库与版本记录。
 - 读取工具以结算的发起者（Workspace 的 system actor）读取，只读得到本 Workspace 的 PUBLIC 记忆，本话题生成的记忆中 PRIVATE、TEAM 的不列出（[记忆生成](../patchouli/generation.md#馆长)第 3.1 节“读取”）。
 - 同一 Workspace 的两次馆长结算可以同时运行，彼此看不到对方暂存的记忆。
