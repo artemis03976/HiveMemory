@@ -9,6 +9,11 @@ HaluMem 先由记忆要点生成对话，要点就是标准答案。官方协议
 - 准确度：每条写出的记忆一次，对照本次对话与非干扰要点，看有没有编造；
 - 更新：每条有检索结果的更新要点一次，看检索到的记忆是否改对。
 
+另有一种官方协议之外的判法 ``library``：每次会话的全部要点逐批对照这次会话结束时的库（按驱动
+记下的新建、改写与删除重建），记为记下了、只记下被它取代的旧说法或没有记下。它与官方的完整度
+都按时间锚定，要点只在它还有效的时候判；区别在于看库而不是只看这次写出的记忆：已经记下的事实，
+之后的会话没有重写，仍然算记下。
+
 问答与依赖日期的题不在这里；对话按轮导入，不带原始时间。
 
 子命令：
@@ -19,7 +24,7 @@ HaluMem 先由记忆要点生成对话，要点就是标准答案。官方协议
   并为更新要点检索；结果写到 ``<run>/driven/<用户>.jsonl``，一次会话一行。导入按外部标识
   去重，中断后再运行会从最后一个完成的会话之后继续；
 - ``judge``：按官方协议判分，结果写到 ``<run>/judged.jsonl``，可以续跑；评判模型不能与这次
-  运行的生成模型相同；随机抽一部分调用再判一次，记下两次是否一致；
+  运行的生成模型相同；随机抽一部分调用再判一次，记下两次是否一致；``--kinds`` 只判其中几种；
 - ``report``：按官方的口径汇总指标，在运行目录写出一份 Markdown 报告与一份 JSON 指标；可以把
   几次运行并排，并向结果账本追加一条。
 
@@ -29,13 +34,13 @@ Workspace。生成模型与结算方式写在试验实例的配置里，评判�
 
 典型用法（试跑：1 个用户的前 10 次会话）::
 
-    python scripts/halumem_eval.py prompts path/to/eval_tools.py .hivememory/lab/halumem/prompts
+    python scripts/halumem_eval.py prompts path/to/eval_tools.py .hivememory/lab/datasets/halumem/prompts
     python scripts/halumem_eval.py run .hivememory/lab/datasets/halumem/HaluMem-Medium.jsonl \\
-        .hivememory/lab/runs/pilot-one-shot --users 15 --sessions 10 --settle-mode one_shot
+        .hivememory/lab/<主题>/<版本>/one-shot --users 15 --sessions 10 --settle-mode one_shot
     python scripts/halumem_eval.py judge .hivememory/lab/datasets/halumem/HaluMem-Medium.jsonl \\
-        .hivememory/lab/runs/pilot-one-shot --prompts .hivememory/lab/halumem/prompts \\
+        .hivememory/lab/<主题>/<版本>/one-shot --prompts .hivememory/lab/datasets/halumem/prompts \\
         --judge-model gpt-6-luna --reasoning-effort none
-    python scripts/halumem_eval.py report .hivememory/lab/runs/pilot-one-shot
+    python scripts/halumem_eval.py report .hivememory/lab/<主题>/<版本>/one-shot
 """
 
 from __future__ import annotations
@@ -98,6 +103,33 @@ IMPORT_ATTEMPTS = 4
 
 # 抽样再判一次的比例，用来估计评判的稳定性。
 RECHECK_RATIO = 0.1
+
+OFFICIAL_KINDS = ("integrity", "accuracy", "update")
+# ``library`` 判法一次调用判几条要点，以及它的三种结果。
+LIBRARY_BATCH = 20
+LIBRARY_VERDICTS = ("recorded", "older", "absent")
+LIBRARY_PROMPT = """You check which facts about a user a memory library contains. An AI memory system wrote the library from the user's conversations with an assistant.
+
+# Inputs
+- Memory library: every memory in the library right after the conversation session that the points come from, each with a title, a summary and a body.
+- Points: numbered facts about the user from that session. An update point replaces an earlier fact, which is given with it.
+
+# Task
+For each point, decide by the library only, with no outside knowledge:
+- "recorded": the library states this fact, in any wording, as current.
+- "older": the library states only the earlier fact that this update point replaced.
+- "absent": the library does not state it.
+
+# Output
+Return only a JSON object with one entry for every point, with no other text:
+{{"points": [{{"id": "<point id>", "verdict": "recorded" | "older" | "absent"}}]}}
+
+# Memory library
+{memories}
+
+# Points
+{points}
+"""
 
 
 def user_id(index: int) -> str:
@@ -385,16 +417,79 @@ def dialogue_text(session: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
-def judge_calls(users: list[dict[str, Any]], run_dir: Path) -> list[dict[str, Any]]:
-    """按官方评分器的规则列出这次运行的全部评判调用。"""
+def replay_library(
+    run_dir: Path, user: str, through_session: int | None = None
+) -> dict[str, dict[str, Any]]:
+    """按会话重放驱动的结果（新建、改写与删除），得到这个用户的库：给出 ``through_session`` 时是
+    数据集中这一次会话结束时的库，否则是最终的库。"""
+    library: dict[str, dict[str, Any]] = {}
+    for row in read_jsonl(run_dir / "driven" / f"{user}.jsonl"):
+        if through_session is not None and row["session_index"] > through_session:
+            break
+        apply_session(library, row)
+    return library
+
+
+def apply_session(library: dict[str, dict[str, Any]], row: dict[str, Any]) -> None:
+    for memory in row["extracted_memories"]:
+        library[memory["id"]] = memory
+    for memory_id in row["removed_memory_ids"]:
+        library.pop(memory_id, None)
+
+
+def library_calls(
+    row: dict[str, Any], session: dict[str, Any], library: dict[str, dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """``library`` 判法：这次会话的全部要点逐批对照这次会话结束时的库。"""
+    texts = [memory_text(library[key]) for key in sorted(library)]
+    memories = memories_for_judge(texts) if texts else "(empty)"
+    calls = []
+    points = list(enumerate(session["memory_points"]))
+    for start in range(0, len(points), LIBRARY_BATCH):
+        batch = points[start : start + LIBRARY_BATCH]
+        lines = []
+        for i, point in batch:
+            if point["is_update"] == "True":
+                earlier = "; ".join(point["original_memories"]) or "(not given)"
+                lines.append(f"p{i} [update; earlier: {earlier}] {point['memory_content']}")
+            else:
+                lines.append(f"p{i} {point['memory_content']}")
+        calls.append(
+            {
+                "key": f"{row['user']}/{row['session_index']}/library/{start // LIBRARY_BATCH}",
+                "kind": "library",
+                "user": row["user"],
+                "session_index": row["session_index"],
+                "points": [
+                    {
+                        "id": f"p{i}",
+                        "memory_source": point["memory_source"],
+                        "is_update": point["is_update"] == "True",
+                        "importance": float(point["importance"]),
+                    }
+                    for i, point in batch
+                ],
+                "fields": {"memories": memories, "points": "\n".join(lines)},
+            }
+        )
+    return calls
+
+
+def judge_calls(
+    users: list[dict[str, Any]], run_dir: Path, kinds: tuple[str, ...] = OFFICIAL_KINDS
+) -> list[dict[str, Any]]:
+    """按官方评分器的规则列出这次运行的评判调用，只取 ``kinds`` 中的几种。"""
     calls: list[dict[str, Any]] = []
     for path in sorted((run_dir / "driven").glob("halumem-*.jsonl")):
         if path.name.endswith(".errors.jsonl"):
             continue
+        library: dict[str, dict[str, Any]] = {}
         for row in read_jsonl(path):
             index = int(row["user"].removeprefix("halumem-"))
             session = users[index]["sessions"][row["session_index"]]
             prefix = f"{row['user']}/{row['session_index']}"
+            apply_session(library, row)
+            calls += library_calls(row, session, library)
             extracted = row["extracted_memories"]
             extracted_text = memories_for_judge([memory_text(memory) for memory in extracted])
             for i, point in enumerate(session["memory_points"]):
@@ -452,7 +547,7 @@ def judge_calls(users: list[dict[str, Any]], run_dir: Path) -> list[dict[str, An
                         },
                     }
                 )
-    return calls
+    return [call for call in calls if call["kind"] in kinds]
 
 
 def is_recheck(key: str) -> bool:
@@ -474,6 +569,16 @@ def judge_result(kind: str, payload: Any) -> dict[str, Any]:
             "score": int(score) if str(score) in {"0", "1", "2"} else None,
             "included": included == "true",
         }
+    if kind == "library":
+        entries = payload.get("points")
+        if not isinstance(entries, list):
+            return {"score": None, "verdicts": {}}
+        verdicts = {
+            entry.get("id"): entry.get("verdict")
+            for entry in entries
+            if isinstance(entry, dict) and entry.get("verdict") in LIBRARY_VERDICTS
+        }
+        return {"score": len(verdicts), "verdicts": verdicts}
     result = payload.get("evaluation_result")
     valid = {"Correct", "Hallucination", "Omission", "Other"}
     return {"score": result if result in valid else None}
@@ -509,6 +614,7 @@ async def judge(args: argparse.Namespace) -> None:
     if args.judge_model == spec.generation_model:
         raise SystemExit("评判模型与这次运行的生成模型相同；换一个评判模型")
     prompts = {kind: (args.prompts / f"{kind}.txt").read_text("utf-8") for kind in PROMPT_NAMES}
+    prompts["library"] = LIBRARY_PROMPT
     registry = ModelRegistry(
         provider_registry=ProviderRegistry(env_providers=provider_credentials_from_env())
     )
@@ -516,7 +622,7 @@ async def judge(args: argparse.Namespace) -> None:
     provider_errors: collections.Counter[str] = collections.Counter()
     out = args.run_dir / "judged.jsonl"
     done = {(row["key"], row["attempt"]) for row in read_jsonl_if_exists(out)}
-    calls = judge_calls(load_users(args.dataset), args.run_dir)
+    calls = judge_calls(load_users(args.dataset), args.run_dir, args.kinds)
     pending = [
         (call, attempt)
         for call in calls
@@ -574,6 +680,7 @@ def metrics(run_dir: Path) -> dict[str, Any]:
     interference = [r for r in integrity if r["memory_source"] == "interference"]
     accuracy = [r for r in first.values() if r["kind"] == "accuracy"]
     update = [r for r in first.values() if r["kind"] == "update"]
+    library = [r for r in first.values() if r["kind"] == "library"]
 
     recall = ratio(sum(1 for r in target if r["score"] == 2), len(target))
     weighted_recall = ratio(
@@ -628,6 +735,7 @@ def metrics(run_dir: Path) -> dict[str, Any]:
             "invalid": sum(1 for r in accuracy if r["score"] is None),
         },
         "extraction_f1": f1,
+        "library": library_metrics(library) if library else None,
         "update": {
             "points": len(update),
             **{
@@ -652,6 +760,40 @@ def metrics(run_dir: Path) -> dict[str, Any]:
 
 
 LIBRARIAN_LOG = re.compile(r"馆长结算结束: .*steps=(\d+),")
+
+
+def library_metrics(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """``library`` 判法的读数：非干扰要点会话结束时记下、只有旧说法与没有记下的比例，按要点重要度
+    加权的召回，其中更新要点记下新说法的比例，以及干扰要点被记下的比例。判官漏给结果的要点计入
+    ``invalid_points``，不进任何比例。"""
+    counts: dict[str, collections.Counter[str]] = collections.defaultdict(collections.Counter)
+    recorded_importance = total_importance = 0.0
+    invalid = 0
+    for row in rows:
+        verdicts = row.get("verdicts") or {}
+        for point in row["points"]:
+            verdict = verdicts.get(point["id"])
+            if verdict is None:
+                invalid += 1
+            elif point["memory_source"] == "interference":
+                counts["interference"][verdict] += 1
+            else:
+                counts["points"][verdict] += 1
+                recorded_importance += point["importance"] * (verdict == "recorded")
+                total_importance += point["importance"]
+                if point["is_update"]:
+                    counts["update"][verdict] += 1
+    points = sum(counts["points"].values())
+    return {
+        **{verdict: ratio(counts["points"][verdict], points) for verdict in LIBRARY_VERDICTS},
+        "weighted_recall": ratio(recorded_importance, total_importance),
+        "update_recorded": ratio(counts["update"]["recorded"], sum(counts["update"].values())),
+        "interference_recorded": ratio(
+            counts["interference"]["recorded"], sum(counts["interference"].values())
+        ),
+        "points": points,
+        "invalid_points": invalid,
+    }
 
 
 def instance_usage(run_dir: Path) -> dict[str, Any]:
@@ -816,6 +958,12 @@ def build_parser() -> argparse.ArgumentParser:
         "--reasoning-effort", default=None, help="推理模型的推理强度，例如 none；不给时不发送"
     )
     p.add_argument("--concurrency", type=int, default=10)
+    p.add_argument(
+        "--kinds",
+        type=lambda text: tuple(part for part in text.split(",") if part),
+        default=OFFICIAL_KINDS,
+        help="只判这几种，逗号分隔：integrity、accuracy、update 与 library；缺省为官方的三种",
+    )
 
     p = commands.add_parser("report", help="汇总指标，写出报告")
     p.add_argument("run_dir", type=Path)

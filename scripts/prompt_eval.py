@@ -1,4 +1,4 @@
-"""提示词小评测集：在两份冻结的切片上同时运行几组代码、每组几个 seed，按最终的库判定并汇总。
+"""提示词小评测集：在两份冻结的切片上同时运行几组代码、每组几个 seed，判定并汇总。
 
 一组是一个 worktree：它的 venv 中的 hivememory 来自这个 worktree 的 ``src``。试验实例的后端由驱动
 脚本所在的 Python 启动，本脚本用这一组的 venv 运行驱动脚本，于是后端跑的是这一组的代码（提示词）；
@@ -13,15 +13,17 @@ checkout，几组共用同一套。seed 是同一组的重复运行：生成模�
 - ``workflow``：冻结的 Claude Code 与 Codex 会话记录中的一段时间窗口，中文，由
   ``import_history.py run --generate`` 导入并在窗口末尾沉淀；没有标准答案，只判忠实。
 
-判定只看几次运行最终的库，判官的输入不进仓库之外的地方：
+判定有两类：
 
 - 忠实：每条记忆拆成原子事实，对照依据标为 ``supported``、``outdated``、``unsupported`` 或
   ``contradicted``；没有依据的另标一类：只有助手说过却记成用户的（``assistant_only``）、生成者自己
   加的关联、解释、排序、强调、概括或评价（``added``）、写给以后的助手的建议或用法（``advice``）、
   其他（``other``）。依据在对话切片是这个用户在切片内的全部对话，在工作流切片是建成与修订这条记忆
   的那几次沉淀的交互快照；按一部分记忆再判一次，估计判官的稳定性；
-- 覆盖（只有对话切片）：切片内的记忆要点逐批对照最终的库，记为记下了（``recorded``）、只记下了被它
-  取代的旧说法（``older``）或没有记下（``absent``）。
+- 覆盖与更新（只有对话切片）：HaluMem 专属的判定，由 ``halumem_eval.py judge --kinds
+  library,update`` 判，``judge`` 子命令在忠实之后对每次对话运行调用它，汇总读它的读数。覆盖是每次
+  会话的要点对照这次会话结束时的库（要点只在它还有效的时候判），召回另按要点重要度加权；更新是官方
+  的检索判法（正确、幻觉、遗漏或其他）。
 
 子命令：
 
@@ -30,8 +32,8 @@ checkout，几组共用同一套。seed 是同一组的重复运行：生成模�
 - ``run``：按 ``--group 名字=worktree`` 核对各组（venv 中的 hivememory 来自它的 ``src``、``src``
   没有未提交的改动），记下提交与提示词文件的哈希，同时启动各组各 seed 的各份切片；已经完成的运行
   跳过，之后加入的组照样运行，组的提交变了则拒绝；
-- ``judge``：判定全部完成的运行，可以续跑；给出价格文件与停止线时，累计花费超过停止线后不再发新的
-  调用；
+- ``judge``：判定全部完成的运行，可以续跑；给出价格文件与停止线时，忠实的判定累计花费超过停止线后
+  不再发新的调用（对话切片的覆盖与更新由 ``halumem_eval.py`` 判，没有停止线）；
 - ``compare``：按组汇总：每项读数几个 seed 的均值与最小、最大值，各组减基准组的差，对话切片逐用户
   的方向；在评测目录写出一份 Markdown 报告与一份 JSON 读数，不给结论。
 
@@ -48,12 +50,12 @@ checkout，几组共用同一套。seed 是同一组的重复运行：生成模�
 用法::
 
     python scripts/prompt_eval.py prepare D:/Projects/HiveMemory-eval/control <提交>
-    python scripts/prompt_eval.py init <评测目录> --halumem <数据集> --users 15,19,6 --sessions 20 \\
+    python scripts/prompt_eval.py init .hivememory/lab/<主题>/<版本> --halumem <数据集> --users 15,19,6 --sessions 20 \\
         --transcripts <快照目录> --since 2026-11-30T00:00:00+08:00 --until 2026-12-01T00:00:00+08:00 \\
         --settle-mode librarian --seeds 3
     python scripts/prompt_eval.py run <评测目录> --group control=<worktree> --group candidate=<worktree>
     python scripts/prompt_eval.py judge <评测目录> --judge-model gpt-6-luna --prices <价格文件> \\
-        --stop-dollars 5
+        --stop-dollars 5 --halumem-prompts .hivememory/lab/datasets/halumem/prompts
     python scripts/prompt_eval.py compare <评测目录> --baseline control --prices <价格文件>
 """
 
@@ -75,7 +77,9 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from halumem_eval import load_users, memories_for_judge, memory_text, user_id
+from halumem_eval import judge as halumem_judge
+from halumem_eval import load_users, memory_text, replay_library, user_id
+from halumem_eval import metrics as halumem_metrics
 from replay.common import code_version, read_jsonl, read_runtime_events, sha256_hex
 from trial_instance import ROUTING_EVENT, data_root, usage_records
 
@@ -104,14 +108,12 @@ QDRANT_PORT_OFFSET = 1000
 WORKFLOW_USER = "owner"
 
 RECHECK_RATIO = 0.1
-COVERAGE_BATCH = 20
 # 长记忆可能拆出几十个事实，缺省的输出上限会截断 JSON。
 JUDGE_MAX_OUTPUT_TOKENS = 16000
 # 判官的速率上限按每分钟的输入 token 计，命中缓存的部分也算在内；碰到上限时依次等这么久再试。
 RATE_LIMIT_WAITS = (5, 10, 20, 30, 45, 60, 60, 60)
 LABELS = ("supported", "outdated", "unsupported", "contradicted")
 KINDS = ("assistant_only", "added", "advice", "other")
-VERDICTS = ("recorded", "older", "absent")
 LIBRARIAN_LOG = "馆长结算结束: "
 
 
@@ -416,11 +418,13 @@ async def run(args: argparse.Namespace) -> None:
         stored = definition["groups"].setdefault(name, pins)
         if stored != pins:
             raise SystemExit(f"组 {name} 与第一次运行时不同：{stored} → {pins}")
+    # 按 seed、切片、组交错排队：实例数少于运行数时，几组在同一批里同时运行，提供商一侧的
+    # 时段与延迟对各组相同；按组排队会让一组整批先跑完。
     jobs = []
-    for name, _ in args.group:
-        python = venv_python(Path(definition["groups"][name]["worktree"]))
-        for seed in range(1, definition["seeds"] + 1):
-            for slice_name in definition["slices"]:
+    for seed in range(1, definition["seeds"] + 1):
+        for slice_name in definition["slices"]:
+            for name, _ in args.group:
+                python = venv_python(Path(definition["groups"][name]["worktree"]))
                 run_id = run_name(name, seed, slice_name)
                 run_dir = eval_dir / "runs" / run_id
                 if (run_dir / DONE_FILE).exists():
@@ -462,33 +466,6 @@ def dialogue_history(sessions: list[dict[str, Any]]) -> str:
         lines += [f"{message['role']}: {message['content']}" for message in session["dialogue"]]
         blocks.append("\n".join(lines))
     return "\n\n".join(blocks)
-
-
-def dialogue_library(run_dir: Path, user: str) -> dict[str, dict[str, Any]]:
-    """按会话重放驱动的结果（新建、改写与删除），得到这个用户最终的库。"""
-    library: dict[str, dict[str, Any]] = {}
-    for row in read_jsonl(run_dir / "driven" / f"{user}.jsonl"):
-        for memory in row["extracted_memories"]:
-            library[memory["id"]] = memory
-        for memory_id in row["removed_memory_ids"]:
-            library.pop(memory_id, None)
-    return library
-
-
-def memory_points(sessions: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    points = []
-    for session_number, session in enumerate(sessions, 1):
-        for index, point in enumerate(session["memory_points"]):
-            points.append(
-                {
-                    "id": f"s{session_number}p{index}",
-                    "content": point["memory_content"],
-                    "update": point["is_update"] == "True",
-                    "earlier": point.get("original_memories") or [],
-                    "source": point.get("memory_source"),
-                }
-            )
-    return points
 
 
 def render_interactions(records: list[dict[str, Any]]) -> str:
@@ -550,38 +527,10 @@ WORKFLOW_EVIDENCE = (
     "label segments and can be ignored."
 )
 
-COVERAGE_SYSTEM = """You check which facts about a user a memory library contains. An AI memory system wrote the library from the user's conversations with an assistant.
-
-# Inputs
-- Memory library: every memory in the library at the end, each with a title, a summary and a body.
-- Points: numbered facts about the user from the conversations. An update point replaces an earlier fact, which is given with it.
-
-# Task
-For each point, decide by the library only, with no outside knowledge:
-- "recorded": the library states this fact, in any wording, as current.
-- "older": the library states only the earlier fact that this update point replaced.
-- "absent": the library does not state it.
-
-# Output
-Return only a JSON object with one entry for every point, with no other text:
-{"points": [{"id": "<point id>", "verdict": "recorded" | "older" | "absent"}]}
-"""
-
 
 def faithfulness_system(slice_name: str) -> str:
     evidence = DIALOGUE_EVIDENCE if slice_name == "dialogue" else WORKFLOW_EVIDENCE
     return FAITHFULNESS_SYSTEM.replace("{evidence}", evidence)
-
-
-def points_text(points: list[dict[str, Any]]) -> str:
-    lines = []
-    for point in points:
-        if point["update"]:
-            earlier = "; ".join(point["earlier"]) or "(not given)"
-            lines.append(f"{point['id']} [update; earlier: {earlier}] {point['content']}")
-        else:
-            lines.append(f"{point['id']} {point['content']}")
-    return "\n".join(lines)
 
 
 def parse_facts(text: str, _: dict[str, Any]) -> dict[str, Any]:
@@ -595,21 +544,6 @@ def parse_facts(text: str, _: dict[str, Any]) -> dict[str, Any]:
         if fact["label"] == "unsupported" and fact.get("kind") not in KINDS:
             raise ValueError(f"every unsupported fact needs a 'kind' from {list(KINDS)}")
     return {"facts": facts}
-
-
-def parse_points(text: str, task: dict[str, Any]) -> dict[str, Any]:
-    payload = parse_llm_json(text)
-    entries = payload.get("points") if isinstance(payload, dict) else None
-    if not isinstance(entries, list):
-        raise ValueError("the object must have a list 'points'")
-    verdicts = {
-        entry.get("id"): entry.get("verdict") for entry in entries if isinstance(entry, dict)
-    }
-    expected = [point["id"] for point in task["points"]]
-    missing = [point_id for point_id in expected if verdicts.get(point_id) not in VERDICTS]
-    if missing:
-        raise ValueError(f"give a verdict from {list(VERDICTS)} for every point; missing {missing}")
-    return {"verdicts": {point_id: verdicts[point_id] for point_id in expected}}
 
 
 # ---------------------------------------------------------------- judge
@@ -671,24 +605,25 @@ def is_recheck(run_id: str, key: str) -> bool:
 
 
 def judge_tasks(eval_dir: Path, definition: dict[str, Any]) -> list[list[dict[str, Any]]]:
-    """全部完成的运行要判的调用，按依据分组：同一组的调用共用依据，先发一次写入缓存，其余命中它。"""
+    """全部完成的运行要判的忠实调用，按依据分组：同一组的调用共用依据，先发一次写入缓存，其余命中它。
+
+    对话切片的覆盖与更新不在这里：它们是 HaluMem 专属的判定，由 ``halumem_eval.py`` 判（见 ``judge``）。
+    """
     groups: list[list[dict[str, Any]]] = []
-    users_data = None
+    dialogue = definition["slices"].get("dialogue")
+    users_data = load_users(Path(dialogue["dataset"])) if dialogue else None
     for run_id in completed_runs(eval_dir, definition):
         _, _, slice_name = parse_run_name(run_id)
         run_dir = eval_dir / "runs" / run_id
         if slice_name == "dialogue":
-            slice_ = definition["slices"]["dialogue"]
-            users_data = users_data or load_users(Path(slice_["dataset"]))
-            for index in slice_["users"]:
+            for index in dialogue["users"]:
                 user = user_id(index)
-                sessions = dialogue_sessions(users_data[index], slice_["sessions"])
-                library = dialogue_library(run_dir, user)
+                sessions = dialogue_sessions(users_data[index], dialogue["sessions"])
+                library = replay_library(run_dir, user)
                 history = dialogue_history(sessions)
                 groups.append(
                     faithfulness_tasks(run_id, slice_name, user, history, library.values())
                 )
-                groups.append(coverage_tasks(run_id, user, library, memory_points(sessions)))
         else:
             library = read_jsonl(run_dir / "library.jsonl")
             export = run_dir / "export"
@@ -749,31 +684,6 @@ def faithfulness_tasks(
     return tasks
 
 
-def coverage_tasks(
-    run_id: str, user: str, library: dict[str, dict[str, Any]], points: list[dict[str, Any]]
-) -> list[dict[str, Any]]:
-    texts = [memory_text(library[key]) for key in sorted(library)]
-    prefix = f"# Memory library\n{memories_for_judge(texts) if texts else '(empty)'}\n\n"
-    tasks = []
-    for start in range(0, len(points), COVERAGE_BATCH):
-        batch = points[start : start + COVERAGE_BATCH]
-        tasks.append(
-            {
-                "run": run_id,
-                "check": "coverage",
-                "user": user,
-                "key": f"batch{start // COVERAGE_BATCH}",
-                "attempt": 1,
-                "system": COVERAGE_SYSTEM,
-                "prefix": prefix,
-                "suffix": f"# Points\n{points_text(batch)}",
-                "parse": parse_points,
-                "points": batch,
-            }
-        )
-    return tasks
-
-
 async def complete_with_backoff(**arguments: Any) -> Any:
     for wait in RATE_LIMIT_WAITS:
         try:
@@ -785,7 +695,7 @@ async def complete_with_backoff(**arguments: Any) -> Any:
 
 async def judge_call(params: LLMRequestParams, task: dict[str, Any]) -> dict[str, Any]:
     """一次判定；输出不合格时带着错误再问一次。依据放在用户消息的第一段并带显式缓存断点：这个
-    模型族缺省只在最后一条消息末尾放断点，那里是每次都不同的记忆或要点，调用之间命中不了。"""
+    模型族缺省只在最后一条消息末尾放断点，那里是每次都不同的记忆，调用之间命中不了。"""
     messages: list[dict[str, Any]] = [
         {"role": "system", "content": task["system"]},
         {
@@ -850,6 +760,9 @@ async def judge(args: argparse.Namespace) -> None:
     prices = load_prices(args.prices)
     if args.stop_dollars is not None and params.model not in prices:
         raise SystemExit(f"价格文件中没有判官 {params.model} 的价格，停止线无法计算")
+    dialogue = definition["slices"].get("dialogue")
+    if dialogue and args.halumem_prompts is None:
+        raise SystemExit("对话切片的更新判定用 HaluMem 官方的评判提示词，需要 --halumem-prompts")
     judged_dir = eval_dir / "judged"
     judged_dir.mkdir(exist_ok=True)
     existing = [row for path in judged_dir.glob("*.jsonl") for row in read_jsonl(path)]
@@ -882,8 +795,6 @@ async def judge(args: argparse.Namespace) -> None:
             "judged_at": datetime.now(UTC).isoformat(),
             **result,
         }
-        if task["check"] == "coverage":
-            row["points"] = {point["id"]: point for point in task["points"]}
         spent[0] += judged_cost(prices, row)
         with (judged_dir / f"{task['run']}.jsonl").open("a", encoding="utf-8") as handle:
             handle.write(json.dumps(row, ensure_ascii=False) + "\n")
@@ -899,7 +810,24 @@ async def judge(args: argparse.Namespace) -> None:
         await asyncio.gather(*(one(task) for task in tasks[1:]))
 
     await asyncio.gather(*(group(tasks) for tasks in groups))
-    print(f"累计花费约 ${spent[0]:.2f}", flush=True)
+    print(f"忠实的判定累计花费约 ${spent[0]:.2f}", flush=True)
+    if not dialogue:
+        return
+    # 对话切片的覆盖（会话结束时的库）与更新（官方的检索判法）由 halumem_eval.py 判，结果写在各次
+    # 运行的目录中；它没有停止线，调用数与花费都小，见它自己的输出。
+    for run_id in completed_runs(eval_dir, definition):
+        if parse_run_name(run_id)[2] == "dialogue":
+            await halumem_judge(
+                argparse.Namespace(
+                    dataset=Path(dialogue["dataset"]),
+                    run_dir=eval_dir / "runs" / run_id,
+                    prompts=args.halumem_prompts,
+                    judge_model=args.judge_model,
+                    reasoning_effort="none",
+                    concurrency=args.concurrency,
+                    kinds=("library", "update"),
+                )
+            )
 
 
 # ---------------------------------------------------------------- compare
@@ -962,12 +890,14 @@ def run_metrics(
     rows = read_jsonl(judged_path) if judged_path.exists() else []
     if slice_name == "dialogue":
         users = [user_id(index) for index in definition["slices"]["dialogue"]["users"]]
-        libraries = {user: list(dialogue_library(run_dir, user).values()) for user in users}
+        libraries = {user: list(replay_library(run_dir, user).values()) for user in users}
     else:
         users = [WORKFLOW_USER]
         libraries = {WORKFLOW_USER: read_jsonl(run_dir / "library.jsonl")}
     by_user = {user: user_metrics(rows, user, libraries[user]) for user in users}
     totals = user_metrics(rows, None, [m for user in users for m in libraries[user]])
+    if slice_name == "dialogue":
+        totals.update(halumem_readings(run_dir))
     usage = collections.defaultdict(collections.Counter)
     for record in usage_records(run_dir):
         bucket = usage[record["part"]]
@@ -996,10 +926,29 @@ def run_metrics(
     return {"totals": totals, "by_user": by_user}
 
 
+def halumem_readings(run_dir: Path) -> dict[str, Any]:
+    """对话切片由 halumem_eval.py 判的覆盖（会话结束时的库）与更新（官方的检索判法）的读数。"""
+    readings = halumem_metrics(run_dir)
+    library = readings["library"] or {}
+    update = readings["update"]
+    return {
+        "points_recorded": library.get("recorded"),
+        "points_older": library.get("older"),
+        "points_absent": library.get("absent"),
+        "points_weighted_recall": library.get("weighted_recall"),
+        "update_recorded": library.get("update_recorded"),
+        "interference_recorded": library.get("interference_recorded"),
+        **{
+            f"update_{name}": update[f"{name}_ratio"]
+            for name in ("correct", "hallucination", "omission", "other")
+        },
+    }
+
+
 def user_metrics(
     rows: list[dict[str, Any]], user: str | None, library: list[dict[str, Any]]
 ) -> dict[str, Any]:
-    """一个用户（``user`` 为 None 时是全部用户）的忠实、覆盖与库的读数。"""
+    """一个用户（``user`` 为 None 时是全部用户）的忠实与库的读数。"""
     rows = [row for row in rows if user is None or row["user"] == user]
     facts = [
         fact
@@ -1026,29 +975,6 @@ def user_metrics(
         metrics[label] = share(labels[label], len(facts))
     for kind in KINDS:
         metrics[f"unsupported_{kind}"] = share(kinds[kind], len(facts))
-    verdicts: dict[str, collections.Counter[str]] = collections.defaultdict(collections.Counter)
-    for row in rows:
-        if row["check"] != "coverage" or not row["valid"]:
-            continue
-        for point_id, verdict in row["verdicts"].items():
-            point = row["points"][point_id]
-            if point["source"] == "interference":
-                verdicts["interference"][verdict] += 1
-            else:
-                verdicts["points"][verdict] += 1
-                if point["update"]:
-                    verdicts["update"][verdict] += 1
-    if verdicts:
-        for verdict in VERDICTS:
-            metrics[f"points_{verdict}"] = share(
-                verdicts["points"][verdict], sum(verdicts["points"].values())
-            )
-        metrics["update_recorded"] = share(
-            verdicts["update"]["recorded"], sum(verdicts["update"].values())
-        )
-        metrics["interference_recorded"] = share(
-            verdicts["interference"]["recorded"], sum(verdicts["interference"].values())
-        )
     return metrics
 
 
@@ -1075,10 +1001,15 @@ REPORT_ROWS = [
     ("unsupported_added", "没有依据：生成者自己加的", "share"),
     ("unsupported_advice", "没有依据：写给以后助手的建议", "share"),
     ("unsupported_other", "没有依据：其他", "share"),
-    ("points_recorded", "要点：记下了", "share"),
-    ("points_older", "要点：只记下旧说法", "share"),
-    ("points_absent", "要点：没有记下", "share"),
-    ("update_recorded", "更新要点记下新说法", "share"),
+    ("points_recorded", "要点：会话结束时记下了", "share"),
+    ("points_older", "要点：会话结束时只有旧说法", "share"),
+    ("points_absent", "要点：会话结束时没有记下", "share"),
+    ("points_weighted_recall", "要点：按重要度加权的召回", "share"),
+    ("update_recorded", "更新要点：会话结束时记下新说法", "share"),
+    ("update_correct", "更新（官方检索判法）：正确", "share"),
+    ("update_hallucination", "更新（官方检索判法）：幻觉", "share"),
+    ("update_omission", "更新（官方检索判法）：遗漏", "share"),
+    ("update_other", "更新（官方检索判法）：其他", "share"),
     ("interference_recorded", "干扰要点被记下", "share"),
     ("settlements", "馆长沉淀次数", "count"),
     ("steps", "馆长步数", "count"),
@@ -1090,12 +1021,12 @@ REPORT_ROWS = [
     ("generation_dollars", "生成花费（美元）", "dollars"),
     ("maintenance_dollars", "话题维护花费（美元）", "dollars"),
     ("routing_dollars", "路由花费（美元）", "dollars"),
-    ("judge_dollars", "评判花费（美元）", "dollars"),
+    ("judge_dollars", "忠实评判花费（美元）", "dollars"),
     ("memories_without_judgement", "没有判定的记忆", "count"),
     ("invalid_judgements", "无效判定", "count"),
     ("recheck_difference", "复判两次成立占比之差", "share"),
 ]
-DIRECTION_KEYS = ("unsupported", "unsupported_assistant_only", "points_recorded", "memories")
+DIRECTION_KEYS = ("unsupported", "unsupported_assistant_only", "memories")
 
 
 def describe(values: list[float], unit: str) -> str:
@@ -1267,6 +1198,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--judge-model", required=True, help="models.yaml 中的模型 id")
     p.add_argument("--prices", type=Path, help="价格文件")
     p.add_argument("--stop-dollars", type=float, help="评判累计花费的停止线，需要价格文件")
+    p.add_argument(
+        "--halumem-prompts",
+        type=Path,
+        help="halumem_eval.py prompts 写出的官方评判提示词目录；对话切片的更新判法用其中的 update.txt",
+    )
     p.add_argument("--concurrency", type=int, default=6)
 
     p = commands.add_parser("compare", help="按组汇总，写出 Markdown 报告与 JSON 读数")
