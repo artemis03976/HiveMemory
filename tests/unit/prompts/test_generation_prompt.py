@@ -3,10 +3,23 @@ import re
 import pytest
 
 from hivememory.i18n import get_generation_prompt_text
-from hivememory.i18n.prompts import _GENERATION_PROMPT_TEXT_EN, _GENERATION_PROMPT_TEXT_ZH
+from hivememory.i18n.prompts import (
+    _GENERATION_PRINCIPLES_EN,
+    _GENERATION_PRINCIPLES_ZH,
+    _GENERATION_PROMPT_TEXT_EN,
+    _GENERATION_PROMPT_TEXT_ZH,
+)
 
 # CJK 标点、汉字与全角字符；英文提示词中出现任何一个，模型都可能跟着用中文写记忆。
 _CJK = re.compile(r"[　-〿一-鿿＀-￯]")
+_MODES = ["passive", "write", "update", "merge", "librarian"]
+# 调用方填进各模式系统提示词的占位符；更新与合并的系统提示词不经格式化，原样交给模型。
+_FORMAT_ARGUMENTS = {
+    "passive": {"format_instructions": "<schema>"},
+    "write": {"format_instructions": "<schema>"},
+    "librarian": {"max_steps": 7, "search_top_k": 3},
+}
+_PLACEHOLDER = re.compile(r"(?<!\{)\{[a-z_]+\}(?!\})")
 
 
 def test_generation_prompts_have_the_same_keys_in_both_languages():
@@ -25,6 +38,28 @@ def test_english_generation_prompts_contain_no_chinese():
     ]
 
     assert leaking == []
+
+
+@pytest.mark.parametrize(
+    ("language", "principles"),
+    [("zh", _GENERATION_PRINCIPLES_ZH), ("en", _GENERATION_PRINCIPLES_EN)],
+)
+@pytest.mark.parametrize("mode", _MODES)
+def test_every_generation_mode_starts_with_the_shared_principles(mode, language, principles):
+    """每种生成模式的系统提示词以同一份原则开头，原则只写一处、改一处五种模式同时生效。"""
+    assert get_generation_prompt_text(mode, "system_prompt", language).startswith(principles)
+
+
+@pytest.mark.parametrize("language", ["zh", "en"])
+@pytest.mark.parametrize("mode", _MODES)
+def test_generation_system_prompts_render_as_their_callers_render_them(mode, language):
+    """拼进系统提示词的共享段不能带花括号：经格式化的模式会把它当成占位符，到生成时才报错；
+    不经格式化的模式里，残留的占位符会原样交给模型。"""
+    prompt = get_generation_prompt_text(mode, "system_prompt", language)
+    if mode in _FORMAT_ARGUMENTS:
+        prompt = prompt.format(**_FORMAT_ARGUMENTS[mode])
+
+    assert _PLACEHOLDER.findall(prompt) == []
 
 
 def test_generation_prompt_getter_supports_three_modes_default_chinese():
@@ -70,7 +105,8 @@ def test_generation_prompt_getter_supports_language_alias():
 @pytest.mark.parametrize("language", ["zh", "en"])
 @pytest.mark.parametrize("mode", ["passive", "write", "update", "librarian"])
 def test_generation_prompts_explain_process_entries_and_forbid_credentials(mode, language):
-    """转写中助手正文与过程条目按顺序穿插，提示词必须说明这一格式、各条目的含义与凭据约束。"""
+    """读交互记录的模式：转写中助手正文与过程条目按顺序穿插，提示词必须说明这一格式、各条目的含义
+    与凭据约束。合并的材料是两条记忆，不带这段格式说明。"""
     prompt = get_generation_prompt_text(mode, "system_prompt", language)
     credential_rule = {"zh": "不要把密钥、令牌", "en": "Never write credentials"}[language]
 
