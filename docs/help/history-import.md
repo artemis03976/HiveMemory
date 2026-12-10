@@ -4,9 +4,9 @@ status: current
 owner: project
 scope: history-transcript-import-script
 code_paths:
-  - scripts/import_history.py
-  - scripts/trial_instance.py
-  - scripts/replay/routing_page.py
+  - src/hivememory_lab/eval/history_import.py
+  - src/hivememory_lab/instance.py
+  - src/hivememory_lab/eval/routing_page.py
   - integrations/hivememory/connector/
 related_contracts:
   - docs/system/import-bus.md
@@ -22,7 +22,7 @@ last_reviewed: 2026-12-10
 - 结果写在哪里，怎样查看；
 - 导入与生产有哪些不同。
 
-这是开发者用的工具，脚本在 `scripts/` 下，不属于产品。导入只让原始记录进入话题，不产生中期记忆，也不碰日常实例与开发实例。
+这是开发者用的工具，入口在 `scripts/eval/` 下，实现在 `src/hivememory_lab/` 包中，不属于产品。导入只让原始记录进入话题，不产生中期记忆，也不碰日常实例与开发实例。
 
 ## 1. 要解决的问题
 
@@ -61,7 +61,7 @@ last_reviewed: 2026-12-10
 ## 5. 估计规模
 
 ```powershell
-python scripts/import_history.py count --claude-code $HOME\.claude\projects --codex $HOME\.codex\sessions
+python scripts/eval/import_history.py count --claude-code $HOME\.claude\projects --codex $HOME\.codex\sessions
 ```
 
 `count` 不导入，每个会话一行列出来源、会话标识、轮数、第一轮与最后一轮的开始时间（本地时间），最后按来源汇总会话记录的份数、跳过的子 Agent 会话记录、复制的轮次与仍在进行的轮次。
@@ -71,11 +71,11 @@ python scripts/import_history.py count --claude-code $HOME\.claude\projects --co
 ## 6. 导入
 
 ```powershell
-python scripts/import_history.py run .hivememory/lab/<主题>/<版本> --claude-code <目录> --codex <目录>
+python scripts/eval/import_history.py run .hivememory/lab/<主题>/<版本> --claude-code <目录> --codex <目录>
 ```
 
 - 运行目录里还没有试验实例时，`run` 建立一个用于历史导入的试验实例，语言、生成与话题写作的模型取主配置；已经有了就沿用，不是用于历史导入的实例会被拒绝。
-- `run` 自己启动与停止试验实例。试验实例的后端与 Qdrant 只继承运行进程所需的系统变量，以及代理与证书设置。配置只来自数据根，后端另外只从开发 checkout 的 `.env` 取提供商凭据，所以不会连到别的实例的存储。想在导入之前亲眼核对，先用 `--limit 0` 建立实例（没有要导入的轮次时它不启动），再用 `python scripts/trial_instance.py serve <运行目录>` 启动一次，在 `<运行目录>/instance/logs/backend.log` 中找 `Initializing Qdrant client` 一行，端口应是试验实例自己的（缺省 16333），然后 `stop`。
+- `run` 自己启动与停止试验实例。试验实例的后端与 Qdrant 只继承运行进程所需的系统变量，以及代理与证书设置。配置只来自数据根，后端另外只从开发 checkout 的 `.env` 取提供商凭据，所以不会连到别的实例的存储。想在导入之前亲眼核对，先用 `--limit 0` 建立实例（没有要导入的轮次时它不启动），再用 `python scripts/eval/trial_instance.py serve <运行目录>` 启动一次，在 `<运行目录>/instance/logs/backend.log` 中找 `Initializing Qdrant client` 一行，端口应是试验实例自己的（缺省 16333），然后 `stop`。
 - 导入到 `--user` 给出的用户（缺省 `owner`）的默认 Workspace。
 - `--limit` 限制这次最多导入几轮；`--wait-seconds` 是每轮等待话题维护的上限（缺省 300 秒）。
 - `--since` 与 `--until` 只导入开始时间落在这段窗口内的轮次（含起点、不含终点），两端都是写明时区的 ISO 8601 时间，例如 `2026-10-24T00:00:00-05:00`：会话记录的时间是绝对时间，不带时区的写法有歧义，会被拒绝。没有给出的一端不限。
@@ -108,7 +108,7 @@ python scripts/import_history.py run .hivememory/lab/<主题>/<版本> --claude-
 ## 8. 查看
 
 ```powershell
-python scripts/import_history.py view .hivememory/lab/<主题>/<版本>
+python scripts/eval/import_history.py view .hivememory/lab/<主题>/<版本>
 ```
 
 写出 `<运行目录>/view.html`（`--out` 换位置），直接用浏览器打开，不联网、不需要服务：
@@ -141,9 +141,9 @@ python scripts/import_history.py view .hivememory/lab/<主题>/<版本>
 
 | 概念 | 位置 |
 |:---|:---|
-| 导入器（`count`、`run`、`view`） | [`scripts/import_history.py`](../../scripts/import_history.py) |
-| 试验实例与历史导入的配置覆盖（`create --history-import`） | [`scripts/trial_instance.py`](../../scripts/trial_instance.py) |
-| 查看页面的模板 | [`scripts/replay/routing_page.py`](../../scripts/replay/routing_page.py) |
+| 导入器（`count`、`run`、`view`） | [`hivememory_lab/eval/history_import.py`](../../src/hivememory_lab/eval/history_import.py) |
+| 试验实例与历史导入的配置覆盖（`create --history-import`） | [`hivememory_lab/instance.py`](../../src/hivememory_lab/instance.py) |
+| 查看页面的模板 | [`hivememory_lab/eval/routing_page.py`](../../src/hivememory_lab/eval/routing_page.py) |
 | 读取器与请求构造 | [`integrations/hivememory/connector/`](../../integrations/hivememory/connector/) |
 
 历史导入的配置覆盖：`patchouli.generation.extractor.enabled: false`（开着生成时不写这一项，规格中的 `history_generation` 为真）、`patchouli.perception.progress_record_after_seconds` 与 `settle_after_seconds` 为十年、`scheduler.tasks.perception_scan_interval_seconds: 1.0`，导入来源的 `allowed_agent_ids` 为 `claude_code` 与 `codex`。等待读的事件是 `topic.named` 与 `topic.progress_recorded`（`status` 为 `started`、`completed` 或 `failed`），退役看 `topic.settled` 的 `data.retired`。

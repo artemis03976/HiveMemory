@@ -4,11 +4,11 @@ status: draft
 owner: patchouli
 scope: v0.8-memory-evaluation-public-benchmarks-agent-workflow-datasets-and-harness
 code_paths:
-  - scripts/replay/mid_term.py
-  - scripts/replay/short_term.py
-  - scripts/import_history.py
-  - scripts/halumem_eval.py
-  - scripts/trial_instance.py
+  - src/hivememory_lab/replay/mid_term.py
+  - src/hivememory_lab/replay/short_term.py
+  - src/hivememory_lab/eval/history_import.py
+  - src/hivememory_lab/eval/halumem.py
+  - src/hivememory_lab/instance.py
   - src/hivememory/system/services/import_bus/models.py
   - src/hivememory/mcp_server/server.py
 related_docs:
@@ -31,12 +31,12 @@ last_reviewed: 2026-12-10
 
 ## 2. 现状（以代码为准）
 
-- **回放**：离线回放在 `scripts/replay/` 下，只读已有数据，不启动后端，也不写记忆，都没有标准答案。[回放脚本](../../scripts/replay/mid_term.py)从一个 Workspace 的 Artifact 目录导出生成材料与建成的记忆，能重放被动提取、按提示词分类、统计多次运行是否一致，不经过话题、查重与检索；[短期记忆的回放](../../scripts/replay/short_term.py)在导出的话题交互记录上，按生产的规则与写作者重新写出每个话题的进展记录。
-- **导入**：外部会话经 Import Bus 按轮导入。一轮带来源、外部会话与轮次的标识、用户消息、此后的事件与结局，没有时间字段（[Import Bus 模型](../../src/hivememory/system/services/import_bus/models.py)），记忆记下的是导入的时刻。[历史导入脚本](../../scripts/import_history.py)把本机 Claude Code 与 Codex 的历史会话记录按开始时间排成一列，逐轮导入一个隔离的试验实例，只进入话题、不产生中期记忆（[把历史会话记录导入试验实例的话题](../help/history-import.md)）。
+- **回放**：离线回放在 `src/hivememory_lab/replay/` 下（入口在 `scripts/replay/`），只读已有数据，不启动后端，也不写记忆，都没有标准答案。[回放脚本](../../src/hivememory_lab/replay/mid_term.py)从一个 Workspace 的 Artifact 目录导出生成材料与建成的记忆，能重放被动提取、按提示词分类、统计多次运行是否一致，不经过话题、查重与检索；[短期记忆的回放](../../src/hivememory_lab/replay/short_term.py)在导出的话题交互记录上，按生产的规则与写作者重新写出每个话题的进展记录。
+- **导入**：外部会话经 Import Bus 按轮导入。一轮带来源、外部会话与轮次的标识、用户消息、此后的事件与结局，没有时间字段（[Import Bus 模型](../../src/hivememory/system/services/import_bus/models.py)），记忆记下的是导入的时刻。[历史导入脚本](../../src/hivememory_lab/eval/history_import.py)把本机 Claude Code 与 Codex 的历史会话记录按开始时间排成一列，逐轮导入一个隔离的试验实例，只进入话题、不产生中期记忆（[把历史会话记录导入试验实例的话题](../help/history-import.md)）。
 - **读取**：外部 harness 经 MCP 的 `memory_search` 只传一句查询（[MCP 入口](../../src/hivememory/mcp_server/server.py)）；HiveMemory 只交出记忆，不负责作答。
 - **长程**：owner 每天实际使用 HiveMemory，这是现成的长程试验场，但只能验收已建成的机制（第 7 节）。
-- **HaluMem**：[`halumem_eval.py`](../../scripts/halumem_eval.py) 在一个独立的实例（[`trial_instance.py`](../../scripts/trial_instance.py)，自己的数据根与端口、每个用户一个 Workspace）上逐次会话导入 HaluMem 的对话、结算并取出写出的记忆，按官方协议判抽取与更新，汇总成报告；用法见[在 HaluMem 上评测记忆生成](../help/halumem-evaluation.md)。问答与依赖日期的题没有接入。
-- **提示词小评测集**：[`prompt_eval.py`](../../scripts/prompt_eval.py) 在两份冻结的小切片上同时运行几组代码、每组几次（seed）：HaluMem 几个用户的前几次会话（英文，判忠实，以及会话结束时的覆盖与官方的更新判法），以及会话记录快照中的一段时间窗口（中文，只判忠实）；按组汇总几个 seed 的均值与范围，用来对照提示词的改动，一次约一小时、几美元。用法见[提示词小评测集](../help/prompt-evaluation.md)。
+- **HaluMem**：[`eval/halumem.py`](../../src/hivememory_lab/eval/halumem.py) 在一个独立的实例（[`instance.py`](../../src/hivememory_lab/instance.py)，自己的数据根与端口、每个用户一个 Workspace）上逐次会话导入 HaluMem 的对话、结算并取出写出的记忆，按官方协议判抽取与更新，汇总成报告；用法见[在 HaluMem 上评测记忆生成](../help/halumem-evaluation.md)。问答与依赖日期的题没有接入。
+- **提示词小评测集**：[`eval/prompt_eval.py`](../../src/hivememory_lab/eval/prompt_eval.py) 在两份冻结的小切片上同时运行几组代码、每组几次（seed）：HaluMem 几个用户的前几次会话（英文，判忠实，以及会话结束时的覆盖与官方的更新判法），以及会话记录快照中的一段时间窗口（中文，只判忠实）；按组汇总几个 seed 的均值与范围，用来对照提示词的改动，一次约一小时、几美元。用法见[提示词小评测集](../help/prompt-evaluation.md)。
 
 ## 3. 候选评测集
 
@@ -119,7 +119,7 @@ last_reviewed: 2026-12-10
    - 库的健康走势：重复、过时与互相矛盾的记忆随时间是收敛还是累积；
    - 维护成本：每周花在整理与维护上的 token。
 
-**样本统计不作为设计依据**：设计从底层机制出发，不从数据推出。样本以 owner 自己的 HiveMemory 开发会话为主，从中得到的特征只对 owner 现在的使用成立，不能推广。owner 每天实际使用 HiveMemory，这本身就是现成的长程试验场；这里的数据用于验收已建成的机制，不用于推出设计。在已有对话数据上回放检验 LLM 能否把握一套设计，做法与结果见[类型体系](../ideas/memory-type-system.md)第 9 节，可复用的部分在[回放脚本](../../scripts/replay/mid_term.py)。
+**样本统计不作为设计依据**：设计从底层机制出发，不从数据推出。样本以 owner 自己的 HiveMemory 开发会话为主，从中得到的特征只对 owner 现在的使用成立，不能推广。owner 每天实际使用 HiveMemory，这本身就是现成的长程试验场；这里的数据用于验收已建成的机制，不用于推出设计。在已有对话数据上回放检验 LLM 能否把握一套设计，做法与结果见[类型体系](../ideas/memory-type-system.md)第 9 节，可复用的部分在[回放脚本](../../src/hivememory_lab/replay/mid_term.py)。
 
 **统一的检验题**：让一个候选机制连续跑一个月，库会收敛还是退化？按相似度合并使细节漂移、整篇重写在多次修订后走样、过时的状态一直累积、索引的错误自我强化（写入更新索引，索引又引导之后的写入，一处挂错，后来相关的记忆就可能被继续引到错的地方）都属于这一类。好的机制应有这些长程性质：重复执行稳定（同一份证据再整理一遍，结果不变）、增长有界、错误能被纠正、人工介入作为一项成本记账。这也连到类型体系：事实会过时、决定会被推翻、状态会到期、偏好缓慢变化、做法越用越好，这种记忆在一个月里会发生什么、该怎样维护，是检验类型的维度之一（[类型体系](../ideas/memory-type-system.md)第 5 节）。
 

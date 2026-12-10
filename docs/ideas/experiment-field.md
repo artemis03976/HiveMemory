@@ -5,10 +5,7 @@ horizon: long-term
 owner: project
 scope: idea-incubator-experiment-field-and-garbage-collection-yard-on-frozen-real-data
 code_paths:
-  - scripts/replay/
-  - scripts/trial_instance.py
-  - scripts/halumem_eval.py
-  - scripts/import_history.py
+  - src/hivememory_lab/
   - src/hivememory/config/files.py
   - src/hivememory/config/patchouli.py
   - src/hivememory/engines/artifacts/
@@ -49,18 +46,18 @@ last_reviewed: 2026-12-07
 
 ## 2. 现状（以代码为准）
 
-- **回放脚本**：离线回放在 `scripts/replay/` 下，几个脚本共用的读写、模型组装与并发工具在 [`common.py`](../../scripts/replay/common.py)。中期记忆生成的回放 [`mid_term.py`](../../scripts/replay/mid_term.py) 只读已有数据，结果写到调用方给出的位置，不启动后端，也不写记忆。
+- **回放脚本**：离线回放在 `src/hivememory_lab/replay/` 下，入口在 `scripts/replay/`；与评测共用的读写、代码版本与并发工具在包的基座 [`common.py`](../../src/hivememory_lab/common.py)。中期记忆生成的回放 [`mid_term.py`](../../src/hivememory_lab/replay/mid_term.py) 只读已有数据，结果写到调用方给出的位置，不启动后端，也不写记忆。
   - `export` 从一个 Workspace 的 Artifact 目录导出被动结算的生成材料，以及每条记忆建成时的类型与正文；
   - `extract` 与 `classify` 用当前的提取器，或一份自定义提示词，把同一批材料重复跑几次；
   - `agreement` 统计多次运行是否一致。
 
   它没有标准答案，也不经过话题、查重与检索（[评测集](../plans/memory-evaluation-benchmarks.md)第 2 节）。
 
-  短期记忆的回放 [`short_term.py`](../../scripts/replay/short_term.py) 导出按话题合并的交互记录，在上面按生产的规则与写作者重新写出每个话题的进展记录；`plan` 不调用模型，只列出会在哪些位置写、因为停下还是积量。
+  短期记忆的回放 [`short_term.py`](../../src/hivememory_lab/replay/short_term.py) 导出按话题合并的交互记录，在上面按生产的规则与写作者重新写出每个话题的进展记录；`plan` 不调用模型，只列出会在哪些位置写、因为停下还是积量。
 
   短期记忆的回放调用模型时记下每次调用的用量，累计到停止线时停下。
 
-  话题路由的结果由历史导入得到：[`import_history.py`](../../scripts/import_history.py) 把本机 Claude Code 与 Codex 的原始会话记录按发生的先后，逐轮导入一个用于历史导入的试验实例，让路由、命名、进展记录与折叠照生产跑一遍；每一轮记下落进哪个话题、由模型选出还是按规则续接或兜底，以及之后的话题池；`view` 写成一个独立的网页，按时间线逐轮看每一轮的落点、当时的话题池与会话上下文，以及每个话题怎样增长（[把历史会话记录导入试验实例的话题](../help/history-import.md)）。
+  话题路由的结果由历史导入得到：[`history_import.py`](../../src/hivememory_lab/eval/history_import.py) 把本机 Claude Code 与 Codex 的原始会话记录按发生的先后，逐轮导入一个用于历史导入的试验实例，让路由、命名、进展记录与折叠照生产跑一遍；每一轮记下落进哪个话题、由模型选出还是按规则续接或兜底，以及之后的话题池；`view` 写成一个独立的网页，按时间线逐轮看每一轮的落点、当时的话题池与会话上下文，以及每个话题怎样增长（[把历史会话记录导入试验实例的话题](../help/history-import.md)）。
 - **两套实例**（[桌面客户端](../frontend/desktop-client.md)第 1、5 节）：
 
   | | 安装版（日常，插件接入） | 用 checkout 运行（开发） |
@@ -77,7 +74,7 @@ last_reviewed: 2026-12-07
   - 工具调用与结果的原文随 InteractionArtifact 的 `turn_events` 快照保存（[Artifacts](../patchouli/artifacts.md)）。
   - 推断：从中可以还原"检索了什么、随后读了哪几条"，需要核对。
   - 删除不留单独的记录。被动提取的留存统计，是用 memory_creation Artifact 与库的现状对比得出的（[被动提取的膨胀与留存](../todo/passive-extraction-volume-and-retention.md)）；owner 只顺手删过一部分，删除信号偏弱（[评测集](../plans/memory-evaluation-benchmarks.md)第 1 节）。
-- **试验实例与第一个插座**：[`trial_instance.py`](../../scripts/trial_instance.py) 在一次运行目录下建立独立的数据根，有自己的配置覆盖、访问登记、Qdrant 存储与端口，每个用户一个 Workspace，每次从空库开始；端口被占用或属于安装版时拒绝启动。[`halumem_eval.py`](../../scripts/halumem_eval.py) 是“写”插座的驱动、评分器与报告：把 HaluMem 的对话逐次会话导入试验实例，按官方协议判抽取与更新，报告可以并排几次运行并向账本追加一条。用法见[在 HaluMem 上评测记忆生成](../help/halumem-evaluation.md)。
+- **试验实例与第一个插座**：[`instance.py`](../../src/hivememory_lab/instance.py) 在一次运行目录下建立独立的数据根，有自己的配置覆盖、访问登记、Qdrant 存储与端口，每个用户一个 Workspace，每次从空库开始；端口被占用或属于安装版时拒绝启动。[`eval/halumem.py`](../../src/hivememory_lab/eval/halumem.py) 是“写”插座的驱动、评分器与报告：把 HaluMem 的对话逐次会话导入试验实例，按官方协议判抽取与更新，报告可以并排几次运行并向账本追加一条。用法见[在 HaluMem 上评测记忆生成](../help/halumem-evaluation.md)。
 - **代码检查的范围**：
   - 注释自包含的架构测试扫描 `src`、`tests`、`scripts`、`integrations`（[`test_self_contained_comments.py`](../../tests/unit/architecture/test_self_contained_comments.py)）；
   - `ruff check .` 与 `black --check .` 覆盖整个仓库；
@@ -251,12 +248,12 @@ last_reviewed: 2026-12-07
 
 ### 4.6 代码与数据放在哪（候选）
 
-- **仓库内只放试验台**：快照导出、派生视图、插座的评分器与对照跑分，写成 `scripts/` 下的脚本。离线回放放在 `scripts/replay/`：每个被回放的机制一个入口，几个脚本共用的部分放在同目录的 `common.py`。写法沿用中期记忆生成的回放（只读输入、结果写到调用方给出的目录、不启动日常后端）。这样它们自动受 ruff、black 与注释自包含测试约束，不需要新的配置项；用法说明写在 `docs/` 中，`scripts/` 下不放 README。
+- **仓库内只放试验台**：快照导出、派生视图、插座的评分器与对照跑分，实现写在 `src/hivememory_lab/` 包中；`scripts/` 只是启动入口，不放基座。评测与回放需要共用的逻辑说明它属于基座，放在包的顶层（文件读写与代码版本、模型解析、运行时事件、试验实例与驱动它的 HTTP 请求、评判调用）；评测在 `eval/`，每个评测集一个适配，离线回放在 `replay/`，每个被回放的机制一个模块，两者只依赖基座、彼此不导入。`scripts/eval/` 与 `scripts/replay/` 下的入口只调用这些模块的 `main`。包可以导入 `hivememory`，`hivememory` 不导入它（分层测试守护）；桌面安装包只带 `hivememory`，不带它。回放的写法沿用中期记忆生成的回放（只读输入、结果写到调用方给出的目录、不启动日常后端）。包受 ruff、black、mypy 与注释自包含测试约束，覆盖率只统计 `hivememory`；用法说明写在 `docs/` 中，包与 `scripts/` 下都不放 README。
 - **仓库外的试验根**：快照、试验实例、原型与结果账本放在调用方给出的目录，不提交。原型可以用任何语言或库实现，不受仓库的分层、类型与覆盖率要求约束。
 
 备选：在仓库顶层新建一个提交原型代码的目录。好处是原型有版本记录、可以评审；代价是多出一个不受分层规则管理、却与源码同仓的区域。本文默认不这样做。
 
-**现状**：按默认做法：试验台是 `scripts/` 下的试验实例 `trial_instance.py`、HaluMem 评测 `halumem_eval.py`、历史会话记录导入 `import_history.py`，以及 `scripts/replay/` 下的离线回放；试验根是开发 checkout 中被 git 忽略的 `.hivememory/lab/`（数据集、官方评判提示词、运行目录与结果账本）。
+**现状**：试验台的实现在 `src/hivememory_lab/`：试验实例 `instance.py`、HaluMem 评测 `eval/halumem.py`、提示词小评测集 `eval/prompt_eval.py`、历史会话记录导入 `eval/history_import.py` 与 `replay/` 下的离线回放，入口在 `scripts/eval/` 与 `scripts/replay/`；试验根是开发 checkout 中被 git 忽略的 `.hivememory/lab/`（数据集、官方评判提示词、运行目录与结果账本）。
 
 ### 4.7 最小的第一版
 

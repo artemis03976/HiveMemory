@@ -4,17 +4,17 @@ status: current
 owner: project
 scope: prompt-evaluation-script
 code_paths:
-  - scripts/prompt_eval.py
-  - scripts/halumem_eval.py
-  - scripts/import_history.py
-  - scripts/trial_instance.py
-  - scripts/replay/mid_term.py
+  - src/hivememory_lab/eval/prompt_eval.py
+  - src/hivememory_lab/eval/halumem.py
+  - src/hivememory_lab/eval/history_import.py
+  - src/hivememory_lab/instance.py
+  - src/hivememory_lab/replay/mid_term.py
 last_reviewed: 2026-12-10
 ---
 
 # 提示词小评测集：对照几组生成提示词
 
-本文说明怎样用 [`prompt_eval.py`](../../scripts/prompt_eval.py) 比较几版记忆生成的提示词：同一份冻结的数据，几组代码各跑几次，判定写出的记忆，按组汇总。脚本只供开发者评测，不属于产品。
+本文说明怎样用 [`prompt_eval.py`](../../scripts/eval/prompt_eval.py) 比较几版记忆生成的提示词：同一份冻结的数据，几组代码各跑几次，判定写出的记忆，按组汇总。脚本只是启动入口，实现在 `src/hivememory_lab/` 包中，只供开发者评测，不属于产品。
 
 ## 1. 要解决的问题
 
@@ -39,7 +39,7 @@ last_reviewed: 2026-12-10
 
 ## 3. 基本概念
 
-- **组**：一个 worktree，它的 venv 中的 hivememory 来自这个 worktree 的 `src`。试验实例的后端由驱动脚本所在的 Python 启动，脚本用这一组的 venv 运行驱动，后端于是跑这一组的代码；驱动脚本、个人配置、模型缓存与判定都来自运行 `prompt_eval.py` 的开发 checkout，几组共用同一套。
+- **组**：一个 worktree，它的 venv 中的 hivememory 来自这个 worktree 的 `src`。试验实例的后端由驱动所在的 Python 启动，脚本用这一组的 venv 运行驱动，后端于是跑这一组的代码；驱动（入口与它在 `hivememory_lab` 中的实现）、个人配置、模型缓存与判定都来自运行 `prompt_eval.py` 的开发 checkout，几组共用同一套。为此驱动进程的 `PYTHONPATH` 以这个 checkout 的 `src` 开头；试验实例的后端不继承 `PYTHONPATH`，仍从这一组的 venv 导入这一组的代码。
 - **运行**：一组的一个 seed 在一份切片上跑一次，有自己的试验实例（[在 HaluMem 上评测记忆生成](./halumem-evaluation.md)第 3 节）、端口与运行目录。生成队列每个实例同时只执行两个任务，所以几个 seed 分在不同的实例上并行，不放进同一个实例。
 - **对话切片**（`dialogue`）：HaluMem 中几个用户的前几次会话，英文，由 `halumem_eval.py run` 驱动；有标准答案。
 - **工作流切片**（`workflow`）：冻结的 Claude Code 与 Codex 会话记录中的一段时间窗口，中文，由 `import_history.py run --generate` 导入，窗口末尾沉淀剩下的话题（[把历史会话记录导入试验实例的话题](./history-import.md)第 6 节）；没有标准答案。
@@ -58,8 +58,8 @@ last_reviewed: 2026-12-10
 ## 5. 准备各组
 
 ```powershell
-python scripts/prompt_eval.py prepare D:/Projects/HiveMemory-eval/control <对照组的提交>
-python scripts/prompt_eval.py prepare D:/Projects/HiveMemory-eval/candidate <候选组的提交>
+python scripts/eval/prompt_eval.py prepare D:/Projects/HiveMemory-eval/control <对照组的提交>
+python scripts/eval/prompt_eval.py prepare D:/Projects/HiveMemory-eval/candidate <候选组的提交>
 ```
 
 `prepare` 在给定的提交上建一个 detached worktree，并在其中 `uv sync --frozen` 建立 venv。要比较的改动先提交：`run` 拒绝 `src` 有未提交改动的组。
@@ -67,7 +67,7 @@ python scripts/prompt_eval.py prepare D:/Projects/HiveMemory-eval/candidate <候
 ## 6. 定义一次评测
 
 ```powershell
-python scripts/prompt_eval.py init .hivememory/lab/<主题>/<版本> --halumem .hivememory/lab/datasets/halumem/HaluMem-Medium.jsonl --users 15,19,6 --sessions 20 --transcripts <快照目录> --since 2026-10-24T00:00:00-05:00 --until 2026-10-25T00:00:00-05:00 --settle-mode librarian --seeds 3
+python scripts/eval/prompt_eval.py init .hivememory/lab/<主题>/<版本> --halumem .hivememory/lab/datasets/halumem/HaluMem-Medium.jsonl --users 15,19,6 --sessions 20 --transcripts <快照目录> --since 2026-10-24T00:00:00-05:00 --until 2026-10-25T00:00:00-05:00 --settle-mode librarian --seeds 3
 ```
 
 - `--slices` 选切片，`dialogue`、`workflow` 逗号分隔，缺省两份都要；选了的切片要给出它的数据参数，工作流切片的窗口内没有轮次时拒绝。
@@ -80,7 +80,7 @@ python scripts/prompt_eval.py init .hivememory/lab/<主题>/<版本> --halumem .
 ## 7. 运行
 
 ```powershell
-python scripts/prompt_eval.py run <评测目录> --group control=D:/Projects/HiveMemory-eval/control --group candidate=D:/Projects/HiveMemory-eval/candidate --instances 6
+python scripts/eval/prompt_eval.py run <评测目录> --group control=D:/Projects/HiveMemory-eval/control --group candidate=D:/Projects/HiveMemory-eval/candidate --instances 6
 ```
 
 - 每组先核对：venv 中的 hivememory 来自这个 worktree 的 `src`，`src` 没有未提交的改动。核对通过后记下提交与提示词文件（`src/hivememory/i18n/prompts.py`）的哈希；之后再运行时组的提交或哈希变了，就拒绝。
@@ -92,7 +92,7 @@ python scripts/prompt_eval.py run <评测目录> --group control=D:/Projects/Hiv
 ## 8. 判定
 
 ```powershell
-python scripts/prompt_eval.py judge <评测目录> --judge-model gpt-6-luna --prices <价格文件> --stop-dollars 5 --halumem-prompts .hivememory/lab/datasets/halumem/prompts
+python scripts/eval/prompt_eval.py judge <评测目录> --judge-model gpt-6-luna --prices <价格文件> --stop-dollars 5 --halumem-prompts .hivememory/lab/datasets/halumem/prompts
 ```
 
 判定有两类：
@@ -109,7 +109,7 @@ python scripts/prompt_eval.py judge <评测目录> --judge-model gpt-6-luna --pr
 ## 9. 汇总
 
 ```powershell
-python scripts/prompt_eval.py compare <评测目录> --baseline control --prices <价格文件>
+python scripts/eval/prompt_eval.py compare <评测目录> --baseline control --prices <价格文件>
 ```
 
 `compare` 在评测目录写出 `report.md` 与 `metrics.json`，两份切片分开：
@@ -149,8 +149,8 @@ python scripts/prompt_eval.py compare <评测目录> --baseline control --prices
 
 | 概念 | 位置 |
 |:---|:---|
-| 评测的五个子命令 | [`scripts/prompt_eval.py`](../../scripts/prompt_eval.py) |
-| 对话切片的驱动与覆盖、更新的判定 | [`scripts/halumem_eval.py`](../../scripts/halumem_eval.py) |
-| 工作流切片的导入 | [`scripts/import_history.py`](../../scripts/import_history.py) |
-| 试验实例与按模型分出的用量（`usage_records`） | [`scripts/trial_instance.py`](../../scripts/trial_instance.py) |
-| Artifact 的导出 | [`scripts/replay/mid_term.py`](../../scripts/replay/mid_term.py) |
+| 评测的五个子命令 | [`hivememory_lab/eval/prompt_eval.py`](../../src/hivememory_lab/eval/prompt_eval.py) |
+| 对话切片的驱动与覆盖、更新的判定 | [`hivememory_lab/eval/halumem.py`](../../src/hivememory_lab/eval/halumem.py) |
+| 工作流切片的导入 | [`hivememory_lab/eval/history_import.py`](../../src/hivememory_lab/eval/history_import.py) |
+| 试验实例与按模型分出的用量（`usage_records`） | [`hivememory_lab/instance.py`](../../src/hivememory_lab/instance.py) |
+| Artifact 的导出 | [`hivememory_lab/replay/mid_term.py`](../../src/hivememory_lab/replay/mid_term.py) |

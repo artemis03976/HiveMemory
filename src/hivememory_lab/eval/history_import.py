@@ -1,6 +1,6 @@
 """把 Claude Code 与 Codex 的历史会话记录按时间导入一个试验实例，让它们进入话题，也可以同时生成记忆。
 
-目标是一个用于历史导入的试验实例（``trial_instance.py``）：停下才触发的写进展记录与沉淀在导入期间
+目标是一个用于历史导入的试验实例（``hivememory_lab.instance``）：停下才触发的写进展记录与沉淀在导入期间
 不会到达，话题扫描每秒一次。缺省关闭记忆提取，导入只看路由的结果与话题的进展记录，不产生中期记忆。
 开着生成（``run --generate``）时，沉淀照常按积量（还没沉淀的交互超过阈值）与池满腾位置发生；
 导入结束之后，话题池中剩下的话题逐个沉淀并退役，等生成任务都结束，再把最终的库写进运行目录。``--since`` 与 ``--until`` 只导入开始
@@ -58,9 +58,9 @@ Codex 会话记录）。有两处与日常导入不同：
 
 用法：
 
-    python scripts/import_history.py count --claude-code <目录> --codex <目录>
-    python scripts/import_history.py run <运行目录> --claude-code <目录> --codex <目录>
-    python scripts/import_history.py view <运行目录>
+    python scripts/eval/import_history.py count --claude-code <目录> --codex <目录>
+    python scripts/eval/import_history.py run <运行目录> --claude-code <目录> --codex <目录>
+    python scripts/eval/import_history.py view <运行目录>
 """
 
 from __future__ import annotations
@@ -79,9 +79,11 @@ from pathlib import Path
 from typing import Any
 
 import httpx
-from replay.common import append_jsonl, code_version, read_jsonl, write_jsonl
-from replay.routing_page import write_view_page
-from trial_instance import (
+
+from hivememory.config.app import load_default_config
+from hivememory_lab.common import REPO_ROOT, append_jsonl, code_version, read_jsonl, write_jsonl
+from hivememory_lab.eval.routing_page import write_view_page
+from hivememory_lab.instance import (
     DEFAULT_PORTS,
     HISTORY_IMPORT_AGENT_IDS,
     HISTORY_IMPORT_SCAN_SECONDS,
@@ -98,11 +100,10 @@ from trial_instance import (
     run_instance,
     settle_and_drain,
 )
-
-from hivememory.config.app import load_default_config
+from hivememory_lab.models import default_generation_model
 
 # 连接器不在 hivememory 包内，按插件运行时的方式从仓库目录导入。
-CONNECTOR_ROOT = Path(__file__).resolve().parents[1] / "integrations" / "hivememory"
+CONNECTOR_ROOT = REPO_ROOT / "integrations" / "hivememory"
 sys.path.insert(0, str(CONNECTOR_ROOT))
 
 from connector.claude_code.reader import HARNESS as CLAUDE_CODE
@@ -175,7 +176,8 @@ class HistoryTurn:
     def started_at(self) -> float:
         # 读取时已经拒绝没有开始时间的轮次。
         assert self.turn.started_at is not None
-        return self.turn.started_at
+        started_at: float = self.turn.started_at
+        return started_at
 
 
 @dataclass
@@ -538,7 +540,7 @@ def ensure_instance(run_dir: Path, args: argparse.Namespace) -> TrialSpec:
                 agent_ids=HISTORY_IMPORT_AGENT_IDS,
                 history_import=True,
                 settle_mode=args.settle_mode or config.patchouli.generation.settle_mode,
-                generation_model=args.generation_model or config.patchouli.llm.model_id,
+                generation_model=args.generation_model or default_generation_model(),
                 language=args.language or config.i18n.language.value,
                 backend_port=backend,
                 qdrant_http_port=qdrant_http,

@@ -34,13 +34,13 @@ Workspace。生成模型与结算方式写在试验实例的配置里，评判�
 
 典型用法（试跑：1 个用户的前 10 次会话）::
 
-    python scripts/halumem_eval.py prompts path/to/eval_tools.py .hivememory/lab/datasets/halumem/prompts
-    python scripts/halumem_eval.py run .hivememory/lab/datasets/halumem/HaluMem-Medium.jsonl \\
+    python scripts/eval/halumem_eval.py prompts path/to/eval_tools.py .hivememory/lab/datasets/halumem/prompts
+    python scripts/eval/halumem_eval.py run .hivememory/lab/datasets/halumem/HaluMem-Medium.jsonl \\
         .hivememory/lab/<主题>/<版本>/one-shot --users 15 --sessions 10 --settle-mode one_shot
-    python scripts/halumem_eval.py judge .hivememory/lab/datasets/halumem/HaluMem-Medium.jsonl \\
+    python scripts/eval/halumem_eval.py judge .hivememory/lab/datasets/halumem/HaluMem-Medium.jsonl \\
         .hivememory/lab/<主题>/<版本>/one-shot --prompts .hivememory/lab/datasets/halumem/prompts \\
         --judge-model gpt-6-luna --reasoning-effort none
-    python scripts/halumem_eval.py report .hivememory/lab/<主题>/<版本>/one-shot
+    python scripts/eval/halumem_eval.py report .hivememory/lab/<主题>/<版本>/one-shot
 """
 
 from __future__ import annotations
@@ -49,20 +49,24 @@ import argparse
 import ast
 import asyncio
 import collections
+import functools
 import hashlib
 import json
 import re
 import time
-from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import httpx
 import openai
-from replay.common import gather_limited, read_jsonl
-from trial_instance import (
-    InstanceEndpoints,
+
+from hivememory.core.models.model_definition import ModelSelection
+from hivememory.infrastructure.llm.base import LLMRequestParams
+from hivememory.utils.json_parser import JSONParseError, parse_llm_json
+from hivememory_lab.common import append_jsonl, gather_limited, read_jsonl
+from hivememory_lab.instance import (
+    InstanceClient,
     TrialInstanceError,
     add_spec_arguments,
     create,
@@ -74,16 +78,8 @@ from trial_instance import (
     spec_from_args,
     usage_records,
 )
-
-from hivememory.config.app import provider_credentials_from_env
-from hivememory.core.models.model_definition import ModelSelection
-from hivememory.infrastructure.llm.base import LLMRequestParams
-
-# litellm 经 HiveMemory 的服务模块导入：它在导入之前关掉 litellm 把 .env 写进进程环境的那一步。
-from hivememory.infrastructure.llm.litellm_service import litellm
-from hivememory.system.model_registry import ModelRegistry
-from hivememory.system.provider_registry import ProviderRegistry
-from hivememory.utils.json_parser import JSONParseError, parse_llm_json
+from hivememory_lab.judge import complete_with_backoff, is_recheck
+from hivememory_lab.models import model_params
 
 SOURCE = "halumem"
 
@@ -98,11 +94,6 @@ PROMPT_NAMES = {
 RECENT_TURNS = 3
 # 官方协议以更新要点的内容检索前 10 条记忆。
 UPDATE_SEARCH_LIMIT = 10
-
-IMPORT_ATTEMPTS = 4
-
-# 抽样再判一次的比例，用来估计评判的稳定性。
-RECHECK_RATIO = 0.1
 
 OFFICIAL_KINDS = ("integrity", "accuracy", "update")
 # ``library`` 判法一次调用判几条要点，以及它的三种结果。
@@ -154,12 +145,6 @@ def memories_for_judge(texts: list[str]) -> str:
     return "\n\n".join(f"[{number}] {text}" for number, text in enumerate(texts, 1))
 
 
-def append_jsonl(path: Path, row: dict[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("a", encoding="utf-8") as file:
-        file.write(json.dumps(row, ensure_ascii=False) + "\n")
-
-
 def read_jsonl_if_exists(path: Path) -> list[dict[str, Any]]:
     return read_jsonl(path) if path.is_file() else []
 
@@ -189,54 +174,7 @@ def extract_prompts(eval_tools: Path, out: Path) -> None:
 
 
 class DriverError(RuntimeError):
-    """一次会话无法继续；这个用户停在这里，其余用户照常。"""
-
-
-@dataclass(frozen=True)
-class Client:
-    """试验实例的 HTTP 接口：导入以导入来源认证、声明规格中唯一的 Agent，其余以管理凭据、按用户的
-    Workspace。"""
-
-    http: httpx.AsyncClient
-    endpoints: InstanceEndpoints
-    agent_id: str
-
-    async def import_turn(self, user: str, body: dict[str, Any]) -> dict[str, Any]:
-        """导入一轮；连接失败与 5xx 退避重试，422 与 413 作为拒绝返回，其余 4xx 停下。"""
-        headers = {
-            "Authorization": f"Bearer {self.endpoints.import_token}",
-            "X-Principal-ID": self.endpoints.principal_id,
-            "X-User-ID": user,
-        }
-        for attempt in range(IMPORT_ATTEMPTS):
-            try:
-                response = await self.http.post("/api/v1/import/turns", json=body, headers=headers)
-            except httpx.TransportError as error:
-                if attempt == IMPORT_ATTEMPTS - 1:
-                    raise DriverError(f"导入连接失败: {type(error).__name__}") from error
-            else:
-                if response.status_code == 200:
-                    return response.json()
-                if response.status_code in (413, 422):
-                    return {"status": "rejected", "detail": response.text[:500]}
-                if response.status_code < 500:
-                    raise DriverError(f"导入被拒绝 {response.status_code}: {response.text[:500]}")
-                if attempt == IMPORT_ATTEMPTS - 1:
-                    raise DriverError(f"导入失败 {response.status_code}: {response.text[:500]}")
-            await asyncio.sleep(2 ** (attempt + 1))
-        raise AssertionError("unreachable")
-
-    async def get(self, user: str, path: str, **params: Any) -> Any:
-        response = await self.http.get(
-            path, params=params, headers=management_headers(self.endpoints, user)
-        )
-        if response.status_code != 200:
-            raise DriverError(f"GET {path} {response.status_code}: {response.text[:500]}")
-        return response.json()
-
-    async def search(self, user: str, query: str) -> list[dict[str, Any]]:
-        page = await self.get(user, "/api/v1/memories", query=query, limit=UPDATE_SEARCH_LIMIT)
-        return page["memories"]
+    """一次会话的数据无法导入；这个用户停在这里，其余用户照常。"""
 
 
 def session_turns(session: dict[str, Any]) -> list[tuple[int, str, str]]:
@@ -255,7 +193,7 @@ def session_turns(session: dict[str, Any]) -> list[tuple[int, str, str]]:
 
 
 async def import_session(
-    client: Client, user: str, session_index: int, session: dict[str, Any]
+    client: InstanceClient, user: str, session_index: int, session: dict[str, Any]
 ) -> tuple[int, list[dict[str, Any]]]:
     """按轮导入一次会话；返回成功导入的轮数与被拒绝的轮。"""
     conversation = f"{user}-s{session_index:03d}"
@@ -312,7 +250,7 @@ def changed_memories(
 
 
 async def drive_session(
-    client: Client, user: str, session_index: int, session: dict[str, Any]
+    client: InstanceClient, user: str, session_index: int, session: dict[str, Any]
 ) -> dict[str, Any]:
     started = time.monotonic()
     headers = management_headers(client.endpoints, user)
@@ -326,7 +264,7 @@ async def drive_session(
     update_searches: dict[str, list[str]] = {}
     for index, point in enumerate(session["memory_points"]):
         if point["is_update"] == "True" and point["original_memories"]:
-            found = await client.search(user, point["memory_content"])
+            found = await client.search(user, point["memory_content"], limit=UPDATE_SEARCH_LIMIT)
             update_searches[str(index)] = [memory_text(memory) for memory in found]
     return {
         "user": user,
@@ -347,7 +285,11 @@ async def drive_session(
 
 
 async def drive_user(
-    client: Client, run_dir: Path, index: int, data: dict[str, Any], session_limit: int | None
+    client: InstanceClient,
+    run_dir: Path,
+    index: int,
+    data: dict[str, Any],
+    session_limit: int | None,
 ) -> None:
     user = user_id(index)
     path = run_dir / "driven" / f"{user}.jsonl"
@@ -397,9 +339,10 @@ async def drive(args: argparse.Namespace) -> None:
         async with httpx.AsyncClient(
             base_url=endpoints.base_url, trust_env=False, timeout=600
         ) as http:
-            client = Client(http=http, endpoints=endpoints, agent_id=spec.agent_ids[0])
+            client = InstanceClient(http=http, endpoints=endpoints, agent_id=spec.agent_ids[0])
             jobs = [
-                lambda i=i: drive_user(client, run_dir, i, users[i], args.sessions) for i in indexes
+                functools.partial(drive_user, client, run_dir, i, users[i], args.sessions)
+                for i in indexes
             ]
             await gather_limited(jobs, args.concurrency)
 
@@ -550,23 +493,18 @@ def judge_calls(
     return [call for call in calls if call["kind"] in kinds]
 
 
-def is_recheck(key: str) -> bool:
-    digest = hashlib.sha256(key.encode("utf-8")).digest()
-    return digest[0] < 256 * RECHECK_RATIO
-
-
 def judge_result(kind: str, payload: Any) -> dict[str, Any]:
     """按官方格式取出判分；字段缺失或取值不合法时为 None，单独计数。"""
     if not isinstance(payload, dict):
         return {"score": None}
     if kind == "integrity":
         score = payload.get("score")
-        return {"score": int(score) if str(score) in {"0", "1", "2"} else None}
+        return {"score": int(str(score)) if str(score) in {"0", "1", "2"} else None}
     if kind == "accuracy":
         score = payload.get("accuracy_score")
         included = str(payload.get("is_included_in_golden_memories", "false")).lower()
         return {
-            "score": int(score) if str(score) in {"0", "1", "2"} else None,
+            "score": int(str(score)) if str(score) in {"0", "1", "2"} else None,
             "included": included == "true",
         }
     if kind == "library":
@@ -587,11 +525,7 @@ def judge_result(kind: str, payload: Any) -> dict[str, Any]:
 async def complete_judge(
     params: LLMRequestParams, prompt: str, reasoning_effort: str | None
 ) -> tuple[str, int | None]:
-    """评判的一次调用，要求以 JSON 对象输出，返回文本与总 token。
-
-    直接调用 litellm 而不经产品的 LLM 服务：推理模型（如 gpt-6-luna）只在推理强度为 none 时
-    接受温度，而产品的请求参数没有推理强度这一项。
-    """
+    """评判的一次调用，要求以 JSON 对象输出，返回文本与总 token。"""
     arguments = {
         "model": params.model,
         "api_key": params.api_key,
@@ -600,7 +534,7 @@ async def complete_judge(
         "max_tokens": params.max_tokens,
         "reasoning_effort": reasoning_effort,
     }
-    response = await litellm.acompletion(
+    response = await complete_with_backoff(
         messages=[{"role": "user", "content": prompt}],
         response_format={"type": "json_object"},
         **{key: value for key, value in arguments.items() if value is not None},
@@ -615,10 +549,7 @@ async def judge(args: argparse.Namespace) -> None:
         raise SystemExit("评判模型与这次运行的生成模型相同；换一个评判模型")
     prompts = {kind: (args.prompts / f"{kind}.txt").read_text("utf-8") for kind in PROMPT_NAMES}
     prompts["library"] = LIBRARY_PROMPT
-    registry = ModelRegistry(
-        provider_registry=ProviderRegistry(env_providers=provider_credentials_from_env())
-    )
-    params = registry.resolve(ModelSelection(model_id=args.judge_model, temperature=0.0))
+    params = model_params(ModelSelection(model_id=args.judge_model, temperature=0.0))
     provider_errors: collections.Counter[str] = collections.Counter()
     out = args.run_dir / "judged.jsonl"
     done = {(row["key"], row["attempt"]) for row in read_jsonl_if_exists(out)}
@@ -657,7 +588,7 @@ async def judge(args: argparse.Namespace) -> None:
             },
         )
 
-    jobs = [lambda c=c, a=a: run(c, a) for c, a in pending]
+    jobs = [functools.partial(run, c, a) for c, a in pending]
     await gather_limited(jobs, args.concurrency)
     if provider_errors:
         print(f"提供商失败没有入账，再运行一次 judge 补判：{dict(provider_errors)}", flush=True)

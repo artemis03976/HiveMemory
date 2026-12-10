@@ -20,8 +20,9 @@ checkout 的 ``data/model_cache``，不重复下载。Qdrant 取 ``.hivememory/d
 来源允许 Claude Code 与 Codex 两个缺省 Agent。开着生成的历史导入（规格的 ``history_generation``）
 不关闭记忆提取，其余相同：沉淀照常按积量与池满腾位置发生，导入方在窗口末尾沉淀话题池中剩下的话题。
 
-``settle_and_drain`` 与 ``list_memories`` 是驱动试验实例的脚本共用的两个管理请求：沉淀话题池中的
-全部话题并等生成任务结束，以及读出一个 Workspace 的全部记忆。
+驱动试验实例的各评测集适配共用这里的 HTTP 请求：``InstanceClient`` 按轮导入对话、以管理凭据读取与
+检索一个用户的 Workspace；``settle_and_drain`` 沉淀话题池中的全部话题并等生成任务结束；
+``list_memories`` 读出一个 Workspace 的全部记忆。
 
 子命令：
 
@@ -31,8 +32,8 @@ checkout 的 ``data/model_cache``，不重复下载。Qdrant 取 ``.hivememory/d
 - ``status``：打印实例的规格，以及端口上是否有服务；
 - ``delete``：删除整个运行目录；实例还在运行时拒绝。
 
-评测脚本（例如 ``halumem_eval.py``）直接调用 ``create`` 与 ``run_instance``，一次运行内自己
-启动与停止实例。
+评测（例如 ``hivememory_lab.eval.halumem``）直接调用 ``create`` 与 ``run_instance``，一次运行内
+自己启动与停止实例。手动操作时运行 ``python scripts/eval/trial_instance.py <子命令> <运行目录>``。
 """
 
 from __future__ import annotations
@@ -60,7 +61,7 @@ import httpx
 import yaml
 from dotenv import dotenv_values
 
-REPO_ROOT = Path(__file__).resolve().parents[1]
+REPO_ROOT = Path(__file__).resolve().parents[2]
 MODEL_CACHE = REPO_ROOT / "data" / "model_cache"
 DEV_ENV = REPO_ROOT / ".hivememory" / "dev.env"
 
@@ -113,6 +114,8 @@ SETTLE_TIMEOUT_SECONDS = 1800
 SETTLE_POLL_SECONDS = 2
 UNFINISHED_TASK_STATUSES = frozenset({"pending", "running"})
 MEMORY_PAGE_SIZE = 100
+# 导入一轮遇到连接失败或 5xx 时最多尝试的次数，两次之间依次等 2、4、8 秒。
+IMPORT_ATTEMPTS = 4
 
 # 带模型用量的运行时事件，按用量的去处：生成任务的终态与话题维护的结局带 ``model_usage``（按模型
 # 标识分开），话题路由完成的事件带 ``topic_routing_usage``（不带模型标识）。
@@ -168,7 +171,7 @@ class InstanceEndpoints:
 
 
 class TrialInstanceError(RuntimeError):
-    """试验实例无法建立、启动或停止；信息直接给出原因。"""
+    """试验实例无法建立、启动或停止，或驱动它的一个请求失败；信息直接给出原因。"""
 
 
 def data_root(run_dir: Path) -> Path:
@@ -483,6 +486,58 @@ async def _get_json(
     return response.json()
 
 
+@dataclass(frozen=True)
+class InstanceClient:
+    """运行中的试验实例的 HTTP 接口：导入以导入来源认证、声明规格中唯一的 Agent，其余以管理凭据、
+    按用户的 Workspace。"""
+
+    http: httpx.AsyncClient
+    endpoints: InstanceEndpoints
+    agent_id: str
+
+    async def import_turn(self, user: str, body: dict[str, Any]) -> dict[str, Any]:
+        """导入一轮；连接失败与 5xx 退避重试，422 与 413 作为拒绝返回，其余 4xx 停下。"""
+        headers = {
+            "Authorization": f"Bearer {self.endpoints.import_token}",
+            "X-Principal-ID": self.endpoints.principal_id,
+            "X-User-ID": user,
+        }
+        for attempt in range(IMPORT_ATTEMPTS):
+            try:
+                response = await self.http.post("/api/v1/import/turns", json=body, headers=headers)
+            except httpx.TransportError as error:
+                if attempt == IMPORT_ATTEMPTS - 1:
+                    raise TrialInstanceError(f"导入连接失败: {type(error).__name__}") from error
+            else:
+                if response.status_code == 200:
+                    accepted: dict[str, Any] = response.json()
+                    return accepted
+                if response.status_code in (413, 422):
+                    return {"status": "rejected", "detail": response.text[:500]}
+                if response.status_code < 500:
+                    raise TrialInstanceError(
+                        f"导入被拒绝 {response.status_code}: {response.text[:500]}"
+                    )
+                if attempt == IMPORT_ATTEMPTS - 1:
+                    raise TrialInstanceError(
+                        f"导入失败 {response.status_code}: {response.text[:500]}"
+                    )
+            await asyncio.sleep(2 ** (attempt + 1))
+        raise AssertionError("unreachable")
+
+    async def get(self, user: str, path: str, **params: Any) -> Any:
+        return await _get_json(self.http, path, management_headers(self.endpoints, user), **params)
+
+    async def search(self, user: str, query: str, *, limit: int) -> list[dict[str, Any]]:
+        """以管理路由检索一个用户的 Workspace，返回完整的记忆（含正文）。
+
+        管理路由只按稠密向量的相似度排序，不设阈值，也不经重排；与 Agent 经 MCP 检索得到的结果不同。
+        """
+        page = await self.get(user, "/api/v1/memories", query=query, limit=limit)
+        memories: list[dict[str, Any]] = page["memories"]
+        return memories
+
+
 async def settle_and_drain(http: httpx.AsyncClient, headers: dict[str, str]) -> dict[str, int]:
     """沉淀并退役 Workspace 话题池中的全部话题，等到生成任务（含之后的合并任务）都结束。
 
@@ -583,6 +638,7 @@ def spec_from_args(
         raise TrialInstanceError(
             "用于历史导入的实例固定允许 claude_code 与 codex，不接受 --agent-id"
         )
+    agent_ids: tuple[str, ...]
     if history_import:
         agent_ids = HISTORY_IMPORT_AGENT_IDS
     else:

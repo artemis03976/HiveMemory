@@ -4,9 +4,10 @@ status: current
 owner: project
 scope: trial-instance-and-halumem-evaluation-scripts
 code_paths:
-  - scripts/trial_instance.py
-  - scripts/halumem_eval.py
-  - scripts/replay/common.py
+  - src/hivememory_lab/instance.py
+  - src/hivememory_lab/eval/halumem.py
+  - src/hivememory_lab/judge.py
+  - src/hivememory_lab/common.py
 related_contracts:
   - docs/system/import-bus.md
 last_reviewed: 2026-12-10
@@ -14,10 +15,10 @@ last_reviewed: 2026-12-10
 
 # 在 HaluMem 上评测记忆生成
 
-本文说明怎样在开发 checkout 中建立一个隔离的试验实例，把 [HaluMem](https://huggingface.co/datasets/IAAR-Shanghai/HaluMem) 的对话导入它，再按 HaluMem 官方协议对写出的记忆判分。两个脚本都在 `scripts/` 下，只供开发者评测，不属于产品：
+本文说明怎样在开发 checkout 中建立一个隔离的试验实例，把 [HaluMem](https://huggingface.co/datasets/IAAR-Shanghai/HaluMem) 的对话导入它，再按 HaluMem 官方协议对写出的记忆判分。两个脚本都在 `scripts/eval/` 下，只是启动入口，实现在 `src/hivememory_lab/` 包中（不随桌面安装包发布），只供开发者评测，不属于产品：
 
-- [`trial_instance.py`](../../scripts/trial_instance.py)：建立、运行与删除试验实例；
-- [`halumem_eval.py`](../../scripts/halumem_eval.py)：取出官方评判提示词，驱动试验实例逐次会话写入记忆，判分并写出报告。
+- [`trial_instance.py`](../../scripts/eval/trial_instance.py)：建立、运行与删除试验实例；
+- [`halumem_eval.py`](../../scripts/eval/halumem_eval.py)：取出官方评判提示词，驱动试验实例逐次会话写入记忆，判分并写出报告。
 
 评测只覆盖记忆的抽取与更新：完整度、准确度、不记干扰，以及更新的正确、幻觉与遗漏。问答与依赖日期的题不在其中，对话按轮导入，不带原始时间。选这个评测集的理由与评测结果见[评测集 Idea](../plans/memory-evaluation-benchmarks.md)第 6 节。
 
@@ -39,7 +40,7 @@ HaluMem 的数据与官方评测代码都是 CC BY-NC-ND 4.0 许可：只做内�
 2. 从官方仓库（GitHub `MemTensor/HaluMem`）取得 `eval/eval_tools.py`，用 `prompts` 子命令取出三份评判提示词。脚本只解析源码中的字符串常量，不执行它：
 
    ```powershell
-   python scripts/halumem_eval.py prompts path\to\eval_tools.py .hivememory/lab/datasets/halumem/prompts
+   python scripts/eval/halumem_eval.py prompts path\to\eval_tools.py .hivememory/lab/datasets/halumem/prompts
    ```
 
 数据集中的用户按行序编号，试验实例中的用户 id 是 `halumem-<两位编号>`，例如第 15 行是 `halumem-15`。
@@ -65,11 +66,11 @@ HaluMem 的数据与官方评测代码都是 CC BY-NC-ND 4.0 许可：只做内�
 `halumem_eval.py run` 会自己建立与启停实例，通常不需要单独操作。需要手动查看时：
 
 ```powershell
-python scripts/trial_instance.py create .hivememory/lab/halumem/<版本>/manual --users halumem-15
-python scripts/trial_instance.py serve .hivememory/lab/halumem/<版本>/manual
-python scripts/trial_instance.py status .hivememory/lab/halumem/<版本>/manual
-python scripts/trial_instance.py stop .hivememory/lab/halumem/<版本>/manual
-python scripts/trial_instance.py delete .hivememory/lab/halumem/<版本>/manual
+python scripts/eval/trial_instance.py create .hivememory/lab/halumem/<版本>/manual --users halumem-15
+python scripts/eval/trial_instance.py serve .hivememory/lab/halumem/<版本>/manual
+python scripts/eval/trial_instance.py status .hivememory/lab/halumem/<版本>/manual
+python scripts/eval/trial_instance.py stop .hivememory/lab/halumem/<版本>/manual
+python scripts/eval/trial_instance.py delete .hivememory/lab/halumem/<版本>/manual
 ```
 
 `serve` 在前台运行，直到 Ctrl+C 或另一个终端里执行 `stop`；退出时先请后端正常关闭，超时才强制结束，再停 Qdrant。后端启动要加载嵌入与重排模型，就绪最多等 10 分钟。`delete` 删除整个运行目录，实例还在运行时拒绝。
@@ -77,7 +78,7 @@ python scripts/trial_instance.py delete .hivememory/lab/halumem/<版本>/manual
 ## 4. 运行评测
 
 ```powershell
-python scripts/halumem_eval.py run .hivememory/lab/datasets/halumem/HaluMem-Medium.jsonl .hivememory/lab/halumem/<版本>/one-shot --users 15,0,19,3,6 --settle-mode one_shot
+python scripts/eval/halumem_eval.py run .hivememory/lab/datasets/halumem/HaluMem-Medium.jsonl .hivememory/lab/halumem/<版本>/one-shot --users 15,0,19,3,6 --settle-mode one_shot
 ```
 
 - `--users`：逗号分隔的用户行序号；`--sessions`：每个用户最多处理的会话数，试跑时用（例如 `--sessions 10`）；`--concurrency`：同时处理的用户数，缺省 5。
@@ -91,8 +92,8 @@ python scripts/halumem_eval.py run .hivememory/lab/datasets/halumem/HaluMem-Medi
 ## 5. 判分与报告
 
 ```powershell
-python scripts/halumem_eval.py judge .hivememory/lab/datasets/halumem/HaluMem-Medium.jsonl .hivememory/lab/halumem/<版本>/one-shot --prompts .hivememory/lab/datasets/halumem/prompts --judge-model gpt-6-luna --reasoning-effort none --concurrency 16
-python scripts/halumem_eval.py report .hivememory/lab/halumem/<版本>/one-shot --compare .hivememory/lab/halumem/<版本>/librarian
+python scripts/eval/halumem_eval.py judge .hivememory/lab/datasets/halumem/HaluMem-Medium.jsonl .hivememory/lab/halumem/<版本>/one-shot --prompts .hivememory/lab/datasets/halumem/prompts --judge-model gpt-6-luna --reasoning-effort none --concurrency 16
+python scripts/eval/halumem_eval.py report .hivememory/lab/halumem/<版本>/one-shot --compare .hivememory/lab/halumem/<版本>/librarian
 ```
 
 - **judge**：按官方协议列出全部评判调用，温度为 0，要求 JSON 输出，结果追加到 `<运行目录>/judged.jsonl`。

@@ -14,7 +14,7 @@ code_paths:
   - src/hivememory/agent_runtime/mtp/verbs/run.py
   - src/hivememory/workspace/capability/actor/memory.py
   - configs/config.yaml
-  - scripts/replay/mid_term.py
+  - src/hivememory_lab/replay/mid_term.py
   - src/hivememory/mcp_server/server.py
   - integrations/hivememory/
 related_docs:
@@ -366,7 +366,7 @@ last_reviewed: 2026-12-09
 - 稳定不等于分得对。两种方法的分歧正落在第 10 节第 2、3 项的边界上；直接选只是稳定地把它们归进知识，知识因此装下一半的库，位置与旧的 FACT 相同。
 - 类别能否引导记忆按预期用法被使用，两种方法都测不了。这是第 7 节开头“方向已定、暂不实施”的依据。
 
-数据集、提示词与每次运行的结果在开发实例的 `.hivememory/replay/`，含 owner 的对话，不进版本控制；可以复用的导出、提取、分类与一致性统计在[回放脚本](../../scripts/replay/mid_term.py)。
+数据集、提示词与每次运行的结果在开发实例的 `.hivememory/replay/`，含 owner 的对话，不进版本控制；可以复用的导出、提取、分类与一致性统计在[回放脚本](../../src/hivememory_lab/replay/mid_term.py)。
 
 ## 10. 搁置的问题
 

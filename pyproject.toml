@@ -109,6 +109,7 @@ ignore = [
 "scripts/**/*.py" = ["E402"]
 "tests/conftest.py" = ["E402"]
 "tests/e2e/**/*.py" = ["E402"]
+"src/hivememory_lab/eval/history_import.py" = ["E402"]
 
 [tool.mypy]
 python_version = "3.12"
@@ -121,6 +122,12 @@ check_untyped_defs = true
 # web_search syscall 在导入失败时显式报不可用。
 [[tool.mypy.overrides]]
 module = ["duckduckgo_search"]
+ignore_missing_imports = true
+
+# 外部 harness 的连接器在 integrations/hivememory 下，不是安装的包；hivememory_lab 的历史导入
+# 与回放运行时把那个目录加进导入路径再导入它。
+[[tool.mypy.overrides]]
+module = ["connector.*"]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]
