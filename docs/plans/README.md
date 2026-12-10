@@ -16,7 +16,7 @@ last_reviewed: 2026-12-06
 
 ## 已成型（`planned`）
 
-当前没有。
+- [记忆生成：共享的原则提示词与提示词小评测集](./generation-shared-principles-and-prompt-eval.md)：各生成模式共享一份原则提示词，写入三条“不要写”的改动；几个 seed 并行、成本低的提示词对照评测
 
 ## 未成型（`draft`）
 
