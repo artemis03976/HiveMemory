@@ -1,6 +1,6 @@
 ---
 title: 记忆生成：共享的原则提示词与提示词小评测集
-status: planned
+status: active
 owner: patchouli
 scope: one-principles-prompt-shared-by-every-generation-mode-and-a-quick-multi-seed-prompt-eval-set
 code_paths:
@@ -195,11 +195,11 @@ last_reviewed: 2026-12-09
 各阶段在同一个 PR 中依次提交。每个阶段写完先不提交，owner 在本地审过 diff 再提交；对照评测要钉住提交，所以阶段 1、2 的提交在评测之前完成。
 
 1. **评测工具**（提示词不变，这一步的提交就是对照组）
-   - `trial_instance.py`：用于历史导入的实例增加开着生成的变体，规格新字段候选名 `history_generation`，缺省为否；`settle_and_drain` 从 `halumem_eval.py` 移来，两个导入脚本共用。
+   - `trial_instance.py`：用于历史导入的实例增加开着生成的变体，规格新字段 `history_generation`，缺省为否；`settle_and_drain` 与读出全部记忆从 `halumem_eval.py` 移来，两个导入脚本共用；用量按模型分出输入、缓存命中与输出（`usage_records`：生成任务与话题维护取终态事件的 `model_usage`，路由取路由事件的用量），供汇总换算花费。
    - `import_history.py run`：窗口的起止时间；建立实例时可以指定开着生成、结算方式、模型与语言；开着生成时，窗口末尾沉淀话题池中的全部话题，等生成任务都结束。
    - `replay/mid_term.py export`：另写每条记忆的最后一版，以及建成与修订它的各版所指的交互快照。
-   - `halumem_eval.py`：用量按模型分出输入、缓存命中与输出（生成任务与话题维护取终态事件的 `model_usage`，路由取路由事件的用量），供汇总换算花费。
-   - `prompt_eval.py`：`run` 按组与 seed 分配端口，核对各组 worktree 的提交、venv 中 hivememory 的来源、数据与提示词文件的哈希，同时启动两份切片的运行；`judge` 判两份切片的忠实与对话切片的覆盖，带显式缓存断点，碰到速率上限等待重试，抽 10% 复判，可以续跑；`compare` 按第 3.5 节汇总。停止线是每次运行的时限与评判累计的花费；价格由参数给出的价格文件提供，不写进代码。
+   - `halumem_eval.py`：改用上面共用的沉淀、读出与用量。
+   - `prompt_eval.py`：`prepare` 在给定的提交上建 worktree 与 venv；`init` 写下切片、结算方式、生成模型与 seed 数；`run` 按组与 seed 分配端口，核对各组 worktree 的提交、venv 中 hivememory 的来源、数据与提示词文件的哈希，以这一组的 venv 运行本 checkout 的驱动脚本（后端于是跑这一组的代码，驱动、个人配置与模型缓存几组共用），同时启动两份切片的运行；`judge` 判两份切片的忠实与对话切片的覆盖，带显式缓存断点，碰到速率上限等待重试，抽 10% 复判，可以续跑；`compare` 按第 3.5 节汇总。停止线是每次运行的时限与评判累计的花费；价格由参数给出的价格文件提供，不写进代码。
    - 审查：代码审查。不调用模型的部分在已有的运行目录上核对：`export` 在复测试点的实例上导出的记忆数、修订数与实例的记忆列表、版本记录一致；端口分配不与日常实例、开发实例冲突。
    - 末尾在 lab 写对照评测的设计报告（工作流切片选定的一天、停止线、试通的有效条件、读数清单），交 owner 审阅。
 2. **共享原则与三处改动**（中英文，这一步的提交是候选组）
@@ -248,3 +248,19 @@ last_reviewed: 2026-12-09
 - [历史导入](../help/history-import.md)：时间窗口与开着生成的导入。
 - [在 HaluMem 上评测记忆生成](../help/halumem-evaluation.md)：与小评测集的关系，以及按模型分出的用量。
 - 工作文档中交由本计划收口的事项：[写入链路](./memory-flow-write-path.md)中“修订与‘助手正文中的事实’的提示词只在 HaluMem 的试跑上看过”一条按结果改写；[评测集](./memory-evaluation-benchmarks.md)第 2 节的现状加上小评测集。
+
+## 13. 实施与收尾记录
+
+**阶段 1：评测工具**（未提交，等 owner 审 diff）
+
+- `trial_instance.py`：规格新字段 `history_generation`（缺省为否，复测试点的旧 `instance.json` 照常读出）；`settle_and_drain`、`list_memories`、`management_headers` 与 `usage_records`。
+- `halumem_eval.py`：改用上面几项；会话因沉淀失败停下时照旧只停这个用户。
+- `import_history.py run`：`--since`、`--until`、`--generate`、`--settle-mode`、`--generation-model`、`--language`；开着生成时导入结束后沉淀剩下的话题、写出 `library.jsonl`；同一个运行目录不能一段开着生成、一段不开。
+- `replay/mid_term.py export`：另写 `memory_sources.jsonl` 与 `interactions.jsonl`。
+- `prompt_eval.py`：`prepare`、`init`、`run`、`judge`、`compare`。
+- 不调用模型的核对：
+  - `usage_records` 在复测的馆长试点上按非高峰价换算生成约 $0.034，与账本相同；
+  - `export` 在同一个实例上导出 26 条记忆、6 次修订、15 个交互快照，与驱动结果和账本一致，缺 0；
+  - `init` 在快照 2026-11-30（UTC+8 的一天）上数出 50 轮；
+  - 用试点数据搭的评测目录上，任务构建、交互快照的渲染与报告都能走通；人造判定行上的各项读数与手算一致。
+- 检查：`ruff check .`、`black --check .` 通过；`tests/unit/architecture` 59 个通过。

@@ -61,9 +61,13 @@ from trial_instance import (
     TrialInstanceError,
     add_spec_arguments,
     create,
+    list_memories,
     load_spec,
+    management_headers,
     run_instance,
+    settle_and_drain,
     spec_from_args,
+    usage_records,
 )
 
 from hivememory.config.app import provider_credentials_from_env
@@ -89,12 +93,8 @@ PROMPT_NAMES = {
 RECENT_TURNS = 3
 # 官方协议以更新要点的内容检索前 10 条记忆。
 UPDATE_SEARCH_LIMIT = 10
-MEMORY_PAGE_SIZE = 100
 
 IMPORT_ATTEMPTS = 4
-SETTLE_TIMEOUT_SECONDS = 1800
-POLL_SECONDS = 2
-UNFINISHED_TASK_STATUSES = frozenset({"pending", "running"})
 
 # 抽样再判一次的比例，用来估计评判的稳定性。
 RECHECK_RATIO = 0.1
@@ -169,9 +169,6 @@ class Client:
     endpoints: InstanceEndpoints
     agent_id: str
 
-    def management(self, user: str) -> dict[str, str]:
-        return {"Authorization": f"Bearer {self.endpoints.management_token}", "X-User-ID": user}
-
     async def import_turn(self, user: str, body: dict[str, Any]) -> dict[str, Any]:
         """导入一轮；连接失败与 5xx 退避重试，422 与 413 作为拒绝返回，其余 4xx 停下。"""
         headers = {
@@ -198,54 +195,16 @@ class Client:
         raise AssertionError("unreachable")
 
     async def get(self, user: str, path: str, **params: Any) -> Any:
-        response = await self.http.get(path, params=params, headers=self.management(user))
+        response = await self.http.get(
+            path, params=params, headers=management_headers(self.endpoints, user)
+        )
         if response.status_code != 200:
             raise DriverError(f"GET {path} {response.status_code}: {response.text[:500]}")
         return response.json()
 
-    async def settle(self, user: str, topic_id: str) -> None:
-        response = await self.http.post(
-            f"/api/v1/topics/{topic_id}/settle", headers=self.management(user)
-        )
-        # 话题在结算之前被 LRU 或空闲结算带走时返回 404，它的任务照样在任务列表里。
-        if response.status_code not in (200, 404):
-            raise DriverError(f"结算失败 {response.status_code}: {response.text[:500]}")
-
-    async def memories(self, user: str) -> dict[str, dict[str, Any]]:
-        result: dict[str, dict[str, Any]] = {}
-        cursor: str | None = None
-        while True:
-            params: dict[str, Any] = {"limit": MEMORY_PAGE_SIZE}
-            if cursor:
-                params["cursor"] = cursor
-            page = await self.get(user, "/api/v1/memories", **params)
-            for memory in page["memories"]:
-                result[memory["id"]] = memory
-            cursor = page.get("next_cursor")
-            if not cursor:
-                return result
-
     async def search(self, user: str, query: str) -> list[dict[str, Any]]:
         page = await self.get(user, "/api/v1/memories", query=query, limit=UPDATE_SEARCH_LIMIT)
         return page["memories"]
-
-
-async def settle_and_drain(client: Client, user: str) -> dict[str, int]:
-    """结算这个 Workspace 的全部活跃话题，等到生成任务（含之后的合并任务）都结束。"""
-    topics = await client.get(user, "/api/v1/topics")
-    for topic in topics["topics"]:
-        await client.settle(user, topic["topic_id"])
-    deadline = time.monotonic() + SETTLE_TIMEOUT_SECONDS
-    while True:
-        tasks = (await client.get(user, "/api/v1/memory-tasks"))["tasks"]
-        unfinished = [t for t in tasks if t["status"] in UNFINISHED_TASK_STATUSES]
-        if not unfinished:
-            return dict(collections.Counter(t["status"] for t in tasks))
-        if time.monotonic() > deadline:
-            raise DriverError(
-                f"{len(unfinished)} 个生成任务在 {SETTLE_TIMEOUT_SECONDS} 秒内没有结束"
-            )
-        await asyncio.sleep(POLL_SECONDS)
 
 
 def session_turns(session: dict[str, Any]) -> list[tuple[int, str, str]]:
@@ -324,13 +283,14 @@ async def drive_session(
     client: Client, user: str, session_index: int, session: dict[str, Any]
 ) -> dict[str, Any]:
     started = time.monotonic()
-    await settle_and_drain(client, user)
-    before = await client.memories(user)
+    headers = management_headers(client.endpoints, user)
+    await settle_and_drain(client.http, headers)
+    before = await list_memories(client.http, headers)
     imported, rejected = await import_session(client, user, session_index, session)
     imported_at = time.monotonic()
-    task_statuses = await settle_and_drain(client, user)
+    task_statuses = await settle_and_drain(client.http, headers)
     settled_at = time.monotonic()
-    after = await client.memories(user)
+    after = await list_memories(client.http, headers)
     update_searches: dict[str, list[str]] = {}
     for index, point in enumerate(session["memory_points"]):
         if point["is_update"] == "True" and point["original_memories"]:
@@ -366,7 +326,7 @@ async def drive_user(
             continue
         try:
             row = await drive_session(client, user, session_index, session)
-        except DriverError as error:
+        except (DriverError, TrialInstanceError) as error:
             append_jsonl(
                 run_dir / "driven" / f"{user}.errors.jsonl",
                 {"session_index": session_index, "error": str(error), "at": _now()},
@@ -692,7 +652,6 @@ def metrics(run_dir: Path) -> dict[str, Any]:
 
 
 LIBRARIAN_LOG = re.compile(r"馆长结算结束: .*steps=(\d+),")
-TASK_TERMINAL_EVENTS = {"memory.task.completed", "memory.task.failed", "memory.task.cancelled"}
 
 
 def instance_usage(run_dir: Path) -> dict[str, Any]:
@@ -703,16 +662,14 @@ def instance_usage(run_dir: Path) -> dict[str, Any]:
     这次运行没有记录。路由与评判之外的其余模型调用不计入；精确的花费以提供商的账单为准。
     """
     events: collections.Counter[str] = collections.Counter()
-    generation_tokens: int | None = None
     logs = run_dir / "instance" / "logs"
     for path in sorted(logs.glob("runtime-events.jsonl*")):
         for row in read_jsonl(path):
-            event_type = row.get("event_type", "")
-            events[event_type] += 1
-            usage = (row.get("data") or {}).get("model_usage")
-            if event_type in TASK_TERMINAL_EVENTS and usage:
-                tokens = sum(totals["total_tokens"] for totals in usage.values())
-                generation_tokens = (generation_tokens or 0) + tokens
+            events[row.get("event_type", "")] += 1
+    generation = [r for r in usage_records(run_dir) if r["part"] == "generation"]
+    generation_tokens = (
+        sum(r["prompt_tokens"] + r["output_tokens"] for r in generation) if generation else None
+    )
     librarian_steps = librarian_settlements = 0
     for log in sorted(logs.glob("backend.log*")):
         for line in log.read_text(encoding="utf-8", errors="replace").splitlines():

@@ -1,8 +1,10 @@
-"""把 Claude Code 与 Codex 的历史会话记录按时间导入一个试验实例，让它们只进入话题。
+"""把 Claude Code 与 Codex 的历史会话记录按时间导入一个试验实例，让它们进入话题，也可以同时生成记忆。
 
-导入只看路由的结果与话题的进展记录，不产生中期记忆：目标是一个用于历史导入的试验实例
-（``trial_instance.py``），它关闭了记忆提取，停下才触发的写进展记录与沉淀在导入期间不会到达，
-话题扫描每秒一次。
+目标是一个用于历史导入的试验实例（``trial_instance.py``）：停下才触发的写进展记录与沉淀在导入期间
+不会到达，话题扫描每秒一次。缺省关闭记忆提取，导入只看路由的结果与话题的进展记录，不产生中期记忆。
+开着生成（``run --generate``）时，话题在池满腾位置时沉淀；导入结束之后，话题池中剩下的话题逐个
+沉淀并退役，等生成任务都结束，再把最终的库写进运行目录。``--since`` 与 ``--until`` 只导入开始
+时间在这个窗口内的轮次。
 
 读取：用连接器的读取器解析目录下的会话记录，轮次的切分、事件与能力调用的归一化与日常导入相同；
 子 Agent 的会话记录跳过（Claude Code ``subagents`` 目录下的，与会话元数据写明来自子 Agent 的
@@ -50,7 +52,9 @@ Codex 会话记录）。有两处与日常导入不同：
 - ``topics.jsonl``：导入期间见过的全部话题，每行是话题列表中这个话题最后一次读到的样子（含进展
   记录的全文），``resident`` 表示最后一次读话题池时它还在池中，``last_seen_after`` 是读到它的那一轮。
   话题退役之后读不到，导出的是它退役之前最后的样子。
-- ``runs.jsonl``：每次 ``run`` 一行，记下代码版本与输入。
+- ``runs.jsonl``：每次 ``run`` 一行，记下代码版本、输入与窗口。
+- ``library.jsonl``：开着生成时，导入结束、沉淀完之后 Workspace 中的全部记忆，每行一条，取管理接口
+  的返回。之后再导入轮次时先删去，沉淀完重写。
 
 用法：
 
@@ -62,6 +66,7 @@ Codex 会话记录）。有两处与日常导入不同：
 from __future__ import annotations
 
 import argparse
+import asyncio
 import collections
 import contextlib
 import json
@@ -86,9 +91,12 @@ from trial_instance import (
     TrialSpec,
     create,
     data_root,
+    list_memories,
     load_spec,
+    management_headers,
     parse_ports,
     run_instance,
+    settle_and_drain,
 )
 
 from hivememory.config.app import load_default_config
@@ -114,6 +122,7 @@ from connector.core.sync import (
 from connector.core.transcript import TranscriptReader, TranscriptTurn, read_entries
 
 DEFAULT_USER = "owner"
+LIBRARY_FILE = "library.jsonl"
 DEFAULT_WAIT_SECONDS = 300
 # 提交要等这一轮应用完成，其中有路由的模型调用；后端本机运行，给足时间。
 SUBMIT_TIMEOUT_SECONDS = 600
@@ -338,8 +347,9 @@ class EventTail:
 
 @dataclass(frozen=True)
 class Instance:
-    """运行中的试验实例：导入的提交客户端、管理请求与事件文件。"""
+    """运行中的试验实例：地址与凭据、导入的提交客户端、管理请求与事件文件。"""
 
+    endpoints: InstanceEndpoints
     client: ImportClient
     http: httpx.Client
     user: str
@@ -511,31 +521,40 @@ def import_turn(
     return row, window, pool
 
 
-def ensure_instance(run_dir: Path, user: str, ports: tuple[int, int, int]) -> TrialSpec:
-    """建立用于历史导入的试验实例，已经建立的沿用；语言、生成模型与结算方式取主配置。"""
+def ensure_instance(run_dir: Path, args: argparse.Namespace) -> TrialSpec:
+    """建立用于历史导入的试验实例，已经建立的沿用。
+
+    建立时，结算方式、生成模型与语言取参数，没有给出的取主配置；``--generate`` 决定是否开着生成。
+    沿用已有的实例时这几项以建立时为准，只是 ``--generate`` 必须与建立时一致：同一个运行目录不能
+    一段开着生成、一段不开。
+    """
     if not (run_dir / SPEC_FILE).exists():
         config = load_default_config()
-        backend, qdrant_http, qdrant_grpc = ports
+        backend, qdrant_http, qdrant_grpc = args.ports
         create(
             run_dir,
             TrialSpec(
-                users=(user,),
+                users=(args.user,),
                 agent_ids=HISTORY_IMPORT_AGENT_IDS,
                 history_import=True,
-                settle_mode=config.patchouli.generation.settle_mode,
-                generation_model=config.patchouli.llm.model_id,
-                language=config.i18n.language.value,
+                settle_mode=args.settle_mode or config.patchouli.generation.settle_mode,
+                generation_model=args.generation_model or config.patchouli.llm.model_id,
+                language=args.language or config.i18n.language.value,
                 backend_port=backend,
                 qdrant_http_port=qdrant_http,
                 qdrant_grpc_port=qdrant_grpc,
                 log_level="INFO",
+                history_generation=args.generate,
             ),
         )
     spec = load_spec(run_dir)
     if not spec.history_import:
         raise SystemExit(f"{run_dir} 不是用于历史导入的试验实例")
-    if user not in spec.users:
-        raise SystemExit(f"试验实例没有登记用户 {user}：{list(spec.users)}")
+    if args.user not in spec.users:
+        raise SystemExit(f"试验实例没有登记用户 {args.user}：{list(spec.users)}")
+    if spec.history_generation != args.generate:
+        state = "开着" if spec.history_generation else "没有开"
+        raise SystemExit(f"{run_dir} 的实例建立时{state}生成，与这次的 --generate 不一致")
     return spec
 
 
@@ -553,6 +572,7 @@ def started_instance(run_dir: Path, user: str) -> Iterator[Instance]:
             headers={"Authorization": f"Bearer {endpoints.management_token}"},
         ) as http:
             yield Instance(
+                endpoints=endpoints,
                 client=ImportClient(import_config(run_dir, endpoints, user)),
                 http=http,
                 user=user,
@@ -577,11 +597,12 @@ def run(args: argparse.Namespace) -> None:
     run_dir: Path = args.run_dir
     directories = input_directories(args)
     history = read_history(directories)
-    ensure_instance(run_dir, args.user, args.ports)
+    spec = ensure_instance(run_dir, args)
     results = run_dir / "turns.jsonl"
     rows = read_jsonl(results) if results.exists() else []
     done = {row["key"] for row in rows}
-    pending = [item for item in history.turns if item.key not in done]
+    in_window = [item for item in history.turns if in_import_window(item.started_at, args)]
+    pending = [item for item in in_window if item.key not in done]
     if args.limit is not None:
         pending = pending[: args.limit]
     seen_topics = {row["topic_id"] for row in rows if row["topic_id"]}
@@ -598,15 +619,22 @@ def run(args: argparse.Namespace) -> None:
                 source: [str(root) for root in roots] for source, roots in directories.items()
             },
             "user": args.user,
+            "since": args.since.isoformat() if args.since else None,
+            "until": args.until.isoformat() if args.until else None,
+            "generate": spec.history_generation,
             "already_imported": len(done),
             "to_import": len(pending),
         },
     )
     print(
-        f"已导入 {len(done)} 轮，这次导入 {len(pending)} 轮（共 {len(history.turns)} 轮）",
+        f"已导入 {len(done)} 轮，这次导入 {len(pending)} 轮"
+        f"（窗口内 {len(in_window)} 轮，共 {len(history.turns)} 轮）",
         flush=True,
     )
-    if not pending:
+    library_path = run_dir / LIBRARY_FILE
+    if pending:
+        library_path.unlink(missing_ok=True)
+    elif not spec.history_generation or library_path.exists():
         return
     with started_instance(run_dir, args.user) as instance:
         try:
@@ -636,6 +664,31 @@ def run(args: argparse.Namespace) -> None:
                 )
         finally:
             write_jsonl(topics_path, topics.values())
+        if spec.history_generation:
+            settle_window(instance, library_path)
+
+
+def in_import_window(started_at: float, args: argparse.Namespace) -> bool:
+    """开始时间在 ``--since`` 与 ``--until`` 之间（含起点、不含终点）；没有给出的一端不限。"""
+    if args.since is not None and started_at < args.since.timestamp():
+        return False
+    return args.until is None or started_at < args.until.timestamp()
+
+
+def settle_window(instance: Instance, library_path: Path) -> None:
+    """开着生成时导入结束的一步：沉淀话题池中剩下的话题，等生成任务都结束，写出最终的库。"""
+
+    async def settle() -> tuple[dict[str, int], dict[str, dict[str, Any]]]:
+        async with httpx.AsyncClient(
+            base_url=instance.endpoints.base_url, trust_env=False, timeout=600
+        ) as http:
+            headers = management_headers(instance.endpoints, instance.user)
+            statuses = await settle_and_drain(http, headers)
+            return statuses, await list_memories(http, headers)
+
+    statuses, library = asyncio.run(settle())
+    write_jsonl(library_path, library.values())
+    print(f"窗口末尾沉淀：生成任务 {statuses}，库中 {len(library)} 条记忆", flush=True)
 
 
 def record_pool(
@@ -751,6 +804,14 @@ def add_input_arguments(parser: argparse.ArgumentParser) -> None:
     )
 
 
+def parse_moment(text: str) -> datetime:
+    """窗口的一端：带时区的 ISO 8601 时间；会话记录的时间是绝对时间，不带时区的写法有歧义。"""
+    moment = datetime.fromisoformat(text)
+    if moment.tzinfo is None:
+        raise argparse.ArgumentTypeError(f"时间要写明时区，例如 {text}+08:00")
+    return moment
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="把历史会话记录按时间导入试验实例的话题")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -772,6 +833,24 @@ def build_parser() -> argparse.ArgumentParser:
         "--wait-seconds", type=float, default=DEFAULT_WAIT_SECONDS, help="每轮等待话题维护的上限"
     )
     p.add_argument("--limit", type=int, help="这次最多导入几轮")
+    p.add_argument(
+        "--since", type=parse_moment, help="只导入开始时间不早于它的轮次（ISO 8601，写明时区）"
+    )
+    p.add_argument(
+        "--until", type=parse_moment, help="只导入开始时间早于它的轮次（ISO 8601，写明时区）"
+    )
+    p.add_argument(
+        "--generate",
+        action="store_true",
+        help="建立开着生成的实例：导入结束后沉淀剩下的话题并写出最终的库",
+    )
+    p.add_argument(
+        "--settle-mode",
+        choices=["one_shot", "librarian"],
+        help="建立实例时的结算方式，缺省取主配置",
+    )
+    p.add_argument("--generation-model", help="建立实例时的生成模型，缺省取主配置")
+    p.add_argument("--language", choices=["zh", "en"], help="建立实例时的语言，缺省取主配置")
 
     p = commands.add_parser("view", help="把导入的结果写成网页")
     p.add_argument("run_dir", type=Path)

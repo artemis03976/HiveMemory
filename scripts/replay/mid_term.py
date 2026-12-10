@@ -6,8 +6,9 @@
 
 子命令：
 
-- ``export``：从一个 Workspace 的 Artifact 目录导出被动结算的生成材料，以及每条记忆建成时的
-  类型与正文；Artifact 根目录下还留有迁移前的旧副本，所以不从根目录导出；
+- ``export``：从一个 Workspace 的 Artifact 目录导出被动结算的生成材料、每条记忆建成时的
+  类型与正文，以及每条记忆的各个版本所指的交互快照；Artifact 根目录下还留有迁移前的旧副本，
+  所以不从根目录导出；
 - ``extract``：把生成材料交给现在的被动提取器，或交给一份自定义的系统提示词，每份重复几次；
 - ``classify``：把记忆按批交给一份分类提示词，每条重复几次；
 - ``agreement``：统计 ``classify`` 结果中某个字段多次运行是否一致，以及两份结果的多数判定是否相同；
@@ -38,7 +39,7 @@ import json
 import re
 import statistics
 import sys
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable
 from pathlib import Path
 from typing import Any
 
@@ -79,13 +80,18 @@ REPLAY_IDENTITY = ActorIdentity(user_id="replay", agent_id="replay")
 
 
 def export(artifacts: Path, out: Path) -> None:
-    """导出 ``memories.jsonl`` 与 ``settlements.jsonl``。
+    """导出 ``memories.jsonl``、``settlements.jsonl``、``memory_sources.jsonl`` 与 ``interactions.jsonl``。
 
     记录按 JSON 原样读取，不经生产模型解码：较早的记录属于旧 schema，生产模型只解码
     现在的 schema。一条记忆建成时的类型、标题、摘要与正文取自它的第 1 版快照。
+
+    ``memory_sources.jsonl`` 每条记忆一行，按版本号列出各版的来源（``update_source``）与所指的
+    交互快照；建成与修订都在其中。``interactions.jsonl`` 是这些快照本身，每个一行：话题与全部轮次。
+    版本所指的快照在目录中找不到时照常导出，缺几个打印出来。
     """
     creations: list[dict[str, Any]] = []
     versions: dict[str, dict[str, Any]] = {}
+    interactions: dict[str, dict[str, Any]] = {}
     for path in artifacts.rglob("*.json"):
         if path.name.startswith("."):
             continue  # 存储自己的索引文件
@@ -94,6 +100,8 @@ def export(artifacts: Path, out: Path) -> None:
             creations.append(record)
         elif record.get("artifact_type") == "memory_version":
             versions[record["artifact_id"]] = record
+        elif record.get("artifact_type") == "interaction":
+            interactions[record["artifact_id"]] = record
 
     memories = []
     settlements: dict[str, dict[str, Any]] = {}
@@ -146,8 +154,54 @@ def export(artifacts: Path, out: Path) -> None:
         settlement["created_count"] = created[settlement["id"]]
     write_jsonl(out / "memories.jsonl", memories)
     write_jsonl(out / "settlements.jsonl", settlements.values())
+    sources = memory_sources(versions.values())
+    referenced = {
+        artifact_id
+        for row in sources
+        for version in row["versions"]
+        for artifact_id in version["interactions"]
+    }
+    write_jsonl(out / "memory_sources.jsonl", sources)
+    write_jsonl(
+        out / "interactions.jsonl",
+        (
+            {
+                "id": artifact_id,
+                "topic_id": record.get("topic_id"),
+                "topic_title": record.get("topic_title"),
+                "turns": record["turns"],
+            }
+            for artifact_id, record in interactions.items()
+            if artifact_id in referenced
+        ),
+    )
     intents = collections.Counter(m["source_intent"] for m in memories)
-    print(f"memories={len(memories)} by_intent={dict(intents)} settlements={len(settlements)}")
+    print(
+        f"memories={len(memories)} by_intent={dict(intents)} settlements={len(settlements)} "
+        f"versions={len(versions)} interactions={len(referenced)} "
+        f"missing_interactions={len(referenced - interactions.keys())}"
+    )
+
+
+def memory_sources(versions: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
+    """每条记忆一行：按版本号排列的各版来源与所指的交互快照。"""
+    by_memory: dict[str, list[dict[str, Any]]] = collections.defaultdict(list)
+    for version in versions:
+        by_memory[version["memory_id"]].append(
+            {
+                "version": version["version_number"],
+                "update_source": version.get("update_source"),
+                "interactions": [
+                    ref["artifact_id"]
+                    for ref in version.get("source_artifacts", [])
+                    if ref.get("artifact_type") == "interaction"
+                ],
+            }
+        )
+    return [
+        {"memory_id": memory_id, "versions": sorted(rows, key=lambda row: row["version"])}
+        for memory_id, rows in by_memory.items()
+    ]
 
 
 # ---------------------------------------------------------------- model
