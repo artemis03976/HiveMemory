@@ -1,8 +1,11 @@
-"""试验实例的 HTTP 驱动：导入一轮的结局分类与重试，沉淀之后等生成任务结束。"""
+"""试验实例的驱动：导入一轮的结局分类与重试，沉淀之后等生成任务结束，以及等话题维护结束。"""
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable
+from pathlib import Path
+from typing import Any
 
 import httpx
 import pytest
@@ -103,3 +106,49 @@ async def test_settle_and_drain_fails_when_tasks_outlast_the_deadline(
     async with _http(handler) as http:
         with pytest.raises(TrialInstanceError, match="1 个生成任务"):
             await instance.settle_and_drain(http, {})
+
+
+def _write_events(path: Path, *events: dict[str, Any]) -> None:
+    with path.open("a", encoding="utf-8") as file:
+        for event in events:
+            file.write(json.dumps(event) + "\n")
+
+
+def _naming(topic_id: str, status: str) -> dict[str, Any]:
+    return {"event_type": "topic.named", "topic_id": topic_id, "status": status}
+
+
+def test_wait_for_maintenance_returns_once_every_started_maintenance_ended(tmp_path: Path) -> None:
+    path = tmp_path / "runtime-events.jsonl"
+    path.touch()
+    events = instance.EventTail(path)
+    _write_events(path, _naming("t1", "started"), _naming("t2", "started"))
+    _write_events(path, _naming("t1", "completed"), _naming("t2", "failed"))
+
+    waited, window = instance.wait_for_maintenance(events, limit=0, quiet=0)
+
+    assert waited["status"] == "settled"
+    assert len(window) == 4
+
+
+def test_wait_for_maintenance_stops_waiting_for_retired_topics(tmp_path: Path) -> None:
+    path = tmp_path / "runtime-events.jsonl"
+    path.touch()
+    events = instance.EventTail(path)
+    retired = {"event_type": "topic.settled", "topic_id": "t1", "data": {"retired": True}}
+    _write_events(path, _naming("t1", "started"), retired)
+
+    waited, _ = instance.wait_for_maintenance(events, limit=0, quiet=0)
+
+    assert waited["status"] == "settled"
+
+
+def test_wait_for_maintenance_reports_what_is_still_running_at_the_limit(tmp_path: Path) -> None:
+    path = tmp_path / "runtime-events.jsonl"
+    path.touch()
+    events = instance.EventTail(path)
+    _write_events(path, _naming("t1", "started"))
+
+    waited, _ = instance.wait_for_maintenance(events, limit=0, quiet=0)
+
+    assert (waited["status"], waited["pending"]) == ("timed_out", ["topic.named t1"])

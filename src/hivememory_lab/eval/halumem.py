@@ -73,6 +73,7 @@ from hivememory_lab.instance import (
     list_memories,
     load_spec,
     management_headers,
+    memory_text,
     run_instance,
     settle_and_drain,
     spec_from_args,
@@ -129,11 +130,6 @@ def user_id(index: int) -> str:
 
 def load_users(dataset: Path) -> list[dict[str, Any]]:
     return read_jsonl(dataset)
-
-
-def memory_text(memory: dict[str, Any]) -> str:
-    """一条记忆交给评判的文本：标题、摘要与正文。"""
-    return f"{memory['title']}\n{memory['summary']}\n{memory['content']}"
 
 
 def memories_for_judge(texts: list[str]) -> str:

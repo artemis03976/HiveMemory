@@ -69,7 +69,6 @@ import argparse
 import asyncio
 import collections
 import contextlib
-import json
 import sys
 import time
 from collections.abc import Iterator
@@ -88,6 +87,7 @@ from hivememory_lab.instance import (
     HISTORY_IMPORT_AGENT_IDS,
     HISTORY_IMPORT_SCAN_SECONDS,
     SPEC_FILE,
+    EventTail,
     InstanceEndpoints,
     TrialInstanceError,
     TrialSpec,
@@ -99,6 +99,7 @@ from hivememory_lab.instance import (
     parse_ports,
     run_instance,
     settle_and_drain,
+    wait_for_maintenance,
 )
 from hivememory_lab.models import default_generation_model
 
@@ -129,10 +130,8 @@ DEFAULT_WAIT_SECONDS = 300
 SUBMIT_TIMEOUT_SECONDS = 600
 # 服务暂不可用时的重试次数，间隔从 1 秒起翻倍。
 SUBMIT_ATTEMPTS = 6
-POLL_SECONDS = 0.2
 # 没有未结束的维护之后再等的时间：话题扫描按调度器每秒一次的节拍到期，等过两次扫描。
 QUIET_SECONDS = 2 * HISTORY_IMPORT_SCAN_SECONDS + 1.0
-MAINTENANCE_EVENTS = frozenset({"topic.progress_recorded", "topic.named"})
 
 
 @dataclass(frozen=True)
@@ -315,38 +314,6 @@ def count(args: argparse.Namespace) -> None:
 # ---------------------------------------------------------------- run
 
 
-class EventTail:
-    """增量读取试验实例的运行时事件文件，只读完整的行。
-
-    文件在本地午夜切分：旧文件改名为带日期后缀的文件，新文件从头写起。读到文件比上次读到的位置
-    短时，先读完切出去的那个文件，再从新文件的开头读。
-    """
-
-    def __init__(self, path: Path) -> None:
-        self._path = path
-        self._offset = path.stat().st_size
-
-    def read(self) -> list[dict[str, Any]]:
-        events: list[dict[str, Any]] = []
-        if self._path.stat().st_size < self._offset:
-            rotated = sorted(self._path.parent.glob(self._path.name + ".*"))[-1]
-            events.extend(self._read_from(rotated))
-            self._offset = 0
-        events.extend(self._read_from(self._path))
-        return events
-
-    def _read_from(self, path: Path) -> list[dict[str, Any]]:
-        events = []
-        with path.open("rb") as stream:
-            stream.seek(self._offset)
-            for line in stream:
-                if not line.endswith(b"\n"):
-                    break
-                self._offset += len(line)
-                events.append(json.loads(line))
-        return events
-
-
 @dataclass(frozen=True)
 class Instance:
     """运行中的试验实例：地址与凭据、导入的提交客户端、管理请求与事件文件。"""
@@ -387,48 +354,6 @@ def submit(client: ImportClient, body: dict[str, Any]) -> SubmitResult:
             f"reason={result.reason}"
         )
     return result
-
-
-def wait_for_maintenance(
-    events: EventTail, limit: float
-) -> tuple[dict[str, Any], list[dict[str, Any]]]:
-    """等到没有未结束的话题维护、并且之后安静了 ``QUIET_SECONDS``；返回等待的结果与读到的事件。
-
-    维护以 (事件类型, 话题) 计：``started`` 加一，结局减一，没有开始事件的结局（之前超时的维护）
-    不计。话题退役时它的维护不再等：退役之后维护什么也写不下，只有开始事件。
-    """
-    window: list[dict[str, Any]] = []
-    pending: collections.Counter[tuple[str, str]] = collections.Counter()
-    started = time.monotonic()
-    quiet_since = started
-    while True:
-        for event in events.read():
-            window.append(event)
-            topic_id = event.get("topic_id")
-            if event["event_type"] == "topic.settled" and (event.get("data") or {}).get("retired"):
-                for key in [key for key in pending if key[1] == topic_id]:
-                    del pending[key]
-            if event["event_type"] not in MAINTENANCE_EVENTS or not topic_id:
-                continue
-            quiet_since = time.monotonic()
-            key = (event["event_type"], topic_id)
-            if event.get("status") == "started":
-                pending[key] += 1
-            elif pending[key] > 0:
-                pending[key] -= 1
-            if pending[key] <= 0:
-                del pending[key]
-        now = time.monotonic()
-        if not pending and now - quiet_since >= QUIET_SECONDS:
-            return {"status": "settled", "seconds": round(now - started, 1)}, window
-        if now - started >= limit:
-            unfinished = sorted(f"{event_type} {topic_id}" for event_type, topic_id in pending)
-            return {
-                "status": "timed_out",
-                "seconds": round(now - started, 1),
-                "pending": unfinished,
-            }, window
-        time.sleep(POLL_SECONDS)
 
 
 def routing(user_message: str, window: list[dict[str, Any]]) -> dict[str, Any]:
@@ -511,7 +436,7 @@ def import_turn(
     window: list[dict[str, Any]] = []
     pool: list[dict[str, Any]] | None = None
     try:
-        wait, window = wait_for_maintenance(instance.events, wait_seconds)
+        wait, window = wait_for_maintenance(instance.events, wait_seconds, QUIET_SECONDS)
         pool = instance.pool()
     finally:
         row.update(

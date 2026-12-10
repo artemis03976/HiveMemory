@@ -579,6 +579,90 @@ async def list_memories(
             return result
 
 
+# 话题的维护：写进展记录与命名。它们开始时发结局为 started 的事件，之后发写下或失败的结局。
+MAINTENANCE_EVENTS = frozenset({"topic.progress_recorded", "topic.named"})
+MAINTENANCE_POLL_SECONDS = 0.2
+
+
+class EventTail:
+    """增量读取试验实例的运行时事件文件，只读完整的行。
+
+    文件在本地午夜切分：旧文件改名为带日期后缀的文件，新文件从头写起。读到文件比上次读到的位置
+    短时，先读完切出去的那个文件，再从新文件的开头读。
+    """
+
+    def __init__(self, path: Path) -> None:
+        self._path = path
+        self._offset = path.stat().st_size
+
+    def read(self) -> list[dict[str, Any]]:
+        events: list[dict[str, Any]] = []
+        if self._path.stat().st_size < self._offset:
+            rotated = sorted(self._path.parent.glob(self._path.name + ".*"))[-1]
+            events.extend(self._read_from(rotated))
+            self._offset = 0
+        events.extend(self._read_from(self._path))
+        return events
+
+    def _read_from(self, path: Path) -> list[dict[str, Any]]:
+        events = []
+        with path.open("rb") as stream:
+            stream.seek(self._offset)
+            for line in stream:
+                if not line.endswith(b"\n"):
+                    break
+                self._offset += len(line)
+                events.append(json.loads(line))
+        return events
+
+
+def wait_for_maintenance(
+    events: EventTail, limit: float, quiet: float
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """等到没有未结束的话题维护、并且之后安静了 ``quiet`` 秒；返回等待的结果与读到的事件。
+
+    维护以 (事件类型, 话题) 计：``started`` 加一，结局减一，没有开始事件的结局（之前超时的维护）
+    不计。话题退役时它的维护不再等：退役之后维护什么也写不下，只有开始事件。
+    """
+    window: list[dict[str, Any]] = []
+    pending: collections.Counter[tuple[str, str]] = collections.Counter()
+    started = time.monotonic()
+    quiet_since = started
+    while True:
+        for event in events.read():
+            window.append(event)
+            topic_id = event.get("topic_id")
+            if event["event_type"] == "topic.settled" and (event.get("data") or {}).get("retired"):
+                for key in [key for key in pending if key[1] == topic_id]:
+                    del pending[key]
+            if event["event_type"] not in MAINTENANCE_EVENTS or not topic_id:
+                continue
+            quiet_since = time.monotonic()
+            key = (event["event_type"], topic_id)
+            if event.get("status") == "started":
+                pending[key] += 1
+            elif pending[key] > 0:
+                pending[key] -= 1
+            if pending[key] <= 0:
+                del pending[key]
+        now = time.monotonic()
+        if not pending and now - quiet_since >= quiet:
+            return {"status": "settled", "seconds": round(now - started, 1)}, window
+        if now - started >= limit:
+            unfinished = sorted(f"{event_type} {topic_id}" for event_type, topic_id in pending)
+            return {
+                "status": "timed_out",
+                "seconds": round(now - started, 1),
+                "pending": unfinished,
+            }, window
+        time.sleep(MAINTENANCE_POLL_SECONDS)
+
+
+def memory_text(memory: dict[str, Any]) -> str:
+    """管理接口返回的一条记忆交给评测的文本：标题、摘要与正文。"""
+    return f"{memory['title']}\n{memory['summary']}\n{memory['content']}"
+
+
 def usage_records(run_dir: Path) -> list[dict[str, Any]]:
     """试验实例调用模型的用量，取自运行时事件：一个事件中的一个模型一条。
 

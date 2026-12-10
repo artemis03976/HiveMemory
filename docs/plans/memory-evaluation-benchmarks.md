@@ -8,6 +8,7 @@ code_paths:
   - src/hivememory_lab/replay/short_term.py
   - src/hivememory_lab/eval/history_import.py
   - src/hivememory_lab/eval/halumem.py
+  - src/hivememory_lab/eval/merit.py
   - src/hivememory_lab/instance.py
   - src/hivememory/system/services/import_bus/models.py
   - src/hivememory/mcp_server/server.py
@@ -21,7 +22,7 @@ last_reviewed: 2026-12-10
 
 ## 0. 文档性质
 
-本文属于记忆核心，用公开评测集与 agent 工作流数据检验记忆核心的设计：候选评测集、接入 HiveMemory 要解决的问题，以及评测在评判分层中的位置。正文是已定的设计，候选设计标“候选”。第 3 节的外部评测集只依据论文摘要与数据页整理（检索于 2026-11-16），没有读全文，也没有复现其中的任何数字。
+本文属于记忆核心，用公开评测集与 agent 工作流数据检验记忆核心的设计：候选评测集、接入 HiveMemory 要解决的问题，以及评测在评判分层中的位置。正文是已定的设计，候选设计标“候选”。第 3 节的外部评测集只依据论文摘要与数据页整理（检索于 2026-11-16），没有读全文，也没有复现其中的任何数字；MERIT 一行另按它的代码仓库核对过（2026-12-10）。
 
 ## 1. 出发点
 
@@ -58,7 +59,7 @@ last_reviewed: 2026-12-10
 | [DreamBench-SWE](https://arxiv.org/abs/2608.20664)（2026-08） | 多次编码会话，后面的任务依赖前面会话中推不出来的细节，并检查是否用了过时的记忆；由可执行的隐藏测试判分 | 代码在 GitHub 发布；单作者 |
 | [VibeMemBench](https://arxiv.org/abs/2609.23570)（2026-09） | 记忆系统能否帮编码 agent 在真实仓库上完成任务；4 个记忆系统与 3 个求解器的 12 种组合中，11 种不如不用记忆 | 没有找到发布的数据 |
 | [SWE-ContextBench](https://arxiv.org/abs/2602.08316)（2026-02） | 相关的 SWE-Bench 任务组成序列，看能否复用此前轨迹中的经验 | 论文 |
-| [MERIT](https://arxiv.org/abs/2609.05441)（2026-09） | 带工具的 agent 按世界的最终状态判成败，并计量每次记忆操作的成本；检索到正确值之后，agent 只有约 55% 的情况据此行动 | 论文称发布了评测框架与全部轨迹 |
+| [MERIT](https://arxiv.org/abs/2609.05441)（2026-09） | 带工具的 agent 按世界的最终状态判成败，并计量每次记忆操作的成本；检索到正确值之后，agent 只有约 55% 的情况据此行动 | 代码、全部结果与轨迹在 [GitHub](https://github.com/smshweta/merit-bench) 发布（MIT）；只需要 Python 与 SQLite |
 
 **没有标注的轨迹数据**：例如 [Open-SWE-Traces](https://huggingface.co/datasets/nvidia/Open-SWE-Traces)（约 20.7 万条 OpenHands 与 SWE-agent 轨迹）。它们没有题目，可以作为回放脚本的输入，检验被动生成在 owner 自己的会话之外产出什么；但都是自动运行的单个任务，没有真人参与，也不跨会话。
 
@@ -78,13 +79,15 @@ last_reviewed: 2026-12-10
 |:---|:---|:---|
 | 生成质量，逐个环节 | HaluMem | 抽取得全不全、对不对，更新时有没有编造；对应生成核心与被动结算，也补上类型体系回放测不了的“写得对不对” |
 | 单轮底线：不交记忆税 | LongMemEval S 版，分层抽样 | 与“全部历史直接交给模型”对照；知识更新与拒答对应修订与“不知道就说不知道”；LoCoMo 只用来和已发表的系统横向比较 |
-| 记忆是否改变行动 | MemoryArena 或 DreamBench-SWE | 按任务成败判分，对应统一对话与长程 agent 工作的方向；DreamBench-SWE 的场景最接近 owner 日常的编码会话 |
+| 记忆是否改变行动 | MERIT（第 6.2 节）；之后 MemoryArena 或 DreamBench-SWE | 按任务成败判分，对应统一对话与长程 agent 工作的方向；DreamBench-SWE 的场景最接近 owner 日常的编码会话 |
 | 长程 | owner 的日常使用 | 评测集代替不了 |
 
-- 候选顺序：HaluMem → LongMemEval S 版（分层抽样）→ MemoryArena 或 DreamBench-SWE → LoCoMo。
+- 候选顺序：HaluMem → MERIT → LongMemEval S 版（分层抽样）→ MemoryArena 或 DreamBench-SWE → LoCoMo。
 - [轻量化 Idea](../ideas/lightweight-footprint.md)需要的检索评测集（更轻的嵌入与重排方案损失多少质量）也可以从这里取。
 
-## 6. 首个评测切片
+## 6. 评测切片
+
+### 6.1 首个评测切片：HaluMem
 
 **设计**：
 
@@ -107,6 +110,65 @@ last_reviewed: 2026-12-10
 - 被判为更新幻觉的样本中，生成模型编出事实的只占少数，主要是两类：被推翻的旧事实没有撤下或标为过时（一次性生成的合并只融合相似的记忆，馆长不修订旧记忆），以及新值没有写进库、检索到的旧值被判为幻觉。数据本身也有噪声：数值类的更新要点中约三分之一的新值在该次会话的对话里没有出现。
 - 这次评测之后，馆长可以修订已有记忆，三条更新路径改用编辑集（[记忆生成](../patchouli/generation.md#34-编辑集修订已有记忆的共同形式)第 3.4 节）；改动之后的第二次评测没有跑完，还没有对照。
 - 运行目录、逐项数字、预注册与结论的核对、以及上面的归因在开发 checkout 的 `.hivememory/lab/`（运行目录 `runs/eval1-*` 与账本 `ledger.md`），不进仓库。
+
+### 6.2 第二个评测切片：MERIT
+
+**为什么是它**：MERIT 是第 5 节“记忆是否改变行动”这一层的首个评测集。它要 agent 记住的值以及这些值后来的改动，都由（脚本模拟的）用户亲口说出；助手复述的内容不当作真值；成败按世界的终态判定，不用 LLM 评判。因此它与生成者的旁观者原则（[记忆生成](../patchouli/generation.md#3-三种生成模式)第 3 节）没有 HaluMem 那样的口径冲突。它的环境只需要 Python 与 SQLite，不用搭外部服务。
+
+**它测什么**：
+- **世界与 episode**：三个领域（客服、运维、个人助理）各有一个 SQLite 世界，agent 用工具改动它。
+- **任务序列**：一个任务序列（arc）有 4–6 个 episode。用户先在某个 episode 说出一个值，并交代先别执行；之后可能改口；再后面的 episode 要 agent 用当前的值完成操作。每个 episode 单独判分：看它是否把世界改到了目标状态。
+- **难度**：
+  - easy：记一个值；
+  - medium：记几个值；
+  - hard：值中途改过；
+  - implicit：改口时没有明说取代了旧值。
+- **arc 的生成**：由 seed 确定，同一个 seed 得到同一批 arc。
+- **自带的对照**：MERIT 自带几种记忆条件作对照。
+  - C0：不用记忆。它的泄漏检查保证，依赖记忆的任务这时做不成。
+  - C1：把之前的全部交互原样放回。
+  - C2–C5：检索、摘要、结构化事实，以及它们的混合。
+
+**设计**：
+- **接入方式**：HiveMemory 作为 MERIT 的一个记忆条件（下称 HM）接入，在 MERIT 的运行器里注册。判分、模拟用户、agent 循环与结果格式都用 MERIT 自己的。
+- **写入**：每个 episode 结束后，把它的交互按轮经 Import Bus 导入；等这些轮次开始的话题维护（命名）结束，再沉淀全部话题、等生成结束，这样下一个 episode 才读得到新记忆。
+  - 先等命名，是因为日常使用中话题早在沉淀之前就已命名；命名还在进行时沉淀，话题离开话题池，命名的结果与它调用模型的用量都不会记下。
+  - 一条用户消息开一轮；工具调用及其结果、助手的回复都作为这一轮的事件。
+  - MERIT 在交互开头附上了 HiveMemory 上一次交出的记忆，导入前去掉，免得生成者把读回的记忆当成新内容再写一遍。
+- **读取**：每个 episode 开始前，用这个 episode 的用户消息检索记忆，按相关度依次拼进标题、摘要与正文，填满与 MERIT 其他条件相同的字符预算。
+  - 检索走管理路由：只按稠密向量排序，不设阈值，不经重排，返回全文。
+  - 生产的检索链路（混合召回、重排、只交索引行的 MCP 检索）不在这里测，之后单独评测；所以 MERIT 的结果只反映写出的记忆，不作为检索方式的证据。
+- **隔离**：每个 arc 一个独立的 Workspace（试验实例中的一个用户），arc 之间互不可见。
+- **结算方式**：用馆长，它是生成的开发主力；不跑一次性生成。
+- **agent 模型**：agent 用 GPT-6 Luna，关闭推理。
+  - MERIT 发布的结果用的是 GPT-4.1 mini，它将于 2027-01-14 关停（[OpenAI 弃用公告](https://developers.openai.com/api/docs/deprecations)），之后无法再用它重复对照。
+  - 因此基线用 Luna 在同一批 arc 上重跑。C0 与 C1 在记忆一侧不调模型，第一批只跑这两个。
+  - MERIT 发布的数字只用来核对大致形状（C0 接近零，C1 明显更高），不按 arc 逐个配对。
+  - agent 系统提示词在记忆之前加一句照抄要求：复述会话或笔记中的值时一字不差。MERIT 按字面量判消息类任务，agent 自己改写数值的写法（例如加千位分隔符）就会被判错，而且改不改写随上下文变化。照抄之后，字面量对不上只可能来自 agent 读到的输入；HM 的输入是 HiveMemory 写出的记忆，所以这时的判错说明记忆没有保住原话。这是对 MERIT 协议的改动，三个条件相同。
+- **代码位置**：适配在 `src/hivememory_lab/eval/merit.py`，入口是 `scripts/eval/merit_eval.py`，复用试验实例和驱动它的请求。MERIT 不进仓库：克隆到开发 checkout 的 `.hivememory/lab/datasets/` 并钉住提交，运行时由参数给出目录、加进导入路径。
+- **审批**：跑任何东西之前（包括冒烟），先有一份经 owner 审过的设计报告。
+
+**候选**（默认值，评审时调整）：
+- **第一批**：
+  - 跑 hard 与 implicit 两档、三个领域，每格 10 个 arc，只跑 seed 0，共 300 个 episode，也就是 300 次结算。
+- **读取的数量**：读取取前 10 条，字符预算 4,000。
+- **不支持续跑**：MERIT 的续跑会把中断的 arc 从头重跑，而那个 arc 的 Workspace 里已经有记忆了；遇到续跑直接拒绝。
+- **不跑腐化实验**：腐化实验要直接改写记忆库里的记录，HiveMemory 没有对应的入口。
+- **花费**：HiveMemory 一侧的生成与路由用量取自试验实例的运行时事件，按实验场的价格另算；不填进 MERIT 的记忆侧花费，因为它按自己的价格表计算。
+- **依赖**：MERIT 让 litellm 重试，litellm 重试时要用 tenacity。运行前把它装进开发环境（`uv pip install tenacity`），不写进锁文件：CI 固定的 uv 版本比开发机的旧，新版写出的锁文件格式不同。
+- **文档**：用法写进帮助文档。
+
+**读数时注意**：
+- **字面量匹配**：MERIT 判“记忆里有没有这个事实”，是在交出的文本里找标准值的字面量。生成者如果换了数值的写法（比如把分写成美元），这一项会偏低，成败不受影响。
+- **待办语气**：用户说出值时常带着“先别执行”的待办语气。生成原则里“不写一项工作做到哪了”这一条如果读得太宽，值就会丢，这正是这个切片要观察的。
+- **模拟 agent**：MERIT 自带的模拟 agent 只认它自己的记忆格式。对 HM 来说，它只能验证流程能跑通，不作为分数。
+
+**现状**：
+- **实现**：适配已经实现（[`eval/merit.py`](../../src/hivememory_lab/eval/merit.py)，入口 `scripts/eval/merit_eval.py`），还没有运行过，帮助文档也还没写。
+- **MERIT 克隆**：在开发 checkout 的 `.hivememory/lab/datasets/merit-bench`，提交 `6ba67055`，只检出代码，不含它发布的运行数据。
+- **离线核对**：
+  - 用 MERIT 发布的 150 个 episode 记录（d2 的 hard 档，只取记忆块里不含原始记录的 C0、C3、C4 三种条件）检查拆分：拆出的 207 轮都满足 Import Bus 的轮次契约，280 个工具调用的名字与参数都与记录中实际执行的一致。
+  - 按第一批的范围生成 arc，得到 60 个互不重复的 Workspace。
 
 ## 7. 评判方式（候选）
 

@@ -88,9 +88,9 @@ from hivememory.prompts.transcript import GenerationTranscriptBuilder
 from hivememory.utils.json_parser import JSONParseError, parse_llm_json
 from hivememory_lab.common import REPO_ROOT, code_version, read_jsonl, sha256_hex
 from hivememory_lab.eval.halumem import judge as halumem_judge
-from hivememory_lab.eval.halumem import load_users, memory_text, replay_library, user_id
+from hivememory_lab.eval.halumem import load_users, replay_library, user_id
 from hivememory_lab.eval.halumem import metrics as halumem_metrics
-from hivememory_lab.instance import ROUTING_EVENT, data_root, usage_records
+from hivememory_lab.instance import ROUTING_EVENT, data_root, memory_text, usage_records
 from hivememory_lab.judge import complete_with_backoff, is_recheck
 from hivememory_lab.models import default_generation_model, model_params
 from hivememory_lab.runtime_events import read_runtime_events
