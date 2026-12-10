@@ -76,8 +76,8 @@ from pathlib import Path
 from typing import Any
 
 from halumem_eval import load_users, memories_for_judge, memory_text, user_id
-from replay.common import code_version, read_jsonl, sha256_hex
-from trial_instance import data_root, usage_records
+from replay.common import code_version, read_jsonl, read_runtime_events, sha256_hex
+from trial_instance import ROUTING_EVENT, data_root, usage_records
 
 from hivememory.config.app import load_default_config, provider_credentials_from_env
 from hivememory.core.models import ActorIdentity, LogicalBlock, TurnEvent, TurnRecord
@@ -927,6 +927,28 @@ def librarian_counts(run_dir: Path) -> dict[str, int]:
     return dict(counts)
 
 
+def routing_outcomes(run_dir: Path) -> dict[str, int]:
+    """话题路由的三种结局各几次。
+
+    ``routing_fallback`` 是路由一步超时或出错之后兜底（它会改变话题的划分，调用被放弃时用量不可知），
+    ``routing_called`` 是调用了路由模型并拿到回复，``routing_skipped`` 是没有调用路由模型：用户消息
+    为空的轮次续接上一轮的话题。
+    """
+    counts = collections.Counter[str]()
+    paths = (data_root(run_dir) / "logs").glob("runtime-events.jsonl*")
+    for event in read_runtime_events(paths):
+        if event.get("event_type") != ROUTING_EVENT:
+            continue
+        data = event.get("data") or {}
+        if any(f.get("step_id") == "topic_routing" for f in data.get("fallbacks") or []):
+            counts["routing_fallback"] += 1
+        elif data.get("topic_routing_usage"):
+            counts["routing_called"] += 1
+        else:
+            counts["routing_skipped"] += 1
+    return {key: counts[key] for key in ("routing_called", "routing_fallback", "routing_skipped")}
+
+
 def run_metrics(
     eval_dir: Path,
     definition: dict[str, Any],
@@ -968,6 +990,7 @@ def run_metrics(
     totals["judge_dollars"] = sum(judged_cost(prices, row) for row in rows) if prices else None
     totals["unpriced_usage"] = sum(bucket["unpriced"] for bucket in usage.values())
     totals.update(librarian_counts(run_dir))
+    totals.update(routing_outcomes(run_dir))
     totals["recheck_difference"] = recheck_difference(rows)
     totals["invalid_judgements"] = sum(not row["valid"] for row in rows)
     return {"totals": totals, "by_user": by_user}
@@ -1060,6 +1083,9 @@ REPORT_ROWS = [
     ("settlements", "馆长沉淀次数", "count"),
     ("steps", "馆长步数", "count"),
     ("revised", "馆长修订条数", "count"),
+    ("routing_called", "路由：调用并拿到回复", "count"),
+    ("routing_fallback", "路由：超时或出错后兜底", "count"),
+    ("routing_skipped", "路由：没有调用（空消息续接）", "count"),
     ("generation_tokens", "生成 token", "count"),
     ("generation_dollars", "生成花费（美元）", "dollars"),
     ("maintenance_dollars", "话题维护花费（美元）", "dollars"),
