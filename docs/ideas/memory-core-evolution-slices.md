@@ -11,9 +11,12 @@ related_current:
   - docs/patchouli/memory-library.md
 related_docs:
   - docs/ideas/memory-three-tier-architecture.md
+  - docs/plans/sqlite-memory-record-store.md
   - docs/plans/memory-flow-write-path.md
   - docs/plans/memory-library-shape-and-index.md
   - docs/evaluation/memory-evaluation.md
+  - docs/evaluation/halumem-2026-12-09.md
+  - docs/evaluation/merit-2026-12-11.md
   - docs/plans/topic-opened-by-explicit-request.md
   - docs/ideas/memory-confidence.md
   - docs/ideas/memory-type-system.md
@@ -24,7 +27,7 @@ related_docs:
   - docs/todo/perception-familiar-split-by-mechanism.md
   - docs/todo/query-understanding-prefix-cache.md
   - docs/todo/update-base-version-and-base-changed-hint.md
-last_reviewed: 2026-12-09
+last_reviewed: 2026-12-11
 ---
 
 # 记忆核心：v0.8.2 之后的候选演进切片
@@ -63,8 +66,8 @@ last_reviewed: 2026-12-09
 
 | 切片 | 核心目标 | 主要依赖 | 对应的计划 / 阻塞 |
 | :--- | :--- | :--- | :--- |
-| 切片 0 | 补齐馆长（编辑集版）的 HaluMem 复测与日常花费基线 | 无（仅基于现状运行） | [记忆评测](../evaluation/memory-evaluation.md)、[馆长花费基线](../governance/baselines/librarian-cost-and-model-usage-observation-2026-12-09.md) |
-| 切片 1 | 引入事务型记录系统底座，Qdrant 退化为可重建热索引，冷热归档状态化 | 无 | 解开 [中期库计划](../plans/memory-library-shape-and-index.md) 的 `storage-form` |
+| 切片 0 | 补齐馆长（编辑集版）的 HaluMem 复测、MERIT 评测与日常花费基线（已完成） | 无（仅基于现状运行） | [HaluMem 复测](../evaluation/halumem-2026-12-09.md)、[MERIT 评测](../evaluation/merit-2026-12-11.md)、[馆长花费基线](../governance/baselines/librarian-cost-and-model-usage-observation-2026-12-09.md) |
+| 切片 1 | 引入 SQLite 记录系统底座，Qdrant 退化为可重建热索引，冷热归档状态化（已成型为 Plan） | 无 | [SQLite 记录系统底座与派生热索引](../plans/sqlite-memory-record-store.md)（`storage-form` 已关闭） |
 | 切片 2 | 退役话题留存为经历节点并与记忆挂钩，接通短 → 中时间轴 | 切片 1 | [中期库计划](../plans/memory-library-shape-and-index.md) 时空图索引第一步 |
 | 切片 3 | 补齐馆长生产缺口并评估替代 `one_shot`，对齐主动写入与被动结算 | 切片 0（切片 1 可提供原子提交） | 解开 [写入链路计划](../plans/memory-flow-write-path.md) 的 `path-meet` |
 | 切片 4 | 补齐置信度、修订原因、删除记录、长期指令与取代边消费，建立反馈信号 | 切片 1、3 | [置信度 Idea](./memory-confidence.md)、[中期库计划](../plans/memory-library-shape-and-index.md) |
@@ -73,26 +76,19 @@ last_reviewed: 2026-12-09
 
 ---
 
-### 切片 0：馆长写入主线的基线摸底
+### 切片 0：馆长写入主线的基线摸底（已完成）
 
-- **解决什么问题**：当前默认沉淀仍是已冻结的 `one_shot`，许多登记的痛点（被动提取膨胀、dense top-1 误合并、折叠复杂度）都来自旧机制；而新机制“馆长 + 编辑集修订”合入后，既没有在 HaluMem 上复测更新幻觉率与准确度，也没有在日常材料上统计步数、前缀缓存命中率与费用。
-- **范围（候选）**：
-  - 跑完编辑集修订之后的 HaluMem 对照评测，与第一次评测结果并排对照；
-  - 从使用馆长的日常实例日志汇总每次沉淀的步数、请求数、输入与缓存命中 token 及实际花费，结果见[馆长花费基线](../governance/baselines/librarian-cost-and-model-usage-observation-2026-12-09.md)。
-- **产出与决策作用**：直接回答“馆长目前是否足以接替 `one_shot` 成为默认主线”，并定位真实瓶颈（成本、提示词、还是缺少索引找不准旧记忆）。本切片不改生产架构，无需单独立项。
+- **解决什么问题**：当前默认沉淀仍是已冻结的 `one_shot`，许多登记的痛点（被动提取膨胀、dense top-1 误合并、折叠复杂度）都来自旧机制；而新机制“馆长 + 编辑集修订”合入后，需要补齐 HaluMem 复测、真实使用行为评测与日常花费基线。
+- **已完成产出**：
+  - 编辑集版馆长的 HaluMem 复测（[2026-12-09 报告](../evaluation/halumem-2026-12-09.md)）；
+  - 接入 MERIT 观察 agent 在低难度任务中主动使用记忆的行为基线（[2026-12-11 报告](../evaluation/merit-2026-12-11.md)）；
+  - 日常实例馆长步数、前缀缓存命中与费用统计（[馆长花费基线](../governance/baselines/librarian-cost-and-model-usage-observation-2026-12-09.md)）。
+- **结论作用**：证实馆长与提示词收敛在低难度与基准抽取上已有稳定基线，下一步瓶颈转向存储与检索解耦（切片 1）及馆长生产缺口收口（切片 3）。
 
-### 切片 1：事务型记录系统底座与冷热状态化
+### 切片 1：事务型记录系统底座与冷热状态化（已升级为成型 Plan）
 
-- **解决什么问题**：当前 Qdrant 兼任真相库与检索索引，导致归档/复活非事务、合并非事务、馆长多条提交非原子、关系层无双向索引与边属性，也迫使长期归档以独立文件库存在。
-- **范围（候选）**：
-  - 引入嵌入式事务型记录系统（如 SQLite）保存记忆原子、版本元数据、活跃/休眠状态（`active` / `dormant`）、断定边（`supersedes` / `contradicts` 及判定来源/证据属性）与用户删除记录；
-  - Qdrant 退化为可随时丢弃重建的派生热检索索引，套用“同事务标脏、查询/后台修复”机制；
-  - 中期低活跃退出热索引改为状态切至 `dormant` 并从热索引移除，取消跨库文件搬运式归档；同步清理无生产使用方的 `RelationLayer` 载荷字段；
-  - 支持馆长单次结算的多条新建与修订整体原子提交。
-- **升级为 Plan 的条件**：
-  - 正式拍板 `storage-form`（确认保留唯一写入者边界，以及正文存库或只读导出形式）；
-  - 明确存量 Qdrant 数据与旧冷存归档文件的迁移与回滚方案；
-  - 明确向量索引重建与一致性校验的最小契约。
+- **升级去向**：`storage-form` 已关闭（存储与索引彻底分离：SQLite 记录系统为真相，Qdrant 退化为可随时重建的派生热检索索引），本切片的单 PR 详细设计、迁移方案与验收标准已升级为 [SQLite 记录系统底座与派生热索引](../plans/sqlite-memory-record-store.md)。
+- **留待后续切片的部分**：断定边（`supersedes` / `contradicts`）表留待切片 4 有真实生产读写方时按增量迁移添加；馆长整次结算多条记忆的整批原子提交留待切片 3，切片 1 先落地单事务原子合并与最小 `deleted_memories` 表。
 
 ### 切片 2：退役话题保留为经历节点，接通短 → 中时间轴
 

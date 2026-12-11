@@ -23,7 +23,7 @@ related_docs:
   - docs/patchouli/perception.md
   - docs/archive/ideas/unified-interaction-memory.md
   - docs/ideas/short-term-memory-and-context-compaction.md
-last_reviewed: 2026-12-10
+last_reviewed: 2026-12-11
 ---
 
 # 记忆核心：写入链路
@@ -227,5 +227,3 @@ last_reviewed: 2026-12-10
 - 选项乙：写入即同步点，未封口的部分轮次先导入话题。写入者的工作记忆真正追平，但要先回答长 Turn Idea 中开放交互、封口与迟到事件的问题。
 - 选项丙：材料保持现状，只以来源链接补够不到的背景。改动最小，不解决正文缺背景。
 - 影响：主动写入的质量、Import Bus 与 MCP 写入的契约、长 turn 的封口语义。按 v0.8 的顺序，主动写入排在被动生成之后（[ROADMAP](../ROADMAP.md) 第 3 节）。
-
-- storage-form：见[记忆核心：中期库的形状、索引与维护](./memory-library-shape-and-index.md)
