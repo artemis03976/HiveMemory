@@ -18,7 +18,7 @@ import sys
 from collections.abc import Iterator
 from pathlib import Path
 
-from replay.common import read_runtime_events
+from hivememory_lab.runtime_events import read_runtime_events
 
 CORRELATION_FIELDS = ("task_id", "process_id", "topic_id", "trace_id", "agent_run_id")
 

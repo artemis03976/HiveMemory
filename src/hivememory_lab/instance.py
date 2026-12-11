@@ -20,8 +20,9 @@ checkout 的 ``data/model_cache``，不重复下载。Qdrant 取 ``.hivememory/d
 来源允许 Claude Code 与 Codex 两个缺省 Agent。开着生成的历史导入（规格的 ``history_generation``）
 不关闭记忆提取，其余相同：沉淀照常按积量与池满腾位置发生，导入方在窗口末尾沉淀话题池中剩下的话题。
 
-``settle_and_drain`` 与 ``list_memories`` 是驱动试验实例的脚本共用的两个管理请求：沉淀话题池中的
-全部话题并等生成任务结束，以及读出一个 Workspace 的全部记忆。
+驱动试验实例的各评测集适配共用这里的 HTTP 请求：``InstanceClient`` 按轮导入对话、以管理凭据读取与
+检索一个用户的 Workspace；``settle_and_drain`` 沉淀话题池中的全部话题并等生成任务结束；
+``list_memories`` 读出一个 Workspace 的全部记忆。
 
 子命令：
 
@@ -31,8 +32,8 @@ checkout 的 ``data/model_cache``，不重复下载。Qdrant 取 ``.hivememory/d
 - ``status``：打印实例的规格，以及端口上是否有服务；
 - ``delete``：删除整个运行目录；实例还在运行时拒绝。
 
-评测脚本（例如 ``halumem_eval.py``）直接调用 ``create`` 与 ``run_instance``，一次运行内自己
-启动与停止实例。
+评测（例如 ``hivememory_lab.eval.halumem``）直接调用 ``create`` 与 ``run_instance``，一次运行内
+自己启动与停止实例。手动操作时运行 ``python scripts/eval/trial_instance.py <子命令> <运行目录>``。
 """
 
 from __future__ import annotations
@@ -60,7 +61,7 @@ import httpx
 import yaml
 from dotenv import dotenv_values
 
-REPO_ROOT = Path(__file__).resolve().parents[1]
+REPO_ROOT = Path(__file__).resolve().parents[2]
 MODEL_CACHE = REPO_ROOT / "data" / "model_cache"
 DEV_ENV = REPO_ROOT / ".hivememory" / "dev.env"
 
@@ -113,6 +114,8 @@ SETTLE_TIMEOUT_SECONDS = 1800
 SETTLE_POLL_SECONDS = 2
 UNFINISHED_TASK_STATUSES = frozenset({"pending", "running"})
 MEMORY_PAGE_SIZE = 100
+# 导入一轮遇到连接失败或 5xx 时最多尝试的次数，两次之间依次等 2、4、8 秒。
+IMPORT_ATTEMPTS = 4
 
 # 带模型用量的运行时事件，按用量的去处：生成任务的终态与话题维护的结局带 ``model_usage``（按模型
 # 标识分开），话题路由完成的事件带 ``topic_routing_usage``（不带模型标识）。
@@ -168,7 +171,7 @@ class InstanceEndpoints:
 
 
 class TrialInstanceError(RuntimeError):
-    """试验实例无法建立、启动或停止；信息直接给出原因。"""
+    """试验实例无法建立、启动或停止，或驱动它的一个请求失败；信息直接给出原因。"""
 
 
 def data_root(run_dir: Path) -> Path:
@@ -350,7 +353,9 @@ def _inherited_env() -> dict[str, str]:
 
 
 def _spawn(command: list[str], *, cwd: Path, env: dict[str, str], log: Path) -> subprocess.Popen:
-    flags = subprocess.CREATE_NEW_PROCESS_GROUP if sys.platform == "win32" else 0
+    flags = 0
+    if sys.platform == "win32":
+        flags = subprocess.CREATE_NEW_PROCESS_GROUP
     with log.open("ab") as output:
         return subprocess.Popen(
             command,
@@ -483,6 +488,58 @@ async def _get_json(
     return response.json()
 
 
+@dataclass(frozen=True)
+class InstanceClient:
+    """运行中的试验实例的 HTTP 接口：导入以导入来源认证、声明规格中唯一的 Agent，其余以管理凭据、
+    按用户的 Workspace。"""
+
+    http: httpx.AsyncClient
+    endpoints: InstanceEndpoints
+    agent_id: str
+
+    async def import_turn(self, user: str, body: dict[str, Any]) -> dict[str, Any]:
+        """导入一轮；连接失败与 5xx 退避重试，422 与 413 作为拒绝返回，其余 4xx 停下。"""
+        headers = {
+            "Authorization": f"Bearer {self.endpoints.import_token}",
+            "X-Principal-ID": self.endpoints.principal_id,
+            "X-User-ID": user,
+        }
+        for attempt in range(IMPORT_ATTEMPTS):
+            try:
+                response = await self.http.post("/api/v1/import/turns", json=body, headers=headers)
+            except httpx.TransportError as error:
+                if attempt == IMPORT_ATTEMPTS - 1:
+                    raise TrialInstanceError(f"导入连接失败: {type(error).__name__}") from error
+            else:
+                if response.status_code == 200:
+                    accepted: dict[str, Any] = response.json()
+                    return accepted
+                if response.status_code in (413, 422):
+                    return {"status": "rejected", "detail": response.text[:500]}
+                if response.status_code < 500:
+                    raise TrialInstanceError(
+                        f"导入被拒绝 {response.status_code}: {response.text[:500]}"
+                    )
+                if attempt == IMPORT_ATTEMPTS - 1:
+                    raise TrialInstanceError(
+                        f"导入失败 {response.status_code}: {response.text[:500]}"
+                    )
+            await asyncio.sleep(2 ** (attempt + 1))
+        raise AssertionError("unreachable")
+
+    async def get(self, user: str, path: str, **params: Any) -> Any:
+        return await _get_json(self.http, path, management_headers(self.endpoints, user), **params)
+
+    async def search(self, user: str, query: str, *, limit: int) -> list[dict[str, Any]]:
+        """以管理路由检索一个用户的 Workspace，返回完整的记忆（含正文）。
+
+        管理路由只按稠密向量的相似度排序，不设阈值，也不经重排；与 Agent 经 MCP 检索得到的结果不同。
+        """
+        page = await self.get(user, "/api/v1/memories", query=query, limit=limit)
+        memories: list[dict[str, Any]] = page["memories"]
+        return memories
+
+
 async def settle_and_drain(http: httpx.AsyncClient, headers: dict[str, str]) -> dict[str, int]:
     """沉淀并退役 Workspace 话题池中的全部话题，等到生成任务（含之后的合并任务）都结束。
 
@@ -522,6 +579,90 @@ async def list_memories(
         cursor = page.get("next_cursor")
         if not cursor:
             return result
+
+
+# 话题的维护：写进展记录与命名。它们开始时发结局为 started 的事件，之后发写下或失败的结局。
+MAINTENANCE_EVENTS = frozenset({"topic.progress_recorded", "topic.named"})
+MAINTENANCE_POLL_SECONDS = 0.2
+
+
+class EventTail:
+    """增量读取试验实例的运行时事件文件，只读完整的行。
+
+    文件在本地午夜切分：旧文件改名为带日期后缀的文件，新文件从头写起。读到文件比上次读到的位置
+    短时，先读完切出去的那个文件，再从新文件的开头读。
+    """
+
+    def __init__(self, path: Path) -> None:
+        self._path = path
+        self._offset = path.stat().st_size
+
+    def read(self) -> list[dict[str, Any]]:
+        events: list[dict[str, Any]] = []
+        if self._path.stat().st_size < self._offset:
+            rotated = sorted(self._path.parent.glob(self._path.name + ".*"))[-1]
+            events.extend(self._read_from(rotated))
+            self._offset = 0
+        events.extend(self._read_from(self._path))
+        return events
+
+    def _read_from(self, path: Path) -> list[dict[str, Any]]:
+        events = []
+        with path.open("rb") as stream:
+            stream.seek(self._offset)
+            for line in stream:
+                if not line.endswith(b"\n"):
+                    break
+                self._offset += len(line)
+                events.append(json.loads(line))
+        return events
+
+
+def wait_for_maintenance(
+    events: EventTail, limit: float, quiet: float
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """等到没有未结束的话题维护、并且之后安静了 ``quiet`` 秒；返回等待的结果与读到的事件。
+
+    维护以 (事件类型, 话题) 计：``started`` 加一，结局减一，没有开始事件的结局（之前超时的维护）
+    不计。话题退役时它的维护不再等：退役之后维护什么也写不下，只有开始事件。
+    """
+    window: list[dict[str, Any]] = []
+    pending: collections.Counter[tuple[str, str]] = collections.Counter()
+    started = time.monotonic()
+    quiet_since = started
+    while True:
+        for event in events.read():
+            window.append(event)
+            topic_id = event.get("topic_id")
+            if event["event_type"] == "topic.settled" and (event.get("data") or {}).get("retired"):
+                for key in [key for key in pending if key[1] == topic_id]:
+                    del pending[key]
+            if event["event_type"] not in MAINTENANCE_EVENTS or not topic_id:
+                continue
+            quiet_since = time.monotonic()
+            key = (event["event_type"], topic_id)
+            if event.get("status") == "started":
+                pending[key] += 1
+            elif pending[key] > 0:
+                pending[key] -= 1
+            if pending[key] <= 0:
+                del pending[key]
+        now = time.monotonic()
+        if not pending and now - quiet_since >= quiet:
+            return {"status": "settled", "seconds": round(now - started, 1)}, window
+        if now - started >= limit:
+            unfinished = sorted(f"{event_type} {topic_id}" for event_type, topic_id in pending)
+            return {
+                "status": "timed_out",
+                "seconds": round(now - started, 1),
+                "pending": unfinished,
+            }, window
+        time.sleep(MAINTENANCE_POLL_SECONDS)
+
+
+def memory_text(memory: dict[str, Any]) -> str:
+    """管理接口返回的一条记忆交给评测的文本：标题、摘要与正文。"""
+    return f"{memory['title']}\n{memory['summary']}\n{memory['content']}"
 
 
 def usage_records(run_dir: Path) -> list[dict[str, Any]]:
@@ -583,6 +724,7 @@ def spec_from_args(
         raise TrialInstanceError(
             "用于历史导入的实例固定允许 claude_code 与 codex，不接受 --agent-id"
         )
+    agent_ids: tuple[str, ...]
     if history_import:
         agent_ids = HISTORY_IMPORT_AGENT_IDS
     else:

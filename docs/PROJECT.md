@@ -322,6 +322,7 @@ Agent 使用 `⟪ VERB | TARGET | ARGS ⟫` 在生成中主动检索、读取、
 
 - [Governance](./governance/README.md)：跨版本可靠性、安全和数据模型治理主题及其阶段性基线；
 - [Research](./research/README.md)：外部 Memory、Agent 系统、论文与技术方案的调研需求、证据快照、设计比较和适配分析；
+- [Evaluation](./evaluation/README.md)：记忆评测的评判方式、各层的覆盖与缺口，以及每次评测的读数；
 - [Plans](./plans/README.md)：已经决定要做的工作，从未成型的设计直到实施；
 - [Ideas](./ideas/README.md)：尚未决定做的候选方向与长期假设；
 - [Todo](./todo/README.md)：小范围缺陷和技术债；

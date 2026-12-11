@@ -65,8 +65,6 @@ from pathlib import Path
 from typing import Any, override
 from urllib.parse import parse_qs, urlparse
 
-from replay.common import librarian_model, read_jsonl, upgrade_turn
-
 from hivememory.config.app import load_app_config
 from hivememory.config.patchouli import ExtractorConfig, LibrarianConfig, QdrantConfig
 from hivememory.config.shared import EmbeddingConfig
@@ -89,6 +87,9 @@ from hivememory.infrastructure.storage import QdrantMemoryStore
 from hivememory.memory_library import MidTermMemoryStore, QdrantStorageAdapter
 from hivememory.prompts.transcript import GenerationTranscriptBuilder
 from hivememory.utils.json_parser import JSONParseError, parse_llm_json
+from hivememory_lab.common import read_jsonl
+from hivememory_lab.models import librarian_model
+from hivememory_lab.replay.mid_term import upgrade_turn
 
 logger = logging.getLogger("prompt_workbench")
 

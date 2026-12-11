@@ -3,7 +3,7 @@ title: HiveMemory Documentation Governance
 status: current
 owner: project
 scope: documentation-governance-and-maintenance
-last_reviewed: 2026-11-30
+last_reviewed: 2026-12-11
 ---
 
 # HiveMemory 文档治理与维护规范
@@ -69,7 +69,7 @@ last_reviewed: 2026-11-30
 
 尚未明确收尾的开发分支不构成当前事实。分支中的目标模型、候选职责、接口形状、状态机、生命周期、失败语义、命名与跨系统边界，只能写在 `docs/ideas/`（尚未决定做）、`docs/plans/`（已决定要做，正在成型或实施）或 `docs/todo/`（小范围缺陷、技术债与后续事项）中；`ROADMAP.md` 是规划层入口，写法见第 4.4 节。
 
-进入最终收尾之前，这些内容不得写入或提前同步到事实性文档（根 README、`PROJECT.md`、Architecture、System、各子系统、Contracts、Governance、Help、Frontend 与 Applications）。即使代码已经出现在开发分支中，也不得用“候选设计”“计划中”“尚未实现”“未来将会”等措辞预告；Archive 也不能作为活动设计的临时存放区。设计稿同时满足以下条件后才能晋升为当前事实：
+进入最终收尾之前，这些内容不得写入或提前同步到事实性文档（根 README、`PROJECT.md`、Architecture、System、各子系统、Contracts、Governance、Evaluation、Help、Frontend 与 Applications）。即使代码已经出现在开发分支中，也不得用“候选设计”“计划中”“尚未实现”“未来将会”等措辞预告；Archive 也不能作为活动设计的临时存放区。设计稿同时满足以下条件后才能晋升为当前事实：
 
 1. 分支约定范围内的实现、测试和必要迁移已经完成；
 2. 计划验收项已逐项核对，代码审查未留下会改变公共设计的未决问题；
@@ -101,7 +101,7 @@ last_reviewed: 2026-11-30
 | Architecture | 当前系统如何划分、核心边界和数据关系是什么，跨子系统的机制怎样运作 | `architecture/` |
 | System Design | 顶层系统、共享运行时机制、各子系统与前端当前如何工作 | `system/`、`components/`、`workspace/`、`patchouli/`、`alice/`、`gateway/`、`frontend/` |
 | Protocol & Contract | 子系统如何稳定交互 | `contracts/` |
-| Product & Evidence | 为谁解决什么问题、怎样验证价值 | `applications/` 及评估文档 |
+| Product & Evidence | 为谁解决什么问题、怎样验证价值 | `applications/`（产品规格与用户场景）、`evaluation/`（记忆评测与每次评测的读数） |
 | Help | 如何安装、配置、使用和排障 | `help/` |
 | Roadmap | 接下来验证和交付什么、顺序如何 | `ROADMAP.md` |
 | Governance | 跨版本必须达到哪些质量门槛、当前成熟度和工作包是什么 | `governance/` |
@@ -187,7 +187,7 @@ last_reviewed: YYYY-MM-DD     # 最近一次按代码核对的日期
 - Plan：可选的 `target`（所属的版本或里程碑）与 `depends_on`，成型起另加 `updates`（完成时要更新的当前文档）（[Plans](plans/README.md)）；
 - Idea：`horizon`（`candidate` 或 `long-term`，[Ideas](ideas/README.md)）；
 - 归档文档：`status: archived`、`archived_at`、`implemented_by` 与 `superseded_by`；
-- Governance、Baseline、Research 与 ADR：见对应目录的 README（第 8.1、8.2、9 节）。
+- Governance、Baseline、Research、Evaluation 与 ADR：见对应目录的 README（第 8.1、8.2、8.6、9 节）。
 
 ## 7. 事实文档的写法
 
@@ -256,6 +256,10 @@ Idea 记录尚未决定做的方向：问题具体的候选方向与长期假设
 ### 8.5 Todo
 
 Todo 只适用于范围较小、排期灵活的缺陷或技术债；大型功能和跨系统重构必须形成 Plan。内容要求见 [Todo](todo/README.md)，完成后在收尾时删除（第 10 节）。
+
+### 8.6 Evaluation
+
+HiveMemory 自己的评测：一份评测总览，按治理主题的写法维护评判方式、各层的覆盖与缺口和未排期的评测工作（`governance`）；每次评测一份冻结的评测记录，写明被测代码、数据、设置与读数（`baseline`）。规则见 [Evaluation](evaluation/README.md)。评测记录只陈述一次评测看到了什么，不作设计决定；外部评测集本身的事实放在 Research。
 
 ## 9. 架构决策记录（ADR）
 

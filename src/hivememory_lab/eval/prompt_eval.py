@@ -1,9 +1,11 @@
 """提示词小评测集：在两份冻结的切片上同时运行几组代码、每组几个 seed，判定并汇总。
 
 一组是一个 worktree：它的 venv 中的 hivememory 来自这个 worktree 的 ``src``。试验实例的后端由驱动
-脚本所在的 Python 启动，本脚本用这一组的 venv 运行驱动脚本，于是后端跑的是这一组的代码（提示词）；
-驱动脚本（``halumem_eval.py``、``import_history.py``）、个人配置、模型缓存与判定都来自运行本脚本的
-checkout，几组共用同一套。seed 是同一组的重复运行：生成模型的采样不固定，几次运行之间的差别就是
+所在的 Python 启动，本脚本用这一组的 venv 运行驱动，于是后端跑的是这一组的代码（提示词）；驱动
+（``scripts/eval/`` 下的 ``halumem_eval.py``、``import_history.py`` 与它们在本包中的实现）、个人配置、
+模型缓存与判定都来自运行本脚本的 checkout，几组共用同一套：驱动进程的 ``PYTHONPATH`` 指向本
+checkout 的 ``src``，它导入的 ``hivememory_lab`` 与 ``hivememory`` 都来自这里；试验实例的后端不继承
+``PYTHONPATH``，仍从这一组的 venv 导入这一组的 ``hivememory``。seed 是同一组的重复运行：生成模型的采样不固定，几次运行之间的差别就是
 稳定性。生成队列每个实例同时只执行两个任务，所以每个 seed 有自己的实例，几个实例同时运行。
 
 两份切片：
@@ -49,14 +51,14 @@ checkout，几组共用同一套。seed 是同一组的重复运行：生成模�
 
 用法::
 
-    python scripts/prompt_eval.py prepare D:/Projects/HiveMemory-eval/control <提交>
-    python scripts/prompt_eval.py init .hivememory/lab/<主题>/<版本> --halumem <数据集> --users 15,19,6 --sessions 20 \\
+    python scripts/eval/prompt_eval.py prepare D:/Projects/HiveMemory-eval/control <提交>
+    python scripts/eval/prompt_eval.py init .hivememory/lab/<主题>/<版本> --halumem <数据集> --users 15,19,6 --sessions 20 \\
         --transcripts <快照目录> --since 2026-11-30T00:00:00+08:00 --until 2026-12-01T00:00:00+08:00 \\
         --settle-mode librarian --seeds 3
-    python scripts/prompt_eval.py run <评测目录> --group control=<worktree> --group candidate=<worktree>
-    python scripts/prompt_eval.py judge <评测目录> --judge-model gpt-6-luna --prices <价格文件> \\
+    python scripts/eval/prompt_eval.py run <评测目录> --group control=<worktree> --group candidate=<worktree>
+    python scripts/eval/prompt_eval.py judge <评测目录> --judge-model gpt-6-luna --prices <价格文件> \\
         --stop-dollars 5 --halumem-prompts .hivememory/lab/datasets/halumem/prompts
-    python scripts/prompt_eval.py compare <评测目录> --baseline control --prices <价格文件>
+    python scripts/eval/prompt_eval.py compare <评测目录> --baseline control --prices <价格文件>
 """
 
 from __future__ import annotations
@@ -64,7 +66,6 @@ from __future__ import annotations
 import argparse
 import asyncio
 import collections
-import hashlib
 import json
 import os
 import signal
@@ -77,13 +78,6 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from halumem_eval import judge as halumem_judge
-from halumem_eval import load_users, memory_text, replay_library, user_id
-from halumem_eval import metrics as halumem_metrics
-from replay.common import code_version, read_jsonl, read_runtime_events, sha256_hex
-from trial_instance import ROUTING_EVENT, data_root, usage_records
-
-from hivememory.config.app import load_default_config, provider_credentials_from_env
 from hivememory.core.models import ActorIdentity, LogicalBlock, TurnEvent, TurnRecord
 from hivememory.core.models.model_definition import ModelSelection
 from hivememory.infrastructure.llm.base import LLMRequestParams
@@ -91,11 +85,16 @@ from hivememory.infrastructure.llm.base import LLMRequestParams
 # litellm 经 HiveMemory 的服务模块导入：它在导入之前关掉 litellm 把 .env 写进进程环境的那一步。
 from hivememory.infrastructure.llm.litellm_service import litellm
 from hivememory.prompts.transcript import GenerationTranscriptBuilder
-from hivememory.system.model_registry import ModelRegistry
-from hivememory.system.provider_registry import ProviderRegistry
 from hivememory.utils.json_parser import JSONParseError, parse_llm_json
+from hivememory_lab.common import REPO_ROOT, code_version, read_jsonl, sha256_hex
+from hivememory_lab.eval.halumem import judge as halumem_judge
+from hivememory_lab.eval.halumem import load_users, replay_library, user_id
+from hivememory_lab.eval.halumem import metrics as halumem_metrics
+from hivememory_lab.instance import ROUTING_EVENT, data_root, memory_text, usage_records
+from hivememory_lab.judge import complete_with_backoff, is_recheck
+from hivememory_lab.models import default_generation_model, model_params
+from hivememory_lab.runtime_events import read_runtime_events
 
-REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = REPO_ROOT / "scripts"
 EVAL_FILE = "eval.json"
 DONE_FILE = "prompt_eval.done.json"
@@ -107,11 +106,8 @@ FIRST_BACKEND_PORT = 18800
 QDRANT_PORT_OFFSET = 1000
 WORKFLOW_USER = "owner"
 
-RECHECK_RATIO = 0.1
 # 长记忆可能拆出几十个事实，缺省的输出上限会截断 JSON。
 JUDGE_MAX_OUTPUT_TOKENS = 16000
-# 判官的速率上限按每分钟的输入 token 计，命中缓存的部分也算在内；碰到上限时依次等这么久再试。
-RATE_LIMIT_WAITS = (5, 10, 20, 30, 45, 60, 60, 60)
 LABELS = ("supported", "outdated", "unsupported", "contradicted")
 KINDS = ("assistant_only", "added", "advice", "other")
 LIBRARIAN_LOG = "馆长结算结束: "
@@ -163,7 +159,7 @@ def init(args: argparse.Namespace) -> None:
         if args.transcripts is None or args.since is None or args.until is None:
             raise SystemExit("工作流切片需要 --transcripts、--since 与 --until")
         # 导入脚本在导入时把连接器加进导入路径，只有定义工作流切片时才需要它。
-        from import_history import parse_moment, read_history
+        from hivememory_lab.eval.history_import import parse_moment, read_history
 
         since, until = parse_moment(args.since), parse_moment(args.until)
         history = read_history(transcript_directories(args.transcripts))
@@ -189,7 +185,7 @@ def init(args: argparse.Namespace) -> None:
         "harness": code_version(),
         "slices": slices,
         "settle_mode": args.settle_mode,
-        "generation_model": args.generation_model or load_default_config().patchouli.llm.model_id,
+        "generation_model": args.generation_model or default_generation_model(),
         "seeds": args.seeds,
         "groups": {},
         "ports": {},
@@ -306,7 +302,7 @@ def run_command(
         users = slice_["users"]
         return [
             str(python),
-            str(SCRIPTS / "halumem_eval.py"),
+            str(SCRIPTS / "eval" / "halumem_eval.py"),
             "run",
             slice_["dataset"],
             str(run_dir),
@@ -321,7 +317,7 @@ def run_command(
     transcripts = Path(slice_["transcripts"])
     return [
         str(python),
-        str(SCRIPTS / "import_history.py"),
+        str(SCRIPTS / "eval" / "import_history.py"),
         "run",
         str(run_dir),
         "--claude-code",
@@ -373,16 +369,29 @@ def run_problem(slice_name: str, run_dir: Path) -> str | None:
     return None
 
 
+def driver_env() -> dict[str, str]:
+    """驱动进程的环境：``PYTHONPATH`` 以本 checkout 的 ``src`` 开头。
+
+    驱动由这一组的 venv 运行，这个 venv 指向这一组 worktree 的 ``src``；不改导入路径时，驱动会导入
+    那个 worktree 的 ``hivememory_lab``（较早的提交里没有它），几组的驱动也就不再是同一套。
+    """
+    paths = [str(REPO_ROOT / "src"), os.environ.get("PYTHONPATH", "")]
+    return {**os.environ, "PYTHONPATH": os.pathsep.join(path for path in paths if path)}
+
+
 async def run_one(
     name: str, slice_name: str, command: list[str], run_dir: Path, max_minutes: float
 ) -> None:
     log = run_dir.parent / f"{name}.log"
     started = time.monotonic()
-    flags = subprocess.CREATE_NEW_PROCESS_GROUP if sys.platform == "win32" else 0
+    flags = 0
+    if sys.platform == "win32":
+        flags = subprocess.CREATE_NEW_PROCESS_GROUP
     with log.open("ab") as output:
         process = await asyncio.create_subprocess_exec(
             *command,
             cwd=REPO_ROOT,
+            env=driver_env(),
             stdout=output,
             stderr=subprocess.STDOUT,
             creationflags=flags,
@@ -570,14 +579,14 @@ def cost(
     price = prices.get(model)
     if price is None:
         return None
-    factor = 1.0
+    factor: float = 1.0
     if off_peak := price.get("off_peak"):
         moment = datetime.fromisoformat(timestamp.replace("Z", "+00:00")).astimezone(UTC)
         weekday = moment.weekday() < 5 or not off_peak.get("weekdays_only", False)
         if not (weekday and moment.hour in off_peak["peak_hours_utc"]):
             factor = off_peak["factor"]
     uncached = prompt - cached - cache_write
-    dollars = (
+    dollars: float = (
         uncached * price["input"]
         + cached * price["cached"]
         + cache_write * price.get("cache_write", price["input"])
@@ -600,10 +609,6 @@ def judged_cost(prices: dict[str, dict[str, Any]], row: dict[str, Any]) -> float
     return dollars or 0.0
 
 
-def is_recheck(run_id: str, key: str) -> bool:
-    return hashlib.sha256(f"{run_id}/{key}".encode()).digest()[0] < 256 * RECHECK_RATIO
-
-
 def judge_tasks(eval_dir: Path, definition: dict[str, Any]) -> list[list[dict[str, Any]]]:
     """全部完成的运行要判的忠实调用，按依据分组：同一组的调用共用依据，先发一次写入缓存，其余命中它。
 
@@ -611,7 +616,7 @@ def judge_tasks(eval_dir: Path, definition: dict[str, Any]) -> list[list[dict[st
     """
     groups: list[list[dict[str, Any]]] = []
     dialogue = definition["slices"].get("dialogue")
-    users_data = load_users(Path(dialogue["dataset"])) if dialogue else None
+    users_data = load_users(Path(dialogue["dataset"])) if dialogue else []
     for run_id in completed_runs(eval_dir, definition):
         _, _, slice_name = parse_run_name(run_id)
         run_dir = eval_dir / "runs" / run_id
@@ -625,7 +630,7 @@ def judge_tasks(eval_dir: Path, definition: dict[str, Any]) -> list[list[dict[st
                     faithfulness_tasks(run_id, slice_name, user, history, library.values())
                 )
         else:
-            library = read_jsonl(run_dir / "library.jsonl")
+            library_rows = read_jsonl(run_dir / "library.jsonl")
             export = run_dir / "export"
             sources = (
                 {row["memory_id"]: row for row in read_jsonl(export / "memory_sources.jsonl")}
@@ -638,7 +643,7 @@ def judge_tasks(eval_dir: Path, definition: dict[str, Any]) -> list[list[dict[st
                 else {}
             )
             by_material: dict[tuple[str, ...], list[dict[str, Any]]] = collections.defaultdict(list)
-            for memory in library:
+            for memory in library_rows:
                 ids = memory_interactions(sources.get(memory["id"]))
                 by_material[ids].append(memory)
             for ids, memories in by_material.items():
@@ -666,7 +671,7 @@ def faithfulness_tasks(
 ) -> list[dict[str, Any]]:
     tasks = []
     for memory in sorted(memories, key=lambda m: m["id"]):
-        attempts = [1, 2] if is_recheck(run_id, memory["id"]) else [1]
+        attempts = [1, 2] if is_recheck(f"{run_id}/{memory['id']}") else [1]
         for attempt in attempts:
             tasks.append(
                 {
@@ -682,15 +687,6 @@ def faithfulness_tasks(
                 }
             )
     return tasks
-
-
-async def complete_with_backoff(**arguments: Any) -> Any:
-    for wait in RATE_LIMIT_WAITS:
-        try:
-            return await litellm.acompletion(**arguments)
-        except litellm.RateLimitError:
-            await asyncio.sleep(wait)
-    return await litellm.acompletion(**arguments)
 
 
 async def judge_call(params: LLMRequestParams, task: dict[str, Any]) -> dict[str, Any]:
@@ -753,10 +749,7 @@ async def judge(args: argparse.Namespace) -> None:
     definition = load_definition(eval_dir)
     if args.judge_model == definition["generation_model"]:
         raise SystemExit("判官不能与生成模型相同")
-    registry = ModelRegistry(
-        provider_registry=ProviderRegistry(env_providers=provider_credentials_from_env())
-    )
-    params = registry.resolve(ModelSelection(model_id=args.judge_model, temperature=0.0))
+    params = model_params(ModelSelection(model_id=args.judge_model, temperature=0.0))
     prices = load_prices(args.prices)
     if args.stop_dollars is not None and params.model not in prices:
         raise SystemExit(f"价格文件中没有判官 {params.model} 的价格，停止线无法计算")
@@ -898,7 +891,9 @@ def run_metrics(
     totals = user_metrics(rows, None, [m for user in users for m in libraries[user]])
     if slice_name == "dialogue":
         totals.update(halumem_readings(run_dir))
-    usage = collections.defaultdict(collections.Counter)
+    usage: collections.defaultdict[str, collections.Counter[str]] = collections.defaultdict(
+        collections.Counter
+    )
     for record in usage_records(run_dir):
         bucket = usage[record["part"]]
         bucket["prompt_tokens"] += record["prompt_tokens"]

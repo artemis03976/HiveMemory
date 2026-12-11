@@ -1,6 +1,6 @@
 """把 Claude Code 与 Codex 的历史会话记录按时间导入一个试验实例，让它们进入话题，也可以同时生成记忆。
 
-目标是一个用于历史导入的试验实例（``trial_instance.py``）：停下才触发的写进展记录与沉淀在导入期间
+目标是一个用于历史导入的试验实例（``hivememory_lab.instance``）：停下才触发的写进展记录与沉淀在导入期间
 不会到达，话题扫描每秒一次。缺省关闭记忆提取，导入只看路由的结果与话题的进展记录，不产生中期记忆。
 开着生成（``run --generate``）时，沉淀照常按积量（还没沉淀的交互超过阈值）与池满腾位置发生；
 导入结束之后，话题池中剩下的话题逐个沉淀并退役，等生成任务都结束，再把最终的库写进运行目录。``--since`` 与 ``--until`` 只导入开始
@@ -58,9 +58,9 @@ Codex 会话记录）。有两处与日常导入不同：
 
 用法：
 
-    python scripts/import_history.py count --claude-code <目录> --codex <目录>
-    python scripts/import_history.py run <运行目录> --claude-code <目录> --codex <目录>
-    python scripts/import_history.py view <运行目录>
+    python scripts/eval/import_history.py count --claude-code <目录> --codex <目录>
+    python scripts/eval/import_history.py run <运行目录> --claude-code <目录> --codex <目录>
+    python scripts/eval/import_history.py view <运行目录>
 """
 
 from __future__ import annotations
@@ -69,7 +69,6 @@ import argparse
 import asyncio
 import collections
 import contextlib
-import json
 import sys
 import time
 from collections.abc import Iterator
@@ -79,13 +78,16 @@ from pathlib import Path
 from typing import Any
 
 import httpx
-from replay.common import append_jsonl, code_version, read_jsonl, write_jsonl
-from replay.routing_page import write_view_page
-from trial_instance import (
+
+from hivememory.config.app import load_default_config
+from hivememory_lab.common import REPO_ROOT, append_jsonl, code_version, read_jsonl, write_jsonl
+from hivememory_lab.eval.routing_page import write_view_page
+from hivememory_lab.instance import (
     DEFAULT_PORTS,
     HISTORY_IMPORT_AGENT_IDS,
     HISTORY_IMPORT_SCAN_SECONDS,
     SPEC_FILE,
+    EventTail,
     InstanceEndpoints,
     TrialInstanceError,
     TrialSpec,
@@ -97,12 +99,12 @@ from trial_instance import (
     parse_ports,
     run_instance,
     settle_and_drain,
+    wait_for_maintenance,
 )
-
-from hivememory.config.app import load_default_config
+from hivememory_lab.models import default_generation_model
 
 # 连接器不在 hivememory 包内，按插件运行时的方式从仓库目录导入。
-CONNECTOR_ROOT = Path(__file__).resolve().parents[1] / "integrations" / "hivememory"
+CONNECTOR_ROOT = REPO_ROOT / "integrations" / "hivememory"
 sys.path.insert(0, str(CONNECTOR_ROOT))
 
 from connector.claude_code.reader import HARNESS as CLAUDE_CODE
@@ -128,10 +130,8 @@ DEFAULT_WAIT_SECONDS = 300
 SUBMIT_TIMEOUT_SECONDS = 600
 # 服务暂不可用时的重试次数，间隔从 1 秒起翻倍。
 SUBMIT_ATTEMPTS = 6
-POLL_SECONDS = 0.2
 # 没有未结束的维护之后再等的时间：话题扫描按调度器每秒一次的节拍到期，等过两次扫描。
 QUIET_SECONDS = 2 * HISTORY_IMPORT_SCAN_SECONDS + 1.0
-MAINTENANCE_EVENTS = frozenset({"topic.progress_recorded", "topic.named"})
 
 
 @dataclass(frozen=True)
@@ -175,7 +175,8 @@ class HistoryTurn:
     def started_at(self) -> float:
         # 读取时已经拒绝没有开始时间的轮次。
         assert self.turn.started_at is not None
-        return self.turn.started_at
+        started_at: float = self.turn.started_at
+        return started_at
 
 
 @dataclass
@@ -313,38 +314,6 @@ def count(args: argparse.Namespace) -> None:
 # ---------------------------------------------------------------- run
 
 
-class EventTail:
-    """增量读取试验实例的运行时事件文件，只读完整的行。
-
-    文件在本地午夜切分：旧文件改名为带日期后缀的文件，新文件从头写起。读到文件比上次读到的位置
-    短时，先读完切出去的那个文件，再从新文件的开头读。
-    """
-
-    def __init__(self, path: Path) -> None:
-        self._path = path
-        self._offset = path.stat().st_size
-
-    def read(self) -> list[dict[str, Any]]:
-        events: list[dict[str, Any]] = []
-        if self._path.stat().st_size < self._offset:
-            rotated = sorted(self._path.parent.glob(self._path.name + ".*"))[-1]
-            events.extend(self._read_from(rotated))
-            self._offset = 0
-        events.extend(self._read_from(self._path))
-        return events
-
-    def _read_from(self, path: Path) -> list[dict[str, Any]]:
-        events = []
-        with path.open("rb") as stream:
-            stream.seek(self._offset)
-            for line in stream:
-                if not line.endswith(b"\n"):
-                    break
-                self._offset += len(line)
-                events.append(json.loads(line))
-        return events
-
-
 @dataclass(frozen=True)
 class Instance:
     """运行中的试验实例：地址与凭据、导入的提交客户端、管理请求与事件文件。"""
@@ -385,48 +354,6 @@ def submit(client: ImportClient, body: dict[str, Any]) -> SubmitResult:
             f"reason={result.reason}"
         )
     return result
-
-
-def wait_for_maintenance(
-    events: EventTail, limit: float
-) -> tuple[dict[str, Any], list[dict[str, Any]]]:
-    """等到没有未结束的话题维护、并且之后安静了 ``QUIET_SECONDS``；返回等待的结果与读到的事件。
-
-    维护以 (事件类型, 话题) 计：``started`` 加一，结局减一，没有开始事件的结局（之前超时的维护）
-    不计。话题退役时它的维护不再等：退役之后维护什么也写不下，只有开始事件。
-    """
-    window: list[dict[str, Any]] = []
-    pending: collections.Counter[tuple[str, str]] = collections.Counter()
-    started = time.monotonic()
-    quiet_since = started
-    while True:
-        for event in events.read():
-            window.append(event)
-            topic_id = event.get("topic_id")
-            if event["event_type"] == "topic.settled" and (event.get("data") or {}).get("retired"):
-                for key in [key for key in pending if key[1] == topic_id]:
-                    del pending[key]
-            if event["event_type"] not in MAINTENANCE_EVENTS or not topic_id:
-                continue
-            quiet_since = time.monotonic()
-            key = (event["event_type"], topic_id)
-            if event.get("status") == "started":
-                pending[key] += 1
-            elif pending[key] > 0:
-                pending[key] -= 1
-            if pending[key] <= 0:
-                del pending[key]
-        now = time.monotonic()
-        if not pending and now - quiet_since >= QUIET_SECONDS:
-            return {"status": "settled", "seconds": round(now - started, 1)}, window
-        if now - started >= limit:
-            unfinished = sorted(f"{event_type} {topic_id}" for event_type, topic_id in pending)
-            return {
-                "status": "timed_out",
-                "seconds": round(now - started, 1),
-                "pending": unfinished,
-            }, window
-        time.sleep(POLL_SECONDS)
 
 
 def routing(user_message: str, window: list[dict[str, Any]]) -> dict[str, Any]:
@@ -509,7 +436,7 @@ def import_turn(
     window: list[dict[str, Any]] = []
     pool: list[dict[str, Any]] | None = None
     try:
-        wait, window = wait_for_maintenance(instance.events, wait_seconds)
+        wait, window = wait_for_maintenance(instance.events, wait_seconds, QUIET_SECONDS)
         pool = instance.pool()
     finally:
         row.update(
@@ -538,7 +465,7 @@ def ensure_instance(run_dir: Path, args: argparse.Namespace) -> TrialSpec:
                 agent_ids=HISTORY_IMPORT_AGENT_IDS,
                 history_import=True,
                 settle_mode=args.settle_mode or config.patchouli.generation.settle_mode,
-                generation_model=args.generation_model or config.patchouli.llm.model_id,
+                generation_model=args.generation_model or default_generation_model(),
                 language=args.language or config.i18n.language.value,
                 backend_port=backend,
                 qdrant_http_port=qdrant_http,

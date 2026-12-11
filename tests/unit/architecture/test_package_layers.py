@@ -14,7 +14,8 @@
 规则：只能导入同层或更低层；L3 子系统之间只能导入对方公开的 ``contracts``
 子包（``alice`` 与 ``agent_runtime`` 视为同一子系统）；根包只导入 ``_version``；
 根配置与加载模块 ``hivememory.config.app`` 只供组合根（system）与入口（server）使用；
-记忆存储层 ``memory_library`` 只供 Patchouli 与 engines 使用。
+记忆存储层 ``memory_library`` 只供 Patchouli 与 engines 使用；``hivememory`` 不导入开发用的
+``hivememory_lab``。
 静态扫描包含函数内与 ``TYPE_CHECKING`` 导入；动态 ``importlib`` 不在范围内。
 """
 
@@ -181,6 +182,17 @@ def test_root_package_only_imports_version():
     """根包初始化不得加载任何子包，否则任意导入都会连带加载整个系统。"""
     root_imports = _internal_imports(SRC_ROOT / "__init__.py")
     assert root_imports == ["hivememory._version"]
+
+
+def test_hivememory_does_not_import_the_lab_package():
+    """评测与回放的 ``hivememory_lab`` 只在开发时使用，桌面安装包不带它；产品代码导入它，安装版就会失败。"""
+    violations = [
+        f"{path.relative_to(SRC_ROOT).as_posix()}: {target}"
+        for path in _source_files()
+        for target in _absolute_import_targets(path)
+        if target == "hivememory_lab" or target.startswith("hivememory_lab.")
+    ]
+    assert violations == []
 
 
 def test_cpu_input_compilation_does_not_depend_on_alice_or_its_configuration():
