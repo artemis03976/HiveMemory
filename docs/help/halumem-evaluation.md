@@ -10,7 +10,7 @@ code_paths:
   - src/hivememory_lab/common.py
 related_contracts:
   - docs/system/import-bus.md
-last_reviewed: 2026-12-10
+last_reviewed: 2026-12-11
 ---
 
 # 在 HaluMem 上评测记忆生成
@@ -20,7 +20,7 @@ last_reviewed: 2026-12-10
 - [`trial_instance.py`](../../scripts/eval/trial_instance.py)：建立、运行与删除试验实例；
 - [`halumem_eval.py`](../../scripts/eval/halumem_eval.py)：取出官方评判提示词，驱动试验实例逐次会话写入记忆，判分并写出报告。
 
-评测只覆盖记忆的抽取与更新：完整度、准确度、不记干扰，以及更新的正确、幻觉与遗漏。问答与依赖日期的题不在其中，对话按轮导入，不带原始时间。选这个评测集的理由与评测结果见[评测集 Idea](../plans/memory-evaluation-benchmarks.md)第 6 节。
+评测只覆盖记忆的抽取与更新：完整度、准确度、不记干扰，以及更新的正确、幻觉与遗漏。问答与依赖日期的题不在其中，对话按轮导入，不带原始时间。选这个评测集的理由见[记忆评测](../evaluation/memory-evaluation.md)，每次评测的读数见同目录的评测记录。
 
 改提示词时不必跑整个 Medium：[提示词小评测集](./prompt-evaluation.md)在几个用户的前几次会话上同时运行几组代码、每组几次，它的对话切片由本脚本驱动与判定。
 
@@ -103,7 +103,7 @@ python scripts/eval/halumem_eval.py report .hivememory/lab/halumem/<版本>/one-
   - 随机抽约 10% 的调用再判一次，报告两次是否一致。
   - 可以续跑：已判过的调用跳过；提供商失败的调用不写入，再运行一次 `judge` 时补判。模型回了话但解析不出结果的，按无分写入。
 - **report**：按官方的口径汇总，写出 `<运行目录>/report.md` 与 `metrics.json`；判过 `library` 时另有一节：非干扰要点记下、只有旧说法与没有记下的比例，按要点重要度加权的召回，更新要点记下新说法的比例，以及干扰要点被记下的比例；`--compare` 把其他运行目录并排，`--ledger` 向一份账本文件追加一条摘要。
-- **用量**：报告记录话题路由的调用次数、生成任务数与生成任务调用模型的 token（来自试验实例的运行时事件，token 是各生成任务终态事件所带用量的合计）、馆长的步数（来自结算日志），以及评判的 token。话题路由的 token 不计入；运行时事件不带用量的运行，生成任务的 token 显示为“—”。试验实例的用量另可按模型分出（`trial_instance.py` 的 `usage_records`：生成任务、话题维护与话题路由，各模型的输入、缓存命中与输出 token），提示词小评测集用它按价格换算花费。花费以提供商的账单为准。
+- **用量**：报告记录话题路由的调用次数、生成任务数与生成任务调用模型的 token（来自试验实例的运行时事件，token 是各生成任务终态事件所带用量的合计）、馆长的步数（来自结算日志），以及评判的 token。话题路由的 token 不计入；运行时事件不带用量的运行，生成任务的 token 显示为“—”。试验实例的用量另可按模型分出（`hivememory_lab.instance` 的 `usage_records`：生成任务、话题维护与话题路由，各模型的输入、缓存命中与输出 token），提示词小评测集用它按价格换算花费。花费以提供商的账单为准。
 
 ## 6. 排查
 

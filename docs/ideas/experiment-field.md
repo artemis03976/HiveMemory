@@ -11,7 +11,7 @@ code_paths:
   - src/hivememory/engines/artifacts/
   - tests/unit/architecture/test_self_contained_comments.py
 related_docs:
-  - docs/plans/memory-evaluation-benchmarks.md
+  - docs/evaluation/memory-evaluation.md
   - docs/ideas/memory-type-system.md
   - docs/plans/memory-library-shape-and-index.md
   - docs/ideas/TDA_Memory_Centric_Agent_Ideas.md
@@ -32,7 +32,7 @@ last_reviewed: 2026-12-07
 
 - 孵化场与垃圾回收场已经在用，设计见第 4 节开头与第 4.8、4.9 节；试验场的第一版已经建成（第 4.7 节），它是 v0.8 评测的承载（第 6 节），第 4.1～4.7 节中第一版没有做的部分是候选设计。
 - 第 1 节是 owner 的出发点；第 2、3 节是现状与问题。
-- 与 v0.8 评测的关系：[评测集](../plans/memory-evaluation-benchmarks.md)回答"用什么题目检验记忆核心"，本文回答"在哪里、用什么数据、怎样隔离地跑起来"。评测与试验共用同一套快照、评分器、对照与试验实例（第 6 节）。
+- 与 v0.8 评测的关系：[记忆评测](../evaluation/memory-evaluation.md)回答"用什么题目检验记忆核心"，本文回答"在哪里、用什么数据、怎样隔离地跑起来"。评测与试验共用同一套快照、评分器、对照与试验实例（第 6 节）。
 
 ## 1. 出发点（owner）
 
@@ -51,7 +51,7 @@ last_reviewed: 2026-12-07
   - `extract` 与 `classify` 用当前的提取器，或一份自定义提示词，把同一批材料重复跑几次；
   - `agreement` 统计多次运行是否一致。
 
-  它没有标准答案，也不经过话题、查重与检索（[评测集](../plans/memory-evaluation-benchmarks.md)第 2 节）。
+  它没有标准答案，也不经过话题、查重与检索（[记忆评测](../evaluation/memory-evaluation.md)第 4 节）。
 
   短期记忆的回放 [`short_term.py`](../../src/hivememory_lab/replay/short_term.py) 导出按话题合并的交互记录，在上面按生产的规则与写作者重新写出每个话题的进展记录；`plan` 不调用模型，只列出会在哪些位置写、因为停下还是积量。
 
@@ -73,13 +73,13 @@ last_reviewed: 2026-12-07
   - 经 MCP 的检索、读取、写入与更新，都会作为普通工具调用留在会话记录里，回流时带回声标记再次导入（[MCP 记忆访问](../contracts/mcp.md)第 6 节）；
   - 工具调用与结果的原文随 InteractionArtifact 的 `turn_events` 快照保存（[Artifacts](../patchouli/artifacts.md)）。
   - 推断：从中可以还原"检索了什么、随后读了哪几条"，需要核对。
-  - 删除不留单独的记录。被动提取的留存统计，是用 memory_creation Artifact 与库的现状对比得出的（[被动提取的膨胀与留存](../todo/passive-extraction-volume-and-retention.md)）；owner 只顺手删过一部分，删除信号偏弱（[评测集](../plans/memory-evaluation-benchmarks.md)第 1 节）。
+  - 删除不留单独的记录。被动提取的留存统计，是用 memory_creation Artifact 与库的现状对比得出的（[被动提取的膨胀与留存](../todo/passive-extraction-volume-and-retention.md)）；owner 只顺手删过一部分，删除信号偏弱（[记忆评测](../evaluation/memory-evaluation.md)第 1 节）。
 - **试验实例与第一个插座**：[`instance.py`](../../src/hivememory_lab/instance.py) 在一次运行目录下建立独立的数据根，有自己的配置覆盖、访问登记、Qdrant 存储与端口，每个用户一个 Workspace，每次从空库开始；端口被占用或属于安装版时拒绝启动。[`eval/halumem.py`](../../src/hivememory_lab/eval/halumem.py) 是“写”插座的驱动、评分器与报告：把 HaluMem 的对话逐次会话导入试验实例，按官方协议判抽取与更新，报告可以并排几次运行并向账本追加一条。用法见[在 HaluMem 上评测记忆生成](../help/halumem-evaluation.md)。
 - **代码检查的范围**：
   - 注释自包含的架构测试扫描 `src`、`tests`、`scripts`、`integrations`（[`test_self_contained_comments.py`](../../tests/unit/architecture/test_self_contained_comments.py)）；
   - `ruff check .` 与 `black --check .` 覆盖整个仓库；
   - 覆盖率只统计 `hivememory` 包。
-- **与 v0.8 评判方式的关系**：[评测集](../plans/memory-evaluation-benchmarks.md)第 7 节把评判分为"单轮的底线"与"长程的演化质量与人工介入"。owner 的日常使用是现成的长程试验场，只用于验收已建成的机制；"样本统计不作为设计依据"是 v0.8 的原则（同节）。
+- **与 v0.8 评判方式的关系**：[记忆评测](../evaluation/memory-evaluation.md)第 2 节把评判分为"单轮的底线"与"长程的演化质量与人工介入"。owner 的日常使用是现成的长程试验场，只用于验收已建成的机制；"样本统计不作为设计依据"是 v0.8 的原则（同文第 1 节）。
 
 ## 3. 问题：为什么这些想法接不上轨
 
@@ -159,7 +159,7 @@ last_reviewed: 2026-12-07
 
 不论想法多天马行空，只要它属于记忆系统，就会落到下面某一个插座上。四个插座与第 1 节 owner 列出的四个命题一一对应（写入对应写、读取对应找、使用对应用、维护对应整理）；记忆系统的架构、系统生态与多智能体系统不在插座之内，按第 4.3 节第三档进场：
 
-| 插座 | 输入 → 输出 | 外部判断从哪来 | 可衔接的公开评测（[评测集](../plans/memory-evaluation-benchmarks.md)） |
+| 插座 | 输入 → 输出 | 外部判断从哪来 | 可衔接的公开评测（[记忆评测集调研](../research/memory-evaluation-benchmarks-survey.md)） |
 |:---|:---|:---|:---|
 | 写 | 交互材料 → 记忆条目 | owner 保留与删除的记录；人工抽检 | HaluMem 的抽取与更新 |
 | 整理 | 记忆集合 → 合并、遗忘与关系 | owner 的合并与删除；人工标注的成对关系 | MemoryAgentBench 的冲突消解 |
@@ -170,7 +170,7 @@ last_reviewed: 2026-12-07
 
 - 做法：在试验实例上，把快照中的历史交互按原来的顺序，交给一个候选机制重新走一遍"写"与"整理"；
 - 观察：库的健康走势，即重复、过时与互相矛盾的数量随时间收敛还是累积，以及一个裁判模型会删掉多少条（近似人工介入量）；
-- 意义：这是[评测集](../plans/memory-evaluation-benchmarks.md)第 7 节"统一的检验题"（候选机制连续跑一个月，库会收敛还是退化）的压缩版，几小时代替一个月；
+- 意义：这是[记忆评测](../evaluation/memory-evaluation.md)第 2 节"统一的检验题"（候选机制连续跑一个月，库会收敛还是退化）的压缩版，几小时代替一个月；
 - 局限：它只能近似，不替代 owner 的日常使用。
 
 **对照**
@@ -206,7 +206,7 @@ last_reviewed: 2026-12-07
 
 1. **可复现**：开发实例的内容随开发与调试漂移，同一个实验隔几天重跑，输入已经不同；实验的写入也会反过来污染开发调试。
 2. **端口与插件**：开发实例的端口缺省与日常实例相同，插件又写死了 8769。试验实例只要占了 8769，日常 harness 的真实流量就会写进实验数据。所以试验实例必须用另一组端口，并且关闭插件代为安装（只有安装版会打开这一项）。
-3. **并行与重置**：公开评测要求每份历史一个独立的库（[评测集](../plans/memory-evaluation-benchmarks.md)第 4 节），一个想法的几个变体也要同时跑。这些需要按需复制、用完即删的多份实例，长期存在的单个库做不到。
+3. **并行与重置**：公开评测要求每份历史一个独立的库（[记忆评测](../evaluation/memory-evaluation.md)第 4 节），一个想法的几个变体也要同时跑。这些需要按需复制、用完即删的多份实例，长期存在的单个库做不到。
 
 候选做法：
 
@@ -271,9 +271,9 @@ last_reviewed: 2026-12-07
 - 多个变体并行的实例编排；
 - 任何界面。
 
-第一版的首个公开插座是 HaluMem 的抽取与更新（[评测集](../plans/memory-evaluation-benchmarks.md)第 6 节）。之后再用一个便宜的想法试运行“找”插座的整条流程，例如"检索前对向量做部分去均值"；再用一条 TDA 主张作为第一个真正"接不上轨"的用例。
+第一版的首个公开插座是 HaluMem 的抽取与更新（[记忆评测](../evaluation/memory-evaluation.md)第 3 节）。之后再用一个便宜的想法试运行“找”插座的整条流程，例如"检索前对向量做部分去均值"；再用一条 TDA 主张作为第一个真正"接不上轨"的用例。
 
-**现状**：第一版的三件事已经建成（第 2 节），并在 HaluMem Medium 的 5 个用户上对照了一次性生成与馆长，结果见[评测集](../plans/memory-evaluation-benchmarks.md)第 6 节。跑之前在账本写下预注册（假设与门槛），跑完逐条核对，没有改门槛。实际运转中补上的做法：
+**现状**：第一版的三件事已经建成（第 2 节），并在 HaluMem Medium 的 5 个用户上对照了一次性生成与馆长，结果见[HaluMem 第一次评测](../evaluation/halumem-2026-11-21.md)。跑之前在账本写下预注册（假设与门槛），跑完逐条核对，没有改门槛。实际运转中补上的做法：
 
 - 先用 1 个用户的前 10 次会话试跑，核对“取出的记忆完整”（按会话重放取出的记忆，与实例最终的库逐条比对）与评判的解析失败率，再跑全量；
 - 评判模型与生成模型必须不同，并随机抽 10% 的调用复判，一致率作为评判本身波动的底线，几个百分点以内的差距按逐用户的方向来读；
@@ -350,11 +350,11 @@ owner 可能一眼否掉两种，或者发现自己想的是第四种；这一�
 
 ## 6. v0.8 评测的承载
 
-**设计**：试验场是 v0.8 评测的承载。评测壳就是试验台加试验实例：公开评测集的历史导入独立的试验实例（第 4.4 节），由试验台的评分器与对照跑分；[评测集](../plans/memory-evaluation-benchmarks.md)选定的首个切片成为第一个公开插座（第 4.2 节的插座表）。
+**设计**：试验场是 v0.8 评测的承载。评测壳就是试验台加试验实例：公开评测集的历史导入独立的试验实例（第 4.4 节），由试验台的评分器与对照跑分；[记忆评测](../evaluation/memory-evaluation.md)选定的首个评测成为第一个公开插座（第 4.2 节的插座表）。
 
 理由：评测与试验只维护一套数据与隔离规则；评测若在开发实例上跑，第 4.4 节所说的开发实例漂移、端口与插件问题会先在评测里出现。代价是 v0.8 多了一项工作：试验场的第一版（第 4.7 节）。
 
-首个评测切片与原始时间的处理见[评测集](../plans/memory-evaluation-benchmarks.md)第 6 节，本文不另设问题。
+首个评测切片与原始时间的处理见[记忆评测](../evaluation/memory-evaluation.md)第 3、5 节，本文不另设问题。
 
 ## 7. 升级为计划的条件
 
@@ -363,7 +363,7 @@ owner 可能一眼否掉两种，或者发现自己想的是第四种；这一�
 
 ## 8. 与其他文档的关系
 
-- [评测集](../plans/memory-evaluation-benchmarks.md)：题目从哪来；本文：在哪里、怎样隔离地跑。
-- [评测集](../plans/memory-evaluation-benchmarks.md)第 7 节：评判的两层与"统一的检验题"；本文的快进回放是后者的压缩近似。
+- [记忆评测](../evaluation/memory-evaluation.md)：题目从哪来；本文：在哪里、怎样隔离地跑。
+- [记忆评测](../evaluation/memory-evaluation.md)第 2 节：评判的两层与"统一的检验题"；本文的快进回放是后者的压缩近似。
 - [类型体系](./memory-type-system.md)第 9 节：已经做过的回放，是试验台的前身。
 - [桌面客户端](../frontend/desktop-client.md)：两套实例的数据根、端口与插件安装，是第 4.4 节隔离规则的依据。

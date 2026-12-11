@@ -3,7 +3,7 @@ title: Archived Plans
 status: current
 owner: project
 scope: completed-or-superseded-plans
-last_reviewed: 2026-12-10
+last_reviewed: 2026-12-11
 ---
 
 # Archived Plans
@@ -46,7 +46,7 @@ last_reviewed: 2026-12-10
 
 - [v0.8.0 版本收尾审计](./v0.8.0-release-closeout-audit.md)：2026-11-21，PR #238；[PROJECT](../../PROJECT.md)
 - 写入时的更新：馆长修订、主动 UPDATE 与合并改用编辑集：2026-11-21，PR #236；删除前最后版本在 `dbc1e8ab`；[记忆生成](../../patchouli/generation.md#34-编辑集修订已有记忆的共同形式)、[写入链路](../../plans/memory-flow-write-path.md#21-对照已有记忆判断与修订的形态)
-- 试验场第一版：在 HaluMem 上评测一次性生成与馆长：2026-11-20，PR #234；删除前最后版本在 `8ba22fc3`；[在 HaluMem 上评测记忆生成](../../help/halumem-evaluation.md)、[评测集](../../plans/memory-evaluation-benchmarks.md#6-首个评测切片)
+- 试验场第一版：在 HaluMem 上评测一次性生成与馆长：2026-11-20，PR #234；删除前最后版本在 `8ba22fc3`；[在 HaluMem 上评测记忆生成](../../help/halumem-evaluation.md)、[HaluMem 第一次评测](../../evaluation/halumem-2026-11-21.md)
 - 馆长 agent：话题结算可选馆长，先看本话题的写入与库中相关记忆再写：2026-11-19，PR #231；删除前最后版本在 `96e7a701`；[记忆生成](../../patchouli/generation.md#31-mode-a被动观察--archive)、[System 配置](../../system/configuration.md)
 - 生成的记忆指向交互轮次：事件记下模型响应，记忆引用到段：2026-11-18，PR #228；删除前最后版本在 `84d95b22`；[记忆生成](../../patchouli/generation.md#22-段标签与记忆引用)、[感知与短期话题](../../patchouli/perception.md#2-结构化摄入)
 - [AgentProfileStore：Agent Profile 移出中期记忆库，以文件保存并热重载](./v0.8.0-agent-profile-store.md)：2026-11-18，PR #226；[MemoryLibrary 与存储层](../../patchouli/memory-library.md#15-agent-profile人偶图纸)、[任务进程](../../workspace/task-process.md#6-cpu-分配)
@@ -153,4 +153,5 @@ last_reviewed: 2026-12-10
 未完成实施即作废的计划不进入本目录，直接删除，历史由版本控制保留：
 
 - v0.7.0 期间删除的 A2 未完成部分、A5、A6、WRX-0 清单与计划 A 协调入口与边界宪章：删除前的最后版本见 commit `dda9d9d`，处置记录见 commit `6add90f` 版本的《Workspace 网络与任务进程架构》Idea 第 5.5 节；
-- 占位计划“话题折叠、Actor 上下文与原始证据统一改造”：2026-10-01 退回 Idea 后删除，删除前的最后版本见 commit `74b5056`，后台部分并入 [Page Folding Raw Evidence](../../ideas/PatchouliPageFoldingRawEvidenceDesign.md)，前台部分并入[长时间运行 Agent 的 Turn 内上下文折叠](../../ideas/long-running-agent-intra-turn-context-folding.md)。
+- 占位计划“话题折叠、Actor 上下文与原始证据统一改造”：2026-10-01 退回 Idea 后删除，删除前的最后版本见 commit `74b5056`，后台部分并入 [Page Folding Raw Evidence](../../ideas/PatchouliPageFoldingRawEvidenceDesign.md)，前台部分并入[长时间运行 Agent 的 Turn 内上下文折叠](../../ideas/long-running-agent-intra-turn-context-folding.md)；
+- 未成型的计划“记忆核心：评测集”：它不对应一个 PR，而是随每次评测增长的评测方法与读数，2026-12-11 改为单独的 Evaluation 目录后删除，删除前主线上的最后版本见 commit `f7b65edb`。评判方式、各层的覆盖与未排期的评测工作并入[记忆评测](../../evaluation/memory-evaluation.md)，每次评测的读数写成同目录的评测记录，外部评测集并入[记忆评测集调研](../../research/memory-evaluation-benchmarks-survey.md)。

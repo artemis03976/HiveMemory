@@ -21,7 +21,7 @@ related_docs:
   - docs/VISION.md
   - docs/plans/memory-flow-write-path.md
   - docs/plans/memory-library-shape-and-index.md
-  - docs/plans/memory-evaluation-benchmarks.md
+  - docs/evaluation/memory-evaluation.md
   - docs/ideas/memory-core-evolution-slices.md
   - docs/ideas/short-term-memory-and-context-compaction.md
   - docs/ideas/memory-type-system.md
@@ -194,7 +194,7 @@ flowchart TB
 3. **中期 → 长期的跨语境沉淀判据与防过度泛化**：
    - 如何判定一条认知已脱离具体项目语境成立，防止将单次偶发经验错误固化为长期铁律；长期层修订、冲突与人工纠正机制如何设计。
 4. **认识论标注与工作态驱动的真实行为收益**：
-   - 离线回放与问答基准测不出“标注类型/可信度或按焦点激活是否真正改变了 agent 的行动”。需要借助面向任务成败的评测（[评测集计划](../plans/memory-evaluation-benchmarks.md)）与日常长程对照（人工删改频率、重复踩坑次数）来验证，而不是靠机制自洽代替证据。
+   - 离线回放与问答基准测不出“标注类型/可信度或按焦点激活是否真正改变了 agent 的行动”。需要借助面向任务成败的评测（[记忆评测](../evaluation/memory-evaluation.md)）与日常长程对照（人工删改频率、重复踩坑次数）来验证，而不是靠机制自洽代替证据。
 5. **plugin 模式下的常驻入口与送达边界**：
    - 在各外部 harness 钩子能力不一的前提下，常驻小索引与长期偏好如何以最小上下文开销送达（关联 [外部 Actor Idea](./external-actor-registration-and-runtime-access.md)）。
 

@@ -29,7 +29,7 @@ related_docs:
   - docs/plans/memory-flow-write-path.md
   - docs/plans/memory-library-shape-and-index.md
   - docs/ideas/memory-type-system.md
-  - docs/plans/memory-evaluation-benchmarks.md
+  - docs/evaluation/memory-evaluation.md
   - docs/research/memory-core-external-references.md
   - docs/patchouli/memory-library.md
   - docs/patchouli/generation.md
@@ -46,7 +46,7 @@ last_reviewed: 2026-11-28
 
 # 记忆核心：短期到中期的流转
 
-> 2026-12-01 归档：决定要做的方向改为在 `plans/` 中从未成型的计划开始设计，不再设总纲。v0.8 的目标、原则与顺序并入 [ROADMAP](../../ROADMAP.md) 第 3 节；第 4.2 节的评判方式与“样本统计不作为设计依据”并入[评测集](../../plans/memory-evaluation-benchmarks.md)第 7 节；第 3 节的启发并入[写入链路](../../plans/memory-flow-write-path.md)第 3.4 节与[库的形状](../../plans/memory-library-shape-and-index.md)第 3.2 节；第 5 节的搁置项并入这两份计划与已有的 Todo；第 2 节的代码现状不再单独维护，以代码与事实文档为准；第 4.1 节的开放问题以各计划的阻塞问题为准。下文是归档时的原文。
+> 2026-12-01 归档：决定要做的方向改为在 `plans/` 中从未成型的计划开始设计，不再设总纲。v0.8 的目标、原则与顺序并入 [ROADMAP](../../ROADMAP.md) 第 3 节；第 4.2 节的评判方式与“样本统计不作为设计依据”并入评测集计划第 7 节（现为[记忆评测](../../evaluation/memory-evaluation.md)第 2 节）；第 3 节的启发并入[写入链路](../../plans/memory-flow-write-path.md)第 3.4 节与[库的形状](../../plans/memory-library-shape-and-index.md)第 3.2 节；第 5 节的搁置项并入这两份计划与已有的 Todo；第 2 节的代码现状不再单独维护，以代码与事实文档为准；第 4.1 节的开放问题以各计划的阻塞问题为准。下文是归档时的原文。
 
 ## 0. 文档性质与阅读路径
 
@@ -58,7 +58,7 @@ last_reviewed: 2026-11-28
 | [写入链路](../../plans/memory-flow-write-path.md) | 对照已有记忆的判断与修订、主动写入的背景与短期记忆、时间线、什么值得写；馆长与结算；来源；写入与维护的边界；两条写入路径的汇合 |
 | [库的形状、图索引与保存形态](../../plans/memory-library-shape-and-index.md) | 平铺的库、时空图索引、关系层；保存形态 |
 | [类型体系](../../ideas/memory-type-system.md) | 类型的用途、判据、已移出的三处与剩下的类型 |
-| [评测集](../../plans/memory-evaluation-benchmarks.md) | 用公开评测集与 agent 工作流数据检验记忆核心 |
+| [记忆评测](../../evaluation/memory-evaluation.md) | 用公开评测集与 agent 工作流数据检验记忆核心 |
 | [外部参考](../../research/memory-core-external-references.md) | 调研过的项目与文章的外部事实 |
 
 三层存储的当前设计见 [MemoryLibrary 与存储层](../../patchouli/memory-library.md)，生成、查重与合并见[记忆生成](../../patchouli/generation.md)，话题与沉淀见[短期记忆](../../architecture/short-term-memory.md)。正文是已定的设计，候选设计标“候选”。
@@ -186,7 +186,7 @@ last_reviewed: 2026-11-28
 | 什么值得写成记忆 | 孵化中 |
 | 第一当事人“没写”算不算判断 | 搁置，[写入链路](../../plans/memory-flow-write-path.md)第 6 节 |
 | 记忆的保存形态 | [库的形状](../../plans/memory-library-shape-and-index.md)第 4.2 节 |
-| 首个评测切片、原始时间怎样带进评测 | [评测集](../../plans/memory-evaluation-benchmarks.md)第 6 节 |
+| 首个评测切片、原始时间怎样带进评测 | [记忆评测](../../evaluation/memory-evaluation.md)第 3、5 节 |
 | 用什么评判新的流转更好 | 本文第 4.2 节 |
 
 内容类别的重新划分已搁置（[类型体系](../../ideas/memory-type-system.md)第 10 节）。
@@ -202,7 +202,7 @@ last_reviewed: 2026-11-28
    - 库的健康走势：重复、过时与互相矛盾的记忆随时间是收敛还是累积；
    - 维护成本：每周花在整理与维护上的 token。
 
-owner 每天实际使用 HiveMemory，这本身就是现成的长程试验场；这里的数据用于验收已建成的机制，不用于推出设计。公开评测集的选择与接入见[评测集](../../plans/memory-evaluation-benchmarks.md)；在已有对话数据上回放检验 LLM 能否把握一套设计，做法与结果见[类型体系](../../ideas/memory-type-system.md)第 9 节，可复用的部分在[回放脚本](../../../scripts/replay/mid_term.py)。
+owner 每天实际使用 HiveMemory，这本身就是现成的长程试验场；这里的数据用于验收已建成的机制，不用于推出设计。公开评测集的选择与接入见[记忆评测](../../evaluation/memory-evaluation.md)；在已有对话数据上回放检验 LLM 能否把握一套设计，做法与结果见[类型体系](../../ideas/memory-type-system.md)第 9 节，可复用的部分在[回放脚本](../../../scripts/replay/mid_term.py)。
 
 **统一的检验题**：让一个候选机制连续跑一个月，库会收敛还是退化？按相似度合并使细节漂移、整篇重写在多次修订后走样、过时的状态一直累积、索引的错误自我强化（[库的形状](../../plans/memory-library-shape-and-index.md)第 2.3 节）都属于这一类。好的机制应有这些长程性质：重复执行稳定（同一份证据再整理一遍，结果不变）、增长有界、错误能被纠正、人工介入作为一项成本记账。这也连到类型体系：事实会过时、决定会被推翻、状态会到期、偏好缓慢变化、做法越用越好，这种记忆在一个月里会发生什么、该怎样维护，是检验类型的维度之一（[类型体系](../../ideas/memory-type-system.md)第 5 节）。
 
@@ -225,5 +225,5 @@ owner 每天实际使用 HiveMemory，这本身就是现成的长程试验场；
 ## 7. 升级为计划的条件
 
 - 计划所在的设计领域中，阻塞它的开放问题已经决定（第 4.1 节的表）。
-- 确定用什么评判新的流转更好：候选的评判方式见第 4.2 节，公开评测集的选择与接入见[评测集](../../plans/memory-evaluation-benchmarks.md)第 6、7 节。
+- 确定用什么评判新的流转更好：候选的评判方式见第 4.2 节，公开评测集的选择与接入见[记忆评测](../../evaluation/memory-evaluation.md)。
 - 计划所依据的设计已写在对应的子文档中，而不是只在讨论里。

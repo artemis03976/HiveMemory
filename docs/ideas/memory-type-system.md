@@ -81,7 +81,7 @@ last_reviewed: 2026-12-09
 | 私有记忆经验证后晋升为全局 | 只有 PUBLIC 与 PRIVATE，没有晋升 | 未实现 |
 | 闲置时生成 WIP 快照，用户回来时主动提示续接 | 类型已去掉（第 6.1 节） | “做到哪了”留在时间轴上 |
 | 短期即上下文窗口（第一方视角） | 短期是话题工作台 | 外部者拿不到上下文，解释了偏离（[写入链路](../plans/memory-flow-write-path.md)第 2.2 节） |
-| 评估指标包含人工干预频率 | — | 与长程标准一致（[评测集](../plans/memory-evaluation-benchmarks.md)第 7 节） |
+| 评估指标包含人工干预频率 | — | 与长程标准一致（[记忆评测](../evaluation/memory-evaluation.md)第 2 节） |
 | System 2 是在对话间隙阅读、打标、去重、入库的图书管理员 | 馆长 agent（[记忆生成](../patchouli/generation.md#馆长)第 3.1 节） | 最初设想的回归 |
 
 当初就有一处内在张力：粒度定义要求剥去尝试过程与错误分支，REFLECTION 却专门记“错误反思”；在编程中失败路径正是不再重蹈覆辙的凭据（[外部参考](../research/memory-core-external-references.md)第 6 节）。这处张力由“经历”回答：失败路径写入时必须保住（第 7.4 节）。
@@ -129,7 +129,7 @@ last_reviewed: 2026-12-09
 
 - **检验问题**：用下面五个维度检验候选类型，看出哪些是同一种东西的不同标签、哪些需要不同的处理流程、缺了哪一类；每项是否值得成为原子上的固定字段，分别判断。
   1. 怎样送达：常驻、按需检索、注入执行环境、替代外部查询（[库的形状](../plans/memory-library-shape-and-index.md)第 2.1 节）。
-  2. 在一个月里会发生什么、怎样维护：会过时、会被推翻、会到期、缓慢变化，还是越用越好（[评测集](../plans/memory-evaluation-benchmarks.md)第 7 节）。
+  2. 在一个月里会发生什么、怎样维护：会过时、会被推翻、会到期、缓慢变化，还是越用越好（[记忆评测](../evaluation/memory-evaluation.md)第 2 节）。
   3. 真相来自哪里、怎样验证：用户说的、运行验证过的、外部资料还是推断。
   4. 挂在哪条轴上：空间（主题）还是时间（经历）（[库的形状](../plans/memory-library-shape-and-index.md)第 2.2 节）。
   5. 靠什么被找到：锚点（文件路径、报错原文、方案名）还是语义（执行记忆与社交情节记忆的区别，[外部参考](../research/memory-core-external-references.md)第 6 节）。

@@ -84,12 +84,12 @@ v0.8 重新设计记忆从短期到中期的流转。当前实现中三层的含
 | 试验场第一版 | 隔离的试验实例与 HaluMem 的驱动、评分器与报告；在 Medium 的 5 个用户上对照一次性生成与馆长；评测之前修复英文提取提示词中的中文 Schema 说明 | #234 |
 | 写入时的更新 | 馆长可以修订读过的记忆；馆长的修订、主动 UPDATE 与查重提名的合并改用编辑集，索引的修改幅度由编辑集的结构限制；三条路径提交前按同一条规则重读与重放；合并按 Workspace 依次执行、沿吸收关系改指 | #236 |
 
-当前事实见[记忆生成](./patchouli/generation.md)、[MemoryLibrary 与存储层](./patchouli/memory-library.md)，计划见 [Archived Plans](./archive/plans/README.md#v080)。复核的固定流程在分支上实现后不合并。本地提示词工作台（#232）用于在导出的结算材料上对照馆长与一次性生成的提示词，不进入产品。试验场是 v0.8 评测的承载（[孵化场、试验场与垃圾回收场](./ideas/experiment-field.md)第 6 节），第一次评测的结果见[评测集](./plans/memory-evaluation-benchmarks.md)第 6 节，用法见[在 HaluMem 上评测记忆生成](./help/halumem-evaluation.md)。
+当前事实见[记忆生成](./patchouli/generation.md)、[MemoryLibrary 与存储层](./patchouli/memory-library.md)，计划见 [Archived Plans](./archive/plans/README.md#v080)。复核的固定流程在分支上实现后不合并。本地提示词工作台（#232）用于在导出的结算材料上对照馆长与一次性生成的提示词，不进入产品。试验场是 v0.8 评测的承载（[孵化场、试验场与垃圾回收场](./ideas/experiment-field.md)第 6 节），第一次评测的结果见[HaluMem 第一次评测](./evaluation/halumem-2026-11-21.md)，用法见[在 HaluMem 上评测记忆生成](./help/halumem-evaluation.md)。
 
 ### 3.3 v0.8.0 未纳入的事项与验收
 
 - 未纳入 v0.8.0 的事项见[收尾审计](./archive/plans/v0.8.0-release-closeout-audit.md)第 4 节：主动写入的生成材料、时空图索引与读的一侧没有开始；各方向的阻塞问题见 [Plans](./plans/README.md)。
-- 验收方式仍是候选：单轮不交记忆税，长程看演化质量与人工介入（[评测集](./plans/memory-evaluation-benchmarks.md)第 7 节）；留存率与人工介入量没有在新机制上复测。
+- 验收方式仍是候选：单轮不交记忆税，长程看演化质量与人工介入（[记忆评测](./evaluation/memory-evaluation.md)第 2 节）；留存率与人工介入量没有在新机制上复测。
 
 ### 3.4 v0.8.1：短期记忆（已收尾）
 

@@ -13,7 +13,7 @@ related_docs:
   - docs/ideas/memory-three-tier-architecture.md
   - docs/plans/memory-flow-write-path.md
   - docs/plans/memory-library-shape-and-index.md
-  - docs/plans/memory-evaluation-benchmarks.md
+  - docs/evaluation/memory-evaluation.md
   - docs/plans/topic-opened-by-explicit-request.md
   - docs/ideas/memory-confidence.md
   - docs/ideas/memory-type-system.md
@@ -63,7 +63,7 @@ last_reviewed: 2026-12-09
 
 | 切片 | 核心目标 | 主要依赖 | 对应的计划 / 阻塞 |
 | :--- | :--- | :--- | :--- |
-| 切片 0 | 补齐馆长（编辑集版）的 HaluMem 复测与日常花费基线 | 无（仅基于现状运行） | [评测集计划](../plans/memory-evaluation-benchmarks.md)、[馆长花费基线](../governance/baselines/librarian-cost-and-model-usage-observation-2026-12-09.md) |
+| 切片 0 | 补齐馆长（编辑集版）的 HaluMem 复测与日常花费基线 | 无（仅基于现状运行） | [记忆评测](../evaluation/memory-evaluation.md)、[馆长花费基线](../governance/baselines/librarian-cost-and-model-usage-observation-2026-12-09.md) |
 | 切片 1 | 引入事务型记录系统底座，Qdrant 退化为可重建热索引，冷热归档状态化 | 无 | 解开 [中期库计划](../plans/memory-library-shape-and-index.md) 的 `storage-form` |
 | 切片 2 | 退役话题留存为经历节点并与记忆挂钩，接通短 → 中时间轴 | 切片 1 | [中期库计划](../plans/memory-library-shape-and-index.md) 时空图索引第一步 |
 | 切片 3 | 补齐馆长生产缺口并评估替代 `one_shot`，对齐主动写入与被动结算 | 切片 0（切片 1 可提供原子提交） | 解开 [写入链路计划](../plans/memory-flow-write-path.md) 的 `path-meet` |
@@ -130,7 +130,7 @@ last_reviewed: 2026-12-09
   - 建立“工作态驱动”的最小向下链路：按当前话题焦点与关联结构点亮相关约束、旧决定与踩坑，并在读取时呈现带认识论与演化状态标注的统一阅览视图；
   - 建立休眠档案的**潜意识唤醒**最小机制（如精确实体/关键词命中或热库稀疏时的低成本回查与按需激活）；
   - 顺带补齐检索侧已有缺口（如 Gateway `keywords` 进入独立 sparse 查询）。
-- **升级为 Plan 的条件**：切片 1、2 就位；确定主题目录与记忆原子的粒度分工及 plugin 模式送达方式；在 [试验场](./experiment-field.md) 建立“找 / 用”插座的对照基线（结合 [评测集计划](../plans/memory-evaluation-benchmarks.md)），确保新机制在真实任务与隐式正例上不交“记忆税”。
+- **升级为 Plan 的条件**：切片 1、2 就位；确定主题目录与记忆原子的粒度分工及 plugin 模式送达方式；在 [试验场](./experiment-field.md) 建立“找 / 用”插座的对照基线（结合[记忆评测](../evaluation/memory-evaluation.md)），确保新机制在真实任务与隐式正例上不交“记忆税”。
 
 ### 切片 6（远期）：中期 → 长期同构沉淀与主动式运行时延伸
 
