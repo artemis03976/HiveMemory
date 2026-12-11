@@ -34,6 +34,7 @@ last_reviewed: 2026-12-11
 | Agent 上下文与记忆管理 | [GrepMem 无索引历史回查调研与适配备忘](./grepmem-lossless-history-recall.md) | 2026-11-28 | 论文 *Forget Freely, Grep Later*（`arXiv:2611.25123v1`，2026-11-18）全文与附录核对；有损压缩配无损纯文本日志与 `grep_history`、五项基准与 RL 对比、与 HiveMemory v0.8.1 进展目录的对照及话题内 `grep` 适配备忘（未复现源码与实验）。 |
 | 话题路由 | [Decision Model 技术调研与 HiveMemory 话题路由评估](./decision-models-for-topic-routing.md) | 2026-11-29 | 核对 Jev、Gemini Decision 1、OpenAI Decisions 的接口与公开实验，对照 v0.8.1 路由契约、历史误并案例和 36 项本地测试，提出区分误并、误拆与候选缺失的回放方法。真实模型路由质量待测。 |
 | 记忆评测 | [记忆评测集调研](./memory-evaluation-benchmarks-survey.md) | 2026-11-16 | 对话记忆与 agent 工作流的公开评测集：测什么、规模、发布与已知问题。依据论文摘要与数据页，没有读全文，也没有复现数字；MERIT 一行另按代码仓库核对（2026-12-10）。HiveMemory 的选用与读数见 [Evaluation](../evaluation/README.md)。 |
+| 检索 | [单向量嵌入检索的结构性限制与使用信号](./single-vector-retrieval-limits-and-usage-signals.md) | 2026-12-10 | 单向量相似度检索的结构性限制、查询与文档两侧的改写、隐式反馈与去偏的论文结论（一篇读了方法一节，四篇核对摘要与主要结论，其余未逐篇核对），以及 2026-12-09 在本机对三个嵌入模型做的查询长度对照试验（替身数据）。 |
 
 新报告按主题加入本索引；Memory 系统设计、Agent 架构、检索与存储、论文与算法等方向均可在此积累。报告增多后再按稳定主题拆分子目录。
 
