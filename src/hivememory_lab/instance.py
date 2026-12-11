@@ -353,7 +353,9 @@ def _inherited_env() -> dict[str, str]:
 
 
 def _spawn(command: list[str], *, cwd: Path, env: dict[str, str], log: Path) -> subprocess.Popen:
-    flags = subprocess.CREATE_NEW_PROCESS_GROUP if sys.platform == "win32" else 0
+    flags = 0
+    if sys.platform == "win32":
+        flags = subprocess.CREATE_NEW_PROCESS_GROUP
     with log.open("ab") as output:
         return subprocess.Popen(
             command,

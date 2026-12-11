@@ -384,7 +384,9 @@ async def run_one(
 ) -> None:
     log = run_dir.parent / f"{name}.log"
     started = time.monotonic()
-    flags = subprocess.CREATE_NEW_PROCESS_GROUP if sys.platform == "win32" else 0
+    flags = 0
+    if sys.platform == "win32":
+        flags = subprocess.CREATE_NEW_PROCESS_GROUP
     with log.open("ab") as output:
         process = await asyncio.create_subprocess_exec(
             *command,
