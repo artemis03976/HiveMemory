@@ -3,7 +3,7 @@ title: Todo
 status: current
 owner: project
 scope: small-defects-and-technical-debt-rules-and-index
-last_reviewed: 2026-12-07
+last_reviewed: 2026-12-11
 ---
 
 # Todo
@@ -31,7 +31,8 @@ last_reviewed: 2026-12-07
 - [Work Queue Runtime 多 lane 拓扑技术债](./work-queue-runtime-lane-topology.md)：每套业务队列各自一套 Runtime 与 Store 的拓扑；
 - [PerceptionFamiliar 按机制拆分](./perception-familiar-split-by-mechanism.md)：话题的全部机制与维护的执行都在一个类里，按接收、生命周期与整理拆开；
 - [补齐 Alice Runtime 健康探针](./alice-health-probes.md)：健康检查只返回装配状态，不验证模型端点与运行中的 frame；
-- [UPDATE 登记的基础版本与“基础已变”的提示](./update-base-version-and-base-changed-hint.md)：登记时的基础版本只作记录却仍是意图模型的必填字段，读取句柄的失败提示与实际条件不符。
+- [UPDATE 登记的基础版本与“基础已变”的提示](./update-base-version-and-base-changed-hint.md)：登记时的基础版本只作记录却仍是意图模型的必填字段，读取句柄的失败提示与实际条件不符；
+- [桌面端启动慢：覆盖安装后的首次启动重新编译全部字节码](./desktop-startup-latency.md)：启动时间几乎都花在导入 Python 模块上，覆盖安装后字节码缓存全部失效，另有 litellm 导入时的联网请求。
 
 已完成的事项，以及升级为计划、并入计划或删除的事项，登记在 [Archived Todo](../archive/todo/README.md)。
 
