@@ -12,7 +12,7 @@ related_contracts:
   - docs/contracts/mcp.md
   - docs/system/i18n.md
   - docs/contracts/subsystem-contracts.md
-last_reviewed: 2026-11-26
+last_reviewed: 2026-12-11
 ---
 
 # MemoryCompiler
@@ -109,7 +109,7 @@ Compiler 维持输入顺序，不重新排序。top-k、分数和权限必须在
 - Koakuma MTP：编译 SEARCH envelope 与 READ 的 atom/pending/redirect/terminal 结果；
 - MCP 入口：`memory_search` 编译关闭 header/footer 的 `RETRIEVAL_CONTEXT`，`memory_read` 逐项编译 `READ_RESULT`，并传入生成材料的截断配置（[MCP 记忆访问](../contracts/mcp.md)）；
 - Alice orchestration：编译子 Agent shared context injection；
-- Qdrant storage：为 MemoryAtom 生成 dense/sparse embedding 文本；
+- 向量索引：为 MemoryAtom 生成 dense/sparse embedding 文本，两份文本的哈希决定是否重算向量；
 - Retrieval reranker：为 cross-encoder 生成候选文本。
 
 这些调用点共享 compiler，却各自拥有 target 和用例时序。MemoryCompiler 不持有 bus、store、Agent frame 或 RetrievalEngine。

@@ -2,8 +2,7 @@
 title: 记忆核心：中期库的形状、索引与维护
 status: draft
 owner: patchouli
-depends_on:
-  - sqlite-memory-record-store
+depends_on: []
 scope: v0.8-flat-mid-term-library-spatio-temporal-graph-index-relations-and-storage-form
 code_paths:
   - src/hivememory/core/models/memory.py
@@ -30,7 +29,7 @@ last_reviewed: 2026-12-11
 
 本文属于记忆核心，内容是中期库这一层的设计：平铺的库怎样限制写入与读取、派生的时空图索引、关系层、读的一侧、记忆的保存形态，以及生命周期维护。从短期到中期的写入见[写入链路](./memory-flow-write-path.md)；长期层不在本文范围，三层整体分工、冷热归档与长期层的剥离见[三层架构 Idea](../ideas/memory-three-tier-architecture.md)，后续候选演进切片见[候选演进切片 Idea](../ideas/memory-core-evolution-slices.md)。记忆核心的目标与顺序见 [ROADMAP](../ROADMAP.md) 第 3 节，三层存储的当前设计见 [MemoryLibrary 与存储层](../patchouli/memory-library.md)，外部项目与文章的事实见[外部参考](../research/memory-core-external-references.md)。
 
-正文是已定的设计，候选设计标“候选”；已经实现的部分以当前事实文档为准。中期库的形状（第 2 节）以及“存储与索引彻底分离：SQLite 记录系统为真相、Qdrant 退化为可随时重建的派生热索引”（第 3 节）已经决定，其中记录系统底座与派生热索引由前置计划[SQLite 记录系统底座与派生热索引](./sqlite-memory-record-store.md)先行落地；时空图索引、断定边与读的一侧尚未成型，待底座就位后按单 PR 计划分步推进。
+正文是已定的设计，候选设计标“候选”；已经实现的部分以当前事实文档为准。中期库的形状（第 2 节）以及“存储与索引彻底分离：SQLite 记录系统为真相、Qdrant 退化为可随时重建的派生热索引”（第 3 节）已经决定，其中记录系统底座与派生热索引已经落地（[MemoryLibrary 与存储层](../patchouli/memory-library.md#12-中期记录系统与派生索引)第 1.2 节）；时空图索引、断定边与读的一侧尚未成型，按单 PR 计划分步推进。
 
 ## 1. 原则
 
@@ -179,7 +178,7 @@ last_reviewed: 2026-12-11
 
 这也让整理写入与生命周期维护的边界（第 4 节）更清楚：索引边主要由整理时的馆长维护，断定边主要是生命周期维护的产物。
 
-**现状与这个字段的处理**：`RelationLayer` 的三个字段被序列化进每一个 Qdrant point，版本快照把它列为必备字段，但生产代码从不写入，前后端都没有读取方（[记忆模型](../../src/hivememory/core/models/memory.py)）。按 AGENTS.md 第 1.1 节，没有生产使用方的字段本不该存在；但删除会牵动 Qdrant 中的 payload 与版本快照的必备字段，属于契约变更。所以关联表引入之前不在这个字段上构建任何东西，记录系统与关联表落地时，在同一次改动里删掉它。[Memory-Centric TDA Idea](../ideas/TDA_Memory_Centric_Agent_Ideas.md) 设想的原子级记忆图不因此失去基础：有了关联表与图索引，原子级的图随时可以派生出来用于分析。
+**原子上不再有关系字段**：`RelationLayer` 生产代码从不写入、没有读取方，已随记录系统删除；早期版本快照中的 `relations` 在校验时忽略。关系只由关联表承载。[Memory-Centric TDA Idea](../ideas/TDA_Memory_Centric_Agent_Ideas.md) 设想的原子级记忆图不因此失去基础：有了关联表与图索引，原子级的图随时可以派生出来用于分析。
 
 ### 2.5 读的一侧：交付
 
@@ -205,13 +204,13 @@ last_reviewed: 2026-12-11
 
 ### 3.2 索引不是真相
 
-**设计**（底座落地方案见前置计划[SQLite 记录系统底座与派生热索引](./sqlite-memory-record-store.md)）：
+**设计**（底座已经落地，当前设计见 [MemoryLibrary 与存储层](../patchouli/memory-library.md#12-中期记录系统与派生索引)第 1.2 节）：
 
 - **事务型记录系统承载真相，派生索引随时可重建**：SQLite 保存记忆内容与全部系统状态，Qdrant 退化为可随时丢弃重建的热检索索引：
   - 换嵌入模型、Qdrant 损坏或升级，只需要从记录系统重建索引；
   - 低活跃记忆退出热检索变为状态切换（`active` → `dormant`）并移出热索引，不再跨存储搬运文件，archive 与 revive 非事务问题随之消失（[耐久性与故障恢复](../governance/reliability/durability-and-recovery.md#1-当前状态与问题证据)第 1 节）；这一休眠状态属于中期自身的冷热代谢，留在记录系统中可按强线索唤醒，与[三层架构 Idea](../ideas/memory-three-tier-architecture.md)中跨周期固化的长期记忆层分离；
   - 合并（更新保留记忆与删除被吸收记忆）、删除记录及后续断定边都可以随原子写入在同一个事务中提交。
-- **新增的派生层都套用“同一事务标脏、查询/后台修复”**：向量热索引、以及后续的常驻分组描述、用户偏好文档（第 2.1 节）和时空图节点摘要，都是从真相派生、可以重建的结构。它们落后于事实时通过脏标或新鲜度水位补齐，不需要把派生物纳入强同步或可靠事件投递。LLM 生成的派生物做不到逐位相同，但“输入签名不变就不重建”仍然适用。
+- **新增的派生层都套用“同一事务标脏、查询/后台修复”**：向量热索引已经按记录系统的当前状态对账（按输入哈希判断是否重算，见上文链接）；后续的常驻分组描述、用户偏好文档（第 2.1 节）和时空图节点摘要，都是从真相派生、可以重建的结构。它们落后于事实时通过脏标或新鲜度水位补齐，不需要把派生物纳入强同步或可靠事件投递。LLM 生成的派生物做不到逐位相同，但“输入签名不变就不重建”仍然适用。
 - **先让派生物可以丢弃，一致性机制就可以很简单**：热检索索引与图导航索引都不是真相，不需要 MVCC 或复杂的分代索引协议。
 - **额外的信号只在候选内重排，不改变召回**：参考 VCP 的 Tag 图实践（[外部参考](../research/memory-core-external-references.md)第 2 节），今后加入关系、分组或使用状态等新信号时，只在召回选出的候选内重排，不改写原始查询向量或取代基本检索召回。
 - **一次运行的改动整体暂存、校验通过后统一提交（候选）**：Perplexity 的 Dream 从上一版出发、整体暂存、确定性校验加语义核验、受控同步、保留版本历史。HiveMemory 已有唯一写入者与版本记录，馆长也已是循环结束后统一提交暂存的草稿（[记忆生成](../patchouli/generation.md#34-编辑集修订已有记忆的共同形式)第 3.4 节）。在记录系统底座之上，馆长单次结算的多条结果整体原子提交与语义核验作为后续写入切片推进。

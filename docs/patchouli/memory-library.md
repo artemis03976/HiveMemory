@@ -12,12 +12,12 @@ related_contracts:
   - docs/contracts/subsystem-contracts.md
 related_docs:
   - docs/workspace/README.md
-last_reviewed: 2026-11-26
+last_reviewed: 2026-12-11
 ---
 
 # MemoryLibrary 与存储层
 
-MemoryLibrary 是 Patchouli 对记忆存储所有权的工程表达。它不是一个对所有后端都透明的万能 Repository，也不负责决定何时生成记忆；它把短期话题、中期可检索记忆、长期冷存储、artifact 旁路与 Agent Profile 文件放在同一个组合边界内，并确保跨层状态转移只有一个编排者。
+MemoryLibrary（书库）是 Patchouli 对记忆存储所有权的工程表达。它不是一个对所有后端都透明的万能 Repository，也不负责决定何时生成记忆；它把短期话题、中期记忆（活跃的与休眠的）、artifact 旁路与 Agent Profile 文件放在同一个组合边界内，确保跨层状态转移只有一个编排者，并负责自己的装配、开馆与闭馆。
 
 早期实现让感知层直接创建短期 store，让 archiver 同时知道向量库与文件系统，让 generation 又直接决定落库。这样的组件各自都能完成局部任务，却没有任何一个位置能够回答“这条记忆此刻究竟在哪一层”。MemoryLibrary 的首要价值不是减少代码，而是建立存储事实的单一所有者。
 
@@ -27,56 +27,108 @@ MemoryLibrary 是 Patchouli 对记忆存储所有权的工程表达。它不是�
 
 ```text
 MemoryLibrary
-  ├─ ShortTermMemoryStore -> ShortTermStoragePort
-  │    └─ JsonlShortTermStorage（每个话题一个只追加的 JSON Lines 文件）
-  ├─ MidTermMemoryStore -> MidTermStoragePort
-  │    └─ QdrantStorageAdapter -> QdrantMemoryStore
-  ├─ LongTermMemoryStore -> LongTermStoragePort
-  │    └─ FileBasedStorageAdapter
-  ├─ ArtifactStore -> ArtifactStoragePort
-  │    └─ FilesystemArtifactStorageAdapter (optional)
+  ├─ 短期：ShortTermMemoryStore -> JsonlShortTermStorage（每个话题一个只追加的 JSON Lines 文件）
+  ├─ 中期：MidTermMemoryStore
+  │    ├─ 记录系统：SQLiteMemoryRecordStore（一个 SQLite 文件，记忆的唯一真相）
+  │    └─ 向量索引：QdrantVectorIndex -> QdrantMemoryStore（从记录系统派生，可随时重建）
+  ├─ ArtifactStore -> FilesystemArtifactStorageAdapter（可选）
   └─ AgentProfileStore（每个 Agent Profile 一个 Markdown 文件）
 ```
 
-前三个是三层记忆存储，记忆在它们之间迁移；ArtifactStore 与 AgentProfileStore 属于 MemoryLibrary，但不在三层之中，不参与冷热迁移。
+短期与中期是两层记忆存储，记忆从短期沉淀到中期。低活跃的中期记忆不搬到别的存储，而是在记录系统中转为休眠（第 1.3 节）。ArtifactStore 与 AgentProfileStore 属于 MemoryLibrary，但不在记忆的层次之中，不参与状态转移。
 
 ### 1.1 短期：话题工作台
 
 短期存储保存话题：每个话题是一条只追加的日志，话题上发生的事各记一条，发生时即落盘；`TopicData` 是由日志依次套用每条记录组装出来的读取值，不是存储的单位。它保存记忆生成的接入材料，可混合多个会话的交互；对话连续性由 workspace 的 ConversationSession 提供，Topic 不是 Alice 的历史源。Store 只维护存储事实与 Workspace 归属检查，话题的编排、驻留容量与池满时的退役由 PerceptionFamiliar 与 `TopicWorkingSet` 负责。日志的记录、`ShortTermMemoryStore` 的写入方法、`ShortTermStoragePort` 契约、关闭与启动时读回见[短期记忆](../architecture/short-term-memory.md#7-保存与重启)第 7 节。
 
-### 1.2 中期：当前可检索书库
+### 1.2 中期：记录系统与派生索引
 
-中期存储以 `MemoryAtom` 为边界，当前主后端是 Qdrant。集合按一个 segment 优化：Qdrant 缺省按 CPU 核数分 segment，每个 segment 为稠密向量、稀疏向量与 payload 各预分配 32 MB，475 条记忆在 24 核的机器上分成 8 个、占 865 MB 磁盘，一个 segment 约 160 MB；个人规模的记忆量用不上多个 segment 的并行检索。新集合按此建立，按缺省配置建立的已有集合在启动时改为一个 segment，由 Qdrant 的优化器在后台合并。它提供完整原子提交 `upsert(memory, recompute_vectors=...)`、受限局部更新 `patch_payload(key, patch)`、UUID/alias 读取、删除、scroll、计数、维护遍历以及 dense/sparse search，是 Retrieval、Generation 和 Lifecycle 共同依赖的当前记忆事实库。
+中期存储保存正式记忆（`MemoryAtom`），是 Retrieval、Generation 与 Lifecycle 共同依赖的当前记忆事实库。它由两部分组成：**记录系统**保存每条记忆的完整真相，**向量索引**只为语义检索服务，内容从记录系统推出。
 
-scroll 按 Qdrant 的 point ID 顺序读取一页，返回本页与下一页的游标（取完时为空），顺序与写入时间无关；需要完整列表的调用方跟随游标取全后自行排序。计数与 scroll 使用同一组归属、可见性与业务过滤条件；业务过滤可以排除指定类型，排除在存储侧完成，所以每页条数与计数都不受影响。
+**为什么拆开**。向量库若同时充当真相与检索索引，每个点就要存完整的原子，按 ID 与 alias 的精确读取、alias 查重、管理列表的翻页与计数都压在向量库上；向量库按无序的点 ID 翻页，alias 查询没有索引；向量与嵌入模型绑在一起，换模型就没有重建的来源；归档还要把记忆从向量库搬到另一个文件目录，搬运跨两个存储，不是事务。拆开之后，精确存取与事务由一个单文件数据库承担，向量索引成为可以随时丢弃重建的派生物：删掉索引或者换嵌入模型，重启后从记录系统重建，记忆本身不受影响。
 
-Actor 读取（UUID、alias、scroll 与 search）独立接收 `belong_to` 和必填 `from_actor`，先检查资源归属，再应用 `MemoryAccessPolicy`。Qdrant 条件只是预过滤，adapter 在返回对象前再次校验归属与 actor 可见性；管理读取可以显式关闭 actor policy，但不能关闭归属校验。已获管理授权的内容编辑、删除、生命周期 patch 与按复合键读取只按资源归属定位，不把来源 Agent 当作授权条件，也不在 Store 内重组 `IdentityScope`。
+**一个例子**。管理页面改了一条记忆的标题：
+
+1. 记录系统在一个事务内写入新的完整原子，提交即生效，此后按 ID、alias 读取与列表都看到新标题；
+2. 提交之后对这条记忆做一次单条同步：标题进入向量的编译文本，点上记下的向量输入哈希与新内容不同，于是重新计算向量、写入索引；
+3. 如果这时 Qdrant 离线，同步失败只记一条告警、标记索引可能落后，编辑照常成功；Qdrant 恢复之前语义检索显式报离线，恢复之后的下一次对账把这条记忆的点补齐。
+
+只改访问计数这类生命周期字段时，记录系统照常提交，索引不动：这些字段不在索引里。
+
+#### 记录系统
+
+记录系统是一个 SQLite 文件，以 WAL 模式运行。每条记忆一行，保存完整原子的 JSON、状态（活跃或休眠），以及从同一个原子提取出来的几列：alias、类型、读取策略、来源 Agent、置信度、生命力、版本与时间。提取列只服务查询与约束，写入时每次从原子重新派生，不单独修改，所以不会与原子漂移。记录按（用户、Workspace、记忆 ID）定位，与向量索引的点使用同一组键。另有两张表：库级元数据（结构版本、一次性迁移的完成标记、建当前索引所用的嵌入模型），以及显式删除记录（第 2.4 节）。
+
+全部读写在同一个连接上、经一把锁串行执行，并放到线程中运行，不阻塞事件循环；写入以事务提交，两个事务不会交错。同步级别为 NORMAL：断电可能丢失最后几次提交，数据库本身不会损坏。
+
+精确读取（按 ID、按 alias、列表与计数、维护遍历、是否休眠）只读记录系统，不接触向量库，Qdrant 离线时照常工作。它们只看活跃记忆。
+
+列表按记忆 ID 的顺序翻页：每页多取一条，它的 ID 就是下一页的游标，取完时游标为空。游标就是记忆 ID，管理接口的游标参数因此仍是 UUID，跟随游标能不重不漏地取完。计数与列表使用同一组归属、可见性与业务过滤条件，都在数据库中完成，每页条数与计数不受过滤影响。列表只支持按类型、排除类型与最低置信度过滤；来源 Agent、标签与时间范围显式拒绝：管理列表从不传入它们，来源 Agent 过滤只出现在检索中，由索引承担。
+
+Actor 读取（UUID、alias、列表与检索）独立接收归属和必填的发起者，先检查资源归属，再应用读取策略（`MemoryAccessPolicy`）。数据库的条件与索引的条件都只是预过滤，返回之前对每条原子再次校验归属与 actor 可见性；管理读取可以显式关闭 actor policy，但不能关闭归属校验。已获管理授权的内容编辑、删除、生命周期 patch 与按复合键读取只按资源归属定位，不把来源 Agent 当作授权条件，也不在 Store 内重组 `IdentityScope`。
 
 管理编辑 PRIVATE 记忆的真实公开/本地路由与存储协作见[编辑路由集成测试](../../tests/integration/patchouli/test_memory_management_edit_route.py)；归属和 actor 可见性回归见[Workspace 隔离集成测试](../../tests/integration/patchouli/test_memory_workspace_isolation.py)。
 
-持久化 payload 的读取统一经 `decode_memory_payload` 规范化，只接受 Memory schema `"2.1"`（其他版本 fail closed；整数 `2` 的兼容解码分支已随 2026-09-23 全量迁移完成而删除，迁移执行记录见[归档 Plan](../archive/plans/v0.7.0-a2-pre-memory-version-and-lifecycle.md)附录 B.5）。
+记录系统保存与读回的都是 schema `"2.1"` 的原子，其他版本读取失败。旧版本 Qdrant 点上的 payload 只在一次性迁移时经规范化解码读入（第 3.1 节）。
 
-`upsert(recompute_vectors=False)` 用于 embedding 输入未变化的完整提交（如仅修改正文）：以 `set_payload` 替换整份 payload 并原样保留向量。`patch_payload` 是动态状态与资源策略的唯一持久化路径：只接受 `meta.lifecycle.*` 七个白名单字段与 `meta.access_policy` 整体替换，按嵌套键做 Qdrant 局部更新，不重算向量、不写版本 Artifact、不改内容时间与版本；未知路径、空 patch 或未通过领域校验的值直接拒绝。
+写入有两类。**完整提交**写入整条原子，是生成、手工编辑与合并的汇聚点；是否重算向量不由写入方判断，由提交后的同步按哈希决定（下文“派生索引”）。完整提交不改变状态：已休眠的记忆被整条写回时仍然休眠，状态只由归档与复活改变。**受限局部更新**（patch）是动态状态与资源策略的唯一持久化路径：只接受 `meta.lifecycle.*` 七个白名单字段与 `meta.access_policy` 整体替换，在一个事务内读出原子、改动、经领域校验后写回，不写版本 Artifact、不改内容时间与版本；未知路径、空 patch 或未通过领域校验的值直接拒绝。改到置信度或读取策略时同步索引（两者都在索引的投影中），其余字段不触碰索引。
 
 记忆的读取策略在创建时确定：管理入口的手动创建可以给出 PUBLIC 或指向一个 Agent 的 PRIVATE，没有给出时为 PUBLIC；被动提取与 Agent 的写入都是 PUBLIC。创建之后策略只有一个修改入口：管理编辑经 `MemoryGenerationFamiliar` 以 `patch_payload` 替换 `meta.access_policy`（[管理页面](../frontend/management-views.md#111-可见范围)）。同一次编辑也改了内容时，先提交内容、再替换策略：内容提交写回的是编辑开始时读到的整条原子，先写的策略会被它改回旧值；两步之间没有原子保证，策略写入失败时内容已经提交。策略变更同样经下文的变更事件让读取视图失效，Mode C 修订写回前沿用当前策略（[Patchouli 生成](./generation.md#33-mode-c主动-update)）。
 
-alias 在同一 Workspace 的中期库内唯一。`upsert` 是全部完整写入（生成、手工编辑、revive）的汇聚点，在主后端写入前检查 alias 是否已被同一 Workspace 的其他 Memory 占用，冲突时抛 `MemoryAliasConflictError`（`reason=alias_occupied`）且不产生任何写入；没有 alias 的原子不参与该约束，原子自身已持有该 alias 视为可用。以 `topic:` 开头的 alias 同样被拒绝（`reason=alias_reserved`）：这个前缀留给话题句柄，读取见到它就按话题解析（[短期记忆](../architecture/short-term-memory.md#61-拉取按句柄读话题)第 6.1 节）。这项检查在 `ensure_alias_available` 中，`upsert` 与 `MemoryGenerationFamiliar` 在写版本记录之前的预检调用的都是它，手动创建、编辑与 revive 因此都经过它；生成的 alias 不含冒号，不受影响。归档即释放 alias，revive 时撞名显式失败；`patch_payload` 白名单不含 `index.alias`，不需要校验。精确 alias 查询命中多条时 fail closed（`reason=ambiguous_alias`），不按存储顺序任取其一。并发写入者之间“检查→写入”的竞态不在保证范围内。
+alias 在同一 Workspace 的活跃记忆中唯一。完整提交在写入前检查 alias 是否已被同一 Workspace 的其他活跃记忆占用，冲突时抛 `MemoryAliasConflictError`（`reason=alias_occupied`）且不产生任何写入；没有 alias 的原子不参与该约束，原子自身已持有该 alias 视为可用。以 `topic:` 开头的 alias 同样被拒绝（`reason=alias_reserved`）：这个前缀留给话题句柄，读取见到它就按话题解析（[短期记忆](../architecture/short-term-memory.md#61-拉取按句柄读话题)第 6.1 节）。这项检查在 `ensure_alias_available` 中，完整提交与 `MemoryGenerationFamiliar` 在写版本记录之前的预检调用的都是它，手动创建与编辑因此都经过它；生成的 alias 不含冒号，不受影响。检查之后、写入之前的并发竞态由数据库兜底：活跃记忆的 alias 上有部分唯一索引，两个写入者同时写同一个 alias 时，后提交的事务失败，同样以 `alias_occupied` 报告。休眠记忆不在这条约束中，归档即释放 alias，复活时撞名显式失败（第 2.3 节）；patch 的白名单不含 `index.alias`，不需要校验。按 alias 的精确读取因此至多命中一条。
 
-`MidTermMemoryStore` 可以持有一个 primary 和可选 secondary port。完整写入、payload patch 与删除按顺序把同一变更同步到各 secondary 并传播存储错误，读取只走 primary。当前 Runtime 只装配 Qdrant primary；secondary 仍是扩展点，不代表已经拥有多后端一致性协议。
+#### 派生索引与对账
 
-中期变更是 workspace 派生读取视图的失效入口。Runtime 向 Store 注入 `MemoryChangePublisher`；`upsert`、`patch_payload`、`delete` 与 `delete_by_key` 每次提交尝试都在 `finally` 中内联等待发布 `patchouli.events.memory.changed`，经 PatchouliBridge 转为同名全局事件。只改 `meta.lifecycle` 动态状态的 `patch_payload` 不发布：动态统计字段（访问计数、活力、置信度等）独立成 `MemoryLifecycleState` 聚合，它们的更新不使读取视图失效，缓存中的原子可能带有较旧的统计值；涉及 `meta.access_policy` 的 patch 照常发布。`MemoryChangeEvent` 只携带 `belong_to`、`memory_id` 与 `operation=upsert|patch|delete`，不携带原子正文、访问 scope 或成功标志。存储失败、secondary 部分提交和删除未命中同样失效，因为异常不能证明后端未发生变更；原始存储异常继续向调用方传播。
+向量索引是 Qdrant 的一个集合，每条活跃记忆一个点，点 ID 由（用户、Workspace、记忆 ID）确定性推出。点上有稠密向量与 BM25 稀疏向量；payload 只有预过滤与定位所需的最小投影：记忆 ID、类型、归属、读取策略、来源与贡献者、置信度。正文、artifacts 与其余生命周期字段不在索引中。投影沿用原子的嵌套路径，检索的过滤条件不需要另做转换。投影之外，点上还有两个哈希：
+
+- **向量输入哈希**：稠密与稀疏两份编译文本的哈希，只在写向量时一起写入，代表点上现有向量对应的内容；
+- **投影哈希**：投影字段的哈希。
+
+一条记忆在索引中应有的样子，完全由它在记录系统中的当前行决定。索引只按当前状态对账，不记录写入事件，也没有待同步队列：
+
+1. 记录不存在或已休眠：点存在就删除；
+2. 活跃，点不存在或向量输入哈希不同：编译文本、计算向量，整点写入；
+3. 活跃，只有投影哈希不同：只覆盖投影与投影哈希，保留向量；
+4. 两个哈希都相同：不动。
+
+编译文本由标题、类型、标签与摘要组成。只改正文的修订不改变它，向量保留；改了标题、类型、标签或摘要时重算。
+
+**单条同步**在每次写事务提交之后，对受影响的记忆做一次。所有写索引的操作都经过同一把锁，并在锁内重读记录系统的当前行，所以最后一次写进索引的总是最新状态：两个并发提交的同步无论谁先完成，较早的状态都不会覆盖较晚的。同步失败（Qdrant 离线或超时、嵌入服务失败）不回滚已提交的真相、不向调用方报错，只记一条告警并标记“索引可能落后”；取消照常传播。
+
+**对账**先批量比较，再只修不一致的键：分页读出索引中全部点的键与两个哈希（不取向量），一次查询读出记录系统的全部活跃记忆并算出应有的哈希，在锁外比较，得出缺点的、哈希不同的与索引中多出的键，只对这些键做单条同步。比较用的是不加锁的快照，只用来挑出可能不一致的键；修正仍在锁内按当前行完成，快照过时不会写错，快照之后才变化的记忆由它自己提交后的同步处理。平时没有不一致时，对账只有几页读取与一次查询。全部成功后清除“可能落后”标记。
+
+对账在三个时机发生，都在后台，不阻塞启动与请求：对外服务之后一次（第 3 节）；每次记忆园艺（gardening 维护任务）开始前；“可能落后”标记已置位时，下一次单条同步成功之后。对账失败与同步失败一样只记告警、保留标记，不影响启动、园艺与写入。
+
+没有持久化的待同步记录：进程在提交与同步之间退出留下的不一致，由下次启动后的对账补齐；断电丢失了最后几次提交而索引已经写入的点，同样由它删除。
+
+**检索**由索引按归属、读取策略与业务过滤预过滤，执行稠密、稀疏或混合检索，只返回记忆 ID 与分数；中期存储再从记录系统一次取回这些记忆的活跃版本，按原来的分数顺序，对每条重新校验归属与读取策略后返回。索引滞后残留的已删除或已休眠的键在取回时自然丢弃。索引离线时检索以存储离线错误显式失败，不以空列表伪装“没有相关记忆”。
+
+集合按一个 segment 优化：Qdrant 缺省按 CPU 核数分 segment，每个 segment 为稠密向量、稀疏向量与 payload 各预分配 32 MB，475 条记忆在 24 核的机器上分成 8 个、占 865 MB 磁盘，一个 segment 约 160 MB；个人规模的记忆量用不上多个 segment 的并行检索。新集合按此建立，按缺省配置建立的已有集合在启动时改为一个 segment，由 Qdrant 的优化器在后台合并。
+
+#### 嵌入模型与重建
+
+嵌入模型不假设固定。嵌入服务给出模型标识与向量维度，集合按这个维度建立；记录系统的元数据记着建当前索引所用的模型。开馆时（第 3 节）比较两者：
+
+- 不同：删除集合、按当前维度重建，进入“索引重建中”；
+- 相同，但集合为空而记录系统中有活跃记忆（例如 Qdrant 的数据被删掉了）：同样进入“索引重建中”。
+
+重建由后台对账完成：集合为空时，全部活跃记忆都是缺点的键，逐条计算向量写入；全部成功后登记当前模型，退出这一状态。“索引重建中”是进程内的状态：期间语义检索显式报存储离线（原因写明索引重建中），精确读取与写入照常。中途重启时登记的模型仍然不同，集合再删一次重来。集合名不参与比较：配置换了集合名只会得到一个空集合，按上面的规则重建，不触碰其他集合。查重与召回的相似度阈值按 BGE-M3 标定，换模型之后需要手工调整。
+
+#### 变更事件
+
+中期变更是 workspace 派生读取视图的失效入口。Runtime 向 Store 注入 `MemoryChangePublisher`；完整提交、patch、删除、归档、复活与合并每次提交尝试都在 `finally` 中内联等待发布 `patchouli.events.memory.changed`，经 PatchouliBridge 转为同名全局事件。归档发布 `delete`，复活发布 `upsert`；合并分别为保留记忆发布 `upsert`、为被吸收记忆发布 `delete`。只改 `meta.lifecycle` 动态状态的 patch 不发布：动态统计字段（访问计数、活力、置信度等）独立成 `MemoryLifecycleState` 聚合，它们的更新不使读取视图失效，缓存中的原子可能带有较旧的统计值；涉及 `meta.access_policy` 的 patch 照常发布。`MemoryChangeEvent` 只携带 `belong_to`、`memory_id` 与 `operation=upsert|patch|delete`，不携带原子正文、访问 scope 或成功标志。存储失败和删除未命中同样失效，因为异常不能证明后端未发生变更；原始存储异常继续向调用方传播。
 
 workspace 订阅者先清除原子与旧 alias 索引，再清除来源于该 UUID 的 Profile 派生项，最后推进 Workspace 失效代次；不做回填或外部调用。发布与订阅错误不把存储结果改写为失败，但也没有未送达重试或 replay。它是当前进程内的保守失效协作，不是持久化成功通知、任务完成确认或跨介质事务。失败、内联等待与 bridge 生命周期由[Store 单元测试](../../tests/unit/memory_library/mid_term/test_memory_change_events.py)和[事件集成测试](../../tests/integration/patchouli/test_memory_change_events.py)验证；读取代次与授权边界见[Workspace](../workspace/README.md)。
 
-### 1.3 长期：冷藏库
+### 1.3 休眠记忆
 
-长期存储保存已经退出中期检索热集合的完整 `MemoryAtom`，当前使用文件系统 adapter，并可启用压缩。它支持 persist、load、remove、is_archived 和 archive record query，不参与普通向量召回。
+低活跃的记忆不删除，而是在记录系统中转为休眠：完整原子留在原处，只是状态变了，同时退出向量索引。普通检索找不到它，按 ID 与 alias 的读取、列表与计数也只看活跃记忆；它不占用 alias，复活时重新进入索引。
 
-长期层的意义不是“另一份备份”，而是让低活跃记忆可以退出高成本索引，同时保留被重新唤醒的可能。Lifecycle 决定何时归档，MemoryLibrary 执行数据搬运，LongTermStoragePort 只处理自己的介质；三者不能互相越权。
+休眠的意义不是另一份备份，而是让低活跃记忆退出检索热集合，同时保留被重新唤醒的可能。Lifecycle 决定何时休眠，MemoryLibrary 执行状态切换，两者不能互相越权。归档与复活都是记录系统内一个事务的状态切换，不跨存储搬运，因此不会留下重复副本或中间态。
 
 ### 1.4 Artifact：不可变证据旁路
 
-ArtifactStore 不属于三段冷热迁移链。它保存原始交互、外源文档、记忆创建记录和版本快照，以 `ArtifactRef` 挂到 `MemoryAtom` 上。其中 memory 版本记录是内容提交成功的**前置条件**：版本存储未启用或写入失败时，内容 create/update 明确失败，不会发布无历史的新 canonical（既有读取与 lifecycle patch 不受影响）；interaction/document 仍是可选旁路。
+ArtifactStore 不参与记忆的状态转移。它保存原始交互、外源文档、记忆创建记录和版本快照，以 `ArtifactRef` 挂到 `MemoryAtom` 上。其中 memory 版本记录是内容提交成功的**前置条件**：版本存储未启用或写入失败时，内容 create/update 明确失败，不会发布无历史的新 canonical（既有读取与 lifecycle patch 不受影响）；interaction/document 仍是可选旁路。
 
 详细模型与一致性边界见[Artifacts 与来源追踪](./artifacts.md)。
 
@@ -94,7 +146,7 @@ Profile 是全局的，不属于任何 Workspace，也没有可见性：agent �
 
 ### 2.1 短期到中期
 
-短期 blocks 不由 MemoryLibrary 直接“升级”。Perception 冻结话题的全部交互记录与折叠记录，形成沉淀材料 `TopicSettleMaterial`，Generation 从中提取记忆并查重，MemoryGenerationFamiliar 在提交边界（一次取时）分配版本与内容时间、挂载版本 artifacts 后再写入 MidTermMemoryStore；内容相同的重复更新不创建新版本，只经 `patch_payload` 推进访问统计。
+短期 blocks 不由 MemoryLibrary 直接“升级”。Perception 冻结话题的全部交互记录与折叠记录，形成沉淀材料 `TopicSettleMaterial`，Generation 从中提取记忆并查重，MemoryGenerationFamiliar 在提交边界（一次取时）分配版本与内容时间、挂载版本 artifacts 后再写入中期存储；内容相同的重复更新不创建新版本，只经 patch 推进访问统计。
 
 ```text
 TopicData 读取值
@@ -107,63 +159,114 @@ TopicData 读取值
 
 这种设计保留了一个重要区分：话题的沉淀只是提供候选材料，不等于每组 blocks 必然产生正式记忆。
 
-查重判为相似时，草稿先作为独立记忆写入中期库，之后由合并任务把它并入命中的记忆（[记忆生成](./generation.md#41-合并任务)）。对中期库而言，合并是同一 Workspace 内两次顺序提交：先以完整 `upsert` 写入保留记忆 M 的新版本，再以 `delete_by_key` 删除被吸收记忆 N。顺序保证任何时刻都不会丢失 N 的内容：删除失败时 N 作为重复留下，M 已包含它的内容。两次提交各自发布变更事件，读取视图分别失效 M 与 N。
+查重判为相似时，草稿先作为独立记忆写入中期存储，之后由合并任务把它并入命中的记忆（[记忆生成](./generation.md#41-合并任务)）。对中期存储而言，合并是记录系统中的一个事务：删除被吸收记忆 N、写回保留记忆 M 的新版本，两者同时生效或同时不变；N 已经不存在时事务失败，M 也不写回。合并删除 N 不留删除记录：N 的内容已经并入 M，不是用户否定了它。提交之后依次同步两者的索引，并分别发布变更事件，读取视图分别失效 M 与 N。
 
-### 2.2 中期到长期：archive
+### 2.2 活跃到休眠：archive
 
-```text
-mid_term.get_by_key(WorkspaceMemoryKey(workspace_identity=belong_to, memory_id=memory_id))
-  -> append ARCHIVED event
-  -> long_term.persist(memory)
-  -> mid_term.delete(belong_to, memory_id)
-```
+Lifecycle 的 garbage collector 只筛选候选并调用 `MemoryLibrary.archive()`，不直接操作存储。归档在记录系统的一个事务内确认目标存在且活跃（不存在或已休眠时抛出 `ValueError`），在原子上追加 `ARCHIVED` 生命周期事件，把状态切为休眠并记下归档时间；提交之后同步索引删除它的点，并发布 `delete` 变更事件。garbage collector 以 `MemoryLibrary.is_archived()` 跳过已经休眠的记忆。
 
-Lifecycle 的 garbage collector 只筛选候选并调用 `MemoryLibrary.archive()`，不会直接操作两个 store。若中期不存在目标，archive 抛出 `ValueError`。
+### 2.3 休眠到活跃：revive
 
-### 2.3 长期到中期：revive
+复活在一个事务内确认目标存在且休眠，追加 `REVIVED` 事件，把状态切回活跃、清除归档时间。它的 alias 若已被另一条活跃记忆占用，唯一约束让事务失败并以 `MemoryAliasConflictError`（`alias_occupied`）报告，记忆保持休眠。提交之后同步写入它的点（计算向量），并发布 `upsert` 变更事件。
 
-```text
-long_term.load(belong_to, memory_id)
-  -> append REVIVED event
-  -> mid_term.upsert(memory, recompute_vectors=True)
-  -> long_term.remove(belong_to, memory_id)
-```
+Revive 当前由 Patchouli local route 暴露给内部用例。它是显式状态转移，不是普通 Retrieval 的自动 cache miss 行为；搜索不到某条记忆时，系统不会自动扫描休眠记忆并复活。
 
-Revive 当前由 Patchouli local route 暴露给内部用例。它是显式状态转移，不是普通 Retrieval 的自动 cache miss 行为；搜索不到某条记忆时，系统不会自动扫描冷藏库并复活。
+### 2.4 显式删除
 
-## 3. 健康语义
+管理删除命中一条活跃记忆时，在同一个事务内删除它并写一条删除记录：所属 Workspace、记忆 ID、alias、标题、摘要、类型、删除时间与来源（`manual`）。未命中时什么都不写。合并吸收与归档都不是删除，不写删除记录。删除记录目前只写入、没有读取方；保留它是因为删除之后，“用户明确删掉过什么”无法再从别处还原。
+
+## 3. 开馆、闭馆与盘点
+
+书库自己装配各层存储：Runtime 只给出几个路径（话题目录、记录系统的数据库、旧版本的冷归档目录、Agent Profile 目录）、可选的 Artifact 仓库与共享的 Qdrant 存储，Runtime 同时用后者管理嵌入模型的加载与卸载。各层存储按层注入给使用它的引擎与服务，书库不逐个转发它们的读写；书库承担的是整体才有的职责：装配、开馆与闭馆、盘点索引、跨层的状态转移与健康汇总。
+
+**开馆**在 Patchouli 启动时、对外服务之前进行，只做与记忆条数无关的工作（一次性存量迁移除外）：
+
+1. 等 Qdrant 就绪：超时不可达时启动失败，后面的步骤因此不会把“连不上”误判为“没有存量数据”或“集合为空”；
+2. 打开记录系统，建立缺少的表；
+3. 一次性迁移旧存储中的记忆（第 3.1 节），已经迁移过时跳过；
+4. 检查索引与嵌入模型是否一致（第 1.2 节）。
+
+迁移必须在模型检查之前：第一次开馆时记录系统还没有登记模型，先检查会把存量向量所在的集合当成别的模型建的而删掉重建。
+
+**盘点**就是索引对账（第 1.2 节）。Patchouli 对外服务之后以后台任务对账一次，停止时取消它；记忆园艺开始前也对账一次。
+
+**闭馆**在生成队列停止之后进行，此后不再有写入：合并 WAL、关闭数据库连接，数据库文件随之可以删除或复制。
+
+### 3.1 一次性存量迁移
+
+旧版本以 Qdrant 点上的完整 payload 为活跃记忆的真相，以冷归档目录保存休眠记忆。新版本第一次开馆时，记录系统中没有迁移完成的标记，于是：
+
+- Qdrant 中没有点、冷归档也没有记忆时（新装），直接写下完成标记并登记当前嵌入模型；
+- 否则分页读出 Qdrant 的全部点，解码为活跃记忆；按冷归档的索引文件读出全部归档记忆，解码为休眠记忆。同一条记忆同时在两处（旧的非事务归档留下的中间态）时，保留版本更高、内容更新的一份，仍然相同时保留活跃的一份，并记一条告警；
+- 任何一条记录无法解码，或同一 Workspace 内两条活跃记忆占用同一个 alias 时，迁移失败、拒绝启动：事务回滚，Qdrant 与冷归档都不动，错误写明来源、Workspace、记忆 ID 与原因。不静默丢弃，也不拿空库覆盖；
+- 全部记录在一个事务内写入，核对行数与期望一致后写下完成标记，并登记存量向量来自 BGE-M3；
+- 提交之后，把每个存量点的 payload 改写为最小投影与两个哈希，向量原样保留。存量向量就是当前编译文本的向量，与迁移前的状态相同，所以首次升级不计算任何向量，迁移的耗时只与读写 payload 有关。改写中途失败只记告警，不影响已提交的迁移：没有哈希的点在对账中被当作不一致，按规则重算向量；转为休眠的残留点同样由对账删除。
+
+冷归档目录原样保留，不自动删除。迁移之后存量点的 payload 已经改写，旧版本不能再读取它们；升级前应备份 Qdrant 的数据目录。
+
+## 4. 健康语义
 
 `MemoryLibrary.check_storage_health()` 聚合四类组件（AgentProfileStore 是本地目录，不参与健康检查）：
 
-- short term、mid term、long term 是 required；
-- artifact store 为 optional，关闭时报告 `healthy=true, required=false, detail=disabled`；
-- 聚合 `healthy` 只要求所有 required 组件健康。
+- 短期话题日志、记录系统（能执行一次探活查询）与向量索引（Qdrant 集合与连接）是必需组件；
+- artifact store 可选，关闭时报告 `healthy=true, required=false, detail=disabled`；
+- 聚合 `healthy` 只要求所有必需组件健康。
 
-Patchouli 的 `RUNTIME_STORAGE_HEALTH` 使用该聚合结果。任务进程在 PREPARE 经 root API 读取这一结果（公开路由 `patchouli.public.storage.available`）；Qdrant 不可用时，任务进程在交给 Alice 的提示词中加入离线提示，使 Alice 避免继续发出依赖长期存储的记忆操作。健康检查是降级信号，不是跨介质数据一致性证明。
+Patchouli 的 `RUNTIME_STORAGE_HEALTH` 使用该聚合结果。任务进程在 PREPARE 经 root API 读取这一结果（公开路由 `patchouli.public.storage.available`）；Qdrant 不可用时，任务进程在交给 Alice 的提示词中加入离线提示，使 Alice 避免继续发出依赖记忆存储的操作。健康检查是降级信号，不是索引与记录系统一致的证明。
 
-存储 SDK/连接错误由适配器在实际 I/O 处转换为中立的离线、读取失败或写入失败，并保留 cause 与操作上下文；程序缺陷不转换成离线。写入失败不承诺尚未产生副作用；readiness 只对明确离线按既有策略等待，不吞掉程序错误。错误出口与类型归属见[错误模型](../contracts/error-model.md#45-memory-输入校验与存储错误)。
+Qdrant 的 SDK 与连接错误在实际 I/O 处转换为中立的离线、读取失败或写入失败，并保留 cause 与操作上下文；程序缺陷不转换成离线。写入失败不承诺尚未产生副作用；readiness 只对明确离线按既有策略等待，不吞掉程序错误。错误出口与类型归属见[错误模型](../contracts/error-model.md#45-memory-输入校验与存储错误)。
 
-## 4. 配置所有权
+## 5. 配置所有权
 
 当前配置位于 `PatchouliConfig`：
 
-- `storage`：Qdrant 地址、collection、向量维度、部署与启动参数；
+- `storage`：Qdrant 地址、集合名、部署与启动参数；向量维度由嵌入模型决定；
+- `record_store.db_path`：记录系统的数据库文件，默认 `.hivememory/memory.db`，相对路径按工作目录（数据根）解析；
 - `perception.topic_dir`：短期话题日志所在的目录，默认 `.hivememory/topics`，相对路径按工作目录（数据根）解析；`perception.max_resident_topics`：每个 Workspace 同时驻留的话题数上限；
-- `lifecycle.archiver`：冷存储目录与压缩；
+- `lifecycle.archiver.archive_dir`：旧版本冷归档的目录，只在一次性迁移时读取；`compression` 已没有读取方，为让既有配置继续合法而保留；
 - `artifacts`：artifact 根目录、摘要内联长度和各 builder 开关；**memory 版本记录组件关闭时内容 create/update 会失败**（Runtime 装配处输出启动诊断，既有读取与 lifecycle 更新不受影响）；
 - `agent_profiles.root_dir`：Agent Profile 文件的根目录，默认 `.hivememory/agent_profiles`，相对路径按工作目录（数据根）解析。
 
-Runtime 是唯一装配入口。Engine、Familiar 和应用服务不能自行重新读取配置并创建另一套 store，否则会破坏“同一进程只有一个 MemoryLibrary 状态图”的前提。
+Runtime 经书库的装配函数构造唯一的书库。Engine、Familiar 和应用服务不能自行重新读取配置并创建另一套 store，否则会破坏“同一进程只有一个 MemoryLibrary 状态图”的前提；记录系统只有一个连接，第二套 store 还会让两把锁各管各的写入。
 
-## 5. 当前限制与一致性边界
+## 6. 必须守住的规则
+
+- 记录系统是中期记忆的唯一真相。写入只经中期存储，不直接写记录系统，也不直接写向量索引：绕过它就绕过了提交后的同步与变更事件。
+- 索引的内容只由记录系统的当前行推出。写索引只经同步，同步在锁内重读当前行；新增写入路径时照此调用，不要按调用方手里的原子写索引。并发提交后索引与最新行一致，由中期存储的单元测试守护。
+- 索引失败不得让已提交的写入报错，也不得回滚它；检索在索引离线或重建中时显式失败，不返回空结果。
+- 开馆顺序是就绪、打开记录系统、迁移、检查模型；对账在对外服务之后的后台执行，开馆不做与记忆条数成正比的工作（一次性迁移除外）。迁移先于模型检查由书库的单元测试守护。
+- 归档、复活、合并与显式删除各是记录系统内的一个事务；新的跨记忆状态转移也应在一个事务内完成，而不是几次顺序提交。
+
+## 7. 当前限制与一致性边界
 
 - 短期话题的日志不 fsync，断电可能丢失最后几行；日志只增长，话题退役后整个删除，不压缩、不重写；写日志是同步写，占着事件循环；
-- archive/revive 是跨两个后端的顺序操作，没有事务、补偿日志或幂等 job；前一步成功而后一步失败时，可能暂时形成重复副本；
-- MidTerm secondary 写入虽有接口，但当前没有原子提交和回滚语义；
-- 合并的写回与删除是两次顺序提交，没有事务；两步之间检索可能同时看到 M 的新版本与 N；
+- 记录系统的提交与索引的同步之间没有原子保证：两者之间检索可能看到旧的向量，或者找不到刚写入的记忆，直到同步或对账完成；
+- 换嵌入模型或索引被清空之后，重建期间语义检索不可用，重建要为全部活跃记忆计算向量；
+- 记录系统的同步级别为 NORMAL，断电可能丢失最后几次提交；
 - canonical 变更事件只支持进程内内联失效，没有 durable outbox、未送达重试或跨重启 replay；
-- 长期记忆不会被普通 Retrieval 自动召回，revive 需要显式触发；
-- 健康检查验证可访问性，不扫描缺失副本、悬空 ArtifactRef 或 archive/revive 中间态；
-- Store 和 port 中仍有 Phase 命名与 future adapter 注释，它们是演化痕迹，不代表 Redis、图数据库或 SQL artifact index 已经实现。
+- 休眠记忆不会被普通 Retrieval 自动召回，revive 需要显式触发；
+- 健康检查验证可访问性，不扫描索引与记录系统的差异，也不扫描悬空 ArtifactRef；差异由对账补齐；
+- 版本记录与内容提交不在一个事务中：版本记录写成而内容提交失败时，版本记录作为孤立 Artifact 留下。
 
-后续若引入多后端复制或自动复活，必须先定义失败恢复与唯一真相，再修改本文件；不能只增加另一个 adapter 就宣称完成数据耐久性。
+## 8. 参考
+
+| 概念 | 代码 |
+| :--- | :--- |
+| 书库、装配函数、开馆 / 闭馆 / 盘点 | `MemoryLibrary`、`build_memory_library`、`open` / `close` / `reconcile_index`（`memory_library/library.py`） |
+| 中期存储（同步、对账、索引重建中） | `MidTermMemoryStore`（`memory_library/mid_term/store.py`） |
+| 记录系统 | `MemoryRecordStoragePort`、`SQLiteMemoryRecordStore`（`mid_term/ports.py`、`mid_term/sqlite_record_store.py`） |
+| 向量索引、两个哈希 | `VectorIndexPort`、`QdrantVectorIndex`、`IndexSignature`（`mid_term/qdrant_vector_index.py`） |
+| Qdrant 原语（集合、编码、点的读写） | `QdrantMemoryStore`（`infrastructure/storage/vector_store.py`） |
+| 一次性存量迁移 | `migrate_legacy_memories`（`mid_term/migration.py`） |
+| 记录系统的表 | `memories`（含活跃 alias 的部分唯一索引）、`schema_meta`（`schema_version`、`legacy_migration_done`、`vector_index_model`）、`deleted_memories` |
+| 索引重建中的检索错误 | `StorageOfflineError`，`details.reason=vector_index_rebuilding` |
+| 同步与对账失败的日志原因码 | `vector_index_sync_failed`、`vector_index_reconcile_failed`、`legacy_point_rewrite_failed` |
+
+测试入口：
+
+- [书库](../../tests/unit/memory_library/test_memory_library.py)（开馆顺序、健康汇总）
+- [中期存储](../../tests/unit/memory_library/mid_term/test_store.py)（同步、对账、重建、alias、并发顺序）
+- [记录系统](../../tests/unit/memory_library/mid_term/test_sqlite_record_store.py)（事务、约束、翻页、删除记录）
+- [向量索引](../../tests/unit/memory_library/mid_term/test_qdrant_vector_index.py)（投影与哈希）
+- [存量迁移](../../tests/unit/memory_library/mid_term/test_migration.py)
+- [真实 Qdrant 下的索引写入与检索](../../tests/integration/patchouli/test_qdrant_real_infra_local_mutation.py)（`real_infra`）

@@ -10,7 +10,7 @@ code_paths:
 related_contracts:
   - docs/components/runtime-and-bus.md
   - docs/contracts/routes-and-events.md
-last_reviewed: 2026-11-18
+last_reviewed: 2026-12-11
 ---
 
 # 记忆生命周期
@@ -81,9 +81,9 @@ HIT 以外的事件读取当前原子、统一重算 vitality 后，把本事件
 
 ## 4. Gardening 与垃圾回收
 
-`PatchouliSystem` 向全局 scheduler 注册 `memory_gardening`。一次 gardening：
+`PatchouliSystem` 向全局 scheduler 注册 `memory_gardening`。一次 gardening 先对账一次向量索引，补齐运行期索引同步失败留下的差异（[MemoryLibrary](./memory-library.md#12-中期记录系统与派生索引)第 1.2 节），对账失败只记告警、不影响回收；然后：
 
-1. scroll 最多 10000 条中期记忆；
+1. 从记录系统读出最多 10000 条活跃的中期记忆；
 2. 重新计算每条 vitality 并持久化；
 3. 选择 `vitality_score <= low_watermark` 的候选，`USER_PROFILE` 不参与；
 4. 按分数升序截取 `batch_size`；
@@ -98,9 +98,9 @@ HIT 以外的事件读取当前原子、统一重算 vitality 后，把本事件
 
 ## 5. Archive 与 Revive
 
-Archive 顺序为长期 persist 后中期 delete，并在 atom 中追加 ARCHIVED event；Revive 顺序为长期 load、中期 upsert、长期 remove，并追加 REVIVED event。状态转移由 MemoryLibrary 统一执行，Archiver 与 GC 不直接同时持有两个后端。
+归档与复活都是记录系统内一个事务的状态切换：归档把活跃记忆切为休眠，并在 atom 中追加 ARCHIVED event；复活把休眠记忆切回活跃，并追加 REVIVED event。休眠记忆留在记录系统中，只是退出向量索引，也不占用 alias；复活时 alias 已被另一条活跃记忆占用则显式失败，记忆保持休眠。状态转移由 MemoryLibrary 统一执行，Archiver 与 GC 不直接操作存储（[MemoryLibrary](./memory-library.md#2-状态转移)第 2 节）。
 
-归档后的记忆退出普通 Qdrant retrieval。Revive 是显式 local capability，不是 retrieval miss 的自动行为。这样可以避免一次宽泛搜索意外把大量冷记忆重新搬回热集合，也使恢复成本保持可控。
+归档后的记忆退出普通 retrieval。Revive 是显式 local capability，不是 retrieval miss 的自动行为。这样可以避免一次宽泛搜索意外把大量休眠记忆重新放回热集合，也使重新计算向量的成本保持可控。
 
 ## 6. 当前调用点
 
@@ -125,10 +125,9 @@ Gardening 作为全局 maintenance task 运行，调度器提供 interval、非�
 - `confidence` 尚未进入衰减调制，配置注释仍保留未来方向；
 - reinforcement event history 与 GC stats 只在进程内；
 - feedback 当前只折叠进 MemoryAtom 的 confidence/event boost 与进程内事件历史，没有可供 UI 跨会话恢复的逐用户反馈状态；
-- gardening 每次最多 scroll 10000 条，没有分页游标或分片 job；
-- archive/revive 不是跨存储事务，失败可能形成重复副本或中间态；
-- 冷存储没有自动检索与复活策略；
+- gardening 每次最多读 10000 条，没有分页游标或分片 job；
+- 休眠记忆没有自动检索与复活策略；
 - `force` 当前不改变 collector 行为；
 - 生命力高不等于事实正确，生命周期不能替代 provenance、版本和用户修订。
 
-两条记忆的合并已经按这一所有权落地：信号来自生成查重，合并内容由 Generation 的合并任务计算，写回与删除经 MemoryLibrary 执行，Artifact 以 `MERGE` 来源的版本记录保存两边的历史（[记忆生成](./generation.md#41-合并任务)）。Lifecycle 目前不发现合并候选；它若要提供合并信号，也只提交同一个合并任务，不另建写入路径。split、版本回档或自动复活同样应建立在当前所有权上：Lifecycle 提供信号，MemoryLibrary 执行状态转移，Artifact 保存历史；任何一个组件都不应独自取得三者的全部职责。
+两条记忆的合并已经按这一所有权落地：信号来自生成查重，合并内容由 Generation 的合并任务计算，写回与删除经中期存储在一个事务内执行，Artifact 以 `MERGE` 来源的版本记录保存两边的历史（[记忆生成](./generation.md#41-合并任务)）。Lifecycle 目前不发现合并候选；它若要提供合并信号，也只提交同一个合并任务，不另建写入路径。split、版本回档或自动复活同样应建立在当前所有权上：Lifecycle 提供信号，MemoryLibrary 执行状态转移，Artifact 保存历史；任何一个组件都不应独自取得三者的全部职责。

@@ -18,7 +18,7 @@ related_documents:
   - docs/workspace/README.md
   - docs/patchouli/memory-library.md
   - docs/alice/orchestration.md
-last_reviewed: 2026-12-07
+last_reviewed: 2026-12-11
 ---
 
 # AE2 与 HiveMemory 的架构同构性
@@ -99,7 +99,7 @@ AE2 子网不只是“另一个网络”。它可以拥有自己的存储、设�
 
 如果逐层对应，`MemoryAtom` 更像被数字化的物品栈，Store 更像具体存储元件，`MemoryLibrary` 更像存储介质协调层，而 Patchouli 则接近整个 Network Storage 加上索引、生成、版本、生命周期和证据治理系统。
 
-Patchouli 当前已经拥有短期话题工作台、中期 Qdrant 事实库、长期文件冷藏库和 Artifact 证据旁路，详见 [MemoryLibrary 与存储层](../patchouli/memory-library.md)。它同时负责长期记忆的唯一事实所有权，因此不能被简化成“被动保存数据的磁盘”。
+Patchouli 当前已经拥有短期话题工作台、中期记忆库（SQLite 记录系统为真相，Qdrant 为派生的检索索引，低活跃记忆在库中休眠）和 Artifact 证据旁路，详见 [MemoryLibrary 与存储层](../patchouli/memory-library.md)。它同时负责长期记忆的唯一事实所有权，因此不能被简化成“被动保存数据的磁盘”。
 
 这与 HiveMemory 的 Memory-Native 命题一致：持久化资产承担跨执行周期的主状态，Context 是针对当前任务编译出的临时工作视图，详见 [项目愿景](../VISION.md)。
 

@@ -11,7 +11,7 @@ related_current:
 related_docs:
   - docs/ideas/memory-three-tier-architecture.md
   - docs/ideas/memory-core-evolution-slices.md
-last_reviewed: 2026-12-09
+last_reviewed: 2026-12-11
 ---
 
 # 生命力分数计算：长期演进方向
@@ -22,7 +22,7 @@ last_reviewed: 2026-12-09
 
 当前三段式公式、四种强化事件、定期 gardening 和显式 archive/revive 已经落地，因此本文对它们的描述仍可作为问题背景。其余五个方向均未实现：`MetaData` 没有 per-memory `decay_rate`、review/salience 字段，Lifecycle 没有 Promoter 或 INTERFERENCE 事件，也没有持久化复习历史。
 
-其中“短→中→长逐层晋升”的原始设想与当前存储语义存在关键冲突。ShortTermMemoryStore 保存的是对话 topic buffers，并不是 MemoryAtom 的初级层；Generation 从结算材料生成 MemoryAtom 后直接写入 MidTerm；LongTerm 当前是退出普通检索热集合的 archive store，而不是高价值记忆的成熟层。关于这一冲突的上位解耦方向（把退出热索引的冷归档降级为中期自身的 `dormant` 休眠状态，让长期层回归跨周期固化与慢演化，并与短期 → 中期采用同构的“变冷 + 跨语境高频”按主题簇沉淀）见[三层架构、同构代谢与工作态驱动](./memory-three-tier-architecture.md)。未来若研究 consolidation，必须先定义“语义巩固”究竟意味着生成摘要、合并版本、冻结策略还是新的存储状态，不能直接复用现有 `archive/revive` 名称制造相反语义。
+其中“短→中→长逐层晋升”的原始设想与当前存储语义存在关键冲突。ShortTermMemoryStore 保存的是对话 topic buffers，并不是 MemoryAtom 的初级层；Generation 从结算材料生成 MemoryAtom 后直接写入 MidTerm；退出普通检索热集合的记忆是中期自身的 `dormant` 休眠状态（记忆核心切片 1 起不再有单独的冷归档存储），而不是高价值记忆的成熟层。关于这一冲突的上位解耦方向（让长期层回归跨周期固化与慢演化，并与短期 → 中期采用同构的“变冷 + 跨语境高频”按主题簇沉淀）见[三层架构、同构代谢与工作态驱动](./memory-three-tier-architecture.md)。未来若研究 consolidation，必须先定义“语义巩固”究竟意味着生成摘要、合并版本、冻结策略还是新的存储状态，不能直接复用现有 `archive/revive` 名称制造相反语义。
 
 这个 Idea 升级为 Plan 前至少需要：
 
@@ -93,7 +93,7 @@ V(t) = V_0 · D(t) + A(access) + B(events)
 
 ### 核心想法
 
-当前代码有 ShortTerm topic buffer、MidTerm MemoryAtom 检索热集合和 LongTerm archive store，并通过 `archive/revive` 进行冷热搬运。它们是不同对象和访问状态，不是 MemoryAtom 从幼年到成熟的三级阶梯；把高生命力记忆直接“晋升”到现有 LongTerm 反而会使它退出普通检索。
+当前代码有 ShortTerm topic buffer 与 MidTerm MemoryAtom，中期记忆经 `archive/revive` 在活跃与休眠之间切换。它们是不同对象和访问状态，不是 MemoryAtom 从幼年到成熟的阶梯；把高生命力记忆直接“晋升”为休眠反而会使它退出普通检索。
 
 仍值得保留的核心问题是：能否把**生物学巩固（consolidation）**显式建模为一次可解释的语义演化，例如把稳定、反复验证的一组记忆合并为更高层摘要，冻结特定版本，或形成新的可检索稳定态。具体落点必须经过数据验证后再定，不能预设为短→中→长搬运。
 
@@ -114,7 +114,7 @@ V(t) = V_0 · D(t) + A(access) + B(events)
 
 - 自动合并可能放大错误记忆，必须保留来源、版本和人工纠正入口；
 - “稳定”与“正确”不能由 vitality 单独推出；
-- 如果需要新的成熟度状态，应先扩展正式状态机和迁移语义，而不是改写现有 LongTerm archive 的含义。
+- 如果需要新的成熟度状态，应先扩展正式状态机和迁移语义，而不是改写现有休眠（archive）状态的含义。
 
 ---
 
@@ -254,7 +254,7 @@ V(t) = V_0 · D(t) + A(access) + B(events)
 1. **方向 1 先做离线校准**（自阻尼 λ）：用真实事件历史比较固定 λ 与 per-memory λ，不以“公式更像人脑”替代收益证据
 2. **方向 4 先验证产品语义**（salience）：尤其是用户明确保存/置顶是否能提供比隐式命中更可靠的信号；不要一次引入全部倍率
 3. **方向 3 先补数据再谈算法**（FSRS）：只有存在持久化复习历史和清晰产品动作后，主动复习时机才可评估
-4. **方向 2 独立重做语义设计**（巩固化循环）：不得把现有 ShortTerm/MidTerm/LongTerm 直接解释为成熟度迁移
+4. **方向 2 独立重做语义设计**（巩固化循环）：不得把现有 ShortTerm/MidTerm 与休眠状态直接解释为成熟度迁移
 5. **方向 5 最后验证**（干扰）：只有去重误差和冲突样本表明它有净收益时，才考虑让相似新记忆影响旧记忆
 
 ---

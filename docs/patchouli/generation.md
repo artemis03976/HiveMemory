@@ -17,7 +17,7 @@ related_contracts:
   - docs/contracts/subsystem-contracts.md
 related_docs:
   - docs/workspace/README.md
-last_reviewed: 2026-12-10
+last_reviewed: 2026-12-11
 ---
 
 # 记忆生成
@@ -296,13 +296,13 @@ Familiar 的合并路径：
 4. GenerationEngine 调用 extractor 的合并（`merge` 提示词，以共享原则开头，材料是两条记忆，第 3 节）：模型看到两条记忆的标题、摘要、标签、类型与正文，并按内容更新时间得知哪一条较新；它以 M 为底写出编辑集（第 3.4 节）：补入 N 中 M 没有的事实，用 `replace` 改掉 M 中被 N 推翻的说法（以较新的一条为准），标签只增加；N 的内容 M 都已有时输出空编辑集。类型、alias、来源主体与访问状态沿用 M，贡献者取 M 与 N 的并集。编辑集不合格时带着错误再请一次；
 5. 写回前按复合键重读两条：M 的版本变了时把编辑集重放到当前的 M 上（第 3.4 节）；N 的版本变了时不重放，要吸收的内容已经不同；再次检查合并条件；
 6. 按内容修订的规则提交 M 的新版本：推进 version、内容时间与衰减基准，重置置信度；版本记录来源为 `MERGE`，来源引用包含 N 的全部引用（交互来源、创建记录与 v1 版本记录），N 的交互来源引用同时并入 M；向量按第 5 节的规则只在编译文本变化时重算；
-7. 删除 N，在进程内记下“N 已被 M 吸收”，结果携带 M 的身份与被吸收的 N；N 带句柄时附 `MERGED` 结算，由 Controller 发布改指事件（第 6 节）。
+7. 与第 6 步的写回在同一个事务内删除 N（不留删除记录），在进程内记下“N 已被 M 吸收”，结果携带 M 的身份与被吸收的 N；N 带句柄时附 `MERGED` 结算，由 Controller 发布改指事件（第 6 节）。
 
-先写 M 再删 N：删除失败时 N 作为重复留下，M 已包含它的内容；N 的完整内容始终保存在它自己的 v1 版本记录中。合并总是产生 M 的新版本：空编辑集时 M 的内容不变，版本记下这次吸收（贡献者并集、N 的来源引用并入）。保留记忆是底，原有的细节不会被较新的那条覆盖。
+M 的写回与 N 的删除在记录系统的一个事务内提交，同时生效或同时不变，检索不会在两步之间同时看到 M 的新版本与 N：写回时 N 已经不存在则事务失败，M 不写回，任务失败，已写入的 M 版本记录作为孤立 Artifact 留下。N 的完整内容始终保存在它自己的 v1 版本记录中。合并总是产生 M 的新版本：空编辑集时 M 的内容不变，版本记下这次吸收（贡献者并集、N 的来源引用并入）。保留记忆是底，原有的细节不会被较新的那条覆盖。
 
-以下情况以 `MemoryMergeAbortedError`（`workspace.memory.merge_aborted`）让任务失败，两条记忆都不变，不回退为追加或覆盖：任一记忆缺失或不可见、改指之后也找不到（`memory_missing`）；合并条件不满足（`not_mergeable`）；写回前 M 的编辑集重放不了，或 N 的版本变了（`version_changed`）；模型输出为空、无法解析，或编辑集带着错误重试一次后仍不能应用、要删去 M 的标签（`model_output_invalid`）。提供商失败重试一次后原样传播 `ModelProviderError`。版本检查与写回之间没有原子保证，与 alias 唯一性的“检查→写入”相同；串行门只约束合并之间，模型调用期间的修订、删除或策略变更由写回前的重读处理。
+以下情况以 `MemoryMergeAbortedError`（`workspace.memory.merge_aborted`）让任务失败，两条记忆都不变，不回退为追加或覆盖：任一记忆缺失或不可见、改指之后也找不到（`memory_missing`）；合并条件不满足（`not_mergeable`）；写回前 M 的编辑集重放不了，或 N 的版本变了（`version_changed`）；模型输出为空、无法解析，或编辑集带着错误重试一次后仍不能应用、要删去 M 的标签（`model_output_invalid`）。提供商失败重试一次后原样传播 `ModelProviderError`。版本检查与写回之间没有原子保证；串行门只约束合并之间，模型调用期间的修订、删除或策略变更由写回前的重读处理。
 
-Alias 由 `AliasGenerator`（`engines/generation/alias.py`）按 memory type 前缀和 extractor 给出的 suffix 构造候选，例如 `fact_* / ref_* / user_* / res_* / agent_*`；只作历史取值的类型不再产生新记忆，没有前缀，已有记忆的 alias 是对外标识，不随类型改变；suffix 清洗后为空时改由 title 派生，仍为空（例如纯中文或纯符号）时回退为 `mem_` 加记忆 ID 的 32 位十六进制（`fallback_alias`），不带连字符，MTP 的多目标列表可以直接引用；记忆 ID 唯一，回退别名因此不查询占用，引擎也因此先构造原子、再以原子的 ID 分配 alias。由前缀与 suffix 或 title 构成的候选先经中期库确认在同一 Workspace 内空闲，被占用时依次追加 `_2`、`_3`…… 消歧后缀重试，全部被占用时抛 `MemoryAliasConflictError`（`reason=alias_candidates_exhausted`）。同一次结算的多条草稿全部算完之后才由 Familiar 依次落库，中期库查不到本批已分配的 alias，因此引擎把它们作为已占用传给后续草稿，后缀相同的草稿得到消歧后缀。生成侧只负责让正常路径避开冲突；同一 Workspace 内 alias 唯一的不变量由中期库写入前校验兜底，见 [MemoryLibrary](./memory-library.md#12-中期当前可检索书库)第 1.2 节。候选只由类型前缀与 `[a-z0-9_]` 组成，回退别名是 `mem_` 加十六进制，都不含冒号，不会撞上中期库为话题句柄保留的 `topic:` 前缀（`alias_reserved`）。Pending alias 只在 Alice 运行期定位候选意图；settlement 后的 canonical alias 才属于正式 MemoryAtom。
+Alias 由 `AliasGenerator`（`engines/generation/alias.py`）按 memory type 前缀和 extractor 给出的 suffix 构造候选，例如 `fact_* / ref_* / user_* / res_* / agent_*`；只作历史取值的类型不再产生新记忆，没有前缀，已有记忆的 alias 是对外标识，不随类型改变；suffix 清洗后为空时改由 title 派生，仍为空（例如纯中文或纯符号）时回退为 `mem_` 加记忆 ID 的 32 位十六进制（`fallback_alias`），不带连字符，MTP 的多目标列表可以直接引用；记忆 ID 唯一，回退别名因此不查询占用，引擎也因此先构造原子、再以原子的 ID 分配 alias。由前缀与 suffix 或 title 构成的候选先经中期库确认在同一 Workspace 内空闲，被占用时依次追加 `_2`、`_3`…… 消歧后缀重试，全部被占用时抛 `MemoryAliasConflictError`（`reason=alias_candidates_exhausted`）。同一次结算的多条草稿全部算完之后才由 Familiar 依次落库，中期库查不到本批已分配的 alias，因此引擎把它们作为已占用传给后续草稿，后缀相同的草稿得到消歧后缀。生成侧只负责让正常路径避开冲突；同一 Workspace 内 alias 唯一的不变量由中期库写入前的校验与记录系统的唯一约束兜底，见 [MemoryLibrary](./memory-library.md#12-中期记录系统与派生索引)第 1.2 节。候选只由类型前缀与 `[a-z0-9_]` 组成，回退别名是 `mem_` 加十六进制，都不含冒号，不会撞上中期库为话题句柄保留的 `topic:` 前缀（`alias_reserved`）。Pending alias 只在 Alice 运行期定位候选意图；settlement 后的 canonical alias 才属于正式 MemoryAtom。
 
 ### 4.2 本话题生成的记忆
 
@@ -324,14 +324,14 @@ MemoryGenerationFamiliar 执行：
 1. 尝试捕获 InteractionArtifact：沉淀时覆盖全部交互记录并带冻结时的折叠记录，主动生成时只有作为背景的最近几轮、没有折叠记录；捕获取自冻结的材料，一次性沉淀在准备请求时新写的折叠不进入它，原文已经完整在内；
 2. 在提交边界取一次 `now`，调用 GenerationEngine（传入同一时点用于内容日期）得到 outcomes；
 3. 对每个 outcome 依次完成：提交字段分配（UPDATE 递增 version、推进内容时间与衰减基准、重置置信度）→ 构建 creation/version artifacts（强制，`now` 贯通 `changed_at` 与事件时间）→ 挂载 refs/events；
-4. 执行 MidTerm `upsert(atom, recompute_vectors=<embedding 输入是否变化>)`；TOUCH 走受限 `patch_payload`；
+4. 执行 MidTerm `upsert(atom)`；合并以 `commit_merge` 在一个事务内写回保留记忆、删除被吸收记忆（第 4.1 节）；TOUCH 走受限 `patch_payload`；
 5. 把 outcome 投影为 `MemoryGenerationResult`，附可选的 PendingAtomSettlement 与合并提名（第 4.1 节），并通知变更。
 
 InteractionArtifact 在生成之前捕获，失败只记录 warning、生成照常进行。因此提取失败（包括超窗与截断）、没有产出或结果为 TOUCH 时，原文仍保存在 InteractionArtifact 中，只是没有记忆引用它。一次结算产出的多条记忆共享这一份 InteractionArtifact，各自挂载对它的来源引用。
 
 `InteractionArtifactInput.asset_bindings` 随沉淀任务一起冻结并穿过队列边界；它是 Topic 已确认使用过的资产关系，而不是 Artifact 本身。CREATE/UPDATE 持久化后，Familiar 通过注入的资产读取端口 `WorkspaceAssetReaderPort`，按归属与 `asset_ref` 租借 READY representation、创建独立 DocumentArtifact 并释放租借；失败按 best-effort 跳过，不回滚已提交的 Memory。该端口只接收归属，不携带 actor 或 scope，组合根直接注入资产 Store；详情见[Artifacts 与来源追踪](./artifacts.md)。
 
-**版本记录是提交成功的前置条件**：版本存储关闭（NoOp builder）或构建失败时任务直接失败，不发布无历史的新 canonical；canonical upsert 失败同样使任务失败，已写入的版本记录保留为孤立 Artifact。`recompute_vectors` 由提交前后编译出的向量输入文本对比决定：比较的是 MemoryCompiler 的 `DENSE_EMBEDDING` 与 `SPARSE_EMBEDDING` 两份文本，也就是写入时实际编码的内容，而不是一份字段清单。新建总是计算向量；正文、`payload.agent_config` 等不进入向量文本的变化不重算，标签顺序变化会重算。修订、合并写回与手动编辑都按同一规则判断。详见[Artifacts 与来源追踪](./artifacts.md)。
+**版本记录是提交成功的前置条件**：版本存储关闭（NoOp builder）或构建失败时任务直接失败，不发布无历史的新 canonical；canonical upsert 失败同样使任务失败，已写入的版本记录保留为孤立 Artifact。是否重算向量不由提交方判断：提交之后，中期存储把索引中记下的向量输入哈希与当前编译文本比较，只在不同时重算（[MemoryLibrary](./memory-library.md#12-中期记录系统与派生索引)第 1.2 节）。编译文本是 MemoryCompiler 的 `DENSE_EMBEDDING` 与 `SPARSE_EMBEDDING` 两份文本，也就是写入时实际编码的内容，而不是一份字段清单。新建总是计算向量；正文等不进入向量文本的变化不重算，标签顺序变化会重算。修订、合并写回与手动编辑都按同一规则。详见[Artifacts 与来源追踪](./artifacts.md)。
 
 ### 5.1 重试边界
 
@@ -396,7 +396,7 @@ WaitResult/WaitSummary。等待使用 `asyncio.shield`，超时返回当前 `PEN
 
 合并任务成功且结果带句柄时，Controller 经结算发布者发布改指事件 `patchouli.events.pending_atom.merged`，由 PatchouliBridge 转发为同名全局事件，载荷是 `MERGED` 结算与被吸收记忆的 ID。句柄此前已经以 `CREATED` 结算过一次，改指因此不占用“每个 alias 一次终态”的保留，发布失败只记录 warning，不改写任何任务终态。workspace 登记只对仍以 `CREATED` 指向被吸收记忆的句柄替换结算（[读取视图与写入意图](../workspace/read-view-and-write-intents.md)）。
 
-PendingAtom settlement 只更新意图状态，不回填 canonical 缓存。中期 Store 的独立变更事件负责原子与 alias 派生项失效，所有正式记忆重新读取都经过当前授权；两种事件的作用见[MemoryLibrary](./memory-library.md#12-中期当前可检索书库)。
+PendingAtom settlement 只更新意图状态，不回填 canonical 缓存。中期 Store 的独立变更事件负责原子与 alias 派生项失效，所有正式记忆重新读取都经过当前授权；两种事件的作用见[MemoryLibrary](./memory-library.md#12-中期记录系统与派生索引)。
 
 ### 6.1 失败原因码
 
@@ -499,7 +499,7 @@ Interaction applied 仍是 Chat 的硬成功边界，交互提交不派发主动
 - 读哪几条由馆长决定：没读的条目只以目录的正文进入它的判断，其中的细节可能漏写；写出的措辞也偏向目录的写法。一个话题一直写不成进展记录时，未整理部分越来越长；
 - 馆长不提名合并，只修订读过的记忆：一次性生成留下的相近记忆不会被它合并，两种方式产出的记忆在库中混合；模型没有查到或判断为不重叠的重复照常留下；
 - 同一 Workspace 的两次馆长结算可以同时运行（生成 lane 并发 2），彼此看不到对方暂存的记忆；同一次结算暂存的草稿之间也不查重；
-- 馆长只读中期库中的记忆本身：不读其他话题的原始轨迹（经段引用回到原文需要读取交互快照的组件，现在没有）、冷藏库与版本记录；本话题由 UPDATE 修订过的私有记忆不会被列出；
+- 馆长只读中期库中的记忆本身：不读其他话题的原始轨迹（经段引用回到原文需要读取交互快照的组件，现在没有）、休眠记忆与版本记录；本话题由 UPDATE 修订过的私有记忆不会被列出；
 - 馆长一次结算的多次请求中任一次在提供商失败重试之后仍失败，整次结算失败、暂存的草稿不提交；模型不调用工具或参数不合法时仍然计一步；
 - memory 版本 Artifact 失败会阻断该次内容提交（无历史不成功）；provenance 写入与 MemoryAtom 发布仍不是原子事务，canonical 失败会留下孤立 Artifact。
 

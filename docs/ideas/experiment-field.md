@@ -19,7 +19,7 @@ related_docs:
   - docs/frontend/desktop-client.md
   - docs/contracts/mcp.md
   - docs/patchouli/artifacts.md
-last_reviewed: 2026-12-07
+last_reviewed: 2026-12-11
 ---
 
 # 孵化场、试验场与垃圾回收场：低成本地定型、验证与搁置想法
@@ -331,7 +331,7 @@ owner 可能一眼否掉两种，或者发现自己想的是第四种；这一�
 
 ### 4.9 垃圾回收场：冷藏说不清的想法与失败的方案
 
-名字对应 HiveMemory 生命周期里的垃圾回收：那里的回收不删除记忆，低生命力的记忆被归档进冷存储（长期层），需要时经 `MemoryLibrary.revive` 复活回中期库（[垃圾回收器](../../src/hivememory/engines/lifecycle/garbage_collector.py)、[MemoryLibrary](../../src/hivememory/memory_library/library.py)）。垃圾回收场按同样的方式对待想法：
+名字对应 HiveMemory 生命周期里的垃圾回收：那里的回收不删除记忆，低生命力的记忆转为休眠、退出检索，需要时经 `MemoryLibrary.revive` 复活（[垃圾回收器](../../src/hivememory/engines/lifecycle/garbage_collector.py)、[MemoryLibrary](../../src/hivememory/memory_library/library.py)）。垃圾回收场按同样的方式对待想法：
 
 - **不删除，只冷藏**：`graveyard.md` 一行一条，来源有三种：孵化场时间盒用完的题目、定型时被否掉但还值得留的解读、试验场淘汰的方案。每条写名称、来自哪个场、停下的原因、复活条件，以及记录所在的位置（备忘的路径，或实验报告）。
 - **带复活条件**：写明什么变化会让它值得再试，例如有了新的数据（带响应序号的交互记录）、某个机制已经落地、模型的能力或成本到了某个程度。复活条件满足时，这一条回到孵化场，从它留下的五行记录接着想，并从 `graveyard.md` 删掉这一行。

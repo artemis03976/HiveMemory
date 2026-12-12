@@ -11,7 +11,6 @@ related_current:
   - docs/patchouli/memory-library.md
 related_docs:
   - docs/ideas/memory-three-tier-architecture.md
-  - docs/plans/sqlite-memory-record-store.md
   - docs/plans/memory-flow-write-path.md
   - docs/plans/memory-library-shape-and-index.md
   - docs/evaluation/memory-evaluation.md
@@ -67,7 +66,7 @@ last_reviewed: 2026-12-11
 | 切片 | 核心目标 | 主要依赖 | 对应的计划 / 阻塞 |
 | :--- | :--- | :--- | :--- |
 | 切片 0 | 补齐馆长（编辑集版）的 HaluMem 复测、MERIT 评测与日常花费基线（已完成） | 无（仅基于现状运行） | [HaluMem 复测](../evaluation/halumem-2026-12-09.md)、[MERIT 评测](../evaluation/merit-2026-12-11.md)、[馆长花费基线](../governance/baselines/librarian-cost-and-model-usage-observation-2026-12-09.md) |
-| 切片 1 | 引入 SQLite 记录系统底座，Qdrant 退化为可重建热索引，冷热归档状态化（已成型为 Plan） | 无 | [SQLite 记录系统底座与派生热索引](../plans/sqlite-memory-record-store.md)（`storage-form` 已关闭） |
+| 切片 1 | 引入 SQLite 记录系统底座，Qdrant 退化为可重建热索引，冷热归档状态化（已实施） | 无 | 当前设计见 [MemoryLibrary 与存储层](../patchouli/memory-library.md#12-中期记录系统与派生索引)（`storage-form` 已关闭） |
 | 切片 2 | 退役话题留存为经历节点并与记忆挂钩，接通短 → 中时间轴 | 切片 1 | [中期库计划](../plans/memory-library-shape-and-index.md) 时空图索引第一步 |
 | 切片 3 | 补齐馆长生产缺口并评估替代 `one_shot`，对齐主动写入与被动结算 | 切片 0（切片 1 可提供原子提交） | 解开 [写入链路计划](../plans/memory-flow-write-path.md) 的 `path-meet` |
 | 切片 4 | 补齐置信度、修订原因、删除记录、长期指令与取代边消费，建立反馈信号 | 切片 1、3 | [置信度 Idea](./memory-confidence.md)、[中期库计划](../plans/memory-library-shape-and-index.md) |
@@ -85,9 +84,9 @@ last_reviewed: 2026-12-11
   - 日常实例馆长步数、前缀缓存命中与费用统计（[馆长花费基线](../governance/baselines/librarian-cost-and-model-usage-observation-2026-12-09.md)）。
 - **结论作用**：证实馆长与提示词收敛在低难度与基准抽取上已有稳定基线，下一步瓶颈转向存储与检索解耦（切片 1）及馆长生产缺口收口（切片 3）。
 
-### 切片 1：事务型记录系统底座与冷热状态化（已升级为成型 Plan）
+### 切片 1：事务型记录系统底座与冷热状态化（已实施）
 
-- **升级去向**：`storage-form` 已关闭（存储与索引彻底分离：SQLite 记录系统为真相，Qdrant 退化为可随时重建的派生热检索索引），本切片的单 PR 详细设计、迁移方案与验收标准已升级为 [SQLite 记录系统底座与派生热索引](../plans/sqlite-memory-record-store.md)。
+- **落地**：`storage-form` 已关闭（存储与索引彻底分离：SQLite 记录系统为真相，Qdrant 退化为可随时重建的派生热检索索引），本切片已经实施，当前设计见 [MemoryLibrary 与存储层](../patchouli/memory-library.md#12-中期记录系统与派生索引)第 1.2、1.3 与 3 节。
 - **留待后续切片的部分**：断定边（`supersedes` / `contradicts`）表留待切片 4 有真实生产读写方时按增量迁移添加；馆长整次结算多条记忆的整批原子提交留待切片 3，切片 1 先落地单事务原子合并与最小 `deleted_memories` 表。
 
 ### 切片 2：退役话题保留为经历节点，接通短 → 中时间轴

@@ -25,7 +25,6 @@ last_reviewed: 2026-12-11
 - [推理模型重新加载时的事件循环停顿](./model-reload-event-loop-stall.md)：模型重新加载期间其他请求被阻塞数秒；
 - [生成查重的决策信号](./generation-dedup-decision-signal.md)：dense top-1 余弦分不开同一工作与同项目的其他记忆；
 - [重排模型 int8 与 ONNX 内存池](./reranker-int8-and-onnx-memory.md)：重排模型 int8 的质量与内存评估；
-- [Memory alias 后续事项](./memory-alias-follow-ups.md)：alias 占用查询的 payload index；
 - [丢弃话题前告知它已经生成的记忆](./topic-discard-shows-generated-memories.md)：丢弃确认写明话题已经生成的记忆，删除后不再生成后续记忆；
 - [会话 `/compact` 指令](./conversation-compact-command.md)：由 CPU 会话上下文承担的 compact 指令；
 - [Work Queue Runtime 多 lane 拓扑技术债](./work-queue-runtime-lane-topology.md)：每套业务队列各自一套 Runtime 与 Store 的拓扑；

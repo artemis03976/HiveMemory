@@ -21,7 +21,7 @@ related_docs:
   - docs/architecture/boundaries.md
 related_inventories:
   - docs/governance/baselines/data-model-phase-i-inventory.md
-last_reviewed: 2026-12-04
+last_reviewed: 2026-12-11
 ---
 
 # 数据模型与可变性边界
@@ -38,13 +38,12 @@ HiveMemory 不把固定 token 切片或整段 session 直接当作长期记忆�
 
 这个粒度不是“只保存最终答案”的机械清洗规则。原始过程里可能包含决定结论可信度的证据、失败尝试和约束；系统应把适合工作上下文的精炼内容与可追溯的原始材料分开，而不是为了降低 token 成本删除证据。由此形成了延续至当前模型的冰山结构：
 
-- `index` 是水面上的检索视图，保存 title、summary、tags、type 和向量等用于发现记忆的信息；
+- `index` 是水面上的检索视图，保存 title、summary、tags、type 等用于发现记忆的信息；向量不在原子中，由派生的向量索引从这些字段编译的文本计算；
 - `payload` 是 Agent 真正消费的主体内容，保存结构化正文与 append-only 的 artifacts 聚合（引用、生命周期事件、冷存储定位）；Agent Profile 不是记忆，不在 MemoryAtom 中（[MemoryLibrary](../patchouli/memory-library.md#15-agent-profile人偶图纸)第 1.5 节）；
 - `artifacts`（payload 内）通过 `ArtifactRef` 引用原始输入与版本历史，使精炼结论仍能回到证据；
 - `meta` 保存归属与读取策略（`workspace_identity`/`access_policy`）、结构化来源（`provenance`）、内容修订序号（`version`）与生命周期动态状态（`lifecycle`）四类互不替代的治理信息；
-- `relations` 为版本与知识关系提供结构位置，但当前并非所有关系字段都已有完整业务行为。
 
-Index 与 Payload 分离，解决的是“适合检索的摘要”和“适合阅读的内容”并不相同。Artifacts 再与 Payload 分离，则是为了避免上下文默认携带所有原始材料，同时保留检查、审计与未来重新解释的可能。这个结构只说明数据职责，不保证当前检索只嵌入 index，也不意味着所有 artifact、relation、版本回档或来源反查能力都已完整实现；这些事实以 Patchouli 当前文档为准。
+Index 与 Payload 分离，解决的是“适合检索的摘要”和“适合阅读的内容”并不相同。Artifacts 再与 Payload 分离，则是为了避免上下文默认携带所有原始材料，同时保留检查、审计与未来重新解释的可能。这个结构只说明数据职责，不保证当前检索只嵌入 index，也不意味着所有 artifact、版本回档或来源反查能力都已完整实现；这些事实以 Patchouli 当前文档为准。
 
 Memory type 是系统对“这份资产应如何被使用”的结构化提示，tags 则是开放的语义描述。两者正交：type 不能退化为任意标签，tags 也不能替代代码对类型的行为约束。旧设计中的固定类型表已经演进，当前枚举和实际消费者以 `core/models/memory.py` 与 Patchouli/Alice 文档为准。
 
@@ -143,7 +142,7 @@ Alice 在请求内用 `ExecutionProgress` 等对象累积事件，Perception 在
 - `InteractionTurnSnapshot` 的执行者身份由单一 `actor_identity: ActorIdentity` 承载，不再平铺 `user_id/agent_id/team_id` 三元组；旧平铺 JSON 的读取升级分支已随 V1 存量数据迁移完成而删除，缺 `actor_identity` 的记录反序列化 fail closed，历史记录只能通过迁移工具的 canonical replacement 访问。
 - `ActorIdentity.session_id` 已删除；历史 Artifact 中 actor 的额外 `session_id` 字段按 Pydantic 的额外字段忽略行为读取，重新输出时不保留。Chat 请求体使用 `session_id` 绑定会话资源；它仍不构造身份，交互提交使用进程关联。
 - Interaction submission codec 为 v9，generation codec 的 `schema_version` 为字符串 `"1.1"`，归属与发起者分别 round-trip；进程内队列只注册当前版本，不提供旧任务 scope payload 的兼容重放。
-- V1 存储数据迁移与 legacy 兼容分支删除已完成：Qdrant 中 Memory payload 只接受 schema v2（`decode_memory_payload` 不再解释缺 `schema_version` 的记录），检索过滤只按 canonical owner/workspace 投影与 v2 actor read policy（`meta.user_id` OR 分支与 legacy visibility 分支已删除），ArtifactStore 不再把仅含 owner 字段的历史文件解释为 `main_workspace` 归属。迁移报告与旧新 ID 映射见归档 Plan（[v0.6.2 V1 Memory Legacy 迁移](../archive/plans/v0.6.2-v1-memory-legacy-migration.md)）。
+- V1 存储数据迁移与 legacy 兼容分支删除已完成：Memory payload 只接受 schema v2（`decode_memory_payload` 不再解释缺 `schema_version` 的记录），检索过滤只按 canonical owner/workspace 投影与 v2 actor read policy（`meta.user_id` OR 分支与 legacy visibility 分支已删除），ArtifactStore 不再把仅含 owner 字段的历史文件解释为 `main_workspace` 归属。迁移报告与旧新 ID 映射见归档 Plan（[v0.6.2 V1 Memory Legacy 迁移](../archive/plans/v0.6.2-v1-memory-legacy-migration.md)）。
 - 读侧兼容属性已收口：`TopicData.user_id`、沉淀材料的 `user_id`、`StreamMessage` 的 `user_id/agent_id/session_id` 兼容 property 与 `ActorIdentity.buffer_key` 已删除；`ExecutionFrame` 与 `MTPExecutionContext` 不再派生 `.identity` 或 `identity_scope`。`RuntimeScope` 与 `CPUInputManifest` 只保存 `labels: ExecutionLabels`，资源身份由线程记录的工作 actor 与逐次授权决定，CPU 只持有不透明的线程句柄。
 - Import Bus 的 `ImportConversationKey` 由认证通过的参与者平铺的 `user_id`、`agent_id` 与外部 `source`、外部会话标识组成，只作进程内串行门的稳定命名域，不解释 scope 对象、不参与授权；`MemoryAccessPolicy` 对 `PUBLIC/PRIVATE/TEAM` 的 target 组合校验在模型层完整执行，管理读取（owner-management 语义）跳过 actor 可见性过滤但保留 ownership hard boundary。
 
@@ -153,7 +152,8 @@ Memory 持久化契约已收敛到 schema `"2.1"`（codec 只解码 `"2.1"`，fa
 
 - `meta.provenance`（`MemoryProvenance`）与 `meta.lifecycle`（`MemoryLifecycleState`：access_count、last_accessed_at、event_vitality_boost、vitality_score、confidence_score、verification_status、decay_anchor_at）取代旧平铺字段；`session_id` 与 `payload.history_summary` 已从 schema 删除；可版本化的 Agent Profile 内容位于 `payload.agent_config`。
 - 四个时间字段职责互不替代：`created_at` 仅创建时设置；`updated_at` 仅由实际内容修订推进；`lifecycle.last_accessed_at` 记录最近访问/引用；`lifecycle.decay_anchor_at` 是遗忘衰减唯一基准（创建时等于 created_at，CITATION 与内容修订推进）。全部持久化时间为 UTC-aware，naive 值在模型校验与 codec 边界 fail closed；领域模型开启 `validate_assignment`，就地赋值同样执行约束。
-- 写入口只有两类：完整内容提交（`MemoryGenerationFamiliar` 构造完整原子，`upsert(recompute_vectors=...)` 提交，版本记录是成功前置条件）与受限局部更新（`MidTermStoragePort.patch_payload()`，仅允许 `meta.lifecycle.*` 白名单字段与 `meta.access_policy` 整体替换，向量与版本不动）。访问、反馈、评分、策略修改不得走整原子回写。
+- 写入口只有两类：完整内容提交（`MemoryGenerationFamiliar` 构造完整原子，经中期存储 `upsert` 提交，合并经 `commit_merge` 在一个事务内写回保留记忆并删除被吸收记忆；版本记录是成功前置条件，是否重算向量由提交后的索引同步判断）与受限局部更新（`MidTermMemoryStore.patch_payload()`，仅允许 `meta.lifecycle.*` 白名单字段与 `meta.access_policy` 整体替换，不写版本）。访问、反馈、评分、策略修改不得走整原子回写。
+- 中期记忆的真相保存在记录系统（一个 SQLite 文件）中：每条一行，保存完整原子的 canonical JSON 与活跃/休眠状态，提取列由同一个原子派生；向量索引只存预过滤投影与向量，从记录系统派生、可以随时重建。`MemoryAtom` 不再有 `relations`：它从未被写入或读取，与记录系统一起删除（[MemoryLibrary](../patchouli/memory-library.md#12-中期记录系统与派生索引)第 1.2 节）。
 - 版本历史由 schema `"2"` 的 `MemoryVersionArtifact` 承载，`snapshot_before/after` 直接嵌入捕获时完整原子的 canonical JSON；旧裁剪快照模型已删除。生成的内容版本另带 `cited_segments`：模型引用的交互段，每段是轮次标识加首尾都包含的事件序号区间（`CitedSegment`），只留在版本记录中，不进入原子与 `ArtifactRef`（[Artifacts 与来源追踪](../patchouli/artifacts.md)）。
 
 事实细节与失败语义见 [MemoryLibrary](../patchouli/memory-library.md)、[Memory 生命周期](../patchouli/lifecycle.md)、[Artifacts 与来源追踪](../patchouli/artifacts.md)与[记忆生成](../patchouli/generation.md)。
@@ -204,7 +204,7 @@ Memory 持久化契约已收敛到 schema `"2.1"`（codec 只解码 `"2.1"`，fa
 
 | 区域 | 代表对象 | 当前风险/理由 |
 |:---|:---|:---|
-| 记忆领域 | `MemoryAtom` 及 meta/index/payload/artifacts/relations | 多层 list/dict 与模型仍可直接修改；写入口已收敛（完整提交经 Familiar、动态状态经 patch 白名单），但读取方拿到的仍是可变对象，依赖调用方不改写 |
+| 记忆领域 | `MemoryAtom` 及 meta/index/payload/artifacts | 多层 list/dict 与模型仍可直接修改；写入口已收敛（完整提交经 Familiar、动态状态经 patch 白名单），但读取方拿到的仍是可变对象，依赖调用方不改写 |
 | 通用协议 | `RetrievalRequest`、`CPUInputManifest`、`CPUExecutionResult`、`InteractionPayload` | 公共 DTO 与运行结果仍含可变 list/model；冻结的 `ExecutionLabels` 不使整个清单递归不可变 |
 | 操作请求 | frozen `OperationRequest[R]` 及六种具体请求 | 请求外壳不可重新赋值，tuple 参数只读；`RetrieveRequest.filters` 等嵌套模型仍按自身可变性处理 |
 | Alice Runtime | frame、progress、generation result | 请求级累积状态有意可变，但所有权标记不统一 |

@@ -22,7 +22,7 @@ related_contracts:
 related_docs:
   - docs/workspace/README.md
   - docs/system/import-bus.md
-last_reviewed: 2026-12-03
+last_reviewed: 2026-12-11
 ---
 
 # System 配置与注册表
@@ -83,7 +83,7 @@ last_reviewed: 2026-12-03
 
 会话配置为 `workspace.sessions.max_sessions_per_workspace=128` 与 `max_turns_per_session=512`，均要求至少 1。达到上限时显式拒绝创建或进程认领，不清理历史。`gateway.context_preparation.session_turn_limit=3` 控制 Gateway 的近期会话轮数（至少 1；任务进程从会话轮次截取，Import Bus 从请求的 `recent_turns` 截取）；Alice 始终接收全量原文，自行按 `alice.compaction` 构建预算受限的视图，不受该项与 Topic 的 `context_block_limit` 影响。`workspace.process.shutdown_wait_seconds=10`（至少 0）是 System 关闭时以 `system_shutdown` 停止在途任务进程后、等待进程 task 结束的上限，超时后硬取消进程 task 并等待它收尾。
 
-写入句柄登记由 `workspace.write_intents` 配置：`record_file`（默认 `.hivememory/write_intents.json`，相对工作目录）是正常关闭时写盘、启动时读回的文件，`retention_days`（默认 7，至少 1）是句柄自登记起保留的天数（[读取视图与写入意图](../workspace/read-view-and-write-intents.md#31-写盘读回与保留期)）。记忆生成任务的历史在 `patchouli.shutdown`：`task_history_file`（默认 `.hivememory/memory_tasks.json`）是正常关闭时写入已结束任务的文件，`task_history_retention_days`（默认 7，至少 1）是已结束任务自结束起保留的天数，条数另受最近 100 条限制（[Patchouli 生成](../patchouli/generation.md#6-后台任务与终态)第 6 节）。短期话题的日志在 `patchouli.perception.topic_dir`（默认 `.hivememory/topics`）：每个话题一个只追加的文件，随时落盘、启动时重放读回（[短期记忆](../architecture/short-term-memory.md#7-保存与重启)第 7 节）。五项都有默认值，随仓库发布的 `configs/config.yaml` 不写它们。
+写入句柄登记由 `workspace.write_intents` 配置：`record_file`（默认 `.hivememory/write_intents.json`，相对工作目录）是正常关闭时写盘、启动时读回的文件，`retention_days`（默认 7，至少 1）是句柄自登记起保留的天数（[读取视图与写入意图](../workspace/read-view-and-write-intents.md#31-写盘读回与保留期)）。记忆生成任务的历史在 `patchouli.shutdown`：`task_history_file`（默认 `.hivememory/memory_tasks.json`）是正常关闭时写入已结束任务的文件，`task_history_retention_days`（默认 7，至少 1）是已结束任务自结束起保留的天数，条数另受最近 100 条限制（[Patchouli 生成](../patchouli/generation.md#6-后台任务与终态)第 6 节）。短期话题的日志在 `patchouli.perception.topic_dir`（默认 `.hivememory/topics`）：每个话题一个只追加的文件，随时落盘、启动时重放读回（[短期记忆](../architecture/short-term-memory.md#7-保存与重启)第 7 节）。五项都有默认值，随仓库发布的 `configs/config.yaml` 不写它们。中期记忆的记录系统在 `patchouli.record_store.db_path`（默认 `.hivememory/memory.db`，随仓库发布的配置写出了这一项）：一个 SQLite 文件，连同它的 `-wal`、`-shm` 伴生文件是记忆的唯一真相，Qdrant 中的向量索引从它派生、可以重建（[MemoryLibrary](../patchouli/memory-library.md#12-中期记录系统与派生索引)第 1.2 节）。`patchouli.lifecycle.archiver.archive_dir`（默认 `data/archived`）是旧版本冷归档的目录，只在第一次启动新版本时读取，把其中的休眠记忆迁入记录系统；`compression` 已没有读取方，为让既有配置继续合法而保留。
 
 会话升级后 `session_id` 实际绑定资源；缺省仍自动新建。SSE 首个事件回传会话 ID，done 以 `topic_id` 标注本轮材料归属；`topic_info` 与 `pool_topics` 已删除。Interaction codec 5 增加 `outcome`，旧版本不重放；会话仅在内存中，后端重启后前端需重新新建。
 
@@ -178,7 +178,7 @@ last_reviewed: 2026-12-03
 
 各来源按层级合并：上层只替换自己写出的叶子，同一段中没有写出的字段仍取下层的值。
 
-**数据根**：环境变量 `HIVEMEMORY_DATA_ROOT` 指定数据根（`config/files.py` 的 `personal_configs_dir()`）。设置后，本机的个人配置都在 `<数据根>/configs`：`config.local.yaml`、`models.yaml`、`providers.secrets.yaml`、两份访问登记与 `principals.secrets.yaml`、`management.token`；随程序发布的 `config.yaml` 与各 `*.example.yaml` 模板仍从源码位置推导的 `configs` 读取（`SHIPPED_CONFIGS_DIR`）。`.env` 与配置中相对路径的数据目录（模型缓存、长期归档、Artifact、保存的生成工作）按工作目录解析，桌面客户端以数据根为工作目录启动后端。不设置时，个人配置与模板同在仓库的 `configs`，与开发方式相同（[桌面客户端](../frontend/desktop-client.md#5-数据根)）。
+**数据根**：环境变量 `HIVEMEMORY_DATA_ROOT` 指定数据根（`config/files.py` 的 `personal_configs_dir()`）。设置后，本机的个人配置都在 `<数据根>/configs`：`config.local.yaml`、`models.yaml`、`providers.secrets.yaml`、两份访问登记与 `principals.secrets.yaml`、`management.token`；随程序发布的 `config.yaml` 与各 `*.example.yaml` 模板仍从源码位置推导的 `configs` 读取（`SHIPPED_CONFIGS_DIR`）。`.env` 与配置中相对路径的数据目录（模型缓存、记录系统的数据库、旧版本的冷归档、Artifact、保存的生成工作）按工作目录解析，桌面客户端以数据根为工作目录启动后端。不设置时，个人配置与模板同在仓库的 `configs`，与开发方式相同（[桌面客户端](../frontend/desktop-client.md#5-数据根)）。
 
 嵌套环境变量使用 `HIVEMEMORY__` 前缀和 `__` 分隔，例如：
 
@@ -265,7 +265,7 @@ HIVEMEMORY__PROVIDERS__DEEPSEEK__API_KEY=...
 
 - `system.name`、`system.debug`（随仓库发布的 `.env.example` 曾写有 `HIVEMEMORY__SYSTEM__DEBUG`，从 `.env` 中删除这一行）与 `gateway.commands.enabled`：没有使用方；
 - `shared.embedding.default.model_name`：存储层的嵌入模型固定为 BGE-M3（`Xenova/bge-m3`），配置的模型不是 BGE-M3 时此前也被换回；
-- `patchouli.storage.vector_dimension` 与旧环境变量 `QDRANT__VECTOR_DIMENSION`：建集合时取 BGE-M3 的维度 1024；
+- `patchouli.storage.vector_dimension` 与旧环境变量 `QDRANT__VECTOR_DIMENSION`：建集合时取嵌入模型给出的维度（BGE-M3 为 1024）；
 - `scheduler.enabled`：关闭它只是不注册 Patchouli 的维护任务，调度器照常运行；各维护任务以 `scheduler.tasks` 中自己的开关启停；
 - `alice.koakuma.enabled`：与 `alice.koakuma.mtp_prompt.enabled` 重复控制 MTP 教学，教学只由后者控制；
 - `gateway.user_query_analysis.default_top_k` 与 `patchouli.retrieval.default_top_k`：检索条数只由 `patchouli.retrieval.retriever.top_k` 控制（[Patchouli 检索](../patchouli/retrieval.md)），默认值同为 5。改过这两项的部署改为修改 `retriever.top_k`。
