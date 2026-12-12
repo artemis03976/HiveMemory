@@ -21,12 +21,10 @@ from hivememory.core.models import (
     PayloadLayer,
 )
 from hivememory.engines.artifacts import ArtifactEngine
-from hivememory.memory_library.adapters.artifact import (
+from hivememory.memory_library.artifacts.filesystem import (
     FilesystemArtifactStorageAdapter,
 )
-from hivememory.memory_library.stores import (
-    ArtifactStore,
-)
+from hivememory.memory_library.artifacts.store import ArtifactStore
 from hivememory.patchouli.services.memory_generation import MemoryGenerationFamiliar
 from tests.helpers.memory import make_memory_metadata
 from tests.helpers.memory_store import open_mid_term

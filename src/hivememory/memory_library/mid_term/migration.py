@@ -29,8 +29,12 @@ from hivememory.engines.lifecycle.models import ArchiveRecord
 from hivememory.engines.retrieval.memory_codec import MemoryDecodeError, decode_memory_payload
 from hivememory.infrastructure.embedding.bge_m3 import BGE_M3_MODEL
 from hivememory.infrastructure.storage import QdrantMemoryStore
-from hivememory.memory_library.ports import MemoryRecordStoragePort, MemoryState, VectorIndexPort
-from hivememory.memory_library.stores import VECTOR_INDEX_MODEL_KEY
+from hivememory.memory_library.mid_term.ports import (
+    MemoryRecordStoragePort,
+    MemoryState,
+    VectorIndexPort,
+)
+from hivememory.memory_library.mid_term.store import VECTOR_INDEX_MODEL_KEY
 from hivememory.utils.time import utc_now
 
 logger = logging.getLogger(__name__)

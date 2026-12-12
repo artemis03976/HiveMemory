@@ -24,8 +24,8 @@ from hivememory.core.protocol.gateway import (
 )
 from hivememory.engines.perception.memory_perception_engine import MemoryPerceptionEngine
 from hivememory.gateway.contracts import GatewayPublicRoutes
-from hivememory.memory_library.adapters.short_term import JsonlShortTermStorage
-from hivememory.memory_library.stores import ShortTermMemoryStore
+from hivememory.memory_library.short_term.jsonl_storage import JsonlShortTermStorage
+from hivememory.memory_library.short_term.store import ShortTermMemoryStore
 from hivememory.patchouli.application import InteractionSubmissionService
 from hivememory.patchouli.contracts import PatchouliRoutes
 from hivememory.patchouli.control.interaction_submission import InteractionSubmissionQueue

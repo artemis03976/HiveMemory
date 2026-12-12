@@ -29,7 +29,7 @@ from hivememory.engines.retrieval.models import (
 )
 
 if TYPE_CHECKING:
-    from hivememory.memory_library.stores import MidTermMemoryStore
+    from hivememory.memory_library.mid_term.store import MidTermMemoryStore
 
 
 logger = logging.getLogger(__name__)

@@ -154,8 +154,8 @@ from hivememory.patchouli.services.topic_working_set import TopicWorkingSet
 
 if TYPE_CHECKING:
     from hivememory.config.patchouli import MemoryPerceptionConfig
-    from hivememory.memory_library.stores import ShortTermMemoryStore
-    from hivememory.memory_library.topic_log import TopicRetiredRecord
+    from hivememory.memory_library.short_term.store import ShortTermMemoryStore
+    from hivememory.memory_library.short_term.topic_log import TopicRetiredRecord
 
 logger = logging.getLogger(__name__)
 

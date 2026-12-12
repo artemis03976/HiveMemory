@@ -35,15 +35,13 @@ from hivememory.engines.generation.deduplicator import MemoryDeduplicator
 from hivememory.engines.generation.engine import MemoryGenerationEngine
 from hivememory.engines.generation.extractor import LLMMemoryExtractor
 from hivememory.engines.generation.models import GenerationRequest
-from hivememory.memory_library.adapters.artifact import FilesystemArtifactStorageAdapter
-from hivememory.memory_library.adapters.short_term import JsonlShortTermStorage
 from hivememory.memory_library.agent_profiles import AgentProfileStore
+from hivememory.memory_library.artifacts.filesystem import FilesystemArtifactStorageAdapter
+from hivememory.memory_library.artifacts.store import ArtifactStore
 from hivememory.memory_library.library import MemoryLibrary
-from hivememory.memory_library.stores import (
-    ArtifactStore,
-    MidTermMemoryStore,
-    ShortTermMemoryStore,
-)
+from hivememory.memory_library.mid_term.store import MidTermMemoryStore
+from hivememory.memory_library.short_term.jsonl_storage import JsonlShortTermStorage
+from hivememory.memory_library.short_term.store import ShortTermMemoryStore
 from hivememory.patchouli.application.agent_profile_management_service import (
     AgentProfileManagementService,
 )

@@ -21,8 +21,8 @@ from hivememory.core.models import (
 from hivememory.core.models.query import QueryFilters
 from hivememory.engines.memory_compiler import MemoryCompiler, MemoryCompileTarget
 from hivememory.engines.retrieval.filter_adapter import QdrantFilterConverter
-from hivememory.memory_library.models import IndexSignature, StorageHealthComponent
-from hivememory.memory_library.ports import VectorIndexPort
+from hivememory.memory_library.mid_term.ports import IndexSignature, VectorIndexPort
+from hivememory.memory_library.models import StorageHealthComponent
 
 if TYPE_CHECKING:
     from hivememory.infrastructure.storage import QdrantMemoryStore

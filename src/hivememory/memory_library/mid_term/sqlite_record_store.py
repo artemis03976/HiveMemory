@@ -30,8 +30,8 @@ from hivememory.core.models import (
     WorkspaceMemoryKey,
 )
 from hivememory.core.models.query import QueryFilters
+from hivememory.memory_library.mid_term.ports import MemoryRecordStoragePort, MemoryState
 from hivememory.memory_library.models import StorageHealthComponent
-from hivememory.memory_library.ports import MemoryRecordStoragePort, MemoryState
 from hivememory.utils.time import utc_now
 
 _T = TypeVar("_T")

@@ -5,7 +5,7 @@ import pytest_asyncio
 
 from hivememory.core.models import IdentityScope, IndexLayer, MemoryAtom, MemoryType, PayloadLayer
 from hivememory.memory_library.library import MemoryLibrary
-from hivememory.memory_library.stores import MidTermMemoryStore
+from hivememory.memory_library.mid_term.store import MidTermMemoryStore
 from hivememory.patchouli.application import MemoryManagementService
 from hivememory.patchouli.contracts import PatchouliLocalRoutes
 from hivememory.patchouli.runtime.bus import PatchouliBus

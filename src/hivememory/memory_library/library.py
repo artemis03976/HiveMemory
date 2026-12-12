@@ -17,15 +17,10 @@ from uuid import UUID
 
 from hivememory.core.models import WorkspaceIdentity, WorkspaceMemoryKey
 from hivememory.memory_library.agent_profiles import AgentProfileStore
-from hivememory.memory_library.models import (
-    StorageHealthComponent,
-    StorageHealthReport,
-)
-from hivememory.memory_library.stores import (
-    ArtifactStore,
-    MidTermMemoryStore,
-    ShortTermMemoryStore,
-)
+from hivememory.memory_library.artifacts.store import ArtifactStore
+from hivememory.memory_library.mid_term.store import MidTermMemoryStore
+from hivememory.memory_library.models import StorageHealthComponent, StorageHealthReport
+from hivememory.memory_library.short_term.store import ShortTermMemoryStore
 
 logger = logging.getLogger(__name__)
 

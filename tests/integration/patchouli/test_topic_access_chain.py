@@ -18,9 +18,9 @@ from hivememory.config.patchouli import PerceptionEngineConfig
 from hivememory.core.errors import ResourceNotFoundError
 from hivememory.core.models import system_actor_for_workspace
 from hivememory.engines.perception.memory_perception_engine import MemoryPerceptionEngine
-from hivememory.memory_library.adapters.short_term import JsonlShortTermStorage
 from hivememory.memory_library.library import MemoryLibrary
-from hivememory.memory_library.stores import ShortTermMemoryStore
+from hivememory.memory_library.short_term.jsonl_storage import JsonlShortTermStorage
+from hivememory.memory_library.short_term.store import ShortTermMemoryStore
 from hivememory.patchouli.application import TopicManagementService
 from hivememory.patchouli.contracts.local_routes import PatchouliLocalRoutes
 from hivememory.patchouli.control.memory_generation.models import (

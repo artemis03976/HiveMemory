@@ -74,7 +74,7 @@ if TYPE_CHECKING:
     from hivememory.infrastructure.model_service import SingletonModelService
     from hivememory.infrastructure.rerank import FastEmbedRerankerService
     from hivememory.memory_library import MemoryLibrary
-    from hivememory.memory_library.topic_log import TopicRetiredRecord
+    from hivememory.memory_library.short_term.topic_log import TopicRetiredRecord
     from hivememory.patchouli.control.memory_generation import MemoryGenerationCoordinator
     from hivememory.patchouli.service import PatchouliService
     from hivememory.patchouli.services.lifecycle import LifecycleFamiliar
@@ -494,10 +494,10 @@ class PatchouliRuntime:
         artifact_config = self._patchouli_config.artifacts
         artifact_store = None
         if artifact_config.enabled:
-            from hivememory.memory_library.adapters.artifact import (
+            from hivememory.memory_library.artifacts.filesystem import (
                 FilesystemArtifactStorageAdapter,
             )
-            from hivememory.memory_library.stores import ArtifactStore
+            from hivememory.memory_library.artifacts.store import ArtifactStore
 
             artifact_store = ArtifactStore(
                 FilesystemArtifactStorageAdapter(
@@ -849,7 +849,7 @@ class PatchouliRuntime:
         记录系统、迁入旧存储的记忆（只在第一次），最后检查向量索引是否与当前嵌入模型一致。
         索引的对账在对外服务之后由后台执行。
         """
-        from hivememory.memory_library.migration import migrate_legacy_memories
+        from hivememory.memory_library.mid_term.migration import migrate_legacy_memories
 
         await self.storage.ensure_ready()
         await self.record_store.initialize()

@@ -11,7 +11,7 @@ from pathlib import Path
 
 from hivememory.config.files import rejected_path
 from hivememory.memory_library.models import StorageHealthComponent
-from hivememory.memory_library.ports import ShortTermStoragePort
+from hivememory.memory_library.short_term.store import ShortTermStoragePort
 
 logger = logging.getLogger(__name__)
 

@@ -32,7 +32,7 @@ from hivememory.memory_library import (
     StorageHealthComponent,
     VectorIndexPort,
 )
-from hivememory.memory_library.ports import MemoryChangePublisherPort
+from hivememory.memory_library.mid_term.ports import MemoryChangePublisherPort
 
 
 class InMemoryVectorIndex(VectorIndexPort):

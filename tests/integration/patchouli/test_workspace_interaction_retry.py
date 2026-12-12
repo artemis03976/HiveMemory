@@ -19,8 +19,8 @@ from hivememory.components.work_queue import (
 from hivememory.config.patchouli import PerceptionEngineConfig
 from hivememory.core.protocol.models import InteractionPayload
 from hivememory.engines.perception.memory_perception_engine import MemoryPerceptionEngine
-from hivememory.memory_library.adapters.short_term import JsonlShortTermStorage
-from hivememory.memory_library.stores import ShortTermMemoryStore
+from hivememory.memory_library.short_term.jsonl_storage import JsonlShortTermStorage
+from hivememory.memory_library.short_term.store import ShortTermMemoryStore
 from hivememory.patchouli.contracts.errors import TopicBusyError
 from hivememory.patchouli.control.interaction_submission import (
     InteractionSubmission,

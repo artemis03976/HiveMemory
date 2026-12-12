@@ -6,8 +6,8 @@ owner: patchouli-workspace-system
 scope: v0.8.1-short-term-memory-topic-work-state-lifecycle-folding-and-push
 code_paths:
   - src/hivememory/core/models/topic.py
-  - src/hivememory/memory_library/stores.py
-  - src/hivememory/memory_library/topic_log.py
+  - src/hivememory/memory_library/short_term/store.py
+  - src/hivememory/memory_library/short_term/topic_log.py
   - src/hivememory/patchouli/services/perception.py
   - src/hivememory/patchouli/services/topic_working_set.py
   - src/hivememory/engines/perception/

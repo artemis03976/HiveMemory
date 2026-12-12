@@ -327,17 +327,17 @@ Qdrant point 继续使用确定性 ID `_point_id(WorkspaceMemoryKey)`、`dense_t
 
 ### 阶段 2：实现 SQLite 记录系统与新存储端口
 - **做什么**：定义 `MemoryRecordStoragePort` 与 `VectorIndexPort`；实现 `SQLiteMemoryRecordStore`（WAL 初始化、`schema_meta`/`memories`/`deleted_memories` 表、部分唯一 alias 索引、按 `memory_id` 的 keyset 分页、精确读写、`archive`/`revive`、`commit_merge` 与关闭 checkpoint）；实现 `QdrantVectorIndex`（最小投影与两个哈希、按哈希判定的单点写入、只取键与哈希的分页 scroll）；嵌入服务提供模型标识与维度，建集合改用服务给出的维度。
-- **涉及模块**：`src/hivememory/memory_library/ports.py`、`src/hivememory/memory_library/adapters/sqlite_record_store.py`（新）、`src/hivememory/memory_library/adapters/qdrant_vector_index.py`（新）、`src/hivememory/infrastructure/storage/vector_store.py`、`src/hivememory/infrastructure/embedding/`。
+- **涉及模块**：`src/hivememory/memory_library/mid_term/ports.py`、`src/hivememory/memory_library/mid_term/sqlite_record_store.py`（新）、`src/hivememory/memory_library/mid_term/qdrant_vector_index.py`（新）、`src/hivememory/infrastructure/storage/vector_store.py`、`src/hivememory/infrastructure/embedding/`。
 - **单独审查点**：记录系统所有不变量（Workspace 隔离、部分唯一 alias、单事务 archive/revive/merge、显式删除记录、UUID 游标翻页）均有独立单元测试覆盖，且不依赖 Qdrant 进程即可运行。
 
 ### 阶段 3：重构 `MidTermMemoryStore` 与 `MemoryLibrary`，退场 `LongTermMemoryStore`
 - **做什么**：重构 `MidTermMemoryStore` 编排“SQLite 真相 + 锁内单条同步与对账 + `MemoryChangeEvent` 失效”，移除 `_secondary`、`recompute_vectors` 与 `delete_by_key`；`MemoryLibrary` 改用记录库状态化 `archive`/`revive`/`is_archived`，更新健康检查报告，删除 `MidTermStoragePort`、`QdrantStorageAdapter`、`LongTermMemoryStore`、`LongTermStoragePort` 与 `FileBasedStorageAdapter`；更新 `MemoryGenerationFamiliar`（`_commit_merge` 改走 `commit_merge`，删除按 `embedding_inputs_changed` 决定重算的逻辑及该函数）、`RetrievalFamiliar`（删除 `is_archived`）与 `PeriodicGarbageCollector` 调用点。
-- **涉及模块**：`src/hivememory/memory_library/stores.py`、`src/hivememory/memory_library/library.py`、`src/hivememory/memory_library/adapters/mid_term.py`（删）、`src/hivememory/memory_library/adapters/long_term.py`（删）、`src/hivememory/patchouli/services/memory_generation.py`、`src/hivememory/patchouli/services/retrieval.py`、`src/hivememory/engines/lifecycle/garbage_collector.py`、`src/hivememory/engines/memory_compiler/compiler.py`。
+- **涉及模块**：`src/hivememory/memory_library/mid_term/store.py`、`src/hivememory/memory_library/library.py`、`src/hivememory/memory_library/adapters/mid_term.py`（删）、`src/hivememory/memory_library/adapters/long_term.py`（删）、`src/hivememory/patchouli/services/memory_generation.py`、`src/hivememory/patchouli/services/retrieval.py`、`src/hivememory/engines/lifecycle/garbage_collector.py`、`src/hivememory/engines/memory_compiler/compiler.py`。
 - **单独审查点**：确认全仓无残留 `long_term`、`_secondary` 或 `recompute_vectors` 生产引用；Qdrant 离线时精确读/列表/写真相均按设计行为工作，语义检索显式报错。
 
 ### 阶段 4：自动一次性迁移、Runtime 生命周期接入与清理入口
 - **做什么**：实现启动自动一次性迁移模块（含存量点的 payload 改写）；在 `PatchouliRuntime` 装配 `SQLiteMemoryRecordStore` 与 `QdrantVectorIndex`，在 `ensure_storage_ready()` 串联 Qdrant 就绪 → schema 初始化 → 一次性迁移 → 模型检查（必要时重建集合并进入“索引重建中”）；`PatchouliSystem.start()` 对外服务后启动后台对账，`stop()` 取消它并正常关闭 SQLite；在 `memory_gardening` 前对账；更新 `server/__main__.py` 的 `_delete_memory_data` 纳入 `memory.db` / `-wal` / `-shm`。合并前在日常与开发数据的副本上干跑迁移，确认不会 fail closed，并记录首次升级启动多出的耗时。
-- **涉及模块**：`src/hivememory/memory_library/migration.py`（新）、`src/hivememory/patchouli/runtime/core.py`、`src/hivememory/patchouli/system.py`、`src/hivememory/patchouli/services/lifecycle.py`、`src/hivememory/server/__main__.py`。
+- **涉及模块**：`src/hivememory/memory_library/mid_term/migration.py`（新）、`src/hivememory/patchouli/runtime/core.py`、`src/hivememory/patchouli/system.py`、`src/hivememory/patchouli/services/lifecycle.py`、`src/hivememory/server/__main__.py`。
 - **单独审查点**：覆盖迁移幂等、首次升级不重算向量、重复副本消解、损坏/冲突 fail closed、启动不等待对账、空集合与模型标识变化时后台全量重建且期间检索显式报错、`--delete-memory-data` 清理测试。
 
 ### 阶段 5：文档晋升与收尾

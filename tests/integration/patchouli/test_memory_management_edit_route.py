@@ -21,9 +21,9 @@ from hivememory.memory_library import (
     MemoryLibrary,
     ShortTermMemoryStore,
 )
-from hivememory.memory_library.adapters.artifact import FilesystemArtifactStorageAdapter
-from hivememory.memory_library.adapters.short_term import JsonlShortTermStorage
 from hivememory.memory_library.agent_profiles import AgentProfileStore
+from hivememory.memory_library.artifacts.filesystem import FilesystemArtifactStorageAdapter
+from hivememory.memory_library.short_term.jsonl_storage import JsonlShortTermStorage
 from hivememory.patchouli.application.memory_management_service import MemoryManagementService
 from hivememory.patchouli.contracts.local_routes import PatchouliLocalRoutes
 from hivememory.patchouli.contracts.memory_management import MemoryEdit

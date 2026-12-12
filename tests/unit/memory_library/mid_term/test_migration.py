@@ -24,7 +24,7 @@ from hivememory.core.models import (
     WorkspaceMemoryKey,
 )
 from hivememory.memory_library import SQLiteMemoryRecordStore
-from hivememory.memory_library.migration import migrate_legacy_memories
+from hivememory.memory_library.mid_term.migration import migrate_legacy_memories
 from hivememory.utils.time import utc_now
 from tests.helpers.memory import make_memory_metadata
 from tests.helpers.memory_store import InMemoryVectorIndex

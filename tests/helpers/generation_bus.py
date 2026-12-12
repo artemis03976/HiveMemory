@@ -16,8 +16,8 @@ from hivememory.config.patchouli import (
 )
 from hivememory.core.models import TopicData, TopicFold, WorkspaceIdentity
 from hivememory.engines.perception import MemoryPerceptionEngine
-from hivememory.memory_library.stores import ShortTermMemoryStore
-from hivememory.memory_library.topic_log import (
+from hivememory.memory_library.short_term.store import ShortTermMemoryStore
+from hivememory.memory_library.short_term.topic_log import (
     TopicGeneratedMemoriesRecord,
     TopicSettledRecord,
     apply_generated_memories,

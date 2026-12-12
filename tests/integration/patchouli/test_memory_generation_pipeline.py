@@ -48,16 +48,14 @@ from hivememory.engines.perception.memory_perception_engine import MemoryPercept
 from hivememory.engines.perception.models import TopicSettleMaterial
 from hivememory.engines.perception.topic_writer import TopicWriter
 from hivememory.infrastructure.llm.base import LLMRequestParams
-from hivememory.memory_library.adapters.artifact import (
+from hivememory.memory_library.agent_profiles import AgentProfileStore
+from hivememory.memory_library.artifacts.filesystem import (
     FilesystemArtifactStorageAdapter,
 )
-from hivememory.memory_library.adapters.short_term import JsonlShortTermStorage
-from hivememory.memory_library.agent_profiles import AgentProfileStore
+from hivememory.memory_library.artifacts.store import ArtifactStore
 from hivememory.memory_library.library import MemoryLibrary
-from hivememory.memory_library.stores import (
-    ArtifactStore,
-    ShortTermMemoryStore,
-)
+from hivememory.memory_library.short_term.jsonl_storage import JsonlShortTermStorage
+from hivememory.memory_library.short_term.store import ShortTermMemoryStore
 from hivememory.patchouli.contracts.local_events import PatchouliLocalEvents
 from hivememory.patchouli.contracts.local_routes import PatchouliLocalRoutes
 from hivememory.patchouli.control.memory_generation.controller import (

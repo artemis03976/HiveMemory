@@ -19,8 +19,8 @@ from pydantic import ValidationError
 
 from hivememory.core.models import WorkspaceAssetRef
 from hivememory.engines.perception.models import TriggerReason
-from hivememory.memory_library.adapters.short_term import JsonlShortTermStorage
-from hivememory.memory_library.stores import ShortTermMemoryStore
+from hivememory.memory_library.short_term.jsonl_storage import JsonlShortTermStorage
+from hivememory.memory_library.short_term.store import ShortTermMemoryStore
 from tests.helpers.sessions import make_logical_block
 from tests.helpers.workspace import make_identity_scope
 

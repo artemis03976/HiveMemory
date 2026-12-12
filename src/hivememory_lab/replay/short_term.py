@@ -80,7 +80,7 @@ from hivememory.infrastructure.llm.base import (
     LLMRequestParams,
     LLMStreamChunk,
 )
-from hivememory.memory_library.topic_log import (
+from hivememory.memory_library.short_term.topic_log import (
     TopicCreatedRecord,
     TopicInteractionRecord,
     TopicProgressEntryRecord,

@@ -26,8 +26,8 @@ from hivememory.engines.lifecycle.models import EventType, MemoryEvent
 from hivememory.engines.lifecycle.reinforcement import DynamicReinforcementEngine
 from hivememory.engines.lifecycle.vitality import VitalityCalculator
 from hivememory.memory_library import MemoryLibrary, ShortTermMemoryStore
-from hivememory.memory_library.adapters.short_term import JsonlShortTermStorage
 from hivememory.memory_library.agent_profiles import AgentProfileStore
+from hivememory.memory_library.short_term.jsonl_storage import JsonlShortTermStorage
 from tests.helpers.memory import make_memory_metadata
 from tests.helpers.memory_store import open_mid_term
 from tests.helpers.workspace import make_identity_scope

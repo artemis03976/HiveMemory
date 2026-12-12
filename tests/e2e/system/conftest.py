@@ -40,16 +40,14 @@ from hivememory.engines.retrieval.retriever import DenseRetriever
 from hivememory.gateway.contracts import GatewayPublicRoutes
 from hivememory.gateway.runtime import GatewayRuntime
 from hivememory.gateway.service import GatewayService
-from hivememory.memory_library.adapters.artifact import FilesystemArtifactStorageAdapter
-from hivememory.memory_library.adapters.short_term import JsonlShortTermStorage
-from hivememory.memory_library.adapters.sqlite_record_store import SQLiteMemoryRecordStore
 from hivememory.memory_library.agent_profiles import AgentProfileStore
+from hivememory.memory_library.artifacts.filesystem import FilesystemArtifactStorageAdapter
+from hivememory.memory_library.artifacts.store import ArtifactStore
 from hivememory.memory_library.library import MemoryLibrary
-from hivememory.memory_library.stores import (
-    ArtifactStore,
-    MidTermMemoryStore,
-    ShortTermMemoryStore,
-)
+from hivememory.memory_library.mid_term.sqlite_record_store import SQLiteMemoryRecordStore
+from hivememory.memory_library.mid_term.store import MidTermMemoryStore
+from hivememory.memory_library.short_term.jsonl_storage import JsonlShortTermStorage
+from hivememory.memory_library.short_term.store import ShortTermMemoryStore
 from hivememory.patchouli.application import (
     AgentProfileManagementService,
     InteractionSubmissionService,

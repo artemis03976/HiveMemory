@@ -18,14 +18,12 @@ from hivememory.core.models import ActorIdentity, WorkspaceIdentity, WriteFocus
 from hivememory.engines.generation.deduplicator import MemoryDeduplicator
 from hivememory.engines.generation.engine import MemoryGenerationEngine
 from hivememory.engines.generation.models import ExtractedMemoryDraft, GenerationRequest
-from hivememory.memory_library.adapters.short_term import JsonlShortTermStorage
-from hivememory.memory_library.adapters.sqlite_record_store import SQLiteMemoryRecordStore
 from hivememory.memory_library.agent_profiles import AgentProfileStore
 from hivememory.memory_library.library import MemoryLibrary
-from hivememory.memory_library.stores import (
-    MidTermMemoryStore,
-    ShortTermMemoryStore,
-)
+from hivememory.memory_library.mid_term.sqlite_record_store import SQLiteMemoryRecordStore
+from hivememory.memory_library.mid_term.store import MidTermMemoryStore
+from hivememory.memory_library.short_term.jsonl_storage import JsonlShortTermStorage
+from hivememory.memory_library.short_term.store import ShortTermMemoryStore
 from hivememory.patchouli.application.memory_task_management_service import (
     MemoryTaskManagementService,
 )

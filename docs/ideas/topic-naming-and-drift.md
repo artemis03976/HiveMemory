@@ -7,7 +7,7 @@ scope: topic-naming-updates-and-topic-drift
 code_paths:
   - src/hivememory/patchouli/services/perception.py
   - src/hivememory/engines/perception/topic_writer.py
-  - src/hivememory/memory_library/topic_log.py
+  - src/hivememory/memory_library/short_term/topic_log.py
 related_docs:
   - docs/architecture/short-term-memory.md
   - docs/gateway/analysis.md

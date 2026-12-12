@@ -38,11 +38,11 @@ from hivememory.engines.generation.models import (
     GenerationRequest,
     MemoryEditSet,
 )
-from hivememory.memory_library.adapters.artifact import (
+from hivememory.memory_library.artifacts.filesystem import (
     FilesystemArtifactStorageAdapter,
 )
+from hivememory.memory_library.artifacts.store import ArtifactStore
 from hivememory.memory_library.models import StorageHealthComponent
-from hivememory.memory_library.stores import ArtifactStore
 from hivememory.patchouli.control.memory_generation.models import (
     MemoryGenerationSource,
     MemoryGenerationTaskSpec,
