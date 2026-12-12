@@ -54,6 +54,9 @@ def _key_of(memory: MemoryAtom) -> WorkspaceMemoryKey:
 #: 约 160 MB。个人规模的记忆量用不上多个 segment 的并行检索。
 _SEGMENT_NUMBER = 1
 
+#: 稀疏向量由 Qdrant 按 BM25 从原文计算。
+_SPARSE_MODEL = "qdrant/bm25"
+
 
 class QdrantMemoryStore:
     """
@@ -90,6 +93,11 @@ class QdrantMemoryStore:
         self.embedding_service = get_bge_m3_service(config=self.embedding_config)
 
         self.collection_name = self.qdrant_config.collection_name
+
+    @property
+    def embedding_model_id(self) -> str:
+        """写入向量所用嵌入模型的标识；索引按它判断是否需要重建。"""
+        return self.embedding_service.model_name
 
     async def ensure_ready(self) -> None:
         await wait_for_qdrant_ready(
@@ -419,6 +427,125 @@ class QdrantMemoryStore:
                 points, operation="get_all_memories_for_maintenance"
             )
         ]
+
+    async def encode(self, dense_text: str, sparse_text: str | None) -> dict[str, Any]:
+        """把编译好的文本编码为命名向量：dense 必有，``sparse_text`` 给出时附 BM25 文本。"""
+        if sparse_text is None:
+            return {"dense_text": await self.embedding_service.encode(dense_texts=dense_text)}
+        vectors = await self.embedding_service.encode(
+            dense_texts=dense_text, sparse_texts=sparse_text
+        )
+        return {
+            "dense_text": vectors["dense"],
+            "sparse_text": Document(text=vectors["sparse_text"], model=_SPARSE_MODEL),
+        }
+
+    async def upsert_point(
+        self, key: WorkspaceMemoryKey, vectors: dict[str, Any], payload: dict[str, Any]
+    ) -> None:
+        """写入一个点的向量与整份 payload，已有的点整体替换。"""
+        with storage_operation("upsert_point", write=True):
+            await self.client.upsert(
+                collection_name=self.collection_name,
+                points=[PointStruct(id=self._point_id(key), vector=vectors, payload=payload)],
+            )
+
+    async def overwrite_payload(self, key: WorkspaceMemoryKey, payload: dict[str, Any]) -> None:
+        """整份替换一个点的 payload，向量不动；点不存在时由 Qdrant 报错。"""
+        with storage_operation("overwrite_payload", write=True):
+            await self.client.overwrite_payload(
+                collection_name=self.collection_name,
+                payload=payload,
+                points=[self._point_id(key)],
+            )
+
+    async def retrieve_payload(
+        self, key: WorkspaceMemoryKey, fields: list[str]
+    ) -> dict[str, Any] | None:
+        """读取一个点 payload 中的指定顶层字段；点不存在时返回 None。"""
+        with storage_operation("retrieve_payload"):
+            points = await self.client.retrieve(
+                collection_name=self.collection_name,
+                ids=[self._point_id(key)],
+                with_payload=fields,
+                with_vectors=False,
+            )
+        if not points:
+            return None
+        return points[0].payload or {}
+
+    async def scroll_payloads(
+        self,
+        *,
+        fields: list[str] | bool,
+        limit: int,
+        offset: str | None = None,
+    ) -> tuple[list[dict[str, Any]], str | None]:
+        """按点 ID 顺序读取一页 payload（不含向量）与下一页起点；取完时起点为 None。"""
+        with storage_operation("scroll_payloads"):
+            points, next_offset = await self.client.scroll(
+                collection_name=self.collection_name,
+                limit=limit,
+                offset=offset,
+                with_payload=fields,
+                with_vectors=False,
+            )
+        payloads = [point.payload or {} for point in points]
+        return payloads, None if next_offset is None else str(next_offset)
+
+    async def delete_point(self, key: WorkspaceMemoryKey) -> None:
+        """删除复合键对应的点；点不存在时不报错。"""
+        with storage_operation("delete_point", write=True):
+            await self.client.delete(
+                collection_name=self.collection_name,
+                points_selector=[self._point_id(key)],
+            )
+
+    async def search_points(
+        self,
+        query_text: str,
+        *,
+        top_k: int,
+        score_threshold: float,
+        filters: Filter,
+        mode: str,
+        fields: list[str],
+    ) -> list[tuple[dict[str, Any], float]]:
+        """
+        语义检索（稠密或稀疏），返回命中点 payload 的指定字段与分数，按分数降序。
+
+        Args:
+            query_text: 查询文本
+            top_k: 返回Top K结果
+            score_threshold: 最低相似度阈值（仅稠密检索使用）
+            filters: 已构造的元数据过滤条件，必须包含 Workspace ownership 边界
+            mode: "sparse" 使用稀疏向量，其余使用稠密向量
+            fields: 命中点要带回的 payload 顶层字段
+        """
+        if mode == "sparse":
+            query: Any = Document(text=query_text, model=_SPARSE_MODEL)
+            using, threshold = "sparse_text", None
+        else:
+            query = await self.embedding_service.encode(dense_texts=query_text)
+            using, threshold = "dense_text", score_threshold
+        with storage_operation("search_points"):
+            response = await self.client.query_points(
+                collection_name=self.collection_name,
+                query=query,
+                using=using,
+                query_filter=filters,
+                limit=top_k,
+                score_threshold=threshold,
+                with_payload=fields,
+            )
+        logger.debug("✓ %s 检索到 %d 个点", using, len(response.points))
+        return [(hit.payload or {}, hit.score) for hit in response.points]
+
+    async def count_points(self) -> int:
+        """集合中的点数。"""
+        with storage_operation("count_points"):
+            result = await self.client.count(collection_name=self.collection_name, exact=True)
+        return result.count
 
     # ========== 内部辅助方法 ==========
 

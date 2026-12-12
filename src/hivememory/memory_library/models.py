@@ -36,6 +36,18 @@ class StorageHealthReport:
 
 
 @dataclass(frozen=True)
+class IndexSignature:
+    """一条记忆在向量索引中的签名。
+
+    ``vector_input_hash`` 是两份向量编译文本（dense 与 sparse）的哈希，代表点上现有向量
+    对应的内容；``projection_hash`` 是预过滤投影字段的哈希。两者都相同时点无需改动。
+    """
+
+    vector_input_hash: str
+    projection_hash: str
+
+
+@dataclass(frozen=True)
 class LoadedTopicLogs:
     """启动时读回话题日志的结果。
 
@@ -51,6 +63,7 @@ class LoadedTopicLogs:
 
 __all__ = [
     "ArtifactIntegrityResult",
+    "IndexSignature",
     "LoadedTopicLogs",
     "StorageHealthComponent",
     "StorageHealthReport",
