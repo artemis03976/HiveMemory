@@ -14,7 +14,7 @@ def _system_with_mocked_runtime() -> PatchouliSystem:
     system.runtime.start_memory_generation_queue = AsyncMock()
     system.runtime.resettle_retired_topics = AsyncMock()
     system.runtime.restore_saved_generation = AsyncMock()
-    system.runtime.memory_library.mid_term.reconcile_quietly = AsyncMock()
+    system.runtime.memory_library.reconcile_index = AsyncMock()
     system.runtime.close_storage = AsyncMock()
     system.runtime.local_routes_registered = False
     system.runtime.mount_local_routes = MagicMock()
@@ -115,7 +115,7 @@ async def test_start_does_not_wait_for_index_reconcile_and_stop_cancels_it():
             cancelled.set()
             raise
 
-    system.runtime.memory_library.mid_term.reconcile_quietly = reconcile_forever
+    system.runtime.memory_library.reconcile_index = reconcile_forever
 
     await system.start()
     await asyncio.wait_for(started.wait(), timeout=1)

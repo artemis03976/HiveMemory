@@ -5,7 +5,7 @@ from hivememory.memory_library.artifacts import (
     ArtifactStore,
     FilesystemArtifactStorageAdapter,
 )
-from hivememory.memory_library.library import MemoryLibrary
+from hivememory.memory_library.library import LibraryStorage, MemoryLibrary, build_memory_library
 from hivememory.memory_library.mid_term import (
     IndexSignature,
     MemoryRecordStoragePort,
@@ -38,6 +38,8 @@ __all__ = [
     "ArtifactStore",
     "AgentProfileStore",
     "MemoryLibrary",
+    "LibraryStorage",
+    "build_memory_library",
     "JsonlShortTermStorage",
     "QdrantVectorIndex",
     "SQLiteMemoryRecordStore",

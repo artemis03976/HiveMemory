@@ -471,25 +471,8 @@ class PatchouliRuntime:
         self.memory_library = self._build_memory_library()
 
     def _build_memory_library(self) -> MemoryLibrary:
-        """构建 MemoryLibrary：短期话题日志、中期记录系统与派生向量索引、Artifact 与 Agent Profile"""
-        from hivememory.memory_library import (
-            AgentProfileStore,
-            JsonlShortTermStorage,
-            MemoryLibrary,
-            MidTermMemoryStore,
-            QdrantVectorIndex,
-            ShortTermMemoryStore,
-            SQLiteMemoryRecordStore,
-        )
-
-        short_term = ShortTermMemoryStore(JsonlShortTermStorage(self.topic_dir))
-        self.record_store = SQLiteMemoryRecordStore(self.record_store_path)
-        self.vector_index = QdrantVectorIndex(self.storage)
-        mid_term = MidTermMemoryStore(
-            record_store=self.record_store,
-            vector_index=self.vector_index,
-            change_publisher=MemoryChangePublisher(self._local_bus),
-        )
+        """装配书库：存储的组成与开馆顺序由书库自己负责，这里只给出路径与共享的 Qdrant 存储。"""
+        from hivememory.memory_library import build_memory_library
 
         artifact_config = self._patchouli_config.artifacts
         artifact_store = None
@@ -506,11 +489,14 @@ class PatchouliRuntime:
                 )
             )
 
-        return MemoryLibrary(
-            short_term=short_term,
-            mid_term=mid_term,
-            agent_profiles=AgentProfileStore(self._patchouli_config.agent_profiles.root_dir),
+        return build_memory_library(
+            topic_dir=self.topic_dir,
+            record_store_path=self.record_store_path,
+            legacy_archive_dir=self.legacy_archive_dir,
+            agent_profiles_dir=Path(self._patchouli_config.agent_profiles.root_dir),
             artifact_store=artifact_store,
+            qdrant_store=self.storage,
+            change_publisher=MemoryChangePublisher(self._local_bus),
         )
 
     # ========== 引擎构建 ==========
@@ -843,24 +829,12 @@ class PatchouliRuntime:
         return report.healthy
 
     async def ensure_storage_ready(self) -> None:
-        """启动时准备记忆存储，只做与记忆条数无关的工作（一次性存量迁移除外）。
-
-        先等 Qdrant 就绪：连不上时启动失败，不会把“连不上”当成“没有存量数据”。然后打开
-        记录系统、迁入旧存储的记忆（只在第一次），最后检查向量索引是否与当前嵌入模型一致。
-        索引的对账在对外服务之后由后台执行。
-        """
-        from hivememory.memory_library.mid_term.migration import migrate_legacy_memories
-
-        await self.storage.ensure_ready()
-        await self.record_store.initialize()
-        await migrate_legacy_memories(
-            self.record_store, self.storage, self.vector_index, self.legacy_archive_dir
-        )
-        await self.memory_library.mid_term.prepare_index()
+        """启动时书库开馆；开馆顺序与它做什么由书库负责。"""
+        await self.memory_library.open()
 
     async def close_storage(self) -> None:
-        """关闭记录系统：合并 WAL 并释放数据库文件；在生成队列停止之后调用。"""
-        await self.record_store.close()
+        """书库闭馆：合并 WAL 并释放数据库文件；在生成队列停止之后调用。"""
+        await self.memory_library.close()
 
 
 __all__ = [

@@ -246,7 +246,7 @@ class PatchouliSystem(SubsystemProtocol):
 
         # 向量索引的对账与记忆条数成正比，放到对外服务之后在后台执行，不拖慢启动。
         self._index_reconcile_task = asyncio.create_task(
-            self.runtime.memory_library.mid_term.reconcile_quietly(),
+            self.runtime.memory_library.reconcile_index(),
             name="patchouli-index-reconcile",
         )
 

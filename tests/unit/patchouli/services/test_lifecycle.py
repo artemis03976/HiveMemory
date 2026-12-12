@@ -19,6 +19,7 @@ from hivememory.core.models import (
     PayloadLayer,
     WorkspaceMemoryKey,
 )
+from hivememory.memory_library import MemoryLibrary
 from hivememory.patchouli.services.lifecycle import LifecycleFamiliar
 from tests.helpers.memory import make_memory_metadata
 from tests.helpers.memory_store import open_mid_term
@@ -32,7 +33,7 @@ class TestLifecycleFamiliar:
         lifecycle = lifecycle or Mock()
         if memory_lib is None:
             memory_lib = Mock()
-            memory_lib.mid_term.reconcile_quietly = AsyncMock()
+            memory_lib.reconcile_index = AsyncMock()
         return LifecycleFamiliar(
             lifecycle_engine=lifecycle,
             memory_library=memory_lib,
@@ -65,7 +66,10 @@ class TestLifecycleFamiliar:
             await stack.store.upsert(memory)
             stack.index.fail_with = None
             familiar = self._make_familiar(
-                lifecycle=lifecycle, memory_lib=Mock(mid_term=stack.store)
+                lifecycle=lifecycle,
+                memory_lib=MemoryLibrary(
+                    short_term=Mock(), mid_term=stack.store, agent_profiles=Mock()
+                ),
             )
 
             await familiar.run_gardening_once()

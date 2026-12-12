@@ -44,7 +44,7 @@ class LifecycleFamiliar:
         不影响回收。回收自身的失败不在这里捕获：异常交给调度器，由它发出失败事件并记录堆栈。
         """
         start = monotonic()
-        await self._memory_library.mid_term.reconcile_quietly()
+        await self._memory_library.reconcile_index()
         archived = await self.lifecycle_engine.run_garbage_collection(force=False)
         return {
             "archived_count": int(archived or 0),
