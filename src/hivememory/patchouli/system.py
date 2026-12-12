@@ -27,6 +27,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import logging
 from typing import TYPE_CHECKING, Any
 
@@ -108,6 +110,9 @@ class PatchouliSystem(SubsystemProtocol):
             llm_service=llm_service,
             llm_params=llm_params,
         )
+
+        # 启动后在后台执行的向量索引对账；关闭时取消。
+        self._index_reconcile_task: asyncio.Task[None] | None = None
 
         self._interaction_submission_queue = InteractionSubmissionQueue(
             self.runtime.perception_familiar.receive_interaction,
@@ -239,10 +244,22 @@ class PatchouliSystem(SubsystemProtocol):
             self.register_maintenance_tasks(self._scheduler)
             self._maintenance_registered = True
 
+        # 向量索引的对账与记忆条数成正比，放到对外服务之后在后台执行，不拖慢启动。
+        self._index_reconcile_task = asyncio.create_task(
+            self.runtime.memory_library.mid_term.reconcile_quietly(),
+            name="patchouli-index-reconcile",
+        )
+
     async def stop(self) -> None:
         if self._scheduler and self._maintenance_registered:
             self.unregister_maintenance_tasks(self._scheduler)
             self._maintenance_registered = False
+
+        if self._index_reconcile_task is not None:
+            self._index_reconcile_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await self._index_reconcile_task
+            self._index_reconcile_task = None
 
         # interaction work 不可取消；先等待所有已接纳 work 完成，交互在关闭之前写进话题
         # 的日志。任务进程的提交由进程持有，系统关闭时进程服务先于 Patchouli 停止，等待

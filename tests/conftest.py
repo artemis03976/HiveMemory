@@ -18,6 +18,7 @@ import pytest
 from hivememory.config import app as config_app
 from hivememory.config.app import HiveMemoryConfig
 from hivememory.config.patchouli import (
+    ArchiverConfig,
     MemoryPerceptionConfig,
     PatchouliShutdownConfig,
     RecordStoreConfig,
@@ -50,9 +51,10 @@ def isolate_personal_config(monkeypatch, tmp_path_factory):
       指定了主配置的测试仍使用它旁边的覆盖文件。
     - 默认路径的模型注册表：改到每个测试自己的临时目录，从随仓库发布的模板生成。
     - Claude Code 的用户设置：插件服务代为安装时会改写它，改到每个测试自己的临时目录。
-    - 关闭时写盘的三份文件（保存的生成工作、生成任务历史、写入句柄登记）、话题日志的目录与
-      中期记忆的记录系统：默认路径相对工作目录，从仓库根运行测试时会写进本机开发实例的数据、
-      被下一次真实启动读回；改到每个测试自己的临时目录，指定了路径的测试照旧。
+    - 关闭时写盘的三份文件（保存的生成工作、生成任务历史、写入句柄登记）、话题日志的目录、
+      中期记忆的记录系统与旧版本的冷归档目录：默认路径相对工作目录，从仓库根运行测试时会写进
+      本机开发实例的数据、被下一次真实启动读回，或把本机的旧归档迁进测试的记录系统；改到每个
+      测试自己的临时目录，指定了路径的测试照旧。
     """
     absent_overrides = tmp_path_factory.getbasetemp() / "no-personal-config" / "config.local.yaml"
     resolve_overrides = config_app.get_local_config_file_path
@@ -108,6 +110,11 @@ def isolate_personal_config(monkeypatch, tmp_path_factory):
         PatchouliRuntime,
         "record_store_path",
         isolated(PatchouliRuntime.record_store_path.fget, Path(RecordStoreConfig().db_path)),
+    )
+    monkeypatch.setattr(
+        PatchouliRuntime,
+        "legacy_archive_dir",
+        isolated(PatchouliRuntime.legacy_archive_dir.fget, Path(ArchiverConfig().archive_dir)),
     )
     monkeypatch.setattr(
         WriteIntentRegistry,

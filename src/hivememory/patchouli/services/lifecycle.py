@@ -40,9 +40,11 @@ class LifecycleFamiliar:
     async def run_gardening_once(self) -> dict[str, Any]:
         """执行一次生命周期垃圾回收，供全局调度器调用。
 
-        失败不在这里捕获：异常交给调度器，由它发出失败事件并记录堆栈。
+        回收前先对账一次向量索引，补齐运行期索引同步失败留下的差异；对账失败只记告警，
+        不影响回收。回收自身的失败不在这里捕获：异常交给调度器，由它发出失败事件并记录堆栈。
         """
         start = monotonic()
+        await self._memory_library.mid_term.reconcile_quietly()
         archived = await self.lifecycle_engine.run_garbage_collection(force=False)
         return {
             "archived_count": int(archived or 0),

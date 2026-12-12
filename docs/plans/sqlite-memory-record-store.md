@@ -1,6 +1,6 @@
 ---
 title: 记忆核心：SQLite 记录系统底座与派生热索引
-status: planned
+status: active
 owner: patchouli
 depends_on: []
 updates:
@@ -91,7 +91,7 @@ MemoryLibrary
   2. 事务提交后，对受影响的记忆执行单条同步（第 3.3 节）。同步失败不回滚 SQLite、不向调用方报错，只记告警日志并标记索引可能落后，由之后的对账补齐。
   3. 保持既有 `finally` 语义发布 `MemoryChangeEvent` 通知 workspace 派生读取视图失效；只改 `meta.lifecycle` 的 patch 照旧不发失效事件，其中改到 `confidence_score` 的仍要同步索引（它在投影中），其余只改 `meta.lifecycle` 的 patch 不触碰 Qdrant。
   - `upsert` 不再接收 `recompute_vectors`：是否重算向量由同步按哈希判断（第 3.3 节）。
-- **精确读路径**（`get`、`get_by_key`、`get_by_alias`、`list_alias_holders`、`scroll`、`count`、`list_all_for_maintenance`、`is_archived`、`query_archived`）：直接读 SQLite，不接触 Qdrant。
+- **精确读路径**（`get`、`get_by_key`、`get_by_alias`、`list_alias_holders`、`scroll`、`count`、`list_all_for_maintenance`、`is_archived`）：直接读 SQLite，不接触 Qdrant。
 - **检索路径**（`search`）：
   1. `QdrantVectorIndex.search_keys(...)` 按 Workspace、访问策略预过滤、业务过滤执行 dense/sparse/hybrid 检索，返回按分数排序的 `(WorkspaceMemoryKey, score)` 列表；
   2. `MidTermMemoryStore` 调用 `SQLiteMemoryRecordStore.get_many_by_keys(...)` 批量精确取回 `state = 'active'` 的完整 `MemoryAtom`；
@@ -243,9 +243,9 @@ Qdrant point 继续使用确定性 ID `_point_id(WorkspaceMemoryKey)`、`dense_t
 
 #### 归档与复活
 
-- `MemoryLibrary.archive(belong_to, memory_id)`：直接委托 `MidTermMemoryStore.archive(key)`。在 SQLite 单事务内检查目标存在且 `state = 'active'`（不存在或已休眠抛出明确 `ValueError`），追加 `ARCHIVED` 生命周期事件，将 `state` 置为 `'dormant'`、`archived_at = now`；提交后单条同步（删除点）；发布 `MemoryChangeEvent(operation="delete")`。
+- `MemoryLibrary.archive(key)`：直接委托 `MidTermMemoryStore.archive(key)`。在 SQLite 单事务内检查目标存在且 `state = 'active'`（不存在或已休眠抛出明确 `ValueError`），追加 `ARCHIVED` 生命周期事件，将 `state` 置为 `'dormant'`、`archived_at = now`；提交后单条同步（删除点）；发布 `MemoryChangeEvent(operation="delete")`。
 - `MemoryLibrary.revive(belong_to, memory_id)`：直接委托 `MidTermMemoryStore.revive(key)`。在 SQLite 单事务内检查目标存在且 `state = 'dormant'`，预检 alias 可用性（含保留前缀 `topic:` 与部分唯一索引兜底，冲突抛 `MemoryAliasConflictError`），追加 `REVIVED` 生命周期事件，将 `state` 置为 `'active'`、`archived_at = None`；提交后单条同步（点不存在，计算向量写入）；发布 `MemoryChangeEvent(operation="upsert")`。
-- 退场 `LongTermMemoryStore`、`LongTermStoragePort` 与 `FileBasedStorageAdapter`；`MemoryLibrary.is_archived` / `query_archived`（及 `RetrievalFamiliar.is_archived`、`PeriodicGarbageCollector`）统一查询 SQLite `state = 'dormant'`。
+- 退场 `LongTermMemoryStore`、`LongTermStoragePort` 与 `FileBasedStorageAdapter`；`MemoryLibrary.is_archived` 查询记录系统的休眠状态，`PeriodicGarbageCollector` 用它跳过已休眠的记忆。没有调用方的 `RetrievalFamiliar.is_archived` 随之删除，不另设查询休眠记忆列表的方法。
 
 #### 单事务原子合并（`commit_merge`）
 
@@ -283,7 +283,7 @@ Qdrant point 继续使用确定性 ID `_point_id(WorkspaceMemoryKey)`、`dense_t
 | **嵌入服务**（`infrastructure/embedding/`） | 服务提供模型标识与向量维度 | 内部接口 |
 | **MemoryLibrary**（L2 `memory_library/`） | 引入 `MemoryRecordStoragePort` / `SQLiteMemoryRecordStore` 与 `VectorIndexPort` / `QdrantVectorIndex`；重构 `MidTermMemoryStore`（单条同步与对账、去掉 `recompute_vectors` 与 `delete_by_key`）并移除 `_secondary`；退场 `MidTermStoragePort` / `QdrantStorageAdapter`、`LongTermMemoryStore` / `LongTermStoragePort` / `FileBasedStorageAdapter` | `MemoryLibrary` 对外仅由 Patchouli 与 engines 使用（受 `test_package_layers.py` 守护） |
 | **Engines**（L2 `engines/lifecycle/`、`engines/memory_compiler/`） | `PeriodicGarbageCollector` 不再调用 `long_term.is_archived`，通过 `MemoryLibrary` 归档；`embedding_inputs_changed` 无生产使用方，删除 | 无外部契约变更 |
-| **Patchouli Runtime & Services**（L3） | `PatchouliRuntime` 装配 SQLite 记录库与 Qdrant 索引，启动时执行迁移与模型检查，对外服务后在后台对账，关闭时取消对账、checkpoint 并关闭 SQLite；`MemoryGenerationFamiliar._commit_merge` 改走 `commit_merge`，内容提交不再判断是否重算向量；`RetrievalFamiliar.is_archived` 改查记录库；gardening 前对账 | 公开路由签名、错误类型与事件格式不变 |
+| **Patchouli Runtime & Services**（L3） | `PatchouliRuntime` 装配 SQLite 记录库与 Qdrant 索引，启动时执行迁移与模型检查，对外服务后在后台对账，关闭时取消对账、checkpoint 并关闭 SQLite；`MemoryGenerationFamiliar._commit_merge` 改走 `commit_merge`，内容提交不再判断是否重算向量；删除没有调用方的 `RetrievalFamiliar.is_archived`；gardening 前对账 | 公开路由签名、错误类型与事件格式不变 |
 | **Server / 试验工具**（L5、`hivememory_lab`） | `server/__main__.py` 的 `_delete_memory_data` 纳入 `memory.db`、`-wal`、`-shm`；`GET /api/v1/memories` 的游标仍为 UUID；`hivememory_lab/instance.py` 以试验运行目录为工作目录，默认 `.hivememory/memory.db` 自动隔离 | 无破坏 |
 | **测试基础设施**（`tests/conftest.py`） | 自动隔离 fixture 纳入 `record_store.db_path` 与 `lifecycle.archiver.archive_dir` | 无 |
 | **持久化数据** | 新增 `.hivememory/memory.db`（WAL）；Qdrant 点收窄为最小投影并带两个哈希，首次升级复用存量向量；旧 `data/archived/` 原样保留为迁移备份 | 见第 5 节自动迁移策略 |
@@ -331,7 +331,7 @@ Qdrant point 继续使用确定性 ID `_point_id(WorkspaceMemoryKey)`、`dense_t
 - **单独审查点**：记录系统所有不变量（Workspace 隔离、部分唯一 alias、单事务 archive/revive/merge、显式删除记录、UUID 游标翻页）均有独立单元测试覆盖，且不依赖 Qdrant 进程即可运行。
 
 ### 阶段 3：重构 `MidTermMemoryStore` 与 `MemoryLibrary`，退场 `LongTermMemoryStore`
-- **做什么**：重构 `MidTermMemoryStore` 编排“SQLite 真相 + 锁内单条同步与对账 + `MemoryChangeEvent` 失效”，移除 `_secondary`、`recompute_vectors` 与 `delete_by_key`；`MemoryLibrary` 改用记录库状态化 `archive`/`revive`/`is_archived`/`query_archived`，更新健康检查报告，删除 `MidTermStoragePort`、`QdrantStorageAdapter`、`LongTermMemoryStore`、`LongTermStoragePort` 与 `FileBasedStorageAdapter`；更新 `MemoryGenerationFamiliar`（`_commit_merge` 改走 `commit_merge`，删除按 `embedding_inputs_changed` 决定重算的逻辑及该函数）、`RetrievalFamiliar` 与 `PeriodicGarbageCollector` 调用点。
+- **做什么**：重构 `MidTermMemoryStore` 编排“SQLite 真相 + 锁内单条同步与对账 + `MemoryChangeEvent` 失效”，移除 `_secondary`、`recompute_vectors` 与 `delete_by_key`；`MemoryLibrary` 改用记录库状态化 `archive`/`revive`/`is_archived`，更新健康检查报告，删除 `MidTermStoragePort`、`QdrantStorageAdapter`、`LongTermMemoryStore`、`LongTermStoragePort` 与 `FileBasedStorageAdapter`；更新 `MemoryGenerationFamiliar`（`_commit_merge` 改走 `commit_merge`，删除按 `embedding_inputs_changed` 决定重算的逻辑及该函数）、`RetrievalFamiliar`（删除 `is_archived`）与 `PeriodicGarbageCollector` 调用点。
 - **涉及模块**：`src/hivememory/memory_library/stores.py`、`src/hivememory/memory_library/library.py`、`src/hivememory/memory_library/adapters/mid_term.py`（删）、`src/hivememory/memory_library/adapters/long_term.py`（删）、`src/hivememory/patchouli/services/memory_generation.py`、`src/hivememory/patchouli/services/retrieval.py`、`src/hivememory/engines/lifecycle/garbage_collector.py`、`src/hivememory/engines/memory_compiler/compiler.py`。
 - **单独审查点**：确认全仓无残留 `long_term`、`_secondary` 或 `recompute_vectors` 生产引用；Qdrant 离线时精确读/列表/写真相均按设计行为工作，语义检索显式报错。
 
@@ -424,3 +424,32 @@ python scripts/status_map.py check
 ## 阻塞问题
 
 没有。
+
+---
+
+## 实施与收尾记录
+
+### 进度
+
+- 阶段 1–4 已实施，按阶段分四个提交；之后另有一个提交把 `memory_library` 按记忆层改为子目录（只搬路径，不改逻辑）。
+- 阶段 5（事实文档晋升、删除本计划与 alias 后续事项 Todo）在 owner 审阅之后的收尾中进行。
+
+### 实施中对设计的细化
+
+- `MemoryLibrary.archive` 保持按复合键的签名；`RetrievalFamiliar.is_archived` 没有调用方，直接删除；不新增查询休眠记忆列表的方法（没有消费者）。
+- 已休眠的记忆被整条写回时保持休眠：记录系统的写回不改状态，状态只由归档与复活改变。
+- 记忆列表与计数对来源 Agent、标签与时间范围过滤显式拒绝：管理列表从未传入这几个维度，来源 Agent 过滤只出现在检索路径，由索引预过滤承担。
+- 随旧适配器删除的还有 `MemoryAtom.to_qdrant_payload` 与 `use_sparse` 参数：索引总是写入稠密向量与 BM25 文档。
+- 测试：alias 唯一性的存储层用例从集成测试移入中期存储的单元测试；依赖“存量重名”（记录系统的唯一约束下不会再出现）的用例删除；“只改正文保留向量”的判断随 `embedding_inputs_changed` 迁为索引签名的单元测试。
+
+### 验证
+
+- `ruff check .`、`black --check .`、`mypy --warn-unused-ignores src scripts/typecheck_bus_routes.py` 通过。
+- CI 等价门槛（本地另排除 `real_infra`）：3706 passed，1 skipped，覆盖率 95%。
+- `real_infra`：在临时 Qdrant 1.19.2 与真实 BGE-M3 上，索引写入、检索与查重召回 8 个用例通过。
+- 日常库副本上干跑迁移（复制 Qdrant 存储与旧冷归档，临时 Qdrant 加载副本）：1147 条活跃与 14 条休眠全部迁入，没有解码失败与 alias 冲突；迁移 2.84 s（含 1147 个存量点的投影改写），模型检查 0 s，随后对账 0.3 s，没有需要重算向量的点；`memory.db` 约 10 MB。
+- 确定性 e2e：`tests/e2e/system/test_import_turns.py::test_http_import_turn_forms_interaction_in_patchouli` 与 `tests/e2e/system/test_chat_mtp_operations.py::test_http_chat_search_read_write_and_call_dispatches_intent_and_records_shared_citations` 失败，在改动之前的代码上同样失败，与本计划无关；其余 8 个通过。
+
+### 搁置项
+
+- `lifecycle.archiver.compression` 已没有读取方，为让既有覆盖配置继续合法而保留。

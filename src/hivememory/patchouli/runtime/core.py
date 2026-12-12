@@ -389,6 +389,11 @@ class PatchouliRuntime:
         return Path(self._patchouli_config.record_store.db_path)
 
     @property
+    def legacy_archive_dir(self) -> Path:
+        """旧版本的冷归档目录，只在第一次启动时读取；相对路径按工作目录（数据根）解析。"""
+        return Path(self._patchouli_config.lifecycle.archiver.archive_dir)
+
+    @property
     def saved_generation_path(self) -> Path:
         """关闭时保存未执行生成工作的文件；相对路径按工作目录（数据根）解析。"""
         return Path(self._patchouli_config.shutdown.pending_work_file)
@@ -838,9 +843,20 @@ class PatchouliRuntime:
         return report.healthy
 
     async def ensure_storage_ready(self) -> None:
-        """启动时等 Qdrant 就绪，再打开中期记忆的记录系统。"""
+        """启动时准备记忆存储，只做与记忆条数无关的工作（一次性存量迁移除外）。
+
+        先等 Qdrant 就绪：连不上时启动失败，不会把“连不上”当成“没有存量数据”。然后打开
+        记录系统、迁入旧存储的记忆（只在第一次），最后检查向量索引是否与当前嵌入模型一致。
+        索引的对账在对外服务之后由后台执行。
+        """
+        from hivememory.memory_library.migration import migrate_legacy_memories
+
         await self.storage.ensure_ready()
         await self.record_store.initialize()
+        await migrate_legacy_memories(
+            self.record_store, self.storage, self.vector_index, self.legacy_archive_dir
+        )
+        await self.memory_library.mid_term.prepare_index()
 
     async def close_storage(self) -> None:
         """关闭记录系统：合并 WAL 并释放数据库文件；在生成队列停止之后调用。"""

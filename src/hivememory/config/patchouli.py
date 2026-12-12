@@ -419,6 +419,8 @@ class ReinforcementEngineConfig(BaseModel):
 
 
 class ArchiverConfig(BaseModel):
+    """旧版本冷归档的位置，只供第一次启动新版本时把其中的记忆迁入记录系统。"""
+
     archive_dir: str = Field(default="data/archived")
     compression: bool = Field(default=True)
 

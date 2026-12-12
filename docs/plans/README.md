@@ -12,11 +12,11 @@ last_reviewed: 2026-12-11
 
 ## 实施中（`active`）
 
-当前没有。
+- [记忆核心：SQLite 记录系统底座与派生热索引](./sqlite-memory-record-store.md)：引入 SQLite 作为中期记忆的唯一记录系统，Qdrant 退化为可随时重建的派生热检索索引，冷热归档状态化并落盘单事务合并与显式删除记录
 
 ## 已成型（`planned`）
 
-- [记忆核心：SQLite 记录系统底座与派生热索引](./sqlite-memory-record-store.md)：引入 SQLite 作为中期记忆的唯一记录系统，Qdrant 退化为可随时重建的派生热检索索引，冷热归档状态化并落盘单事务合并与显式删除记录
+当前没有。
 
 ## 未成型（`draft`）
 

@@ -207,6 +207,7 @@ patchouli:
       positive_feedback_boost: 50.0
       negative_feedback_penalty: -50.0
       negative_confidence_multiplier: 0.5
+    # 旧版本的冷归档目录：只在第一次启动新版本时读一次，把其中的记忆迁入记录系统；目录原样保留
     archiver:
       archive_dir: "data/archived"
       compression: true

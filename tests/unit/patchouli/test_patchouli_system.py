@@ -1,3 +1,4 @@
+import asyncio
 from unittest.mock import AsyncMock, MagicMock, call
 
 import pytest
@@ -13,6 +14,7 @@ def _system_with_mocked_runtime() -> PatchouliSystem:
     system.runtime.start_memory_generation_queue = AsyncMock()
     system.runtime.resettle_retired_topics = AsyncMock()
     system.runtime.restore_saved_generation = AsyncMock()
+    system.runtime.memory_library.mid_term.reconcile_quietly = AsyncMock()
     system.runtime.close_storage = AsyncMock()
     system.runtime.local_routes_registered = False
     system.runtime.mount_local_routes = MagicMock()
@@ -22,6 +24,7 @@ def _system_with_mocked_runtime() -> PatchouliSystem:
     system._interaction_submission_queue.start = AsyncMock()
     system._scheduler = None
     system._maintenance_registered = False
+    system._index_reconcile_task = None
     return system
 
 
@@ -96,6 +99,29 @@ def _stoppable(system: PatchouliSystem) -> PatchouliSystem:
     system._interaction_submission_queue.drain_all = AsyncMock()
     system._interaction_submission_queue.stop = AsyncMock()
     return system
+
+
+@pytest.mark.asyncio
+async def test_start_does_not_wait_for_index_reconcile_and_stop_cancels_it():
+    """向量索引的对账与记忆条数成正比，在后台执行：启动不等它，停止时取消它。"""
+    system = _stoppable(_system_with_mocked_runtime())
+    started, cancelled = asyncio.Event(), asyncio.Event()
+
+    async def reconcile_forever():
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+
+    system.runtime.memory_library.mid_term.reconcile_quietly = reconcile_forever
+
+    await system.start()
+    await asyncio.wait_for(started.wait(), timeout=1)
+    await system.stop()
+
+    assert cancelled.is_set()
 
 
 @pytest.mark.asyncio
