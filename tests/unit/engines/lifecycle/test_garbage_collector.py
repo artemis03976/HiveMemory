@@ -51,7 +51,7 @@ class TestPeriodicGarbageCollector:
     def setup_method(self):
         self.mock_library = Mock()
         self.mock_library.archive = AsyncMock()
-        self.mock_library.long_term.is_archived = AsyncMock(return_value=False)
+        self.mock_library.is_archived = AsyncMock(return_value=False)
         self.config = GarbageCollectorConfig(
             low_watermark=20.0,
             batch_size=10,
@@ -102,7 +102,7 @@ class TestPeriodicGarbageCollector:
 
     @pytest.mark.asyncio
     async def test_collect_archives_candidates(self):
-        self.mock_library.long_term.is_archived.return_value = False
+        self.mock_library.is_archived.return_value = False
 
         archived = await self.gc.collect([self.low_vitality_memory])
 
@@ -111,7 +111,7 @@ class TestPeriodicGarbageCollector:
 
     @pytest.mark.asyncio
     async def test_collect_skips_already_archived(self):
-        self.mock_library.long_term.is_archived.return_value = True
+        self.mock_library.is_archived.return_value = True
 
         archived = await self.gc.collect([self.low_vitality_memory])
 
@@ -121,7 +121,7 @@ class TestPeriodicGarbageCollector:
     @pytest.mark.asyncio
     async def test_collect_respects_batch_size(self):
         memories = [_make_memory(f"M{i}", 15.0) for i in range(20)]
-        self.mock_library.long_term.is_archived.return_value = False
+        self.mock_library.is_archived.return_value = False
 
         archived = await self.gc.collect(memories, batch_size=10)
 
@@ -144,7 +144,7 @@ class TestPeriodicGarbageCollector:
 
     @pytest.mark.asyncio
     async def test_reset_stats(self):
-        self.mock_library.long_term.is_archived.return_value = False
+        self.mock_library.is_archived.return_value = False
         await self.gc.collect([self.low_vitality_memory])
         assert self.gc.get_stats()["total_scanned"] == 1
 
@@ -157,7 +157,7 @@ class TestPeriodicGarbageCollector:
 
     @pytest.mark.asyncio
     async def test_collect_updates_stats(self):
-        self.mock_library.long_term.is_archived.return_value = False
+        self.mock_library.is_archived.return_value = False
 
         await self.gc.collect([self.low_vitality_memory, self.high_vitality_memory])
 
@@ -170,7 +170,7 @@ class TestPeriodicGarbageCollector:
     @pytest.mark.asyncio
     async def test_collect_with_custom_threshold(self):
         medium_vitality_memory = _make_memory("Medium", 30.0)
-        self.mock_library.long_term.is_archived.return_value = False
+        self.mock_library.is_archived.return_value = False
 
         archived = await self.gc.collect(
             [medium_vitality_memory],

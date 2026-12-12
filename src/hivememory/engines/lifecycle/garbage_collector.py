@@ -141,7 +141,7 @@ class PeriodicGarbageCollector(BaseGarbageCollector):
 
         for memory_key in candidate_ids:
             try:
-                if await self.memory_library.long_term.is_archived(memory_key):
+                if await self.memory_library.is_archived(memory_key):
                     logger.debug("Memory %s already archived", memory_key.memory_id)
                     skipped_count += 1
                     continue

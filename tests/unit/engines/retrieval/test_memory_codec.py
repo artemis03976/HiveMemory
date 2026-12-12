@@ -55,7 +55,6 @@ def _v21_payload() -> dict:
             "tags": [],
         },
         "payload": {"content": "content"},
-        "relations": {},
     }
 
 

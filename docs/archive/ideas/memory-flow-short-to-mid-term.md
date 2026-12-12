@@ -125,7 +125,7 @@ last_reviewed: 2026-11-28
 
 **存储层的真相与跨存储的一致性**
 
-- 中期层的真相就是 Qdrant：向量、索引层与正文在同一个 point 上，它是检索、生成与生命周期共同依赖的当前记忆事实库（[MemoryLibrary 与存储层](../../patchouli/memory-library.md#12-中期当前可检索书库)第 1.2 节）。
+- 中期层的真相就是 Qdrant：向量、索引层与正文在同一个 point 上，它是检索、生成与生命周期共同依赖的当前记忆事实库（[MemoryLibrary 与存储层](../../patchouli/memory-library.md#12-中期记录系统与派生索引)第 1.2 节）。
 - 跨存储的写入都不在一个事务里（[耐久性与故障恢复](../../governance/reliability/durability-and-recovery.md#1-当前状态与问题证据)第 1 节）：MemoryAtom 与 Artifact 的写入失败时可能留下未被引用的 Artifact；archive 与 revive 在中期库与冷藏库之间搬运，失败时可能留下重复副本或中间态。
 - 读取视图的失效经进程内的变更事件，尽力而为、不重放；读取视图本身不跨重启，所以这样成立。
 - 启动时，记忆 payload 只接受 schema 2.1，其他版本拒绝解码；已有的 Qdrant 集合不核对向量配置，存在即直接使用（[向量存储](../../../src/hivememory/infrastructure/storage/vector_store.py)）。

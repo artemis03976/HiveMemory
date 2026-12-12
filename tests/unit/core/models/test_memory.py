@@ -106,20 +106,6 @@ def test_access_policy_rejects_system_actor_as_target(target_field: str) -> None
         MemoryAccessPolicy(visibility=expected_visibility, **kwargs)
 
 
-def test_qdrant_payload_projects_schema_2_1_owner_without_legacy_user_authority() -> None:
-    """捕获新写入继续双写 legacy user_id、形成第二 owner 权威的缺陷。"""
-    payload = _atom().to_qdrant_payload()
-
-    assert payload["schema_version"] == "2.1"
-    assert payload["meta"]["workspace_identity"] == {
-        "owner_user_id": "u1",
-        "workspace_key": "main_workspace",
-        "workspace_id": "main_workspace",
-    }
-    assert payload["meta"]["owner_user_id"] == "u1"
-    assert "user_id" not in payload["meta"]
-
-
 def test_memory_atom_rejects_unknown_schema() -> None:
     """捕获未知 schema 被直接送入 2.1 领域模型的缺陷。"""
     with pytest.raises(ValidationError):

@@ -84,7 +84,11 @@ from hivememory.infrastructure.llm.base import (
     LLMStreamChunk,
 )
 from hivememory.infrastructure.storage import QdrantMemoryStore
-from hivememory.memory_library import MidTermMemoryStore, QdrantStorageAdapter
+from hivememory.memory_library import (
+    MidTermMemoryStore,
+    QdrantVectorIndex,
+    SQLiteMemoryRecordStore,
+)
 from hivememory.prompts.transcript import GenerationTranscriptBuilder
 from hivememory.utils.json_parser import JSONParseError, parse_llm_json
 from hivememory_lab.common import read_jsonl
@@ -569,13 +573,20 @@ class Workbench:
         return snapshots
 
 
-async def open_mid_term(storage: QdrantConfig, embedding: EmbeddingConfig) -> MidTermMemoryStore:
-    """只读打开中期库：不建集合，也不接变更通知；工作台只调用检索与读取。
+async def open_mid_term(
+    storage: QdrantConfig, records_path: str, embedding: EmbeddingConfig
+) -> MidTermMemoryStore:
+    """打开已有的中期库：读实例的记录系统与向量索引，不建集合，也不接变更通知；工作台只调用
+    检索与读取。记录系统的数据库文件不存在时直接失败，不在这里建出一个空库。
 
     在事件循环线程上构造，异步客户端从而绑定在之后运行馆长的同一个循环上。
     """
+    if not Path(records_path).is_file():
+        raise FileNotFoundError(f"中期记忆的记录系统不存在: {records_path}")
     store = QdrantMemoryStore(qdrant_config=storage, embedding_config=embedding)
-    return MidTermMemoryStore(primary=QdrantStorageAdapter(store))
+    records = SQLiteMemoryRecordStore(records_path)
+    await records.initialize()
+    return MidTermMemoryStore(records, QdrantVectorIndex(store))
 
 
 # ---------------------------------------------------------------- http
@@ -684,7 +695,10 @@ def main(argv: list[str] | None = None) -> None:
     loop = asyncio.new_event_loop()
     threading.Thread(target=loop.run_forever, name="workbench-loop", daemon=True).start()
     mid_term = asyncio.run_coroutine_threadsafe(
-        open_mid_term(storage, config.shared.embedding.default), loop
+        open_mid_term(
+            storage, config.patchouli.record_store.db_path, config.shared.embedding.default
+        ),
+        loop,
     ).result()
     workbench = Workbench(
         loop=loop,

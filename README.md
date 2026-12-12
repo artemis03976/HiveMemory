@@ -73,7 +73,7 @@ HiveMemory 是一套面向 LLM Agent 的持久化记忆管理系统，目标是�
 - Gateway 系统入口：命令解析、话题路由、查询分析、取消/超时和保守降级
 - 进程内运行时总线：AsyncSystemBus / GlobalSystemBus / 子系统私有 bus
 - MTP（Memory Tool Protocol）协议，支持 `SEARCH / READ / RUN / WRITE / UPDATE / CALL`
-- 基于 Qdrant 的持久化记忆存储
+- SQLite 记录系统持久化记忆，Qdrant 作为可随时重建的向量索引
 - Dense + Sparse 的混合检索路径
 - 前端开发界面（Vite + React）
 

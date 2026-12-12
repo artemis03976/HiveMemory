@@ -145,14 +145,15 @@ def test_desktop_mode_without_credential_exits_before_serving(monkeypatch, deskt
 
 
 def test_delete_memory_data_removes_only_memory_paths(tmp_path):
-    """只删 Artifact、长期归档、短期话题的日志目录（含 rejected 文件）、关闭时写盘的三份文件
-    （保存的生成工作、写入句柄、生成任务历史，各含 rejected 文件）与预设 Agent 标记；Agent
-    Profile 文件、配置、模型缓存与其他文件保留。"""
+    """只删中期记忆的记录系统（含 WAL 伴生文件）、Artifact、旧冷归档、短期话题的日志目录（含
+    rejected 文件）、关闭时写盘的三份文件（保存的生成工作、写入句柄、生成任务历史，各含 rejected
+    文件）与预设 Agent 标记；Agent Profile 文件、配置、模型缓存与其他文件保留。"""
     data = tmp_path / ".hivememory"
     config = HiveMemoryConfig(
         system={"preset_agent_profiles_marker": str(data / "seeded")},
         workspace={"write_intents": {"record_file": str(data / "write_intents.json")}},
         patchouli={
+            "record_store": {"db_path": str(data / "memory.db")},
             "artifacts": {"root_dir": str(data / "artifacts")},
             "agent_profiles": {"root_dir": str(data / "agent_profiles")},
             "lifecycle": {"archiver": {"archive_dir": str(tmp_path / "data" / "archived")}},
@@ -164,6 +165,9 @@ def test_delete_memory_data_removes_only_memory_paths(tmp_path):
         },
     )
     memory_files = [
+        data / "memory.db",
+        data / "memory.db-wal",
+        data / "memory.db-shm",
         data / "artifacts" / "a" / "artifact.json",
         tmp_path / "data" / "archived" / "atom.json",
         data / "pending_generation.json",

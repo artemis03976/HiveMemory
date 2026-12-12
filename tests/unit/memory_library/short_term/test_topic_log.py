@@ -1,6 +1,6 @@
 """话题日志的记录、套用函数与重放的单元测试。
 
-被测对象：``memory_library.topic_log`` 中每种记录的套用函数与 ``replay_topic_log``。
+被测对象：``memory_library.short_term.topic_log`` 中每种记录的套用函数与 ``replay_topic_log``。
 保护的契约：
 - 接收一轮只追加交互记录、附件按 ``asset_id`` 幂等绑定；折叠只追加一条折叠记录，不移除交互；
   旧版本的累积摘要读回时清空它之前各条的摘要，拼接出的折叠摘要与旧版本相同；
@@ -19,7 +19,7 @@ from pydantic import ValidationError
 
 from hivememory.core.models import TopicData, TopicFold, WorkspaceAssetRef, topic_fold_summary
 from hivememory.engines.perception.models import TriggerReason
-from hivememory.memory_library.topic_log import (
+from hivememory.memory_library.short_term.topic_log import (
     TopicCreatedRecord,
     TopicFoldRecord,
     TopicGeneratedMemoriesRecord,

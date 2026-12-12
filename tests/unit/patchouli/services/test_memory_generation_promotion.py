@@ -136,11 +136,11 @@ class _StubMidTerm:
     """记录完整 upsert 与 TOUCH 受限 patch 的替身。"""
 
     def __init__(self) -> None:
-        self.upsert_calls: list[tuple] = []
+        self.upsert_calls: list = []
         self.patch_calls: list[tuple] = []
 
-    async def upsert(self, atom, *, recompute_vectors: bool = True):
-        self.upsert_calls.append((atom, recompute_vectors))
+    async def upsert(self, atom):
+        self.upsert_calls.append(atom)
         return atom
 
     async def ensure_alias_available(self, atom) -> None:
@@ -365,8 +365,8 @@ async def test_generation_gating_skips_promotion_for_touch() -> None:
         spec, interaction_ref=None, on_commit_started=_ignore_commit_start
     )
     assert len(builder.calls) == 1
-    # CREATE 走完整 upsert 且必重算向量
-    assert [recompute for _, recompute in familiar._mid_term.upsert_calls] == [True]
+    # CREATE 走完整 upsert
+    assert len(familiar._mid_term.upsert_calls) == 1
 
 
 @pytest.mark.asyncio

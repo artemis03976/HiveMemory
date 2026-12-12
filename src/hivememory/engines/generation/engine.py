@@ -77,7 +77,7 @@ from hivememory.utils.json_parser import JSONParseError, parse_llm_json
 from hivememory.utils.time import require_utc, utc_now
 
 if TYPE_CHECKING:
-    from hivememory.memory_library.stores import MidTermMemoryStore
+    from hivememory.memory_library.mid_term.store import MidTermMemoryStore
 
 logger = logging.getLogger(__name__)
 

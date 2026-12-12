@@ -64,7 +64,7 @@ last_reviewed: 2026-12-03
 - **控件**：创建与详情编辑共用一个下拉框（`MemoryVisibilitySelect`）：第一项“所有 Agent”，其后按“外部接入”“对话 Agent”两组直接列出 agent_id。选中即确定目标，没有选了“只有一个 Agent”却没有目标的中间状态，不需要额外的必填校验。详情的可见范围是标签下面单独一张卡片，查看时显示值与一句解释，编辑时换成下拉框。
 - **候选 Agent**：取当前 Workspace 访问记录中的具体 agent_id（不含用户级记录与保留的 `system`）和 Agent 列表（含内置的 omni_doll），有 Profile 的归入对话 Agent（`hooks/useVisibilityAgents.ts`、`utils/memoryVisibility.ts`）。两个来源都是已有接口；后端不核对目标是否存在。
 - **目标不在候选中**：Agent 已删除或改名时，下拉框把原目标单独列在最前，用户不改动即原样保留。只有两个来源都读取成功时才判定为“已不在列表中”：详情只显示警示，说明现在没有 Agent 能检索到这条记忆；卡片与列表的标记改用警示色。任一来源读取失败时不作判断，避免误报。
-- **提交**：创建默认所有 Agent，请求总是带 `access_policy`。详情保存时只在可见范围改变时带上 `access_policy`；后端在内容提交之后单独替换策略，不产生新版本、不改更新时间（[MemoryLibrary](../patchouli/memory-library.md#12-中期当前可检索书库)）。策略写入失败时内容已经保存，请求按失败提示，重新保存会补上策略。
+- **提交**：创建默认所有 Agent，请求总是带 `access_policy`。详情保存时只在可见范围改变时带上 `access_policy`；后端在内容提交之后单独替换策略，不产生新版本、不改更新时间（[MemoryLibrary](../patchouli/memory-library.md#12-中期记录系统与派生索引)）。策略写入失败时内容已经保存，请求按失败提示，重新保存会补上策略。
 
 ### 1.2 短期话题池
 

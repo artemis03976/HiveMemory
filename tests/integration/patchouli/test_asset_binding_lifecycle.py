@@ -20,8 +20,8 @@ from hivememory.core.models import (
 )
 from hivememory.core.protocol.models import InteractionPayload
 from hivememory.engines.perception.memory_perception_engine import MemoryPerceptionEngine
-from hivememory.memory_library.adapters.short_term import JsonlShortTermStorage
-from hivememory.memory_library.stores import ShortTermMemoryStore
+from hivememory.memory_library.short_term.jsonl_storage import JsonlShortTermStorage
+from hivememory.memory_library.short_term.store import ShortTermMemoryStore
 from hivememory.patchouli.services.perception import PerceptionFamiliar
 from hivememory.patchouli.services.topic_working_set import TopicWorkingSet
 from hivememory.workspace.assets.store import InMemoryWorkspaceAssetStore

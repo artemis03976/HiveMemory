@@ -18,9 +18,9 @@ from hivememory.config.patchouli import PerceptionEngineConfig
 from hivememory.core.errors import ResourceNotFoundError
 from hivememory.core.models import system_actor_for_workspace
 from hivememory.engines.perception.memory_perception_engine import MemoryPerceptionEngine
-from hivememory.memory_library.adapters.short_term import JsonlShortTermStorage
 from hivememory.memory_library.library import MemoryLibrary
-from hivememory.memory_library.stores import ShortTermMemoryStore
+from hivememory.memory_library.short_term.jsonl_storage import JsonlShortTermStorage
+from hivememory.memory_library.short_term.store import ShortTermMemoryStore
 from hivememory.patchouli.application import TopicManagementService
 from hivememory.patchouli.contracts.local_routes import PatchouliLocalRoutes
 from hivememory.patchouli.control.memory_generation.models import (
@@ -72,9 +72,7 @@ def _topic_boundary(tmp_path, *, max_resident_topics: int = 5, clock: _FakeClock
         bus=bus,
         config=SimpleNamespace(settle_after_seconds=900),
     )
-    library = MemoryLibrary(
-        short_term=store, mid_term=Mock(), long_term=Mock(), agent_profiles=Mock()
-    )
+    library = MemoryLibrary(short_term=store, mid_term=Mock(), agent_profiles=Mock())
     retrieval = RetrievalFamiliar(
         engine=Mock(),
         memory_library=library,

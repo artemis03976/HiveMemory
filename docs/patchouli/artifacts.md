@@ -6,7 +6,7 @@ scope: immutable-evidence-and-memory-versioning
 code_paths:
   - src/hivememory/core/models/artifact.py
   - src/hivememory/engines/artifacts/
-  - src/hivememory/memory_library/adapters/artifact.py
+  - src/hivememory/memory_library/artifacts/filesystem.py
   - src/hivememory/patchouli/services/memory_generation.py
   - src/hivememory/engines/perception/material.py
 related_contracts:
@@ -15,7 +15,7 @@ related_contracts:
 related_docs:
   - docs/workspace/README.md
   - docs/system/attachments.md
-last_reviewed: 2026-12-03
+last_reviewed: 2026-12-11
 ---
 
 # Artifacts 与来源追踪
@@ -85,9 +85,9 @@ MemoryCreationArtifact（schema `"2"`）是一条记忆的 genesis record，记�
 
 ### 2.4 MemoryVersionArtifact
 
-`MemoryVersionArtifact`（schema `"2"`，独立于 Memory 的 `"2.1"` 版本轴）保存 `memory_id`、`version_number`、`update_source`、结构化 `provenance`、`snapshot_before`、`snapshot_after`、changelog、source artifacts/memories、`cited_segments` 与 `changed_at`。两个快照字段直接嵌入捕获时点完整 `MemoryAtom` 的 canonical JSON（含 `meta.provenance`、`meta.lifecycle`、`payload.agent_config`、`payload.artifacts` 与 relations），经结构约束校验（缺键、未知内嵌 schema 拒绝），因此单个版本足以完整重建当时的原子，不依赖从 v1 顺序重放。
+`MemoryVersionArtifact`（schema `"2"`，独立于 Memory 的 `"2.1"` 版本轴）保存 `memory_id`、`version_number`、`update_source`、结构化 `provenance`、`snapshot_before`、`snapshot_after`、changelog、source artifacts/memories、`cited_segments` 与 `changed_at`。两个快照字段直接嵌入捕获时点完整 `MemoryAtom` 的 canonical JSON（含 `meta.provenance`、`meta.lifecycle` 与 `payload.artifacts`），经结构约束校验（缺键、未知内嵌 schema 拒绝；早期快照带着已从原子中删除的 `payload.agent_config` 与 `relations`，这两个字段在校验时忽略），因此单个版本足以完整重建当时的原子，不依赖从 v1 顺序重放。
 
-`cited_segments` 是生成这一版的模型引用的交互段，每项是 `CitedSegment`：轮次标识加这一轮中首尾都包含的事件序号区间。被动新建、主动写入新建与修订的版本写入它（[记忆生成](./generation.md#22-段标签与记忆引用)）；模型没有引用、引用不合格、退回草稿与追加修订时为空，合并与手动编辑没有交互材料，同样为空。被引用的轮次就在同一版本记录 `source_artifacts` 指向的交互快照中，`turn_id` 跨快照唯一，引用不依赖取自哪份快照；区间在生成时换算得到，切段规则以后调整不改变已保存的引用。它只留在版本记录中，不进入记忆原子、`ArtifactRef` 与 Qdrant 载荷。缺少该字段的旧记录读作空列表；记录 `extra="ignore"`，回退到旧代码时多出的键被忽略。
+`cited_segments` 是生成这一版的模型引用的交互段，每项是 `CitedSegment`：轮次标识加这一轮中首尾都包含的事件序号区间。被动新建、主动写入新建与修订的版本写入它（[记忆生成](./generation.md#22-段标签与记忆引用)）；模型没有引用、引用不合格、退回草稿与追加修订时为空，合并与手动编辑没有交互材料，同样为空。被引用的轮次就在同一版本记录 `source_artifacts` 指向的交互快照中，`turn_id` 跨快照唯一，引用不依赖取自哪份快照；区间在生成时换算得到，切段规则以后调整不改变已保存的引用。它只留在版本记录中，不进入记忆原子、`ArtifactRef` 与向量索引。缺少该字段的旧记录读作空列表；记录 `extra="ignore"`，回退到旧代码时多出的键被忽略。
 
 捕获时点在 Familiar 提交边界：完成内容与 lifecycle 合并、分配版本与内容时间之后，追加本次版本记录自身的 refs/events 之前——快照因此不含自身引用。创建时先写 v1（`snapshot_before` 为 `null`），再写 creation artifact。来源类型 `update_source` 区分版本的成因：Mode C 修订为 `UPDATE`，两条记忆合并为 `MERGE`，手工编辑为 `MANUAL_EDIT`；`SYSTEM_REWRITE` 在类型中保留，当前没有生产入口。
 
@@ -109,7 +109,7 @@ capture InteractionArtifact (best effort)
   -> 提交边界：一次取 now；分配 version / updated_at / decay_anchor_at / confidence
   -> build MemoryCreation/Version Artifacts（mandatory；changed_at 使用同一 now）
   -> attach ArtifactRef + MemoryEventLog to MemoryAtom
-  -> MidTermMemoryStore.upsert(MemoryAtom, recompute_vectors=<embedding 输入是否变化>)
+  -> MidTermMemoryStore.upsert(MemoryAtom)（合并为 commit_merge；是否重算向量由提交后的索引同步判断）
 ```
 
 CREATE 会挂载 v1、creation 和 interaction refs，并追加 CREATED event；UPDATE 会挂载 version 与 interaction refs，并追加 VERSIONED event；TOUCH 不创建版本 artifact、不改内容时间与版本、不挂载 interaction ref，只经 `patch_payload` 推进访问统计；本次 InteractionArtifact 仍按 best-effort 捕获留存为证据，但不与该记忆建立新引用。InteractionArtifact 在生成之前捕获，提取失败（包括超窗）或没有产出时同样已经写入，只是没有记忆引用它。合并任务不捕获新的 InteractionArtifact，只以 `MERGE` 来源写保留记忆的版本记录，引用见第 2.4 节。
@@ -140,7 +140,7 @@ Artifacts 可整体或按 interaction/document/memory builder 关闭；关闭后
 
 A2-P 起版本记录是内容提交的强制前置条件：memory 组件关闭（NoOp builder）或构建异常会让内容 create/update 直接失败，不再有“记录 warning 后继续持久化”的分支。剩余的非原子性边界是：
 
-- 版本 Artifact 已写入但后续 Qdrant upsert 失败时，该记录成为孤立文件，不构成已提交版本，需运维清理；
+- 版本 Artifact 已写入但后续记录系统的提交失败时，该记录成为孤立文件，不构成已提交版本，需运维清理；
 - interaction/document 等可选来源 Artifact 仍按各自开关独立运行，其失败不阻断内容提交；
 - ref 与 artifact 的全库一致性当前没有后台扫描器。
 
@@ -167,7 +167,7 @@ A2-P 起版本记录是内容提交的强制前置条件：memory 组件关闭�
 - 交互快照与 `generation_view` 的形态于 2026-10-30 改变：此前写入的记录保留原有字段（用户问题、回复正文、动作与轨迹快照，以及生成视图中的动作段），不迁移；当前没有按类型读回这两种记录的入口，Artifact 存储只返回原始 dict；
 - 结算捕获的 InteractionArtifact 覆盖话题的全部轮次，文件大小随话题轮次增长，工具密集的话题可达 MB 级；没有大小上限、分片或压缩；
 - 来源 InteractionArtifact 写入失败只记录 warning，生成照常进行；话题随结算删除后，这次结算的原文不再保存在任何地方；
-- artifacts 与 Qdrant 写入不是原子事务；
+- artifacts 与记录系统的写入不是原子事务；
 - 完整版本重建模型已经存在，但公开回档、diff 和 UI 浏览仍未完成。
 
 这些缺口不否定 Artifact 的当前价值，但它们限定了系统现在能声称的是“具有可验证来源与版本基础”，而不是“已经拥有完整审计账本”。

@@ -1,4 +1,4 @@
-"""Storage facades for Patchouli memory layers.
+"""短期记忆的存储：每个话题一条只追加的日志，内存中放池中话题的读取值。
 
 短期存储只记持久化事实；折叠、沉淀、退役与路由的策略和 lease 都不在本模块。
 """
@@ -7,40 +7,22 @@ from __future__ import annotations
 
 import logging
 import threading
+from abc import ABC, abstractmethod
 from collections.abc import Callable, Collection, Mapping, Sequence
+from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, Literal
-from uuid import UUID, uuid4
+from uuid import uuid4
 
-from hivememory.core.errors import MemoryAliasConflictError
 from hivememory.core.models import (
-    TOPIC_HANDLE_PREFIX,
-    ActorIdentity,
     LogicalBlock,
-    MemoryAtom,
     TopicData,
     TopicFold,
     WorkspaceAssetRef,
     WorkspaceIdentity,
-    WorkspaceMemoryKey,
 )
-from hivememory.core.models.artifact import ArtifactRef
-from hivememory.core.models.memory_change import MemoryChangeEvent
-from hivememory.engines.lifecycle.models import ArchiveRecord
 from hivememory.engines.perception.models import TriggerReason
-from hivememory.memory_library.models import (
-    ArtifactIntegrityResult,
-    LoadedTopicLogs,
-    StorageHealthComponent,
-)
-from hivememory.memory_library.ports import (
-    ArtifactStoragePort,
-    LongTermStoragePort,
-    MemoryChangePublisherPort,
-    MidTermStoragePort,
-    ShortTermStoragePort,
-)
-from hivememory.memory_library.topic_log import (
+from hivememory.memory_library.models import StorageHealthComponent
+from hivememory.memory_library.short_term.topic_log import (
     UNNAMED_TOPIC_TITLE,
     TopicCreatedRecord,
     TopicFoldRecord,
@@ -64,6 +46,61 @@ from hivememory.memory_library.topic_log import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+class ShortTermStoragePort(ABC):
+    """
+    短期存储 Port：每个话题一条只追加的日志，按话题 ID 存取。
+
+    一行是一条已经编码的记录（不含换行），记录的含义与编解码属于 ``ShortTermMemoryStore``；
+    Port 只保证一行要么完整写下、要么不留痕迹。话题 ID 全局唯一，Workspace 归属写在日志的
+    第一条记录里。
+
+    感知热路径使用同步接口，Port 也是同步契约：写入在返回之前交给操作系统，进程崩溃不丢；
+    不保证断电耐久。
+
+    实现：
+        JsonlShortTermStorage（每个话题一个 JSON Lines 文件）
+    """
+
+    @abstractmethod
+    def append(self, topic_id: str, line: bytes) -> None:
+        """在话题日志末尾追加一行，日志不存在时新建。
+
+        失败时日志回到追加之前的长度，错误照常传播。
+        """
+
+    @abstractmethod
+    def read_all(self) -> dict[str, list[bytes]]:
+        """读回全部话题日志的完整行，按话题 ID 分组；启动时调用。
+
+        最后一行不完整（写入中途进程退出）时丢弃，并从日志中截掉。
+        """
+
+    @abstractmethod
+    def reject(self, topic_id: str) -> str:
+        """把读不回的话题日志移到一旁保留，返回它的新位置；之后不再读回它。"""
+
+    @abstractmethod
+    def delete(self, topic_id: str) -> bool:
+        """删除话题日志；日志不存在时返回 ``False``。"""
+
+    async def check_health(self) -> StorageHealthComponent:
+        return StorageHealthComponent(name="short_term", healthy=True)
+
+
+@dataclass(frozen=True)
+class LoadedTopicLogs:
+    """启动时读回话题日志的结果。
+
+    ``topics`` 是没有退役、已经回到话题池的话题；``retired`` 是已经退役、最后一次沉淀没有
+    完成的话题及其退役记录，日志保留，等待重新发起这次沉淀；``rejected_files`` 是读不回、
+    移到一旁的日志。
+    """
+
+    topics: list[TopicData]
+    retired: list[tuple[TopicData, TopicRetiredRecord]]
+    rejected_files: list[str]
 
 
 class ShortTermMemoryStore:
@@ -387,318 +424,4 @@ def _now() -> float:
     return datetime.now().timestamp()
 
 
-class MidTermMemoryStore:
-    """中期记忆存储（向量库）。
-
-    alias 唯一性不变量：同一 Workspace 的中期库内，一个 alias
-    至多被一条 Memory 占用。``upsert`` 是全部完整写入（生成、手工编辑、
-    Profile 管理、revive）的汇聚点，也是唯一能覆盖所有路径的检查点，因此
-    在主后端写入前校验；归档即释放 alias，revive 撞名显式失败。
-    ``patch_payload`` 白名单不含 ``index.alias``，该路径无需校验。
-
-    生产 Runtime 注入变更发布端口；四个提交入口都在 finally 中内联等待
-    失效通知，提交失败与删除未命中同样通知，不回滚已完成的后端写入。
-    例外是只改 ``meta.lifecycle`` 的 patch：动态统计字段独立成
-    ``MemoryLifecycleState`` 聚合，正是为了让它们的更新不使读取视图失效。
-    """
-
-    # 动态状态聚合的 dotted 前缀；patch 路径全部落在其下时不发布变更通知。
-    _LIFECYCLE_PATCH_PREFIX = "meta.lifecycle."
-
-    # 唯一性判定只需确认"除自身外是否还有其他占用者"：自身至多一条，
-    # 因此取两条即可覆盖。
-    _ALIAS_HOLDER_PROBE_LIMIT = 2
-
-    def __init__(
-        self,
-        primary: MidTermStoragePort,
-        secondary: list[MidTermStoragePort] | None = None,
-        *,
-        change_publisher: MemoryChangePublisherPort | None = None,
-    ) -> None:
-        self._primary = primary
-        self._secondary: list[MidTermStoragePort] = secondary or []
-        self._change_publisher = change_publisher
-
-    async def upsert(self, memory: MemoryAtom, *, recompute_vectors: bool = True) -> None:
-        """提交完整 canonical Memory；primary 写入后沿顺序同步 secondary。
-
-        写入前校验 alias 唯一性，冲突时抛 ``MemoryAliasConflictError`` 且不
-        产生任何写入。沿用串行写入假设：并发写入者之间"检查→
-        写入"的竞态不在保证范围内。
-        """
-        try:
-            await self.ensure_alias_available(memory)
-            await self._primary.upsert(memory, recompute_vectors=recompute_vectors)
-            for secondary in self._secondary:
-                await secondary.upsert(memory, recompute_vectors=recompute_vectors)
-        finally:
-            # primary 失败或 secondary 部分提交后也不能继续信任读取投影。
-            await self._publish_change(memory.workspace_identity, memory.id, "upsert")
-
-    async def list_alias_holders(
-        self,
-        workspace_identity: WorkspaceIdentity,
-        alias: str,
-        *,
-        limit: int = _ALIAS_HOLDER_PROBE_LIMIT,
-    ) -> list[UUID]:
-        """返回 Workspace 中期库内占用 ``alias`` 的 memory_id（primary 为准）。"""
-        return await self._primary.list_alias_holders(workspace_identity, alias, limit=limit)
-
-    async def ensure_alias_available(self, memory: MemoryAtom) -> None:
-        """校验 ``memory`` 的 alias 可以使用：不是话题句柄，也未被同 Workspace 的其他 Memory 占用。
-
-        无 alias 的原子不参与唯一性约束；自身已持有该 alias（如保留原 alias
-        的内容更新）视为可用。以 ``topic:`` 开头的 alias 会被读取当成话题句柄，
-        不能使用。内容提交路径可在写版本 Artifact 之前调用本方法提前失败，避免
-        冲突时留下孤立记录；``upsert`` 仍会再次校验。
-        """
-        alias = memory.index.alias
-        if not alias:
-            return
-        if alias.startswith(TOPIC_HANDLE_PREFIX):
-            raise MemoryAliasConflictError(
-                "alias 以话题句柄的前缀开头",
-                details={"alias": alias, "memory_id": str(memory.id), "reason": "alias_reserved"},
-            )
-        holders = await self.list_alias_holders(memory.workspace_identity, alias)
-        others = [holder for holder in holders if holder != memory.id]
-        if others:
-            raise MemoryAliasConflictError(
-                "alias 已被同一 Workspace 内的其他记忆占用",
-                details={
-                    "alias": alias,
-                    "memory_id": str(memory.id),
-                    "conflicting_memory_id": str(others[0]),
-                    "reason": "alias_occupied",
-                },
-            )
-
-    async def get(
-        self,
-        belong_to: WorkspaceIdentity,
-        memory_id: UUID,
-        *,
-        from_actor: ActorIdentity,
-        enforce_actor_visibility: bool = True,
-    ) -> MemoryAtom | None:
-        return await self._primary.get(
-            belong_to,
-            memory_id,
-            from_actor=from_actor,
-            enforce_actor_visibility=enforce_actor_visibility,
-        )
-
-    async def get_by_alias(
-        self,
-        belong_to: WorkspaceIdentity,
-        alias: str,
-        *,
-        from_actor: ActorIdentity,
-        enforce_actor_visibility: bool = True,
-    ) -> MemoryAtom | None:
-        return await self._primary.get_by_alias(
-            belong_to,
-            alias,
-            from_actor=from_actor,
-            enforce_actor_visibility=enforce_actor_visibility,
-        )
-
-    async def get_by_key(self, key: WorkspaceMemoryKey) -> MemoryAtom | None:
-        return await self._primary.get_by_key(key)
-
-    async def patch_payload(
-        self,
-        key: WorkspaceMemoryKey,
-        patch: Mapping[str, Any],
-    ) -> MemoryAtom | None:
-        """受限局部更新：primary 提交并返回结果，同一 patch 沿顺序同步 secondary。
-
-        任一存储失败按顺序直接传播，不回滚已成功的写入（存储按顺序提交，没有跨存储事务）。只改
-        ``meta.lifecycle`` 动态状态的 patch 不发布变更通知；涉及其他路径（如
-        ``meta.access_policy``）时与其他提交入口一样在 finally 中通知。
-        """
-        affects_read_view = any(not path.startswith(self._LIFECYCLE_PATCH_PREFIX) for path in patch)
-        try:
-            result = await self._primary.patch_payload(key, patch)
-            for secondary in self._secondary:
-                await secondary.patch_payload(key, patch)
-            return result
-        finally:
-            if affects_read_view:
-                await self._publish_change(key.workspace_identity, key.memory_id, "patch")
-
-    async def delete(self, belong_to: WorkspaceIdentity, memory_id: UUID) -> bool:
-        """删除 canonical；未命中同样失效可能残留的读取投影。"""
-        try:
-            result = await self._primary.delete(belong_to, memory_id)
-            for secondary in self._secondary:
-                await secondary.delete(belong_to, memory_id)
-            return result
-        finally:
-            await self._publish_change(belong_to, memory_id, "delete")
-
-    async def delete_by_key(self, key: WorkspaceMemoryKey) -> bool:
-        """按复合归属键删除；通知不依赖后端是否命中。"""
-        try:
-            result = await self._primary.delete_by_key(key)
-            for secondary in self._secondary:
-                await secondary.delete_by_key(key)
-            return result
-        finally:
-            await self._publish_change(key.workspace_identity, key.memory_id, "delete")
-
-    async def _publish_change(
-        self,
-        belong_to: WorkspaceIdentity,
-        memory_id: UUID,
-        operation: Literal["upsert", "patch", "delete"],
-    ) -> None:
-        """通过注入端口内联通知，等待失效完成后才结束提交调用。"""
-        if self._change_publisher is None:
-            return
-        await self._change_publisher.publish_change(
-            MemoryChangeEvent(belong_to=belong_to, memory_id=memory_id, operation=operation)
-        )
-
-    async def search(
-        self,
-        belong_to: WorkspaceIdentity,
-        query: str,
-        top_k: int,
-        filters=None,
-        mode: str = "dense",
-        score_threshold: float = 0.0,
-        *,
-        from_actor: ActorIdentity,
-        enforce_actor_visibility: bool = True,
-    ):
-        return await self._primary.search(
-            belong_to,
-            query,
-            top_k,
-            filters=filters,
-            mode=mode,
-            score_threshold=score_threshold,
-            from_actor=from_actor,
-            enforce_actor_visibility=enforce_actor_visibility,
-        )
-
-    async def scroll(
-        self,
-        belong_to: WorkspaceIdentity,
-        filters=None,
-        limit: int = 100,
-        *,
-        cursor: str | None = None,
-        from_actor: ActorIdentity,
-        enforce_actor_visibility: bool = True,
-    ) -> tuple[list[MemoryAtom], str | None]:
-        return await self._primary.scroll(
-            belong_to,
-            filters,
-            limit,
-            cursor=cursor,
-            from_actor=from_actor,
-            enforce_actor_visibility=enforce_actor_visibility,
-        )
-
-    async def count(
-        self,
-        belong_to: WorkspaceIdentity,
-        filters=None,
-        *,
-        from_actor: ActorIdentity,
-        enforce_actor_visibility: bool = True,
-    ) -> int:
-        return await self._primary.count(
-            belong_to,
-            filters,
-            from_actor=from_actor,
-            enforce_actor_visibility=enforce_actor_visibility,
-        )
-
-    async def list_all_for_maintenance(self, limit: int = 10000) -> list[MemoryAtom]:
-        return await self._primary.list_all_for_maintenance(limit)
-
-    async def check_health(self) -> StorageHealthComponent:
-        primary_health = await self._primary.check_health()
-        if not primary_health.healthy:
-            return primary_health
-        for index, secondary in enumerate(self._secondary):
-            health = await secondary.check_health()
-            if not health.healthy and health.required:
-                return StorageHealthComponent(
-                    name=f"mid_term.secondary.{index}",
-                    healthy=False,
-                    required=True,
-                    detail=health.detail,
-                )
-        return primary_health
-
-
-class LongTermMemoryStore:
-    """长期记忆存储（冷存储）。"""
-
-    def __init__(self, port: LongTermStoragePort) -> None:
-        self._port = port
-
-    async def persist(self, memory: MemoryAtom) -> None:
-        await self._port.persist(memory)
-
-    async def load(self, key: WorkspaceMemoryKey) -> MemoryAtom:
-        return await self._port.load(key)
-
-    async def remove(self, key: WorkspaceMemoryKey) -> None:
-        await self._port.remove(key)
-
-    async def is_archived(self, key: WorkspaceMemoryKey) -> bool:
-        return await self._port.is_archived(key)
-
-    async def query(
-        self,
-        limit: int = 100,
-        vitality_threshold: float | None = None,
-    ) -> list[ArchiveRecord]:
-        return await self._port.query(limit=limit, vitality_threshold=vitality_threshold)
-
-    async def check_health(self) -> StorageHealthComponent:
-        return await self._port.check_health()
-
-
-class ArtifactStore:
-    """Artifact 附属资产仓库。"""
-
-    def __init__(self, port: ArtifactStoragePort) -> None:
-        self._port = port
-
-    async def put(self, artifact) -> ArtifactRef:
-        return await self._port.put(artifact)
-
-    async def get(self, belong_to: WorkspaceIdentity, ref_or_id) -> dict:
-        return await self._port.get(belong_to, ref_or_id)
-
-    async def exists(self, belong_to: WorkspaceIdentity, artifact_id: str) -> bool:
-        return await self._port.exists(belong_to, artifact_id)
-
-    async def list_by_memory(
-        self,
-        belong_to: WorkspaceIdentity,
-        memory_id: str,
-        artifact_type=None,
-    ) -> list:
-        return await self._port.list_by_memory(
-            belong_to,
-            memory_id,
-            artifact_type,
-        )
-
-    async def verify(self, belong_to: WorkspaceIdentity, ref) -> ArtifactIntegrityResult:
-        return await self._port.verify(belong_to, ref)
-
-    async def check_health(self) -> StorageHealthComponent:
-        return await self._port.check_health()
-
-
-__all__ = ["ShortTermMemoryStore", "MidTermMemoryStore", "LongTermMemoryStore", "ArtifactStore"]
+__all__ = ["LoadedTopicLogs", "ShortTermMemoryStore", "ShortTermStoragePort"]

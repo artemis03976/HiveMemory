@@ -2,53 +2,32 @@
 
 import pytest
 import pytest_asyncio
-from qdrant_client import AsyncQdrantClient
-from qdrant_client.models import Distance, VectorParams
 
 from hivememory.core.models import IdentityScope, IndexLayer, MemoryAtom, MemoryType, PayloadLayer
-from hivememory.infrastructure.storage.vector_store import QdrantMemoryStore
-from hivememory.memory_library.adapters.mid_term import QdrantStorageAdapter
 from hivememory.memory_library.library import MemoryLibrary
-from hivememory.memory_library.stores import MidTermMemoryStore
+from hivememory.memory_library.mid_term.store import MidTermMemoryStore
 from hivememory.patchouli.application import MemoryManagementService
 from hivememory.patchouli.contracts import PatchouliLocalRoutes
 from hivememory.patchouli.runtime.bus import PatchouliBus
 from hivememory.patchouli.services.retrieval import RetrievalFamiliar
 from tests.helpers.memory import make_memory_metadata
+from tests.helpers.memory_store import open_mid_term
 from tests.helpers.workspace import make_identity_scope
 
 
-class _DeterministicEmbedding:
-    """只替换测试边界外的 embedding provider。"""
-
-    async def encode(self, *, dense_texts, sparse_texts=None):
-        return [0.25, 0.75]
-
-
 @pytest_asyncio.fixture
-async def listing():
-    """真实的管理服务 → local bus → RetrievalFamiliar → 中期库门面 → Qdrant 内存模式。"""
-    qdrant = QdrantMemoryStore.__new__(QdrantMemoryStore)
-    qdrant.client = AsyncQdrantClient(location=":memory:")
-    qdrant.collection_name = "memory_management_listing"
-    qdrant.embedding_service = _DeterministicEmbedding()
-    await qdrant.client.create_collection(
-        collection_name=qdrant.collection_name,
-        vectors_config={"dense_text": VectorParams(size=2, distance=Distance.COSINE)},
-    )
-    store = MidTermMemoryStore(QdrantStorageAdapter(qdrant, use_sparse=False))
-    local_bus = PatchouliBus()
-    familiar = RetrievalFamiliar(
-        engine=object(),  # 列表不经检索引擎
-        memory_library=MemoryLibrary(
-            short_term=object(), mid_term=store, long_term=object(), agent_profiles=object()
-        ),
-    )
-    local_bus.register(PatchouliLocalRoutes.MEMORY_LIST, familiar.list_memories)
-    try:
-        yield store, MemoryManagementService(bus=local_bus)
-    finally:
-        await qdrant.client.close()
+async def listing(tmp_path):
+    """真实的管理服务 → local bus → RetrievalFamiliar → 中期库门面 → 记录系统。"""
+    async with open_mid_term(tmp_path) as stack:
+        local_bus = PatchouliBus()
+        familiar = RetrievalFamiliar(
+            engine=object(),  # 列表不经检索引擎
+            memory_library=MemoryLibrary(
+                short_term=object(), mid_term=stack.store, agent_profiles=object()
+            ),
+        )
+        local_bus.register(PatchouliLocalRoutes.MEMORY_LIST, familiar.list_memories)
+        yield stack.store, MemoryManagementService(bus=local_bus)
 
 
 async def _seed(

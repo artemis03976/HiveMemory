@@ -23,7 +23,7 @@ related_docs:
   - docs/alice/pending-atom.md
   - docs/alice/agent-runtime.md
   - docs/components/observability.md
-last_reviewed: 2026-11-25
+last_reviewed: 2026-12-11
 ---
 
 # 运行时状态持久化与故障恢复治理
@@ -36,9 +36,8 @@ last_reviewed: 2026-11-25
 
 | 状态或资产 | 当前真相源 | 当前缺口 | 处理方向 |
 |:---|:---|:---|:---|
-| `MemoryAtom` 与 Qdrant 索引 | MidTerm store/Qdrant | 与 Artifact 写入不是原子事务，失败可能留下未引用 Artifact 或缺少 provenance 的 atom | 事务边界、reconciliation 与幂等 upsert |
+| `MemoryAtom`（含活跃/休眠状态）与向量索引 | 中期记忆的记录系统（SQLite 单文件）；Qdrant 只是从它派生、可重建的索引，差异由对账补齐（[MemoryLibrary](../../patchouli/memory-library.md#12-中期记录系统与派生索引)） | 与 Artifact 写入不是原子事务，失败可能留下未引用的版本 Artifact；记录系统同步级别为 NORMAL，断电可能丢失最后几次提交 | Artifact 与记录系统之间的写入序列与幂等提交 |
 | Artifact | filesystem adapter | 没有完整反向索引、orphan/ref 扫描和 compare-and-set；同一 id 的覆盖保护不足 | 版本化写入、引用一致性扫描、保留/删除策略 |
-| LongTerm archive/revive | file archive + MidTerm store | 跨存储搬运不是事务，失败可能形成重复副本或中间态 | 可重试 saga、状态记录和恢复检查 |
 | Active topic / `TopicData` | 每个话题一条只追加的日志（`patchouli.perception.topic_dir`），随时落盘，启动时重放读回；内存中只放池中话题的读取值（[短期记忆](../../architecture/short-term-memory.md#7-保存与重启)） | 日志不 fsync，断电可能丢失最后几行；沉淀进度在生成完成时才记下，崩溃或关闭时没有完成的沉淀在重启后重做，已写下的记忆可能被复述，交给查重；日志只增长，话题退役后整个删除 | 断电耐久（fsync）与日志压缩按真实需要另定 |
 | WorkspaceAsset / opaque ref | workspace 的进程内 `WorkspaceAssetStore`（组合根装配） | asset、representation、ref 与 lease 不跨重启保留；shutdown 时随 Store 清空 | 保持当前进程内 ephemeral 语义；仅在已有 Topic settlement 交接中由 ref 反查当前 Store，不为旧 ref 建立恢复承诺 |
 | Passive/Active interaction submission | 进程内 `InteractionSubmissionQueue` + `InMemoryWorkStore` | 重启后已接纳 pending submission 丢失；有界 `_StoredSubmission` 旁路索引与 `WorkRecord` 重复保存 receipt/payload 定位信息 | SQLite WorkStore 成为唯一持久化状态真相；旁路索引仅可保留为可重建定位缓存，当前实现后置 |
@@ -59,7 +58,7 @@ canonical 变更事件已经覆盖每次中期提交尝试的进程内失效（�
 
 1. 为核心状态建立耐久性等级、所有者、schema version、恢复入口和删除语义；
 2. 让已经对调用方返回 durable accepted 的工作在进程重启后能够查询、继续、重试或进入明确失败终态；
-3. 使 Artifact、MemoryAtom、archive/revive 和 PendingAtom settlement 的跨存储失败可诊断、可重试、可补偿；
+3. 使 Artifact、MemoryAtom 和 PendingAtom settlement 的跨存储失败可诊断、可重试、可补偿；
 4. 为 Agent frame 和生成任务定义安全 checkpoint 边界，不伪造任意模型调用都可恢复；
 5. 以单机 SQLite/文件等轻量方案优先，不先引入分布式协调服务；
 6. 让持久化状态与 RuntimeEvent、日志和缓存保持清晰分工；
@@ -84,7 +83,7 @@ canonical 变更事件已经覆盖每次中期提交尝试的进程内失效（�
 
 ### 3.2 Recoverable execution state
 
-这是为了继续或安全终止一次工作而保存的状态，例如 queued/running/retry-wait work、PendingAtom materialization intent、Agent run checkpoint 和 archive/revive saga record。它可以最终过期，但不能在进程退出后无声消失。
+这是为了继续或安全终止一次工作而保存的状态，例如 queued/running/retry-wait work、PendingAtom materialization intent 和 Agent run checkpoint。它可以最终过期，但不能在进程退出后无声消失。
 
 ### 3.3 Ephemeral derived state
 
@@ -242,12 +241,11 @@ v0.6.1 对这一方向的历史讨论保留于
 4. 保证 task、settlement 和 pending state 的终态只由一个所有者推进；
 5. 恢复时不重新派发已经结算的意图：结算是终态，恢复只处理尚未结算的意图。
 
-### Phase D2：Artifact、MemoryAtom 与冷热状态恢复
+### Phase D2：Artifact 与 MemoryAtom 恢复
 
-1. 为 creation/version artifact 与 MemoryAtom upsert 设计可重试写入序列和引用状态；
-2. 增加 orphan artifact、dangling ref、hash mismatch 和 Qdrant/file divergence 扫描；
-3. 将 archive/revive 改为具有 saga record、幂等步骤和恢复补偿的状态转移；
-4. 为 artifact retention、用户删除和版本保留策略提供明确入口。
+1. 为 creation/version artifact 与 MemoryAtom 提交设计可重试写入序列和引用状态；
+2. 增加 orphan artifact、dangling ref 与 hash mismatch 扫描（向量索引与记录系统的差异已由对账处理）；
+3. 为 artifact retention、用户删除和版本保留策略提供明确入口。
 
 ### Phase D3：Agent run 与 frame checkpoint
 
@@ -269,7 +267,7 @@ v0.6.1 对这一方向的历史讨论保留于
 - 关键状态清单中每个对象都有 owner、source of truth、durability level、schema version、retention 和恢复策略；
 - 重启后 queued/retry-wait interaction、memory task 和 PendingAtom settlement 能继续、重试或进入明确终态；
 - abandoned running work 不会永久卡住，也不会无保护地重复产生副作用；若采用 lease，其过期语义有完整测试；
-- Artifact/MemoryAtom/archive/revive 的故障注入可以发现并补偿中间态；
+- Artifact/MemoryAtom 的故障注入可以发现并补偿中间态；
 - Agent checkpoint 不会把取消、超时、同步 syscall 或不完整模型输出伪装成成功恢复；
 - RuntimeEvent 丢失、禁用或订阅者失败不会改变持久化业务结果；
 - 旧 schema 能迁移或安全进入 blocked 状态，不能静默按错误版本执行；

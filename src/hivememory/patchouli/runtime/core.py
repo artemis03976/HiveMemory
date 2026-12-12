@@ -74,7 +74,7 @@ if TYPE_CHECKING:
     from hivememory.infrastructure.model_service import SingletonModelService
     from hivememory.infrastructure.rerank import FastEmbedRerankerService
     from hivememory.memory_library import MemoryLibrary
-    from hivememory.memory_library.topic_log import TopicRetiredRecord
+    from hivememory.memory_library.short_term.topic_log import TopicRetiredRecord
     from hivememory.patchouli.control.memory_generation import MemoryGenerationCoordinator
     from hivememory.patchouli.service import PatchouliService
     from hivememory.patchouli.services.lifecycle import LifecycleFamiliar
@@ -384,6 +384,16 @@ class PatchouliRuntime:
         )
 
     @property
+    def record_store_path(self) -> Path:
+        """中期记忆记录系统的数据库文件；相对路径按工作目录（数据根）解析。"""
+        return Path(self._patchouli_config.record_store.db_path)
+
+    @property
+    def legacy_archive_dir(self) -> Path:
+        """旧版本的冷归档目录，只在第一次启动时读取；相对路径按工作目录（数据根）解析。"""
+        return Path(self._patchouli_config.lifecycle.archiver.archive_dir)
+
+    @property
     def saved_generation_path(self) -> Path:
         """关闭时保存未执行生成工作的文件；相对路径按工作目录（数据根）解析。"""
         return Path(self._patchouli_config.shutdown.pending_work_file)
@@ -457,43 +467,20 @@ class PatchouliRuntime:
         if reranker_config.enabled:
             self.reranker_service = get_fast_embed_reranker_service(config=reranker_config)
 
-        # MemoryLibrary：三层存储协调层，在引擎构建前初始化以便注入
+        # MemoryLibrary：记忆存储协调层，在引擎构建前初始化以便注入
         self.memory_library = self._build_memory_library()
 
     def _build_memory_library(self) -> MemoryLibrary:
-        """构建 MemoryLibrary（三层存储协调层）"""
-        from hivememory.memory_library import (
-            AgentProfileStore,
-            FileBasedStorageAdapter,
-            JsonlShortTermStorage,
-            LongTermMemoryStore,
-            MemoryLibrary,
-            MidTermMemoryStore,
-            QdrantStorageAdapter,
-            ShortTermMemoryStore,
-        )
-
-        short_term = ShortTermMemoryStore(JsonlShortTermStorage(self.topic_dir))
-        mid_term = MidTermMemoryStore(
-            primary=QdrantStorageAdapter(self.storage),
-            change_publisher=MemoryChangePublisher(self._local_bus),
-        )
-
-        archiver_config = self._patchouli_config.lifecycle.archiver
-        long_term = LongTermMemoryStore(
-            port=FileBasedStorageAdapter(
-                archive_dir=archiver_config.archive_dir,
-                compress=archiver_config.compression,
-            )
-        )
+        """装配书库：存储的组成与开馆顺序由书库自己负责，这里只给出路径与共享的 Qdrant 存储。"""
+        from hivememory.memory_library import build_memory_library
 
         artifact_config = self._patchouli_config.artifacts
         artifact_store = None
         if artifact_config.enabled:
-            from hivememory.memory_library.adapters.artifact import (
+            from hivememory.memory_library.artifacts.filesystem import (
                 FilesystemArtifactStorageAdapter,
             )
-            from hivememory.memory_library.stores import ArtifactStore
+            from hivememory.memory_library.artifacts.store import ArtifactStore
 
             artifact_store = ArtifactStore(
                 FilesystemArtifactStorageAdapter(
@@ -502,12 +489,14 @@ class PatchouliRuntime:
                 )
             )
 
-        return MemoryLibrary(
-            short_term=short_term,
-            mid_term=mid_term,
-            long_term=long_term,
-            agent_profiles=AgentProfileStore(self._patchouli_config.agent_profiles.root_dir),
+        return build_memory_library(
+            topic_dir=self.topic_dir,
+            record_store_path=self.record_store_path,
+            legacy_archive_dir=self.legacy_archive_dir,
+            agent_profiles_dir=Path(self._patchouli_config.agent_profiles.root_dir),
             artifact_store=artifact_store,
+            qdrant_store=self.storage,
+            change_publisher=MemoryChangePublisher(self._local_bus),
         )
 
     # ========== 引擎构建 ==========
@@ -840,7 +829,12 @@ class PatchouliRuntime:
         return report.healthy
 
     async def ensure_storage_ready(self) -> None:
-        await self.storage.ensure_ready()
+        """启动时书库开馆；开馆顺序与它做什么由书库负责。"""
+        await self.memory_library.open()
+
+    async def close_storage(self) -> None:
+        """书库闭馆：合并 WAL 并释放数据库文件；在生成队列停止之后调用。"""
+        await self.memory_library.close()
 
 
 __all__ = [

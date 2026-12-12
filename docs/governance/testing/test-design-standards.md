@@ -97,7 +97,7 @@ last_reviewed: 2026-11-01
 - mock/fake 是否存在不能单独决定测试类型。替换了本次声称要验证的对象或协作边界，测试就必须降级；
   只替换边界之外的外部端口，不影响其作为 `integration` 或 `e2e`；
 - 验证 `Service -> Bus -> Handler` 协作时，这些组件必须真实，但最外层存储可以是 `InMemoryStore`；
-  验证 `QdrantStorageAdapter` 时，Qdrant 必须真实，并标记为 `integration + real_infra`；
+  验证 `QdrantVectorIndex` 时，Qdrant 必须真实，并标记为 `integration + real_infra`；
 - `e2e` 的内部系统组件必须真实；可以在协议边界使用确定性假 LLM。使用真实 LLM 时叠加 `live_llm`，
   使用真实 Qdrant/Embedding/Reranker 时叠加 `real_infra`；
 - `live_llm` 测试必须能运行。任何因构造签名过时、缺 import 等原因无法运行的 live 测试等同死代码，

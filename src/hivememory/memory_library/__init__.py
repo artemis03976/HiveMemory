@@ -1,45 +1,47 @@
-from hivememory.memory_library.adapters import (
-    FileBasedStorageAdapter,
-    FilesystemArtifactStorageAdapter,
-    JsonlShortTermStorage,
-    QdrantStorageAdapter,
-)
 from hivememory.memory_library.agent_profiles import AgentProfileStore
-from hivememory.memory_library.library import MemoryLibrary
-from hivememory.memory_library.models import (
+from hivememory.memory_library.artifacts import (
     ArtifactIntegrityResult,
+    ArtifactStoragePort,
+    ArtifactStore,
+    FilesystemArtifactStorageAdapter,
+)
+from hivememory.memory_library.library import LibraryStorage, MemoryLibrary, build_memory_library
+from hivememory.memory_library.mid_term import (
+    IndexSignature,
+    MemoryRecordStoragePort,
+    MidTermMemoryStore,
+    QdrantVectorIndex,
+    SQLiteMemoryRecordStore,
+    VectorIndexPort,
+)
+from hivememory.memory_library.models import (
     StorageHealthComponent,
     StorageHealthReport,
 )
-from hivememory.memory_library.ports import (
-    ArtifactStoragePort,
-    LongTermStoragePort,
-    MidTermStoragePort,
-    ShortTermStoragePort,
-)
-from hivememory.memory_library.stores import (
-    ArtifactStore,
-    LongTermMemoryStore,
-    MidTermMemoryStore,
+from hivememory.memory_library.short_term import (
+    JsonlShortTermStorage,
     ShortTermMemoryStore,
+    ShortTermStoragePort,
 )
 
 __all__ = [
     "ShortTermStoragePort",
-    "MidTermStoragePort",
-    "LongTermStoragePort",
+    "MemoryRecordStoragePort",
+    "VectorIndexPort",
     "ArtifactStoragePort",
     "ArtifactIntegrityResult",
+    "IndexSignature",
     "StorageHealthComponent",
     "StorageHealthReport",
     "ShortTermMemoryStore",
     "MidTermMemoryStore",
-    "LongTermMemoryStore",
     "ArtifactStore",
     "AgentProfileStore",
     "MemoryLibrary",
+    "LibraryStorage",
+    "build_memory_library",
     "JsonlShortTermStorage",
-    "QdrantStorageAdapter",
-    "FileBasedStorageAdapter",
+    "QdrantVectorIndex",
+    "SQLiteMemoryRecordStore",
     "FilesystemArtifactStorageAdapter",
 ]

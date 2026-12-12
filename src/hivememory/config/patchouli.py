@@ -23,6 +23,17 @@ class QdrantConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+class RecordStoreConfig(BaseModel):
+    """中期记忆的记录系统：记忆的真相与活跃/休眠状态所在的 SQLite 数据库。"""
+
+    db_path: str = Field(
+        default=".hivememory/memory.db",
+        description="记录系统的数据库文件；相对路径按工作目录解析",
+    )
+
+    model_config = ConfigDict(extra="forbid")
+
+
 # ========== 感知 ==========
 
 
@@ -408,6 +419,8 @@ class ReinforcementEngineConfig(BaseModel):
 
 
 class ArchiverConfig(BaseModel):
+    """旧版本冷归档的位置，只供第一次启动新版本时把其中的记忆迁入记录系统。"""
+
     archive_dir: str = Field(default="data/archived")
     compression: bool = Field(default=True)
 
@@ -503,6 +516,7 @@ class PatchouliConfig(BaseModel):
         default_factory=lambda: ModelSelection(temperature=0.3, max_tokens=32768)
     )
     storage: QdrantConfig = Field(default_factory=QdrantConfig)
+    record_store: RecordStoreConfig = Field(default_factory=RecordStoreConfig)
     perception: MemoryPerceptionConfig = Field(default_factory=MemoryPerceptionConfig)
     generation: MemoryGenerationConfig = Field(default_factory=MemoryGenerationConfig)
     lifecycle: MemoryLifecycleConfig = Field(default_factory=MemoryLifecycleConfig)

@@ -10,7 +10,7 @@ updates:
   - docs/ideas/
   - docs/todo/
   - docs/archive/plans/
-last_reviewed: 2026-12-09
+last_reviewed: 2026-12-11
 ---
 
 # HiveMemory 开发路线图
@@ -60,7 +60,7 @@ last_reviewed: 2026-12-09
 
 ## 3. v0.8：记忆核心（v0.8.0、v0.8.1、v0.8.2 已收尾）
 
-v0.8 重新设计记忆从短期到中期的流转。当前实现中三层的含义不变：短期是话题工作台，中期是 Qdrant 中可检索的记忆，长期是归档记忆的冷藏库；v0.8.2 之后关于重定长期层语义（把冷热归档降级为中期自身的休眠状态、建立短 → 中 → 长同构代谢与工作态驱动的双向联动）的候选构想见[三层架构 Idea](./ideas/memory-three-tier-architecture.md)，分步候选演进切片见[候选演进切片 Idea](./ideas/memory-core-evolution-slices.md)，均尚未排期。目标与原则：
+v0.8 重新设计记忆从短期到中期的流转。当前实现中，短期是话题工作台；中期记忆保存在 SQLite 记录系统中，Qdrant 是从它派生、可随时重建的检索索引；低活跃的中期记忆在记录系统中休眠，不再搬到单独的冷藏库（演进切片 1，[MemoryLibrary 与存储层](./patchouli/memory-library.md)）。v0.8.2 之后关于重定长期层语义（建立短 → 中 → 长同构代谢与工作态驱动的双向联动）的候选构想见[三层架构 Idea](./ideas/memory-three-tier-architecture.md)，其余候选演进切片见[候选演进切片 Idea](./ideas/memory-core-evolution-slices.md)，均尚未排期。目标与原则：
 
 - **重新设计机制，不为症状打补丁**：为一个机制找补缺陷，相当于无限制地允许它复杂化。
 - **被动生成的质量是现象，根因在结构上**：一次结算可以产出多条记忆之后，模型倾向于保留每个细节，较长的对话产出三四条甚至更多；碎片多了，系统就依赖查重大量合并，数量一大，查重的失衡就暴露出来。根因是记忆系统的主体设计在最初的原型完成后几乎没有变化，又等到项目基建完善才被验证。查重的判定信号重要，但只是下游策略（[查重 Todo](./todo/generation-dedup-decision-signal.md)）。
@@ -132,7 +132,7 @@ v0.8 重新设计记忆从短期到中期的流转。当前实现中三层的含
 | `v0.8.0` 生成核心的升级 | Released（2026-11-21） | 类型的更迭、馆长 agent 与写入时的编辑集修订；被动生成与主动写入的版本未定 | 第 3 节 |
 | `v0.8.1` 短期记忆 | Released（2026-11-28） | 话题成为前台可读的进展记录：话题的进展、沉淀与退役、折叠与推送；沉淀时馆长按进展记录组成的目录读原文 | 第 3.4 节；[短期记忆 Idea](./ideas/short-term-memory-and-context-compaction.md) |
 | `v0.8.2` 话题路由 | Released（2026-12-06） | 一轮交互归进正确的话题：路由与命名分开，按上下文独立性判断、单列上一轮的话题，提示词按前缀缓存排布 | 第 3.5 节 |
-| 记忆核心三层架构与演进切片 | Candidate | 重定短/中/长三层边界与同构代谢，剥离冷热归档与长期层，建立工作态驱动的双向联动及后续候选演进切片 | [三层架构 Idea](./ideas/memory-three-tier-architecture.md)；[候选演进切片 Idea](./ideas/memory-core-evolution-slices.md) |
+| 记忆核心三层架构与演进切片 | Candidate | 重定短/中/长三层边界与同构代谢，建立工作态驱动的双向联动及后续候选演进切片（冷热归档已由切片 1 改为中期记忆的休眠状态） | [三层架构 Idea](./ideas/memory-three-tier-architecture.md)；[候选演进切片 Idea](./ideas/memory-core-evolution-slices.md) |
 | 身份与访问体系 | Candidate / 单独主线 | 发布前打好地基：调用方证明、登记生效时点等仍未决定的项 | 第 4.3 节；[身份与访问体系 Idea](./ideas/identity-and-access-model.md) |
 | 观测与日志 | Unscheduled / 版本之外 | 存量日志收敛的剩余部分 | [日志与运行时事件](./governance/observability/logs-and-events.md) |
 | 冷启动、历史导入与外源文档资产化 | Candidate | 冷启动种子、历史对话导入、文档解析与来源保全 | 第 4.4 节 |

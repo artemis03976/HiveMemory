@@ -4,8 +4,6 @@ from datetime import UTC, datetime
 
 import pytest
 import pytest_asyncio
-from qdrant_client import AsyncQdrantClient
-from qdrant_client.models import Distance, VectorParams
 
 from hivememory.components.bus.global_bus import GlobalSystemBus
 from hivememory.core.models import (
@@ -18,19 +16,14 @@ from hivememory.core.models import (
     WorkspaceMemoryKey,
 )
 from hivememory.engines.artifacts import ArtifactEngine
-from hivememory.infrastructure.storage.vector_store import QdrantMemoryStore
 from hivememory.memory_library import (
     ArtifactStore,
-    LongTermMemoryStore,
     MemoryLibrary,
-    MidTermMemoryStore,
     ShortTermMemoryStore,
 )
-from hivememory.memory_library.adapters.artifact import FilesystemArtifactStorageAdapter
-from hivememory.memory_library.adapters.long_term import FileBasedStorageAdapter
-from hivememory.memory_library.adapters.mid_term import QdrantStorageAdapter
-from hivememory.memory_library.adapters.short_term import JsonlShortTermStorage
 from hivememory.memory_library.agent_profiles import AgentProfileStore
+from hivememory.memory_library.artifacts.filesystem import FilesystemArtifactStorageAdapter
+from hivememory.memory_library.short_term.jsonl_storage import JsonlShortTermStorage
 from hivememory.patchouli.application.memory_management_service import MemoryManagementService
 from hivememory.patchouli.contracts.local_routes import PatchouliLocalRoutes
 from hivememory.patchouli.contracts.memory_management import MemoryEdit
@@ -38,16 +31,10 @@ from hivememory.patchouli.contracts.public_routes import PatchouliRoutes
 from hivememory.patchouli.runtime.bus import PatchouliBus
 from hivememory.patchouli.services.memory_generation import MemoryGenerationFamiliar
 from tests.helpers.memory import make_memory_metadata
+from tests.helpers.memory_store import open_local_qdrant_mid_term
 from tests.helpers.workspace import make_identity_scope
 
 COMMIT_NOW = datetime(2026, 10, 4, 12, tzinfo=UTC)
-
-
-class _DeterministicEmbedding:
-    """只替换协作边界外的 embedding provider，避免下载与网络请求。"""
-
-    async def encode(self, *, dense_texts, sparse_texts=None):
-        return [0.25, 0.75]
 
 
 class _UnusedGenerationEngine:
@@ -59,45 +46,36 @@ class _UnusedGenerationEngine:
 
 @pytest_asyncio.fixture
 async def edit_route(tmp_path):
-    """绑定真实路由 handler，使用 Qdrant 内存模式和临时 Artifact 存储。"""
-    qdrant = QdrantMemoryStore.__new__(QdrantMemoryStore)
-    qdrant.client = AsyncQdrantClient(location=":memory:")
-    qdrant.collection_name = "memory_management_edit_route"
-    qdrant.embedding_service = _DeterministicEmbedding()
-    await qdrant.client.create_collection(
-        collection_name=qdrant.collection_name,
-        vectors_config={"dense_text": VectorParams(size=2, distance=Distance.COSINE)},
-    )
-    mid_term = MidTermMemoryStore(QdrantStorageAdapter(qdrant, use_sparse=False))
-    artifact_store = ArtifactStore(
-        FilesystemArtifactStorageAdapter(root_dir=str(tmp_path / "artifacts"))
-    )
-    library = MemoryLibrary(
-        agent_profiles=AgentProfileStore(tmp_path / "agent_profiles"),
-        short_term=ShortTermMemoryStore(JsonlShortTermStorage(tmp_path / "topics")),
-        mid_term=mid_term,
-        long_term=LongTermMemoryStore(
-            FileBasedStorageAdapter(archive_dir=str(tmp_path / "archive"), compress=False)
-        ),
-        artifact_store=artifact_store,
-    )
-    familiar = MemoryGenerationFamiliar(
-        generation_engine=_UnusedGenerationEngine(),
-        memory_library=library,
-        artifact_engine=ArtifactEngine.from_store(artifact_store),
-        now=lambda: COMMIT_NOW,
-    )
-    local_bus = PatchouliBus()
-    local_bus.register(PatchouliLocalRoutes.MEMORY_UPDATE, familiar.update_external_memory)
-    application = MemoryManagementService(bus=local_bus)
-    global_bus = GlobalSystemBus()
-    global_bus.register(PatchouliRoutes.MEMORY_UPDATE, application.update_memory)
-    try:
-        yield global_bus, mid_term
-    finally:
-        global_bus.unregister(PatchouliRoutes.MEMORY_UPDATE)
-        local_bus.unregister(PatchouliLocalRoutes.MEMORY_UPDATE)
-        await qdrant.client.close()
+    """绑定真实路由 handler，使用真实记录系统、Qdrant 内存模式索引和临时 Artifact 存储。"""
+    async with open_local_qdrant_mid_term(
+        tmp_path, collection_name="memory_management_edit_route"
+    ) as stack:
+        mid_term = stack.store
+        artifact_store = ArtifactStore(
+            FilesystemArtifactStorageAdapter(root_dir=str(tmp_path / "artifacts"))
+        )
+        library = MemoryLibrary(
+            agent_profiles=AgentProfileStore(tmp_path / "agent_profiles"),
+            short_term=ShortTermMemoryStore(JsonlShortTermStorage(tmp_path / "topics")),
+            mid_term=mid_term,
+            artifact_store=artifact_store,
+        )
+        familiar = MemoryGenerationFamiliar(
+            generation_engine=_UnusedGenerationEngine(),
+            memory_library=library,
+            artifact_engine=ArtifactEngine.from_store(artifact_store),
+            now=lambda: COMMIT_NOW,
+        )
+        local_bus = PatchouliBus()
+        local_bus.register(PatchouliLocalRoutes.MEMORY_UPDATE, familiar.update_external_memory)
+        application = MemoryManagementService(bus=local_bus)
+        global_bus = GlobalSystemBus()
+        global_bus.register(PatchouliRoutes.MEMORY_UPDATE, application.update_memory)
+        try:
+            yield global_bus, mid_term
+        finally:
+            global_bus.unregister(PatchouliRoutes.MEMORY_UPDATE)
+            local_bus.unregister(PatchouliLocalRoutes.MEMORY_UPDATE)
 
 
 @pytest.mark.asyncio

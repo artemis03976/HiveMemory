@@ -13,7 +13,7 @@ related_contracts:
   - docs/contracts/routes-and-events.md
   - docs/contracts/mtp.md
   - docs/contracts/mcp.md
-last_reviewed: 2026-12-07
+last_reviewed: 2026-12-11
 ---
 
 # HiveMemory 项目总览
@@ -162,7 +162,7 @@ HiveMemory 不是通用 AGI，也不是已经完成的分布式 Agent 平台。�
 ### 5.2 记忆与知识
 
 - MemoryAtom 的创建、查询、更新、删除、引用和反馈；
-- 基于 Qdrant 的持久化存储与 Dense + Sparse 混合检索；
+- 以 SQLite 记录系统为真相的记忆存储，Qdrant 作为可随时重建的派生索引承担 Dense + Sparse 混合检索；
 - 活跃话题、语义缓冲、感知、生成和生命周期维护；
 - Raw Interaction、Transcript、Retrieval Evidence、Memory Version 等 artifact/provenance 基础；
 - MemoryCompiler 的统一检索上下文与 MTP READ 渲染；

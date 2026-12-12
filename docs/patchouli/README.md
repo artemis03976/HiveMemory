@@ -22,7 +22,7 @@ related_contracts:
   - docs/architecture/boundaries.md
 related_docs:
   - docs/workspace/README.md
-last_reviewed: 2026-12-06
+last_reviewed: 2026-12-11
 ---
 
 # Patchouli
@@ -33,7 +33,7 @@ Patchouli 在公共边界接收授权点组装的 `IdentityScope`，随即拆为
 
 Patchouli 不拥有 `WorkspaceAssetStore`；它只在成功 Interaction 后接收 `TopicAssetBinding` 这类真实使用事实，并在需要时把不透明的 asset ref 作为领域输入继续交接。Workspace 身份、资源复合键和 AssetStore 生命周期见[Workspace](../workspace/README.md)，Store 的归属接口见 [WorkspaceAsset](../workspace/assets.md#3-身份与归属)，本文只描述 Patchouli 自己的领域责任。
 
-项目借用“帕秋莉大图书馆”的形象，不是为了把所有记忆逻辑集中进一个万能馆长，而是为了强调知识所有权必须稳定。检索使魔可以找书，感知层可以整理尚未成册的交互，生成链可以提出新书或修订稿，生命周期能力可以决定何时移入冷藏库；但所有会改变长期记忆事实的路径，最终都必须回到 Patchouli 自己的存储、任务和版本边界内完成。
+项目借用“帕秋莉大图书馆”的形象，不是为了把所有记忆逻辑集中进一个万能馆长，而是为了强调知识所有权必须稳定。检索使魔可以找书，感知层可以整理尚未成册的交互，生成链可以提出新书或修订稿，生命周期能力可以决定何时让记忆休眠；但所有会改变长期记忆事实的路径，最终都必须回到 Patchouli 自己的存储、任务和版本边界内完成。
 
 ## 1. 设计定位
 
@@ -42,8 +42,8 @@ Patchouli 不拥有 `WorkspaceAssetStore`；它只在成功 Interaction 后接�
 Patchouli 当前拥有：
 
 - 活跃话题的驻留工作集（WorkingSet）与短期内容存储；
-- `MemoryAtom` 的中期持久化、检索、创建、更新和删除；
-- 长期冷存储及中期记忆的 archive/revive 状态转移；
+- `MemoryAtom` 的中期持久化（SQLite 记录系统为唯一真相，Qdrant 向量索引从它派生）、检索、创建、更新和删除；
+- 中期记忆在活跃与休眠之间的 archive/revive 状态转移；
 - Interaction、Document、Memory Creation 与 Memory Version artifacts；
 - Perception、Generation、Retrieval、Lifecycle 和 MemoryCompiler 能力；
 - 后台记忆生成任务及其运行时终态；

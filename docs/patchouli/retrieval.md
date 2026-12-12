@@ -7,6 +7,7 @@ code_paths:
   - src/hivememory/engines/retrieval/
   - src/hivememory/patchouli/services/retrieval.py
   - src/hivememory/infrastructure/storage/vector_store.py
+  - src/hivememory/memory_library/mid_term/
   - src/hivememory/infrastructure/rerank/
   - src/hivememory/patchouli/service.py
   - src/hivememory/core/models/agent.py
@@ -17,7 +18,7 @@ related_contracts:
   - docs/architecture/boundaries.md
 related_docs:
   - docs/workspace/README.md
-last_reviewed: 2026-11-26
+last_reviewed: 2026-12-11
 ---
 
 # 记忆检索
@@ -37,7 +38,7 @@ RetrievalRequest
   -> RetrievalFamiliar
   -> RetrievalEngine
        -> 召回：Dense / Sparse / Hybrid Retriever
-            -> Qdrant MidTermMemoryStore.search
+            -> MidTermMemoryStore.search（向量索引给出候选，记录系统取回原子）
             -> Fusion（仅 Hybrid）
        -> 重排：Reranker（CrossEncoderReranker；关闭时 NoopReranker）
        -> 截取：retrieval.retriever.top_k（只在这里进行一次）
@@ -58,11 +59,11 @@ RetrievalFamiliar 通过 MemoryLibrary.short_term 返回不可变 `TopicData` �
 
 ### 2.2 中期记忆读取
 
-中期读取包括 UUID、alias、scroll/list 和相关性搜索，内部方法显式接收归属与发起者。
+中期读取包括 UUID、alias、scroll/list 和相关性搜索，内部方法显式接收归属与发起者。按 UUID、alias 与列表的精确读取只读记录系统，不经向量索引，Qdrant 离线时照常工作；相关性搜索由向量索引给出候选记忆 ID 与分数，再从记录系统取回活跃的原子并复核，Qdrant 离线或索引重建中时显式失败（[MemoryLibrary](./memory-library.md#12-中期记录系统与派生索引)第 1.2 节）。
 
-### 2.3 长期归档读取
+### 2.3 休眠记忆
 
-Familiar 可查询 archive records 或检查 `is_archived`，但普通检索只搜索中期 Qdrant。长期冷藏记忆不会自动混入召回，也不会因搜索 miss 自动 revive。
+低活跃的记忆休眠后退出向量索引，检索与精确读取都只看活跃记忆；`MemoryLibrary.is_archived` 回答一条记忆是否已经休眠，供垃圾回收跳过它们。休眠记忆不会自动混入召回，也不会因搜索 miss 自动 revive。
 
 ### 2.4 Agent Profile 解析
 
@@ -76,11 +77,11 @@ Profile 不是记忆，不出现在检索结果中：预检索、MTP SEARCH 与 
 
 安全基线在公共 owner 边界从 `RetrievalRequest.identity_scope` 拆出，内部只用已经拆分的归属与发起者构造查询；任务进程的预检索与 MTP SEARCH、MCP 检索一样经 actor API 构造请求。调用方 filters 只能补充 memory type、source agent 与 min confidence 等业务维度，不能替换身份或 Workspace 边界。
 
-Qdrant 当前先要求记忆的 `workspace_identity` 与请求 Workspace 完全匹配；归属只由 canonical owner/workspace 投影字段表达，对旧 main-workspace 记录的受控兼容分支已随存量迁移完成删除（不再存在 `meta.user_id` OR 分支与 legacy visibility 分支）。通过 ownership hard filter 后，再按记忆的 actor read policy 选择：`PUBLIC` 对 Workspace 内所有已获准执行者可读，`TEAM` 仅目标 team 可读，`PRIVATE` 仅目标 agent 可读。因而 `PUBLIC` 也不表示跨 Workspace 或跨用户公开。
+向量索引与记录系统的预过滤都先要求记忆的 `workspace_identity` 与请求 Workspace 完全匹配；归属只由 canonical owner/workspace 投影字段表达，对旧 main-workspace 记录的受控兼容分支已随存量迁移完成删除（不再存在 `meta.user_id` OR 分支与 legacy visibility 分支）。通过 ownership hard filter 后，再按记忆的 actor read policy 选择：`PUBLIC` 对 Workspace 内所有已获准执行者可读，`TEAM` 仅目标 team 可读，`PRIVATE` 仅目标 agent 可读。因而 `PUBLIC` 也不表示跨 Workspace 或跨用户公开。
 
-QdrantStorageAdapter 对 UUID、alias、scroll 与 search 返回的每个原子重验归属与读取策略，不能仅信任向量服务的过滤结果。`enforce_actor_visibility=False` 只用于已经授权的管理读取，预过滤与返回校验均跳过 actor policy，Workspace hard boundary 和业务过滤仍生效；Agent 检索不使用该开关。来源字段和贡献者筛选只是业务过滤，不构成读取授权。
+中期存储对 UUID、alias、列表与检索返回的每个原子重验归属与读取策略，不能仅信任索引或数据库条件的过滤结果。`enforce_actor_visibility=False` 只用于已经授权的管理读取，预过滤与返回校验均跳过 actor policy，Workspace hard boundary 和业务过滤仍生效；Agent 检索不使用该开关。来源字段和贡献者筛选只是业务过滤，不构成读取授权。
 
-当前 converter 尚未把 `tags` 与 `time_range` 转为 Qdrant 条件；它们出现在模型中，但不是已经生效的过滤能力。文档和 API 不能仅因字段存在就宣称完整支持。
+当前 converter 尚未把 `tags` 与 `time_range` 转为 Qdrant 条件；它们出现在模型中，但不是已经生效的过滤能力。记忆列表与计数对它们以及来源 Agent 显式拒绝，不静默忽略。文档和 API 不能仅因字段存在就宣称完整支持。
 
 ## 4. Dense 与 Sparse 召回
 
@@ -135,7 +136,7 @@ Retrieval 只返回 atoms。当前主要调用者分别编译：
 - Koakuma MTP SEARCH/READ：retrieval envelope 或 `READ_RESULT`；
 - MCP 入口的 `memory_search`/`memory_read`：关闭 header/footer 的 retrieval envelope 或 `READ_RESULT`；
 - 子 Agent orchestration：`SHARED_CONTEXT_INJECTION`；
-- Qdrant 与 reranker：dense/sparse embedding targets。
+- 向量索引与 reranker：dense/sparse embedding targets。
 
 详细 target 与预算策略见[MemoryCompiler](./memory-compiler.md)。Retrieval 不应再次引入 full/cascade/compact renderer。
 
@@ -163,8 +164,8 @@ Retrieval 只返回 atoms。当前主要调用者分别编译：
 - Hybrid 下 Sparse 不受阈值约束，弱相关查询的结果可能主要来自 BM25 命中，无意义查询不保证返回空结果；
 - 加权融合直接相加 cosine 与未归一化的 BM25 原始分，尺度随查询变化（默认配置使用 RRF，不受影响）；
 - 普通异常可能被投影为空结果，调用方只能通过观测区分；
-- 普通检索不搜索长期 archive，也不自动 revive；
+- 普通检索不搜索休眠记忆，也不自动 revive；
 - 当前 retrieval response 主要暴露 atoms，`SearchResult.match_reason` 等解释元信息没有完整进入公共响应；
-- Workspace ownership hard filter 与 actor policy 已由 Memory store/adapter 统一执行；Generation 的 dedup search 同样独立传入归属与发起者，SETTLE 使用无 Team 的保留 system actor，只能查重本域 PUBLIC 记忆（legacy record 兼容已随存量迁移删除）。
+- Workspace ownership hard filter 与 actor policy 已由中期存储统一执行；Generation 的 dedup search 同样独立传入归属与发起者，SETTLE 使用无 Team 的保留 system actor，只能查重本域 PUBLIC 记忆（legacy record 兼容已随存量迁移删除）。
 
 修复这些缺口时应优先保持身份硬过滤和 Retrieval/Compiler 解耦，不能为了快速接入一个新字段而把 prompt 或跨系统状态重新塞回 retriever。

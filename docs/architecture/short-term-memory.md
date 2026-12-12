@@ -7,9 +7,9 @@ code_paths:
   - src/hivememory/patchouli/services/perception.py
   - src/hivememory/patchouli/services/topic_working_set.py
   - src/hivememory/patchouli/control/memory_generation/
-  - src/hivememory/memory_library/stores.py
-  - src/hivememory/memory_library/topic_log.py
-  - src/hivememory/memory_library/adapters/short_term.py
+  - src/hivememory/memory_library/short_term/store.py
+  - src/hivememory/memory_library/short_term/topic_log.py
+  - src/hivememory/memory_library/short_term/jsonl_storage.py
   - src/hivememory/core/models/topic.py
   - src/hivememory/engines/perception/
   - src/hivememory/workspace/capability/root/topic.py
@@ -384,10 +384,10 @@ plugin 模式下，HiveMemory 不在每一轮开头主动推送话题内容。�
 | 话题池、最久没用的顺序与占用 | `TopicWorkingSet`；每个驻留话题一条 `ResidentTopic`；同一话题的占用叫 lease，接收交互用 `acquire_waiting` 排队等（放开时直接交给排在最前的等待者），沉淀、删除与为新话题腾位置用 `acquire` 试一次 |
 | 写进展记录与命名的执行 | `PerceptionFamiliar` 的维护任务表，每个话题至多一件；写入之后看命名（`name_topic`），话题扫描开始写进展记录；关闭时 `close_maintenance` 取消进行中的 |
 | 一次性沉淀的折叠 | 接纳时 `MemoryGenerationCoordinator.submit_settlement` 只冻结；生成控制器（`MemoryGenerationTaskController`）的队列 handler 对每个任务先直接调用 `MemoryGenerationRequestPreparer.prepare` 准备请求（沉淀：馆长取全部交互，一次性生成需要折叠时经 Patchouli 本地路由 `topic.fold` 请感知折叠；沉淀与写入并入本话题当前生成的记忆；更新与合并原样通过），再调用 `generation.execute_spec`。`topic.fold` 由 `PerceptionFamiliar.fold` 处理：`MemoryPerceptionEngine.fold` 判断阈值、选出要折叠的轮次、用它持有的折叠摘要写作者写摘要，返回这一次的 `TopicFold`；感知先经 `ShortTermMemoryStore.get_folds` 读话题当前的折叠记录（含日志还在的退役话题，话题已经删除时用冻结的那份）交给引擎，再经 `append_fold` 追加、发事件，把这次要用的全部折叠记录交回。组合根只在没有馆长、提取器也不是 No-Op 时把写作者交给感知引擎，并让准备请求的组件折叠（`settlement_folds`） |
-| 命名之前的样子 | 标题是 `memory_library/topic_log.py` 的 `UNNAMED_TOPIC_TITLE`（“新建话题”），摘要是 `topic_excerpt` 截过的这一轮用户消息；接收交互取交互中的用户消息，为写入预先确定话题时由公开路由 `PREPARE_TOPIC` 的 `user_message` 交来 |
+| 命名之前的样子 | 标题是 `memory_library/short_term/topic_log.py` 的 `UNNAMED_TOPIC_TITLE`（“新建话题”），摘要是 `topic_excerpt` 截过的这一轮用户消息；接收交互取交互中的用户消息，为写入预先确定话题时由公开路由 `PREPARE_TOPIC` 的 `user_message` 交来 |
 | 命名的记录 | 日志 `named` 记录 `TopicNamedRecord`（标题、摘要与写下的时刻），读回时以最近一条为准；旧日志中建立记录的标题不是 `UNNAMED_TOPIC_TITLE` 的话题，`named` 读回为真 |
 | 生成的时机 | 话题扫描 `PerceptionFamiliar.scan_topics_once` 逐个检查 `TopicWorkingSet.list_unleased()` 给出的话题（没有被占用的驻留话题与各自停下的秒数），先写进展记录、再沉淀，两者共用 `_advance_reason` 判断位置该不该往前推；积了多少是位置之后各轮 `LogicalBlock.total_tokens` 之和，已经折叠的轮次也计入；沉淀的原因是 `TriggerReason`（停下为 `IDLE_TIMEOUT`，按量为 `VOLUME_THRESHOLD`），只作记录，不影响处理 |
-| 日志与存储 | `ShortTermMemoryStore`（每件事一个写入方法），套用记录的函数在 `memory_library/topic_log.py`，文件由 `JsonlShortTermStorage` 读写 |
+| 日志与存储 | `ShortTermMemoryStore`（每件事一个写入方法），套用记录的函数在 `memory_library/short_term/topic_log.py`，文件由 `JsonlShortTermStorage` 读写 |
 | 写进展记录、命名、写折叠摘要 | `TopicWriter`（`engines/perception/topic_writer.py`）写进展记录的一条（`write_progress_entry`）与命名（`write_name`），两者都以 JSON 输出；`LLMFoldSummaryWriter`（模型以 JSON 写五栏：`decisions`、`rejected`、`facts`、`preferences`、`files`）与 `RuleFoldSummaryWriter`（只有标题与代码取出的部分）；写进展记录与折叠摘要共用 `material.render_numbered_turn` 渲染轮次 |
 | 旧版本写下的折叠记录 | 日志 `fold` 记录的 `covers_earlier_folds`：缺省为真，表示旧版本写下的累积摘要，读回时清空它之前各条折叠记录的摘要，拼接结果与旧版本相同；新写的记录为假 |
 | 沉淀交给记忆生成的材料 | `TopicSettleMaterial` |
@@ -449,14 +449,14 @@ plugin 模式下，HiveMemory 不在每一轮开头主动推送话题内容。�
 - 编排：[`patchouli/services/perception.py`](../../src/hivememory/patchouli/services/perception.py)、[`patchouli/services/topic_working_set.py`](../../src/hivememory/patchouli/services/topic_working_set.py)
 - 一次性沉淀的折叠：[`patchouli/control/memory_generation/request_preparer.py`](../../src/hivememory/patchouli/control/memory_generation/request_preparer.py)（准备请求）、[`engines/perception/memory_perception_engine.py`](../../src/hivememory/engines/perception/memory_perception_engine.py)（判断与写摘要）、[`patchouli/services/perception.py`](../../src/hivememory/patchouli/services/perception.py)（写回）
 - 模型与句柄：[`core/models/topic.py`](../../src/hivememory/core/models/topic.py)
-- 存储：[`memory_library/stores.py`](../../src/hivememory/memory_library/stores.py)、[`memory_library/topic_log.py`](../../src/hivememory/memory_library/topic_log.py)、[`memory_library/adapters/short_term.py`](../../src/hivememory/memory_library/adapters/short_term.py)
+- 存储：[`memory_library/short_term/store.py`](../../src/hivememory/memory_library/short_term/store.py)、[`memory_library/short_term/topic_log.py`](../../src/hivememory/memory_library/short_term/topic_log.py)、[`memory_library/short_term/jsonl_storage.py`](../../src/hivememory/memory_library/short_term/jsonl_storage.py)
 - 写作者：[`engines/perception/`](../../src/hivememory/engines/perception/)
 - 确定话题：[`workspace/capability/root/topic.py`](../../src/hivememory/workspace/capability/root/topic.py)、[`system/services/import_bus/`](../../src/hivememory/system/services/import_bus/)
 - 读话题：[`workspace/capability/actor/memory.py`](../../src/hivememory/workspace/capability/actor/memory.py)、[`workspace/resolution/memory.py`](../../src/hivememory/workspace/resolution/memory.py)
 - 压缩之后的指针：[`integrations/hivememory/connector/claude_code/hooks.py`](../../integrations/hivememory/connector/claude_code/hooks.py)
 - 测试：
   - 感知与话题：[感知集成测试](../../tests/integration/patchouli/test_perception.py)、[话题访问链](../../tests/integration/patchouli/test_topic_access_chain.py)、[话题模型](../../tests/unit/core/models/test_topic.py)
-  - 存储：[短期存储](../../tests/unit/memory_library/test_short_term_store.py)、[话题日志](../../tests/unit/memory_library/test_topic_log.py)、[WorkingSet](../../tests/unit/patchouli/services/test_topic_working_set.py)
+  - 存储：[短期存储](../../tests/unit/memory_library/short_term/test_store.py)、[话题日志](../../tests/unit/memory_library/short_term/test_topic_log.py)、[WorkingSet](../../tests/unit/patchouli/services/test_topic_working_set.py)
   - 写作者：[话题写作者（进展记录与命名）](../../tests/unit/engines/perception/test_topic_writer.py)、[折叠摘要](../../tests/unit/engines/perception/test_fold_summary.py)
   - 一次性沉淀的折叠：[准备请求](../../tests/unit/patchouli/control/test_memory_generation_request_preparer.py)、[判断与写摘要](../../tests/unit/engines/perception/test_memory_perception_engine.py)、[写回](../../tests/integration/patchouli/test_perception.py)、[生成流水线](../../tests/integration/patchouli/test_memory_generation_pipeline.py)、[组合根装配](../../tests/unit/patchouli/runtime/test_core.py)
   - 话题路由：[话题路由](../../tests/unit/engines/gateway/test_topic_router.py)

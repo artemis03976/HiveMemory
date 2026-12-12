@@ -4,8 +4,6 @@ from uuid import UUID, uuid4
 
 import pytest
 import pytest_asyncio
-from qdrant_client import AsyncQdrantClient
-from qdrant_client.models import Distance, VectorParams
 
 from hivememory.core.models import (
     ActorIdentity,
@@ -14,37 +12,18 @@ from hivememory.core.models import (
     MemoryType,
     PayloadLayer,
 )
-from hivememory.infrastructure.storage.vector_store import QdrantMemoryStore
-from hivememory.memory_library.adapters.mid_term import QdrantStorageAdapter
-from hivememory.memory_library.stores import MidTermMemoryStore
 from tests.helpers.memory import make_memory_metadata
+from tests.helpers.memory_store import open_local_qdrant_mid_term
 from tests.helpers.workspace import make_identity_scope
 
 
-class _DeterministicEmbedding:
-    """只替换测试边界外的 embedding provider。"""
-
-    async def encode(self, *, dense_texts, sparse_texts=None):
-        return [0.25, 0.75]
-
-
 @pytest_asyncio.fixture
-async def memory_store():
-    qdrant = QdrantMemoryStore.__new__(QdrantMemoryStore)
-    qdrant.client = AsyncQdrantClient(location=":memory:")
-    qdrant.collection_name = "memory_workspace_isolation"
-    qdrant.embedding_service = _DeterministicEmbedding()
-    await qdrant.client.create_collection(
-        collection_name=qdrant.collection_name,
-        vectors_config={
-            "dense_text": VectorParams(size=2, distance=Distance.COSINE),
-        },
-    )
-    store = MidTermMemoryStore(QdrantStorageAdapter(qdrant, use_sparse=False))
-    try:
-        yield store, qdrant
-    finally:
-        await qdrant.client.close()
+async def memory_store(tmp_path):
+    """真实记录系统与 Qdrant 内存模式索引：同一 memory_id 在两个 Workspace 中各占一行、一个点。"""
+    async with open_local_qdrant_mid_term(
+        tmp_path, collection_name="memory_workspace_isolation"
+    ) as stack:
+        yield stack.store, stack.records
 
 
 def _identity_scope(
@@ -80,7 +59,7 @@ def _memory(identity_scope, *, memory_id: UUID, content: str, alias: str) -> Mem
 
 @pytest.mark.asyncio
 async def test_same_uuid_and_alias_are_independent_between_workspaces(memory_store) -> None:
-    """捕获 Qdrant 仍以裸 UUID/alias 全局寻址、导致覆盖或串读的缺陷。"""
+    """捕获存储仍以裸 UUID/alias 全局寻址、导致覆盖或串读的缺陷。"""
     store, _ = memory_store
     main = _identity_scope("main_workspace")
     isolation = _identity_scope("isolation_workspace")

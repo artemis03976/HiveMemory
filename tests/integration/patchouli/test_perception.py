@@ -49,8 +49,8 @@ from hivememory.engines.perception.memory_perception_engine import MemoryPercept
 from hivememory.engines.perception.models import TriggerReason
 from hivememory.engines.perception.topic_writer import TopicWriter
 from hivememory.infrastructure.llm.base import LLMCompletion, LLMUsage
-from hivememory.memory_library.adapters.short_term import JsonlShortTermStorage
-from hivememory.memory_library.stores import ShortTermMemoryStore
+from hivememory.memory_library.short_term.jsonl_storage import JsonlShortTermStorage
+from hivememory.memory_library.short_term.store import ShortTermMemoryStore
 from hivememory.patchouli.contracts.errors import TopicBusyError, TopicSettleAdmissionError
 from hivememory.patchouli.contracts.local_routes import PatchouliLocalRoutes
 from hivememory.patchouli.control.memory_generation.models import (

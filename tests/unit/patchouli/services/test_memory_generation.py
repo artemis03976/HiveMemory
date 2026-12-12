@@ -513,7 +513,7 @@ class TestMemoryGenerationFamiliarRunGeneration:
         )
 
         # CREATE 提交必然重算向量
-        mid_term.upsert.assert_awaited_once_with(atom, recompute_vectors=True)
+        mid_term.upsert.assert_awaited_once_with(atom)
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("action", [GenerationAction.CREATE, GenerationAction.UPDATE])
@@ -550,36 +550,6 @@ class TestMemoryGenerationFamiliarRunGeneration:
         [version] = [a for a in store.artifacts if a.artifact_type == ArtifactType.MEMORY_VERSION]
         assert version.cited_segments == cited
         assert "cited_segments" not in mid_term.upsert.await_args.args[0].model_dump_json()
-
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize(
-        ("edit_set", "recompute"),
-        [
-            (_edit_set({"op": "replace", "field": "title", "old": "test", "new": "new"}), True),
-            (_CONTENT_EDIT, False),
-        ],
-        ids=["index-changed", "body-only"],
-    )
-    async def test_run_generation_recomputes_vectors_only_when_the_index_changed(
-        self, edit_set, recompute
-    ):
-        """修订改了标题、类型、标签或摘要时重算向量；只改正文时保留既有向量。"""
-        base = _make_memory_atom()
-        outcome = _revision(base, edit_set)
-        gen_engine = Mock()
-        gen_engine.process = AsyncMock(return_value=[outcome])
-        mid_term = Mock()
-        mid_term.upsert = AsyncMock()
-        # 修订的基础记忆仍在库中：执行时与写回前的重读都得到它。
-        mid_term.get_by_key = AsyncMock(return_value=base.model_copy(deep=True))
-        familiar = self._make_familiar(gen_engine=gen_engine, mid_term=mid_term)
-        spec = _with_update_focus(_make_spec(include_interaction_input=False), base)
-
-        await familiar._run_generation(
-            spec, interaction_ref=None, on_commit_started=_ignore_commit_start
-        )
-
-        mid_term.upsert.assert_awaited_once_with(outcome.atom, recompute_vectors=recompute)
 
     @pytest.mark.asyncio
     async def test_run_generation_touch_patches_access_info_without_upsert(self):
@@ -885,7 +855,7 @@ class TestMemoryGenerationFamiliarRunGeneration:
             pending_alias=spec.pending_alias,
             intent_id=spec.intent_id,
         )
-        mid_term.upsert.assert_awaited_once_with(atom, recompute_vectors=True)
+        mid_term.upsert.assert_awaited_once_with(atom)
         assert atom.meta.version == 1
         assert any(
             ref.artifact_type == ArtifactType.MEMORY_VERSION for ref in atom.payload.artifacts.refs
@@ -1156,7 +1126,7 @@ class TestMemoryGenerationFamiliarArtifacts:
 
         persisted = mid_term.upsert.await_args.args[0]
         assert persisted.index.alias == f"mem_{atom.id.hex}"
-        mid_term.upsert.assert_awaited_once_with(atom, recompute_vectors=True)
+        mid_term.upsert.assert_awaited_once_with(atom)
 
     @pytest.mark.asyncio
     async def test_update_external_memory_builds_manual_version_artifact(self):
@@ -1211,30 +1181,7 @@ class TestMemoryGenerationFamiliarArtifacts:
         event = atom.payload.artifacts.events[-1]
         assert event.event_type == MemoryEventType.VERSIONED
         assert event.at == FIXED_NOW
-        # embedding 输入（title/memory_type/tags/summary）已变化 → 重算向量
-        mid_term.upsert.assert_awaited_once_with(atom, recompute_vectors=True)
-
-    @pytest.mark.asyncio
-    async def test_update_external_memory_content_only_skips_vector_recompute(self):
-        """仅正文变化不属 embedding 输入，提交时保留既有向量"""
-        atom = _make_memory_atom()
-
-        artifact_engine = _memory_artifact_engine()
-        mid_term = Mock()
-        mid_term.get_by_key = AsyncMock(return_value=atom)
-        mid_term.upsert = AsyncMock()
-        familiar = self._make_familiar(
-            mid_term=mid_term,
-            artifact_engine=artifact_engine,
-        )
-
-        await familiar.update_external_memory(
-            atom.id,
-            belong_to=_identity_scope().workspace_identity,
-            content="only the body changes",
-        )
-
-        mid_term.upsert.assert_awaited_once_with(atom, recompute_vectors=False)
+        mid_term.upsert.assert_awaited_once_with(atom)
 
     @pytest.mark.asyncio
     async def test_update_external_memory_returns_none_when_missing(self):
@@ -1254,13 +1201,12 @@ class TestMemoryGenerationFamiliarArtifacts:
 
 
 class _MergeStore:
-    """独立读写副本的存储替身，记录写入与删除的可观察顺序。"""
+    """独立读写副本的存储替身，记录写入与合并的可观察顺序；合并整体生效或整体不生效。"""
 
     def __init__(self, *memories):
         self.memories = {memory.id: memory.model_copy(deep=True) for memory in memories}
         self.operations = []
         self.fail_write = False
-        self.fail_delete = False
 
     async def get(self, belong_to, memory_id, *, from_actor):
         memory = self.memories.get(memory_id)
@@ -1281,17 +1227,18 @@ class _MergeStore:
     async def ensure_alias_available(self, atom):
         return None
 
-    async def upsert(self, atom, *, recompute_vectors):
+    async def upsert(self, atom):
         if self.fail_write:
             raise ConnectionError("write unavailable")
         self.memories[atom.id] = atom.model_copy(deep=True)
-        self.operations.append(("write", atom.id, recompute_vectors))
+        self.operations.append(("write", atom.id))
 
-    async def delete_by_key(self, key):
-        if self.fail_delete:
-            raise ConnectionError("delete unavailable")
-        self.operations.append(("delete", key.memory_id))
-        return self.memories.pop(key.memory_id, None) is not None
+    async def commit_merge(self, retained, absorbed_key):
+        if self.fail_write:
+            raise ConnectionError("write unavailable")
+        self.memories.pop(absorbed_key.memory_id)
+        self.memories[retained.id] = retained.model_copy(deep=True)
+        self.operations.append(("merge", retained.id, absorbed_key.memory_id))
 
 
 # 合并的编辑集：把保留记忆的正文 "content" 替换为两边的内容。它引用原文，期间别处改过正文时
@@ -1360,7 +1307,7 @@ async def test_merge_commits_version_and_sources_before_deleting_absorbed_memory
     results = await familiar.execute(spec, on_commit_started=_ignore_commit_start)
 
     stored = store.memories[retained.id]
-    assert store.operations == [("write", retained.id, False), ("delete", absorbed.id)]
+    assert store.operations == [("merge", retained.id, absorbed.id)]
     assert (
         stored.payload.content,
         stored.meta.version,
@@ -1398,7 +1345,7 @@ async def test_merge_without_write_handle_returns_no_settlement():
 
     results = await familiar.execute(spec, on_commit_started=_ignore_commit_start)
 
-    assert store.operations == [("write", retained.id, False), ("delete", absorbed.id)]
+    assert store.operations == [("merge", retained.id, absorbed.id)]
     assert (results[0].canonical_uuid, results[0].settlement) == (str(retained.id), None)
 
 
@@ -1418,7 +1365,7 @@ async def test_merge_with_an_empty_edit_set_still_records_the_absorption():
     await familiar.execute(spec, on_commit_started=_ignore_commit_start)
 
     stored = store.memories[retained.id]
-    assert store.operations == [("write", retained.id, False), ("delete", absorbed.id)]
+    assert store.operations == [("merge", retained.id, absorbed.id)]
     assert (stored.payload.content, stored.meta.version) == ("content", 2)
     assert artifacts.memory.build_for_update.await_args.kwargs["changelog"] == "N 已被 M 覆盖"
 
@@ -1536,11 +1483,11 @@ async def test_merge_rebases_onto_a_retained_memory_changed_during_the_model_cal
         "retained and absorbed content edited elsewhere",
         3,
     )
-    assert store.operations == [("write", retained.id, False), ("delete", absorbed.id)]
+    assert store.operations == [("merge", retained.id, absorbed.id)]
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("failure", ["provider", "artifact", "write", "delete"])
+@pytest.mark.parametrize("failure", ["provider", "artifact", "write"])
 async def test_merge_failure_never_deletes_unmerged_content(failure):
     familiar, store, engine, artifacts, spec, retained, absorbed = _merge_case()
     error = (
@@ -1550,21 +1497,15 @@ async def test_merge_failure_never_deletes_unmerged_content(failure):
         engine.merge.side_effect = error
     elif failure == "artifact":
         artifacts.memory.build_for_update.side_effect = error
-    elif failure == "write":
-        store.fail_write = True
     else:
-        store.fail_delete = True
+        store.fail_write = True
 
     with pytest.raises(type(error)):
         await familiar.execute(spec, on_commit_started=_ignore_commit_start)
 
     assert store.memories[absorbed.id] == absorbed
-    if failure == "delete":
-        assert store.memories[retained.id].payload.content == "retained and absorbed content"
-        assert store.operations == [("write", retained.id, False)]
-    else:
-        assert store.memories[retained.id] == retained
-        assert store.operations == []
+    assert store.memories[retained.id] == retained
+    assert store.operations == []
 
 
 class _AppendingMergeEngine:

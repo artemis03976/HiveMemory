@@ -20,7 +20,8 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-# 存储层只支持 BGE-M3：集合的向量维度与写入的向量都由它决定，模型不可配置。
+# 目前唯一的嵌入实现。索引集合的维度取自服务的 ``dimension``，索引登记建它时所用的模型标识，
+# 换模型时从记录系统重建，不需要假设模型固定。
 BGE_M3_MODEL = "Xenova/bge-m3"
 BGE_M3_DIMENSION = 1024
 _CUSTOM_BGE_M3_FILE = "onnx/model_int8.onnx"
@@ -37,6 +38,8 @@ class BGEM3EmbeddingService(SingletonModelService["TextEmbedding"], BaseEmbeddin
     - Dense Vector: 语义向量 (维度 1024)
     - Sparse: 返回原始文本供 Qdrant BM25 使用
     """
+
+    dimension = BGE_M3_DIMENSION
 
     def _load_model(self) -> "TextEmbedding":
         """加载 FastEmbed BGE-M3 ONNX 模型，并把输入截断设为 1024 token"""

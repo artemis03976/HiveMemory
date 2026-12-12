@@ -18,16 +18,12 @@ from hivememory.core.models import ActorIdentity, WorkspaceIdentity, WriteFocus
 from hivememory.engines.generation.deduplicator import MemoryDeduplicator
 from hivememory.engines.generation.engine import MemoryGenerationEngine
 from hivememory.engines.generation.models import ExtractedMemoryDraft, GenerationRequest
-from hivememory.memory_library.adapters.long_term import FileBasedStorageAdapter
-from hivememory.memory_library.adapters.mid_term import QdrantStorageAdapter
-from hivememory.memory_library.adapters.short_term import JsonlShortTermStorage
 from hivememory.memory_library.agent_profiles import AgentProfileStore
 from hivememory.memory_library.library import MemoryLibrary
-from hivememory.memory_library.stores import (
-    LongTermMemoryStore,
-    MidTermMemoryStore,
-    ShortTermMemoryStore,
-)
+from hivememory.memory_library.mid_term.sqlite_record_store import SQLiteMemoryRecordStore
+from hivememory.memory_library.mid_term.store import MidTermMemoryStore
+from hivememory.memory_library.short_term.jsonl_storage import JsonlShortTermStorage
+from hivememory.memory_library.short_term.store import ShortTermMemoryStore
 from hivememory.patchouli.application.memory_task_management_service import (
     MemoryTaskManagementService,
 )
@@ -47,6 +43,7 @@ from hivememory.server.error_handlers import install_error_handlers
 from hivememory.server.routers.memory_tasks import router
 from hivememory.workspace.capability.root.memory_tasks import RootMemoryTaskService
 from tests.helpers.generation_bus import make_request_preparer, register_topic_routes
+from tests.helpers.memory_store import InMemoryVectorIndex
 from tests.helpers.workspace import make_server_access_overrides, make_workspace_identity
 
 MAIN = make_workspace_identity(owner_user_id="user-1")
@@ -69,14 +66,15 @@ class _Extractor:
         ).model_dump_json()
 
 
-class _BlockingVectorStore:
+class _BlockingVectorIndex(InMemoryVectorIndex):
     """外部向量服务的可取消查询替身，用事件确认执行状态。"""
 
     def __init__(self) -> None:
+        super().__init__()
         self.started = asyncio.Event()
         self.cancelled = asyncio.Event()
 
-    async def search_memories(self, **_kwargs):
+    async def search_keys(self, *_args, **_kwargs):
         self.started.set()
         try:
             await asyncio.Future()
@@ -92,7 +90,7 @@ class _TaskApiStack:
     client: TestClient
     portal: BlockingPortal
     controller: MemoryGenerationTaskController
-    vector: _BlockingVectorStore
+    vector: _BlockingVectorIndex
 
     def submit_running(self, belong_to: WorkspaceIdentity) -> MemoryGenerationTask:
         """等待真实生成执行进入外部查询，不依赖固定 sleep。"""
@@ -123,15 +121,13 @@ def task_api_stack(tmp_path) -> Iterator[_TaskApiStack]:
     """保持入口到生成队列真实；仅 LLM 和外部向量查询使用替身。"""
     local_bus = PatchouliBus()
     global_bus = GlobalSystemBus()
-    vector = _BlockingVectorStore()
-    mid_term = MidTermMemoryStore(QdrantStorageAdapter(vector))
+    vector = _BlockingVectorIndex()
+    records = SQLiteMemoryRecordStore(tmp_path / "memory.db")
+    mid_term = MidTermMemoryStore(records, vector)
     library = MemoryLibrary(
         agent_profiles=AgentProfileStore(tmp_path / "agent_profiles"),
         short_term=ShortTermMemoryStore(JsonlShortTermStorage(tmp_path / "topics")),
         mid_term=mid_term,
-        long_term=LongTermMemoryStore(
-            FileBasedStorageAdapter(archive_dir=str(tmp_path / "archive"))
-        ),
     )
     generation = MemoryGenerationFamiliar(
         generation_engine=MemoryGenerationEngine(
@@ -158,6 +154,7 @@ def task_api_stack(tmp_path) -> Iterator[_TaskApiStack]:
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
+        await records.initialize()
         await controller.start()
         try:
             yield
@@ -166,6 +163,7 @@ def task_api_stack(tmp_path) -> Iterator[_TaskApiStack]:
             for task in await controller.list_tasks():
                 await controller.cancel_task(task.task_id)
             await controller.stop()
+            await records.close()
             access.gateway.close()
 
     app = FastAPI(lifespan=lifespan)

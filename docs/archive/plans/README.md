@@ -14,6 +14,7 @@ last_reviewed: 2026-12-11
 
 ## v0.8.2 之后（版本未定）
 
+- 记忆核心：SQLite 记录系统底座与派生热索引：SQLite 成为中期记忆的唯一记录系统，Qdrant 退为按当前状态对账、可随时重建的派生索引，归档与复活改为状态切换，合并单事务提交，显式删除留下记录：2026-12-11，PR #280；计划与实施在同一个 PR 中，计划正文在该 PR 的提交 `e2da62ba`；[MemoryLibrary 与存储层](../../patchouli/memory-library.md#12-中期记录系统与派生索引)、[记忆生命周期](../../patchouli/lifecycle.md#5-archive-与-revive)
 - 记忆生成：共享的原则提示词与提示词小评测集：五种生成模式共享一份原则提示词，写入三条“不要写”；几组代码各跑几次、成本低的提示词对照评测：2026-12-10，PR #278；计划与实施在同一个 PR 中，计划正文在该 PR 的提交 `c6b0dd73`；[记忆生成](../../patchouli/generation.md#3-三种生成模式)、[提示词小评测集](../../help/prompt-evaluation.md)
 
 ## v0.8.2
@@ -65,7 +66,7 @@ last_reviewed: 2026-12-11
 - [统一语言设置与外部 Agent 文字的英文版](./language-setting-unification.md)：2026-11-12，PR #220；[全局 i18n](../../system/i18n.md)、[配置指南](../../help/configuration.md#54-语言)
 - [日常实例与开发实例分开](./daily-and-dev-instance-separation.md)：2026-11-12，PR #219；[安装与启动](../../help/setup.md#47-与桌面安装版同时开发)、[桌面客户端](../../frontend/desktop-client.md)
 - [桌面端安装插件](./desktop-plugin-installation.md)：2026-11-12，PR #218；[桌面客户端](../../frontend/desktop-client.md#8-打包与升级)、[管理页面](../../frontend/management-views.md#35-插件)
-- [管理页修改记忆可见性](./memory-visibility-management.md)：2026-11-11，PR #217；[管理页面](../../frontend/management-views.md#111-可见范围)、[MemoryLibrary](../../patchouli/memory-library.md#12-中期当前可检索书库)
+- [管理页修改记忆可见性](./memory-visibility-management.md)：2026-11-11，PR #217；[管理页面](../../frontend/management-views.md#111-可见范围)、[MemoryLibrary](../../patchouli/memory-library.md#12-中期记录系统与派生索引)
 - [前端 UI 优化与空入口接线](./frontend-ui-and-entry-wiring.md)：2026-11-11，PR #216；[前端](../../frontend/README.md)、[管理页面](../../frontend/management-views.md)
 - [Electron 桌面客户端](./desktop-client.md)：2026-11-10，PR #214；[桌面客户端](../../frontend/desktop-client.md)、[使用桌面客户端](../../help/desktop-client.md)
 - [退出时保存待生成的记忆工作](./shutdown-pending-generation-persistence.md)：2026-11-10，PR #213；[Patchouli 生成](../../patchouli/generation.md#62-提交阶段关闭时保存与启动时继续)、[Patchouli](../../patchouli/README.md#42-维护任务与关闭)

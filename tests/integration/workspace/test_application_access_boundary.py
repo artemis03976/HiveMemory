@@ -23,13 +23,12 @@ Alice/PendingAtomRuntime/MTP（headless）。
 from __future__ import annotations
 
 import json
+from contextlib import AsyncExitStack
 from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
 
 import pytest
 import pytest_asyncio
-from qdrant_client import AsyncQdrantClient
-from qdrant_client.models import Distance, VectorParams
 
 from hivememory.components.bus.global_bus import GlobalSystemBus
 from hivememory.core.access import CallerPrincipal, WorkingActor, WorkspaceOperation
@@ -50,10 +49,8 @@ from hivememory.core.models import (
     PendingAtomSettlement,
 )
 from hivememory.engines.generation.models import GenerationAction
-from hivememory.memory_library.adapters.mid_term import QdrantStorageAdapter
 from hivememory.memory_library.agent_profiles import AgentProfileStore
 from hivememory.memory_library.library import MemoryLibrary
-from hivememory.memory_library.stores import MidTermMemoryStore
 from hivememory.patchouli.application import (
     AgentProfileManagementService,
     InteractionSubmissionService,
@@ -83,6 +80,7 @@ from hivememory.workspace.capability.root.memory_tasks import RootMemoryTaskServ
 from hivememory.workspace.contracts import ResolveReferencesRequest, RetrieveRequest
 from tests.helpers.generation_bus import make_request_preparer
 from tests.helpers.memory import make_memory_metadata
+from tests.helpers.memory_store import open_local_qdrant_mid_term
 from tests.helpers.sessions import make_interaction_payload, make_logical_block
 from tests.helpers.workspace import (
     AccessTestComposition,
@@ -139,13 +137,6 @@ def _access_records() -> list:
     ]
 
 
-class _DeterministicEmbedding:
-    """进程外 embedding 依赖的确定性替换。"""
-
-    async def encode(self, *, dense_texts, sparse_texts=None):
-        return [0.25, 0.75]
-
-
 class _FakeTopicData:
     topic_title = "boundary topic"
     topic_summary = "boundary topic summary"
@@ -176,7 +167,7 @@ class _FakeRetrievalEngine:
 async def wired(tmp_path):
     """装配真实 bridge/application/local-route/统一网关协作链。"""
     qdrant = QdrantMemoryStoreStub()
-    await qdrant.setup()
+    await qdrant.setup(tmp_path)
 
     local_bus = PatchouliBus()
     global_bus = GlobalSystemBus()
@@ -187,7 +178,6 @@ async def wired(tmp_path):
         memory_library=MemoryLibrary(
             short_term=object(),  # 读取用例不触达短期库
             mid_term=qdrant.store,
-            long_term=object(),
             agent_profiles=profile_store,
         ),
         local_bus=local_bus,
@@ -364,28 +354,20 @@ class _Wired:
 
 
 class QdrantMemoryStoreStub:
-    """真实 Qdrant ``:memory:`` 存储的测试装配。"""
+    """真实记录系统加 Qdrant ``:memory:`` 向量索引的测试装配。"""
 
     def __init__(self):
-        self.client = None
         self.store = None
+        self._exit_stack = AsyncExitStack()
 
-    async def setup(self):
-        from hivememory.infrastructure.storage.vector_store import QdrantMemoryStore
-
-        qdrant = QdrantMemoryStore.__new__(QdrantMemoryStore)
-        qdrant.client = AsyncQdrantClient(location=":memory:")
-        qdrant.collection_name = "workspace_access_boundary"
-        qdrant.embedding_service = _DeterministicEmbedding()
-        await qdrant.client.create_collection(
-            collection_name=qdrant.collection_name,
-            vectors_config={"dense_text": VectorParams(size=2, distance=Distance.COSINE)},
+    async def setup(self, directory):
+        stack = await self._exit_stack.enter_async_context(
+            open_local_qdrant_mid_term(directory, collection_name="workspace_access_boundary")
         )
-        self.client = qdrant.client
-        self.store = MidTermMemoryStore(QdrantStorageAdapter(qdrant, use_sparse=False))
+        self.store = stack.store
 
     async def close(self):
-        await self.client.close()
+        await self._exit_stack.aclose()
 
 
 def _settlement_results(pending_alias: str):

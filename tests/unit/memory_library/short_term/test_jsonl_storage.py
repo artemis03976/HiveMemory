@@ -14,8 +14,8 @@ from pathlib import Path
 
 import pytest
 
-from hivememory.memory_library.adapters import short_term
-from hivememory.memory_library.adapters.short_term import JsonlShortTermStorage
+from hivememory.memory_library.short_term import jsonl_storage
+from hivememory.memory_library.short_term.jsonl_storage import JsonlShortTermStorage
 
 
 def test_appended_lines_are_read_back_per_topic(tmp_path):
@@ -56,7 +56,7 @@ def test_failed_append_truncates_the_partial_line(tmp_path, monkeypatch):
             raise OSError("disk full")
 
     monkeypatch.setattr(
-        short_term,
+        jsonl_storage,
         "open",
         lambda *args, **kwargs: _HalfWritingFile(real_open(*args, **kwargs)),
         raising=False,

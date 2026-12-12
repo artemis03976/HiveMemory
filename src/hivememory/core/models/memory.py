@@ -341,21 +341,6 @@ class PayloadLayer(BaseModel):
     )
 
 
-# ============ Layer 4: Relations (关系层 - 预留) ============
-
-
-class RelationLayer(BaseModel):
-    """
-    关系层 - 用于知识图谱关联 (未来实现)
-    """
-
-    relates_to: list[str] = Field(default_factory=list, description="相关记忆ID列表")
-    supersedes: list[str] = Field(default_factory=list, description="被此记忆覆盖的旧记忆ID")
-    depends_on: list[str] = Field(default_factory=list, description="依赖的记忆ID列表")
-
-    model_config = ConfigDict(validate_assignment=True)
-
-
 # ============ 主模型: MemoryAtom ============
 
 
@@ -367,7 +352,8 @@ class MemoryAtom(BaseModel):
     - meta: 管理信息
     - index: 检索优化层 (向量化)
     - payload: 内容负载层 (Context注入)
-    - relations: 关系图谱 (预留)
+
+    不禁止额外字段：持久化数据里已删除的字段（如 ``relations``）在解码时被忽略。
     """
 
     schema_version: Literal["2.1"] = Field(
@@ -379,7 +365,6 @@ class MemoryAtom(BaseModel):
     meta: MetaData
     index: IndexLayer
     payload: PayloadLayer
-    relations: RelationLayer = Field(default_factory=RelationLayer)
 
     @property
     def workspace_identity(self) -> WorkspaceIdentity:
@@ -403,32 +388,6 @@ class MemoryAtom(BaseModel):
         alias = "".join(c for c in alias if c.isalnum() or c == "_")
         alias = alias[:40]
         return f"{type_prefix}_{alias}"
-
-    def to_qdrant_payload(self) -> dict[str, Any]:
-        """
-        转换为 Qdrant Payload 格式，并原子投影 Workspace 索引字段。
-
-        平铺字段只服务存储预过滤；领域读取仍以 ``workspace_identity`` 为准。
-        """
-        meta_payload = self.meta.model_dump()
-        workspace = self.workspace_identity
-        meta_payload.update(
-            {
-                "owner_user_id": workspace.owner_user_id,
-                "workspace_key": workspace.workspace_key,
-                "workspace_id": workspace.workspace_id,
-            }
-        )
-        return {
-            "schema_version": self.schema_version,
-            "id": str(self.id),
-            "meta": meta_payload,
-            "index": {
-                **self.index.model_dump(),
-            },
-            "payload": self.payload.model_dump(),
-            "relations": self.relations.model_dump(),
-        }
 
     model_config = ConfigDict(
         validate_assignment=True,

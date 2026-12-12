@@ -29,8 +29,11 @@ from hivememory.engines.retrieval.reranker import create_reranker
 from hivememory.engines.retrieval.retriever import DenseRetriever, create_retriever
 from hivememory.infrastructure.rerank.fast_embed_reranker import FastEmbedRerankerService
 from hivememory.infrastructure.storage.vector_store import QdrantMemoryStore
-from hivememory.memory_library.adapters.mid_term import QdrantStorageAdapter
-from hivememory.memory_library.stores import MidTermMemoryStore
+from hivememory.memory_library import (
+    MidTermMemoryStore,
+    QdrantVectorIndex,
+    SQLiteMemoryRecordStore,
+)
 from tests.fixtures.retrieval_test_data import GOLDEN_MEMORIES
 from tests.helpers.memory import make_memory_metadata
 
@@ -77,8 +80,8 @@ def _golden_atom(data: dict) -> MemoryAtom:
 
 
 @pytest_asyncio.fixture(scope="module", loop_scope="module")
-async def mid_term():
-    """写入黄金记忆的中期库；本模块独占一个集合，结束时删除。"""
+async def mid_term(tmp_path_factory):
+    """写入黄金记忆的中期库：临时记录系统加本模块独占的 Qdrant 集合，结束时删除。"""
     storage = QdrantMemoryStore(
         qdrant_config=_CONFIG.patchouli.storage.model_copy(
             update={"collection_name": f"retrieval_golden_{uuid4().hex}"}
@@ -86,11 +89,15 @@ async def mid_term():
         embedding_config=_CONFIG.shared.embedding.default,
     )
     await storage.create_collection()
+    records = SQLiteMemoryRecordStore(tmp_path_factory.mktemp("retrieval_golden") / "memory.db")
+    await records.initialize()
+    store = MidTermMemoryStore(records, QdrantVectorIndex(storage))
     try:
         for data in GOLDEN_MEMORIES:
-            await storage.upsert_memory(_golden_atom(data))
-        yield MidTermMemoryStore(primary=QdrantStorageAdapter(storage))
+            await store.upsert(_golden_atom(data))
+        yield store
     finally:
+        await records.close()
         await storage.client.delete_collection(collection_name=storage.collection_name)
         await storage.client.close()
 

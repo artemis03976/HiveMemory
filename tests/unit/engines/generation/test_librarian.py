@@ -20,7 +20,6 @@ from hivememory.engines.generation.models import (
 )
 from hivememory.i18n import get_generation_prompt_text, set_language
 from hivememory.infrastructure.llm.base import LLMCompletion, LLMRequestParams
-from hivememory.memory_library.stores import MidTermMemoryStore
 from tests.helpers.llm import ScriptedLLMService, tool_call_completion
 from tests.helpers.memory import (
     make_memory_identity_scope,
@@ -134,7 +133,7 @@ def _librarian(
     search_top_k: int = 5,
 ) -> Librarian:
     return Librarian(
-        mid_term=MidTermMemoryStore(primary=_MemoryPort(*memories)),  # type: ignore[arg-type]
+        mid_term=_MemoryPort(*memories),  # type: ignore[arg-type]
         llm_service=llm,
         llm_params=PARAMS,
         config=LibrarianConfig(max_steps=max_steps, search_top_k=search_top_k),

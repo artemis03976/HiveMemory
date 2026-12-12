@@ -22,11 +22,8 @@ from hivememory.core.models import (
     WorkspaceIdentity,
 )
 from hivememory.core.models.artifact import ArtifactRef, ArtifactType, BaseArtifact
-from hivememory.memory_library.models import (
-    ArtifactIntegrityResult,
-    StorageHealthComponent,
-)
-from hivememory.memory_library.ports import ArtifactStoragePort
+from hivememory.memory_library.artifacts.store import ArtifactIntegrityResult, ArtifactStoragePort
+from hivememory.memory_library.models import StorageHealthComponent
 
 logger = logging.getLogger(__name__)
 

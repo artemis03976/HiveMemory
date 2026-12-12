@@ -36,7 +36,7 @@ related_docs:
 
 # 管理页修改记忆可见性
 
-> **状态**：Archived（2026-11-11，已实施，实施记录见第 10 节）。当前事实见[管理页面](../../frontend/management-views.md#111-可见范围)第 1.1.1 节、[MemoryLibrary](../../patchouli/memory-library.md#12-中期当前可检索书库)第 1.2 节与 [Patchouli 生成](../../patchouli/generation.md#33-mode-c主动-update)第 3.3 节。以下为实施时的计划原文，链接已按归档位置改正。方向来自[身份与访问体系 Idea](../../ideas/identity-and-access-model.md#6-资源可见性与资源授权)第 6 节，原 Todo“Memory 可见性策略前端组件”并入本计划（删除前的最后版本见 commit `3cfdec9d`）。本计划的前提由 owner 于 2026-11-11 决定：
+> **状态**：Archived（2026-11-11，已实施，实施记录见第 10 节）。当前事实见[管理页面](../../frontend/management-views.md#111-可见范围)第 1.1.1 节、[MemoryLibrary](../../patchouli/memory-library.md#12-中期记录系统与派生索引)第 1.2 节与 [Patchouli 生成](../../patchouli/generation.md#33-mode-c主动-update)第 3.3 节。以下为实施时的计划原文，链接已按归档位置改正。方向来自[身份与访问体系 Idea](../../ideas/identity-and-access-model.md#6-资源可见性与资源授权)第 6 节，原 Todo“Memory 可见性策略前端组件”并入本计划（删除前的最后版本见 commit `3cfdec9d`）。本计划的前提由 owner 于 2026-11-11 决定：
 >
 > - 记忆的可见性只由用户在管理页修改；被动提取、Agent 写入、手动创建的默认值与 Agent Profile 仍然生成 PUBLIC；
 > - TEAM 保留在模型中，HTTP 与页面不开放；

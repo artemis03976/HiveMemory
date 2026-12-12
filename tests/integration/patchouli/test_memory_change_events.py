@@ -1,4 +1,4 @@
-"""真实中期适配器、发布器与双层总线桥的 canonical 变更事件协作测试。"""
+"""真实中期存储、发布器与双层总线桥的 canonical 变更事件协作测试。"""
 
 from __future__ import annotations
 
@@ -6,40 +6,23 @@ import asyncio
 from unittest.mock import MagicMock
 
 import pytest
+import pytest_asyncio
 
 from hivememory.components.bus import GlobalSystemBus
 from hivememory.core.contracts.events import GlobalEvents
 from hivememory.core.models import IndexLayer, MemoryAtom, PayloadLayer, WorkspaceMemoryKey
 from hivememory.core.models.memory_change import MemoryChangeEvent
-from hivememory.memory_library.adapters.mid_term import QdrantStorageAdapter
-from hivememory.memory_library.stores import MidTermMemoryStore
 from hivememory.patchouli.control.memory_change_publisher import MemoryChangePublisher
 from hivememory.patchouli.runtime.bridge import PatchouliBridge, PatchouliPublicApi
 from hivememory.patchouli.runtime.bus import PatchouliBus
 from tests.helpers.memory import make_memory_metadata
+from tests.helpers.memory_store import open_mid_term
 
 
-class _VectorStore:
-    """只替换向量后端，内存保存真实 adapter 提交的 canonical 副本。"""
-
-    def __init__(self) -> None:
-        self.memories: dict[WorkspaceMemoryKey, MemoryAtom] = {}
-
-    async def upsert_memory(self, memory, **_kwargs):
-        key = WorkspaceMemoryKey(workspace_identity=memory.workspace_identity, memory_id=memory.id)
-        self.memories[key] = memory.model_copy(deep=True)
-
-    async def get_memory(self, key):
-        memory = self.memories.get(key)
-        return memory.model_copy(deep=True) if memory is not None else None
-
-    async def get_memory_ids_by_alias(self, *_args, **_kwargs):
-        return []
-
-
-@pytest.fixture
-def change_chain():
-    """装配真实事件协作链；无关公共 RPC handler 只作 bridge 挂载占位。"""
+@pytest_asyncio.fixture
+async def change_chain(tmp_path):
+    """装配真实事件协作链（真实记录系统，向量索引是内存替身）；无关公共 RPC handler 只作
+    bridge 挂载占位。"""
     local_bus = PatchouliBus()
     global_bus = GlobalSystemBus()
     public_api = PatchouliPublicApi(
@@ -54,14 +37,11 @@ def change_chain():
     )
     bridge = PatchouliBridge(local_bus=local_bus, global_bus=global_bus, public_api=public_api)
     bridge.mount()
-    vector_store = _VectorStore()
-    store = MidTermMemoryStore(
-        QdrantStorageAdapter(vector_store), change_publisher=MemoryChangePublisher(local_bus)
-    )
-    try:
-        yield store, global_bus, bridge
-    finally:
-        bridge.unmount()
+    async with open_mid_term(tmp_path, change_publisher=MemoryChangePublisher(local_bus)) as stack:
+        try:
+            yield stack.store, global_bus, bridge
+        finally:
+            bridge.unmount()
 
 
 def _memory() -> MemoryAtom:

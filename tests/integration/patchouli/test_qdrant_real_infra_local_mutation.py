@@ -1,14 +1,13 @@
-"""真实 Qdrant 服务上的受控局部更新与向量保留证据。
+"""真实 Qdrant 服务上的派生索引写入：哪些修改保留向量、点上存什么。
 
 需要独立 Qdrant 服务（开发环境经 ``scripts/hivememory-dev.sh start`` 拉起，
 默认 ``http://127.0.0.1:6333``；可用 ``HIVEMEMORY_TEST_QDRANT_URL`` 覆盖）。
 服务不可达时整文件跳过，不影响 CI。
 
 锁定契约：
-- ``patch_payload``：Qdrant 局部 payload 更新只改 ``meta.lifecycle`` /
-  ``meta.access_policy``，向量与其余字段原样保留，不改内容版本；
-- ``upsert(recompute_vectors=False)``：embedding 不重算，向量逐位一致，
-  payload 整体替换（含 ``payload.agent_config``）。
+- 只改投影字段（读取策略、置信度）时整份替换 payload，向量逐位一致；
+- 只改正文时点不动；
+- 点上只有最小投影与两个签名哈希，没有正文。
 """
 
 import os
@@ -23,14 +22,19 @@ from qdrant_client.models import Distance, VectorParams
 
 from hivememory.core.models import (
     IndexLayer,
+    MemoryAccessPolicy,
     MemoryAtom,
     MemoryType,
+    MemoryVisibility,
     PayloadLayer,
     WorkspaceMemoryKey,
 )
 from hivememory.infrastructure.storage.vector_store import QdrantMemoryStore
-from hivememory.memory_library.adapters.mid_term import QdrantStorageAdapter
-from hivememory.memory_library.stores import MidTermMemoryStore
+from hivememory.memory_library import (
+    MidTermMemoryStore,
+    QdrantVectorIndex,
+    SQLiteMemoryRecordStore,
+)
 from tests.helpers.memory import make_memory_metadata
 
 QDRANT_URL = os.environ.get("HIVEMEMORY_TEST_QDRANT_URL", "http://127.0.0.1:6333")
@@ -60,27 +64,38 @@ pytestmark = [
 class _DeterministicEmbedding:
     """测试边界外的确定性 embedding provider（2 维，便于断言逐位一致）。"""
 
+    model_name = "deterministic-embedding"
+    dimension = 2
+
     async def encode(self, *, dense_texts, sparse_texts=None):
         return [0.25, 0.75]
 
 
+async def _dense_only(dense_text, sparse_text):
+    # 集合只配置稠密向量：不写 BM25 文档。
+    return {"dense_text": [0.25, 0.75]}
+
+
 @pytest_asyncio.fixture
-async def store():
+async def store(tmp_path):
     qdrant = QdrantMemoryStore.__new__(QdrantMemoryStore)
     qdrant.client = AsyncQdrantClient(url=QDRANT_URL, timeout=30)
     # 每个测试独占一个集合：并行执行时同名集合会在创建时冲突。
     qdrant.collection_name = f"a2p_real_infra_local_mutation_{uuid4().hex}"
     qdrant.embedding_service = _DeterministicEmbedding()
+    qdrant.encode = _dense_only
     await qdrant.client.create_collection(
         collection_name=qdrant.collection_name,
         vectors_config={
             "dense_text": VectorParams(size=2, distance=Distance.COSINE),
         },
     )
-    mid_term = MidTermMemoryStore(QdrantStorageAdapter(qdrant, use_sparse=False))
+    records = SQLiteMemoryRecordStore(tmp_path / "memory.db")
+    await records.initialize()
     try:
-        yield mid_term, qdrant
+        yield MidTermMemoryStore(records, QdrantVectorIndex(qdrant)), qdrant
     finally:
+        await records.close()
         await qdrant.client.delete_collection(collection_name=qdrant.collection_name)
         await qdrant.client.close()
 
@@ -91,7 +106,7 @@ def _memory(content: str) -> MemoryAtom:
         meta=make_memory_metadata(source_agent_id="a1", user_id="u1"),
         index=IndexLayer(
             title="Real infra memory",
-            summary="Verifies local payload mutation on a standalone Qdrant.",
+            summary="Verifies derived index writes on a standalone Qdrant.",
             tags=["t1"],
             memory_type=MemoryType.FACT,
             alias="real_infra_memory",
@@ -100,17 +115,14 @@ def _memory(content: str) -> MemoryAtom:
     )
 
 
-def _identity_scope():
-    from tests.helpers.memory import make_memory_identity_scope
-
-    return make_memory_identity_scope(user_id="u1", agent_id="a1")
+def _key(memory: MemoryAtom) -> WorkspaceMemoryKey:
+    return WorkspaceMemoryKey(workspace_identity=memory.workspace_identity, memory_id=memory.id)
 
 
-async def _dense_vectors(qdrant: QdrantMemoryStore, memory: MemoryAtom):
-    key = WorkspaceMemoryKey(workspace_identity=memory.workspace_identity, memory_id=memory.id)
+async def _point(qdrant: QdrantMemoryStore, memory: MemoryAtom):
     points = await qdrant.client.retrieve(
         collection_name=qdrant.collection_name,
-        ids=[qdrant._point_id(key)],
+        ids=[qdrant.point_id(_key(memory))],
         with_payload=True,
         with_vectors=True,
     )
@@ -119,57 +131,35 @@ async def _dense_vectors(qdrant: QdrantMemoryStore, memory: MemoryAtom):
 
 
 @pytest.mark.asyncio
-async def test_patch_payload_preserves_vectors_and_non_target_fields(store):
-    """patch_payload：向量逐位一致、其余字段不动、仅 lifecycle 白名单字段更新。"""
+async def test_projection_change_replaces_payload_and_preserves_vectors(store):
+    """读取策略改变：点的投影整份替换为新策略，向量与向量输入哈希逐位一致。"""
     mid_term, qdrant = store
-    identity_scope = _identity_scope()
-    atom = _memory("content before patch")
-
+    atom = _memory("content")
     await mid_term.upsert(atom)
-    vectors_before, payload_before = await _dense_vectors(qdrant, atom)
-    assert payload_before["schema_version"] == "2.1"
-    updated_at_before = payload_before["meta"]["updated_at"]
+    vectors_before, payload_before = await _point(qdrant, atom)
+    policy = MemoryAccessPolicy(visibility=MemoryVisibility.PRIVATE, target_agent_id="a1")
 
-    result = await mid_term.patch_payload(
-        WorkspaceMemoryKey(workspace_identity=identity_scope.workspace_identity, memory_id=atom.id),
-        {
-            "meta.lifecycle.access_count": 7,
-            "meta.lifecycle.last_accessed_at": FIXED_NOW,
-        },
-    )
+    await mid_term.patch_payload(_key(atom), {"meta.access_policy": policy})
 
-    assert result is not None
-    assert result.meta.lifecycle.access_count == 7
-    assert result.meta.lifecycle.last_accessed_at == FIXED_NOW
-
-    vectors_after, payload_after = await _dense_vectors(qdrant, atom)
-    # 向量逐位一致：局部更新未触碰向量。
+    vectors_after, payload_after = await _point(qdrant, atom)
     assert vectors_after == vectors_before
-    # 白名单字段已更新。
-    assert payload_after["meta"]["lifecycle"]["access_count"] == 7
-    # 非目标字段（内容时间、内容、版本、策略）原样保留。
-    assert payload_after["meta"]["updated_at"] == updated_at_before
-    assert payload_after["meta"]["version"] == payload_before["meta"]["version"]
-    assert payload_after["payload"]["content"] == "content before patch"
-    assert payload_after["meta"]["access_policy"] == payload_before["meta"]["access_policy"]
+    assert payload_after["meta"]["access_policy"]["visibility"] == "PRIVATE"
+    assert payload_after["vector_input_hash"] == payload_before["vector_input_hash"]
+    assert payload_after["projection_hash"] != payload_before["projection_hash"]
 
 
 @pytest.mark.asyncio
-async def test_upsert_without_recompute_preserves_vectors_on_real_qdrant(store):
-    """recompute_vectors=False：embedding 不重算，向量逐位一致且 payload 更新。"""
+async def test_content_only_edit_leaves_the_point_untouched(store):
+    """只改正文：签名不变，点的向量与 payload 都不动；点上没有正文。"""
     mid_term, qdrant = store
     atom = _memory("content before edit")
-
     await mid_term.upsert(atom)
-    vectors_before, _ = await _dense_vectors(qdrant, atom)
+    before = await _point(qdrant, atom)
 
-    updated = atom.model_copy(deep=True)
-    updated.payload.content = "content after edit"
-    updated.meta.version += 1
-    await mid_term.upsert(updated, recompute_vectors=False)
+    atom.payload.content = "content after edit"
+    atom.meta.version += 1
+    await mid_term.upsert(atom)
 
-    vectors_after, payload_after = await _dense_vectors(qdrant, atom)
-    assert vectors_after == vectors_before
-    # payload 整份替换（同一提交的完整 payload）。
-    assert payload_after["payload"]["content"] == "content after edit"
-    assert payload_after["meta"]["version"] == updated.meta.version
+    after = await _point(qdrant, atom)
+    assert after == before
+    assert "payload" not in after[1]

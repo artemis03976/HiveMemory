@@ -24,7 +24,7 @@ related_docs:
   - docs/patchouli/README.md
   - docs/contracts/mcp.md
   - docs/governance/reliability/durability-and-recovery.md
-last_reviewed: 2026-12-10
+last_reviewed: 2026-12-11
 ---
 
 # 记忆核心：读的一侧
@@ -48,7 +48,7 @@ last_reviewed: 2026-12-10
    - 措辞与长度会让分数整体漂移。在 HiveMemory 的模型上，dense 召回的 0.5 阈值对 8 字查询挡掉了 64% 的相关记忆，对 64 字查询却几乎不起过滤作用（[查询长度与分数阈值](./query-length-and-score-thresholds.md)）。
 3. **记录了使用，没有记录使用的上下文**。交付（HIT）只刷新最近访问时间，读取全文（CITATION）只累加访问次数，两者都不记下是哪条查询、哪个话题（[`reinforcement.py`](../../src/hivememory/engines/lifecycle/reinforcement.py)）。“检索了什么、随后读了哪条”只留在导入的原始交互里，不能直接使用。
 4. **写入时为读所做的准备，都是预测**。一条记忆以后能被怎样找到，取决于它的标题、类型、标签与摘要，因为向量文本只由这四项编译（[`embedding.py`](../../src/hivememory/engines/memory_compiler/handlers/embedding.py)）。预测与以后的查询对不上时，这条记忆就一直找不到，系统也不知道是哪里没对上。
-5. **只有中期能被检索**。向量索引的单位就是中期的记忆原子。短期话题与归档都能按句柄读取，但检索不到；普通检索也不会混入长期归档（[记忆检索](../patchouli/retrieval.md)第 2 节）。agent 因此要先猜一件事在哪一层，才知道该用哪种方式去找。
+5. **只有中期能被检索**。向量索引的单位就是中期的记忆原子。短期话题能按句柄读取，但检索不到；休眠的记忆既检索不到，也按句柄读不到（[记忆检索](../patchouli/retrieval.md)第 2 节）。agent 因此要先猜一件事在哪一层，才知道该用哪种方式去找。
 
 ## 2. 读是什么
 

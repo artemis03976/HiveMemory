@@ -1,13 +1,13 @@
 import asyncio
 import itertools
 import json
-from collections.abc import Mapping
+from contextlib import AsyncExitStack
 from datetime import datetime
-from typing import Any
 from unittest.mock import AsyncMock
-from uuid import UUID, uuid4
+from uuid import uuid4
 
 import pytest
+import pytest_asyncio
 
 from hivememory.config.patchouli import (
     ArtifactConfig,
@@ -31,7 +31,6 @@ from hivememory.core.models import (
     PendingAtomSettlement,
     TopicFold,
     TurnEvent,
-    WorkspaceMemoryKey,
 )
 from hivememory.core.models.pending import PendingAtomMaterializeTask, UpdateFocus, WriteFocus
 from hivememory.engines.artifacts.engine import ArtifactEngine
@@ -49,20 +48,14 @@ from hivememory.engines.perception.memory_perception_engine import MemoryPercept
 from hivememory.engines.perception.models import TopicSettleMaterial
 from hivememory.engines.perception.topic_writer import TopicWriter
 from hivememory.infrastructure.llm.base import LLMRequestParams
-from hivememory.memory_library.adapters.artifact import (
+from hivememory.memory_library.agent_profiles import AgentProfileStore
+from hivememory.memory_library.artifacts.filesystem import (
     FilesystemArtifactStorageAdapter,
 )
-from hivememory.memory_library.adapters.long_term import FileBasedStorageAdapter
-from hivememory.memory_library.adapters.short_term import JsonlShortTermStorage
-from hivememory.memory_library.agent_profiles import AgentProfileStore
+from hivememory.memory_library.artifacts.store import ArtifactStore
 from hivememory.memory_library.library import MemoryLibrary
-from hivememory.memory_library.ports import MidTermStoragePort
-from hivememory.memory_library.stores import (
-    ArtifactStore,
-    LongTermMemoryStore,
-    MidTermMemoryStore,
-    ShortTermMemoryStore,
-)
+from hivememory.memory_library.short_term.jsonl_storage import JsonlShortTermStorage
+from hivememory.memory_library.short_term.store import ShortTermMemoryStore
 from hivememory.patchouli.contracts.local_events import PatchouliLocalEvents
 from hivememory.patchouli.contracts.local_routes import PatchouliLocalRoutes
 from hivememory.patchouli.control.memory_generation.controller import (
@@ -86,6 +79,7 @@ from hivememory.patchouli.services.topic_working_set import TopicWorkingSet
 from tests.helpers.generation_bus import register_topic_routes
 from tests.helpers.llm import ScriptedLLMService, tool_call_completion
 from tests.helpers.memory import make_memory_metadata
+from tests.helpers.memory_store import InMemoryVectorIndex, open_mid_term
 from tests.helpers.sessions import make_interaction_payload, make_logical_block
 from tests.helpers.workspace import make_identity_scope
 
@@ -308,141 +302,10 @@ async def test_active_update_fetches_existing_memory_before_generation(topic_sto
     assert spec.request.existing_memory.model_dump(mode="json") == existing.model_dump(mode="json")
 
 
-# ========== 真实 Familiar + stub engine + 真实 mid_term（数据面补档） ==========
+# ========== 真实 Familiar + stub engine + 真实中期存储（数据面补档） ==========
 # 将 GENERATION_EXECUTE_SPEC 从 AsyncMock 升级为真实 MemoryGenerationFamiliar，
 # 验证「coordinator → controller → familiar → 真实 mid_term 落库」完整数据面：
 # 控制流断言保留在旧用例，此处聚焦「生成结果真实落库 + settlement 发布」。
-
-
-class _InMemoryMidTermPort(MidTermStoragePort):
-    """真实 MidTermMemoryStore 的内存后端，验证生成结果真实写入中期存储。"""
-
-    def __init__(self) -> None:
-        self.memories: dict[tuple[str, str, UUID], MemoryAtom] = {}
-
-    @staticmethod
-    def _key(memory: MemoryAtom) -> tuple[str, str, UUID]:
-        workspace = memory.workspace_identity
-        return workspace.owner_user_id, workspace.workspace_id, memory.id
-
-    @staticmethod
-    def _scope_key(scope, memory_id: UUID) -> tuple[str, str, UUID]:
-        workspace = scope
-        return workspace.owner_user_id, workspace.workspace_id, memory_id
-
-    @staticmethod
-    def _key_of(key: WorkspaceMemoryKey) -> tuple[str, str, UUID]:
-        workspace = key.workspace_identity
-        return workspace.owner_user_id, workspace.workspace_id, key.memory_id
-
-    async def upsert(self, memory: MemoryAtom, *, recompute_vectors: bool = True) -> None:
-        self.memories[self._key(memory)] = memory
-
-    async def patch_payload(
-        self,
-        key: WorkspaceMemoryKey,
-        patch: Mapping[str, Any],
-    ) -> MemoryAtom | None:
-        memory = self.memories.get(self._key_of(key))
-        if memory is None:
-            return None
-        for dotted_path, value in patch.items():
-            parts = dotted_path.split(".")
-            target: Any = memory
-            for part in parts[:-1]:
-                target = getattr(target, part)
-            setattr(target, parts[-1], value)
-        return memory
-
-    async def get(
-        self,
-        scope,
-        memory_id: UUID,
-        *,
-        from_actor,
-        enforce_actor_visibility: bool = True,
-    ) -> MemoryAtom | None:
-        return self.memories.get(self._scope_key(scope, memory_id))
-
-    async def list_alias_holders(
-        self,
-        workspace_identity,
-        alias: str,
-        *,
-        limit: int,
-    ) -> list[UUID]:
-        holders = [
-            memory.id
-            for memory in self.memories.values()
-            if memory.workspace_identity == workspace_identity and memory.index.alias == alias
-        ]
-        return holders[:limit]
-
-    async def get_by_alias(
-        self,
-        scope,
-        alias: str,
-        *,
-        from_actor,
-        enforce_actor_visibility: bool = True,
-    ) -> MemoryAtom | None:
-        for memory in self.memories.values():
-            if memory.workspace_identity == scope and memory.index.alias == alias:
-                return memory
-        return None
-
-    async def get_by_key(self, key: WorkspaceMemoryKey) -> MemoryAtom | None:
-        return self.memories.get(self._key_of(key))
-
-    async def delete(self, identity_scope, memory_id: UUID) -> bool:
-        return self.memories.pop(self._scope_key(identity_scope, memory_id), None) is not None
-
-    async def delete_by_key(self, key: WorkspaceMemoryKey) -> bool:
-        return self.memories.pop(self._key_of(key), None) is not None
-
-    async def search(
-        self,
-        scope,
-        query: str,
-        top_k: int,
-        filters=None,
-        mode: str = "dense",
-        score_threshold: float = 0.0,
-        *,
-        from_actor,
-        enforce_actor_visibility: bool = True,
-    ):
-        return [
-            {"memory": memory, "score": 1.0}
-            for memory in self.memories.values()
-            if memory.workspace_identity == scope
-        ]
-
-    async def scroll(
-        self,
-        scope,
-        filters=None,
-        limit: int = 100,
-        *,
-        cursor=None,
-        from_actor,
-        enforce_actor_visibility: bool = True,
-    ) -> tuple[list[MemoryAtom], str | None]:
-        in_scope = [m for m in self.memories.values() if m.workspace_identity == scope]
-        return in_scope[:limit], None
-
-    async def count(
-        self,
-        scope,
-        filters=None,
-        *,
-        from_actor,
-        enforce_actor_visibility: bool = True,
-    ) -> int:
-        return sum(1 for m in self.memories.values() if m.workspace_identity == scope)
-
-    async def list_all_for_maintenance(self, limit: int = 10000) -> list[MemoryAtom]:
-        return list(self.memories.values())[:limit]
 
 
 class _StubGenerationEngine:
@@ -472,23 +335,22 @@ def artifact_engine(tmp_path) -> ArtifactEngine:
     return ArtifactEngine.from_store(store, ArtifactConfig(enabled=True))
 
 
-@pytest.fixture
-def memory_library(tmp_path) -> MemoryLibrary:
-    """真实 MemoryLibrary：真实 MidTermMemoryStore + 内存后端，长期存储用临时目录。"""
-    mid_term = MidTermMemoryStore(primary=_InMemoryMidTermPort())
-    short_term = ShortTermMemoryStore(JsonlShortTermStorage(tmp_path / "library-topics"))
-    long_term = LongTermMemoryStore(
-        FileBasedStorageAdapter(
-            archive_dir=str(tmp_path / "archive"),
-            compress=False,
+@pytest_asyncio.fixture
+async def mid_term_stack():
+    """测试自行打开的中期存储在用例结束时关闭。"""
+    async with AsyncExitStack() as stack:
+        yield stack
+
+
+@pytest_asyncio.fixture
+async def memory_library(tmp_path):
+    """真实 MemoryLibrary：真实中期存储（记录系统 + 内存索引替身）。"""
+    async with open_mid_term(tmp_path) as stack:
+        yield MemoryLibrary(
+            agent_profiles=AgentProfileStore(tmp_path / "agent_profiles"),
+            short_term=ShortTermMemoryStore(JsonlShortTermStorage(tmp_path / "library-topics")),
+            mid_term=stack.store,
         )
-    )
-    return MemoryLibrary(
-        agent_profiles=AgentProfileStore(tmp_path / "agent_profiles"),
-        short_term=short_term,
-        mid_term=mid_term,
-        long_term=long_term,
-    )
 
 
 def _wire_generation_familiar(
@@ -1139,7 +1001,7 @@ async def test_librarian_settlement_revises_an_existing_memory_instead_of_adding
     await controller.start()
     existing = _memory_atom()
     existing.payload.content = "deploys run from CI"
-    await memory_library.mid_term.upsert(existing, recompute_vectors=True)
+    await memory_library.mid_term.upsert(existing)
     llm = ScriptedLLMService(
         tool_call_completion(("search_memories", {"query": "deploy"})),
         tool_call_completion(("read_memory", {"alias": "memory_alias"})),
@@ -1251,43 +1113,34 @@ async def test_librarian_settlement_reads_an_entry_through_the_toc_and_cites_wha
     )
 
 
-class _TitleSearchPort(_InMemoryMidTermPort):
-    """检索只按标题中的字样命中，并记下每次写入是否重算向量。"""
+class _TitleSearchIndex(InMemoryVectorIndex):
+    """检索只按点上向量所对应的那一版标题中的字样命中：只改投影的写入不会让新标题可检索。"""
 
-    def __init__(self) -> None:
-        super().__init__()
-        self.recomputed: list[bool] = []
-
-    async def upsert(self, memory: MemoryAtom, *, recompute_vectors: bool = True) -> None:
-        self.recomputed.append(recompute_vectors)
-        await super().upsert(memory, recompute_vectors=recompute_vectors)
-
-    async def search(self, scope, query, top_k, filters=None, mode="dense", **kwargs):
+    async def search_keys(self, belong_to, query, top_k, filters, mode, score_threshold, **_):
         return [
-            {"memory": memory, "score": 1.0}
-            for memory in self.memories.values()
-            if memory.workspace_identity == scope and query in memory.index.title
-        ]
+            (memory.id, 1.0)
+            for memory in self.vectorized.values()
+            if memory.workspace_identity == belong_to and query in memory.index.title
+        ][:top_k]
 
 
 @pytest.mark.asyncio
 async def test_active_update_of_a_value_in_the_title_is_found_by_the_new_title(
-    tmp_path, artifact_engine, topic_store
+    tmp_path, artifact_engine, topic_store, mid_term_stack
 ):
     """主动 UPDATE 改了标题中的一个值：标题随修订更新、向量重算，检索按新标题命中。"""
-    port = _TitleSearchPort()
+    stack = await mid_term_stack.enter_async_context(
+        open_mid_term(tmp_path, index=_TitleSearchIndex())
+    )
     memory_library = MemoryLibrary(
         agent_profiles=AgentProfileStore(tmp_path / "agent_profiles"),
         short_term=ShortTermMemoryStore(JsonlShortTermStorage(tmp_path / "library-topics")),
-        mid_term=MidTermMemoryStore(primary=port),
-        long_term=LongTermMemoryStore(
-            FileBasedStorageAdapter(archive_dir=str(tmp_path / "archive"), compress=False)
-        ),
+        mid_term=stack.store,
     )
     existing = _memory_atom()
     existing.index.title = "service listens on port 3000"
     existing.payload.content = "The service listens on port 3000."
-    await memory_library.mid_term.upsert(existing, recompute_vectors=True)
+    await memory_library.mid_term.upsert(existing)
     bus = PatchouliBus()
     coordinator, controller = _wire_generation_pipeline(bus, topic_store)
     await controller.start()
@@ -1321,10 +1174,10 @@ async def test_active_update_of_a_value_in_the_title_is_found_by_the_new_title(
     [hit] = await search(
         scope.workspace_identity, query="port 8080", top_k=5, from_actor=scope.actor_identity
     )
-    assert (hit["memory"].id, hit["memory"].payload.content, port.recomputed[-1]) == (
+    assert (hit["memory"].id, hit["memory"].payload.content, stack.index.vector_writes) == (
         existing.id,
         "The service listens on port 8080.",
-        True,
+        2,
     )
     assert (
         await search(
@@ -1343,7 +1196,7 @@ async def test_two_drafts_of_one_settlement_both_merge_into_the_memory_they_hit(
     coordinator, controller = _wire_generation_pipeline(bus, topic_store)
     await controller.start()
     existing = _memory_atom()
-    await memory_library.mid_term.upsert(existing, recompute_vectors=True)
+    await memory_library.mid_term.upsert(existing)
     extractor = AsyncMock()
     extractor.extract.return_value = [
         _draft("deploy detail one", "first new detail"),

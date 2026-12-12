@@ -169,7 +169,7 @@ Todo 登记时查重只做过 CREATE。2026-10-29 晚至 10-30，同一项目的
 
 现状核对（2026-10-31）：
 
-- 记忆没有“已被合并”的状态。离开中期库只有删除与归档两种方式；归档进入长期库，是可以复活的冷存储（[MemoryLibrary](../../patchouli/memory-library.md#13-长期冷藏库)第 1.3 节）。
+- 记忆没有“已被合并”的状态。离开中期库只有删除与归档两种方式；归档进入长期库，是可以复活的冷存储（[MemoryLibrary](../../patchouli/memory-library.md#13-休眠记忆)第 1.3 节）。
 - 读取视图的重定向只用于写入句柄：句柄结算后，按结算中的 canonical 身份读取正式记忆（[读取视图](../../../src/hivememory/workspace/resolution/memory.py)）。
 - 已结算的句柄只能转入 EXPIRED（[PendingAtom 模型](../../../src/hivememory/core/models/pending.py)）。
 

@@ -321,14 +321,6 @@ class RetrievalFamiliar:
             except Exception as e:
                 logger.warning("更新访问统计失败: memory_id=%s: %s", memory.id, e)
 
-    # ========== 长期记忆查询 ==========
-
-    async def is_archived(self, memory_id) -> bool:
-        """
-        检查记忆是否已进入长期冷存储。
-        """
-        return await self._memory_library.long_term.is_archived(memory_id)
-
     # ========== 内部辅助方法 ==========
 
     async def _refresh_vitality_for_memories(self, memories: list[MemoryAtom]) -> None:

@@ -7,7 +7,7 @@ code_paths:
   - src/hivememory/utils/time.py
   - src/hivememory/infrastructure/rate_limiter.py
   - src/hivememory/core/models/topic.py
-  - src/hivememory/memory_library/stores.py
+  - src/hivememory/memory_library/short_term/store.py
   - src/hivememory/engines/perception/memory_perception_engine.py
   - src/hivememory/core/models/interaction.py
   - src/hivememory/engines/retrieval/
@@ -34,7 +34,7 @@ Memory 领域的时间语义已在 v0.7.0 统一（[归档计划](../archive/pla
 - **墙钟当作相对时间**：[限流器](../../src/hivememory/infrastructure/rate_limiter.py)的令牌桶用 `time.time()` 计算补充与过期。
 - **耗时用墙钟**：检索（`engines/retrieval/engine.py`、`retriever.py`）、Server（`server/app.py`）、MTP runtime 与 Patchouli runtime 中有 `time.time()`。
 - **话题域的时间字段是 naive epoch 秒**：[`TopicData.last_update`](../../src/hivememory/core/models/topic.py)、话题块的 `created_at`（`datetime.now().timestamp()`）、进展记录的 `written_at` 与折叠记录的 `folded_at`（感知引擎折叠时以 `time.time()` 填写，`engines/perception/memory_perception_engine.py`），`StreamMessage.timestamp` 同样如此；字段形态与业务时间分不开。
-- **取时入口分散**：[`utils.time`](../../src/hivememory/utils/time.py) 自称生产代码取得业务时间的唯一入口，生产代码中仍有 20 处内联的 `datetime.now(UTC)`，另有 4 处不带时区的 `datetime.now()`：话题日志记录的 `at`（`memory_library/stores.py`）、话题块的 `created_at`、`StreamMessage.timestamp`，以及 `sys_clock`（`agent_runtime/tools/clock.py`，随即转为本地时区展示）。
+- **取时入口分散**：[`utils.time`](../../src/hivememory/utils/time.py) 自称生产代码取得业务时间的唯一入口，生产代码中仍有 20 处内联的 `datetime.now(UTC)`，另有 4 处不带时区的 `datetime.now()`：话题日志记录的 `at`（`memory_library/short_term/store.py`）、话题块的 `created_at`、`StreamMessage.timestamp`，以及 `sys_clock`（`agent_runtime/tools/clock.py`，随即转为本地时区展示）。
 - **展示域没有成文的约定**：`sys_clock` 以本地时区展示时间是合理的，但没有一份允许使用本地时间的清单。
 
 ## 可能的方向（未决定）
