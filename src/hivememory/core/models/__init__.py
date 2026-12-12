@@ -53,7 +53,6 @@ from .memory import (
     MemoryVisibility,
     MetaData,
     PayloadLayer,
-    RelationLayer,
     VerificationStatus,
     WorkspaceMemoryKey,
 )
@@ -143,7 +142,6 @@ __all__ = [
     "IndexLayer",
     "Artifacts",
     "PayloadLayer",
-    "RelationLayer",
     "MemoryAtom",
     "WorkspaceMemoryKey",
     "ActorIdentity",

@@ -103,6 +103,11 @@ patchouli:
     distance_metric: "Cosine"
     on_disk_payload: false
 
+  # 中期记忆的记录系统：记忆的真相与活跃/休眠状态存在这个 SQLite 文件中，上面的 Qdrant 只是从它
+  # 派生、可以随时重建的检索索引
+  record_store:
+    db_path: ".hivememory/memory.db"
+
   perception:
     # 话题停下多久（秒，按访问时间计）后沉淀：把上次沉淀之后的新交互交给记忆生成，话题仍留在话题池
     settle_after_seconds: 3600

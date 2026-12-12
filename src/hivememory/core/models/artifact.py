@@ -32,11 +32,12 @@ class ArtifactType(str, Enum):
 
 
 # 完整 MemoryAtom canonical JSON 快照必须携带的顶层键。
-_MEMORY_SNAPSHOT_REQUIRED_KEYS = ("schema_version", "id", "meta", "index", "payload", "relations")
+_MEMORY_SNAPSHOT_REQUIRED_KEYS = ("schema_version", "id", "meta", "index", "payload")
 # 已从 MemoryAtom 删除、但删除之前写下的快照都带着的字段：版本快照是只追加的历史，
 # 这些快照仍要按 schema 解码，所以它们不算未知字段。Agent Profile 移出记忆库之后，
-# ``payload.agent_config`` 不再有值，旧快照里多为 ``null``。
-_REMOVED_SNAPSHOT_FIELDS = frozenset({"payload.agent_config"})
+# ``payload.agent_config`` 不再有值，旧快照里多为 ``null``；``relations`` 是从未被读写的
+# 预留关系层，旧快照里是三个空列表。
+_REMOVED_SNAPSHOT_FIELDS = frozenset({"payload.agent_config", "relations"})
 
 
 def validate_memory_atom_snapshot(snapshot: Mapping[str, Any]) -> "MemoryAtom":

@@ -97,6 +97,14 @@ def test_snapshot_of_agent_profile_atom_still_decodes():
     assert validate_memory_atom_snapshot(snapshot).index.memory_type == MemoryType.AGENT_PROFILE
 
 
+def test_snapshot_written_before_relations_removal_still_decodes():
+    """删除关系层之前写下的快照带着 relations，仍按 schema 解码。"""
+    snapshot = snapshot_memory_atom(_atom())
+    snapshot["relations"] = {"relates_to": [], "supersedes": [], "depends_on": []}
+
+    assert str(validate_memory_atom_snapshot(snapshot).id) == snapshot["id"]
+
+
 def test_snapshot_validation_rejects_missing_keys():
     """快照缺必需顶层键时 fail closed。"""
     incomplete = {"schema_version": "2.1", "id": "x"}
@@ -123,7 +131,6 @@ def test_snapshot_validation_rejects_placeholder_structure():
         "meta": {},
         "index": {"tags": ["t1"]},
         "payload": {"content": "legacy trimmed content"},
-        "relations": {},
     }
     with pytest.raises(ValueError, match="不是有效的完整 MemoryAtom"):
         validate_memory_atom_snapshot(placeholder)
