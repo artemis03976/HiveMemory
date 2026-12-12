@@ -39,7 +39,7 @@ MemoryLibrary
 
 ### 1.1 短期：话题工作台
 
-短期存储保存话题：每个话题是一条只追加的日志，话题上发生的事各记一条，发生时即落盘；`TopicData` 是由日志依次套用每条记录组装出来的读取值，不是存储的单位。它保存记忆生成的接入材料，可混合多个会话的交互；对话连续性由 workspace 的 ConversationSession 提供，Topic 不是 Alice 的历史源。Store 只维护存储事实与 Workspace 归属检查，话题的编排、驻留容量与池满时的退役由 PerceptionFamiliar 与 `TopicWorkingSet` 负责。日志的记录、`ShortTermMemoryStore` 的写入方法、`ShortTermStoragePort` 契约、关闭与启动时读回见[短期记忆](../architecture/short-term-memory.md#7-保存与重启)第 7 节。
+短期存储保存话题：每个话题是一条只追加的日志，话题上发生的事各记一条，发生时即落盘；`TopicData` 是由日志依次套用每条记录组装出来的读取值，不是存储的单位。它保存记忆生成的接入材料，可混合多个会话的交互；对话连续性由 workspace 的 ConversationSession 提供，Topic 不是 Alice 的历史源。Store 只维护存储事实与 Workspace 归属检查，话题的编排、驻留容量与池满时的退役由感知（`PerceptionFamiliar`、`TopicLifecycle` 与 `TopicMaintenance`）与 `TopicWorkingSet` 负责。日志的记录、`ShortTermMemoryStore` 的写入方法、`ShortTermStoragePort` 契约、关闭与启动时读回见[短期记忆](../architecture/short-term-memory.md#7-保存与重启)第 7 节。
 
 ### 1.2 中期：记录系统与派生索引
 

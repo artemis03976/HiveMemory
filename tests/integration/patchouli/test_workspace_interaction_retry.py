@@ -29,6 +29,7 @@ from hivememory.patchouli.control.interaction_submission import (
 from hivememory.patchouli.services.perception import PerceptionFamiliar
 from hivememory.patchouli.services.topic_working_set import TopicWorkingSet
 from tests.helpers.sessions import make_interaction_payload
+from tests.helpers.topics import make_topic_services
 from tests.helpers.workspace import make_identity_scope
 
 
@@ -39,14 +40,13 @@ def _payload(message: str = "retry question") -> InteractionPayload:
 
 def _build_familiar(store: ShortTermMemoryStore) -> PerceptionFamiliar:
     """真实感知编排，不写进展记录、也不命名。"""
-    return PerceptionFamiliar(
+    return make_topic_services(
         engine=MemoryPerceptionEngine(config=PerceptionEngineConfig()),
-        topic_writer=None,
         store=store,
         working_set=TopicWorkingSet(max_resident=4),
         bus=Mock(request=AsyncMock(return_value=None)),
         config=SimpleNamespace(settle_after_seconds=900),
-    )
+    ).perception
 
 
 def _queue_policy() -> QueuePolicy:

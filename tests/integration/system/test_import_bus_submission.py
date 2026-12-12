@@ -30,7 +30,6 @@ from hivememory.patchouli.application import InteractionSubmissionService
 from hivememory.patchouli.contracts import PatchouliRoutes
 from hivememory.patchouli.control.interaction_submission import InteractionSubmissionQueue
 from hivememory.patchouli.runtime.bus import PatchouliBus
-from hivememory.patchouli.services.perception import PerceptionFamiliar
 from hivememory.patchouli.services.topic_working_set import TopicWorkingSet
 from hivememory.prompts.transcript.generation import GenerationTranscriptBuilder
 from hivememory.system.access import LOCAL_ADAPTER, SYSTEM_PRINCIPAL_ID
@@ -38,6 +37,7 @@ from hivememory.system.application.import_bus_service import ImportBusService
 from hivememory.system.services.import_bus import ImportBusIngestor, ImportedTurn
 from hivememory.workspace.capability.root.interaction import RootInteractionService
 from hivememory.workspace.capability.root.topic import RootTopicService
+from tests.helpers.topics import make_topic_services
 from tests.helpers.workspace import (
     make_access_composition,
     make_actor_access_record,
@@ -52,14 +52,13 @@ async def test_imported_turn_applies_once_in_target_workspace_as_a_new_topic(tmp
     config = HiveMemoryConfig()
     config.patchouli.perception.engine.fold_token_threshold = 999999
     store = ShortTermMemoryStore(JsonlShortTermStorage(tmp_path / "topics"))
-    perception = PerceptionFamiliar(
+    perception = make_topic_services(
         engine=MemoryPerceptionEngine(config=config.patchouli.perception.engine),
-        topic_writer=None,
         store=store,
         working_set=TopicWorkingSet(),
         bus=PatchouliBus(),
         config=config.patchouli.perception,
-    )
+    ).perception
     queue = InteractionSubmissionQueue(perception.receive_interaction)
     submissions = InteractionSubmissionService(interaction_queue=queue)
     bus = GlobalSystemBus()

@@ -74,13 +74,13 @@ from hivememory.patchouli.control.memory_generation.request_preparer import (
 )
 from hivememory.patchouli.runtime.bus import PatchouliBus
 from hivememory.patchouli.services.memory_generation import MemoryGenerationFamiliar
-from hivememory.patchouli.services.perception import PerceptionFamiliar
 from hivememory.patchouli.services.topic_working_set import TopicWorkingSet
 from tests.helpers.generation_bus import register_topic_routes
 from tests.helpers.llm import ScriptedLLMService, tool_call_completion
 from tests.helpers.memory import make_memory_metadata
 from tests.helpers.memory_store import InMemoryVectorIndex, open_mid_term
 from tests.helpers.sessions import make_interaction_payload, make_logical_block
+from tests.helpers.topics import TopicServices, make_topic_services
 from tests.helpers.workspace import make_identity_scope
 
 
@@ -442,7 +442,7 @@ def _wire_process(
     topic_writer: TopicWriter | None = None,
     settle_reads_toc: bool = False,
     fold_token_threshold: int = 999999,
-) -> tuple[MemoryGenerationTaskController, PerceptionFamiliar, ShortTermMemoryStore]:
+) -> tuple[MemoryGenerationTaskController, TopicServices, ShortTermMemoryStore]:
     """一次运行的 Patchouli：真实感知、生成控制面与数据面，话题日志写在 ``topic_dir``。
 
     中期库跨运行共用；话题池按启动顺序从同一目录的日志读回。驻留时钟每读一次前进 10000 秒，
@@ -456,7 +456,7 @@ def _wire_process(
     )
     bus.register(PatchouliLocalRoutes.GENERATION_SUBMIT_SETTLEMENT, coordinator.submit_settlement)
     _wire_generation_familiar(bus, memory_library, engine, artifact_engine)
-    perception = PerceptionFamiliar(
+    topics = make_topic_services(
         engine=MemoryPerceptionEngine(config=PerceptionEngineConfig(fold_token_threshold=999999)),
         topic_writer=topic_writer,
         store=store,
@@ -464,7 +464,7 @@ def _wire_process(
         bus=bus,
         config=MemoryPerceptionConfig(),
     )
-    return controller, perception, store
+    return controller, topics, store
 
 
 async def _start_process(
@@ -472,17 +472,15 @@ async def _start_process(
     engine: MemoryGenerationEngine,
     artifact_engine: ArtifactEngine,
     topic_dir,
-) -> tuple[MemoryGenerationTaskController, PerceptionFamiliar, ShortTermMemoryStore]:
+) -> tuple[MemoryGenerationTaskController, TopicServices, ShortTermMemoryStore]:
     """按启动顺序启动一次运行：读回话题日志、登记驻留，生成队列启动后重新发起退役话题没有完成
     的最后一次沉淀。"""
-    controller, perception, store = _wire_process(
-        memory_library, engine, artifact_engine, topic_dir
-    )
+    controller, topics, store = _wire_process(memory_library, engine, artifact_engine, topic_dir)
     loaded = store.load()
-    perception.restore_topics(loaded.topics)
+    topics.lifecycle.restore_topics(loaded.topics)
     await controller.start()
-    await perception.resettle_retired_topics(loaded.retired)
-    return controller, perception, store
+    await topics.lifecycle.resettle_retired_topics(loaded.retired)
+    return controller, topics, store
 
 
 def _extraction_engine(memory_library: MemoryLibrary, extractor) -> MemoryGenerationEngine:
@@ -493,9 +491,9 @@ def _extraction_engine(memory_library: MemoryLibrary, extractor) -> MemoryGenera
     )
 
 
-async def _apply(perception: PerceptionFamiliar, message: str, topic_id="NEW_TOPIC") -> str:
+async def _apply(topics: TopicServices, message: str, topic_id="NEW_TOPIC") -> str:
     scope = _identity_scope()
-    return await perception.receive_interaction(
+    return await topics.perception.receive_interaction(
         make_interaction_payload(message, f"answer to {message}"),
         belong_to=scope.workspace_identity,
         from_actor=scope.actor_identity,
@@ -519,24 +517,24 @@ async def test_restart_reads_topics_back_and_resettles_what_shutdown_dropped(
     engine = _extraction_engine(memory_library, extractor)
 
     # 第一次运行：第一轮停下后沉淀完成；第二轮之后关闭，这次沉淀被接纳时生成队列已停止取工作。
-    controller, perception, _ = _wire_process(memory_library, engine, artifact_engine, topic_dir)
+    controller, topics, _ = _wire_process(memory_library, engine, artifact_engine, topic_dir)
     await controller.start()
-    topic_id = await _apply(perception, "how do we deploy now")
-    await perception.scan_topics_once()
+    topic_id = await _apply(topics, "how do we deploy now")
+    await topics.perception.scan_topics_once()
     await controller.wait_all()
-    await _apply(perception, "and staging?", topic_id)
+    await _apply(topics, "and staging?", topic_id)
     await controller.stop_dispatch()
-    await perception.scan_topics_once()
+    await topics.perception.scan_topics_once()
     saved = await controller.save_unfinished(work_path)
     await controller.stop()
 
-    controller, perception, store = await _start_process(
+    controller, topics, store = await _start_process(
         memory_library, engine, artifact_engine, topic_dir
     )
     try:
         restored = store.get(_identity_scope().workspace_identity, topic_id)
-        await _apply(perception, "and production?", topic_id)
-        await perception.scan_topics_once()
+        await _apply(topics, "and production?", topic_id)
+        await topics.perception.scan_topics_once()
         await controller.wait_all()
     finally:
         await controller.stop()
@@ -578,13 +576,15 @@ async def test_last_settlement_of_a_retired_topic_knows_what_earlier_settlements
     release, started = asyncio.Event(), asyncio.Event()
     extractor = _gated_extractor(release, started)
     engine = _extraction_engine(memory_library, extractor)
-    controller, perception, _ = _wire_process(memory_library, engine, artifact_engine, topic_dir)
+    controller, topics, _ = _wire_process(memory_library, engine, artifact_engine, topic_dir)
     await controller.start()
     try:
-        topic_id = await _apply(perception, "how do we deploy now")
-        await perception.scan_topics_once()
-        await _apply(perception, "and staging?", topic_id)
-        await perception.settle_and_retire_topic(_identity_scope().workspace_identity, topic_id)
+        topic_id = await _apply(topics, "how do we deploy now")
+        await topics.perception.scan_topics_once()
+        await _apply(topics, "and staging?", topic_id)
+        await topics.lifecycle.settle_and_retire_topic(
+            _identity_scope().workspace_identity, topic_id
+        )
         release.set()
         await controller.wait_all()
         tasks = await controller.list_tasks()
@@ -613,14 +613,14 @@ async def test_retired_topic_last_settlement_is_resubmitted_after_restart(
     extractor = _gated_extractor(release, started)
     engine = _extraction_engine(memory_library, extractor)
 
-    controller, perception, _ = _wire_process(memory_library, engine, artifact_engine, topic_dir)
+    controller, topics, _ = _wire_process(memory_library, engine, artifact_engine, topic_dir)
     await controller.start()
-    topic_id = await _apply(perception, "how do we deploy now")
-    await perception.scan_topics_once()
+    topic_id = await _apply(topics, "how do we deploy now")
+    await topics.perception.scan_topics_once()
     [earlier] = await controller.list_tasks()
     await asyncio.wait_for(started.wait(), timeout=5)
-    await _apply(perception, "and staging?", topic_id)
-    await perception.settle_and_retire_topic(_identity_scope().workspace_identity, topic_id)
+    await _apply(topics, "and staging?", topic_id)
+    await topics.lifecycle.settle_and_retire_topic(_identity_scope().workspace_identity, topic_id)
     await controller.stop_dispatch()
     release.set()
     await controller.wait_task(earlier.task_id)
@@ -662,21 +662,21 @@ async def test_crash_keeps_completed_progress_and_redoes_the_settlement_in_fligh
 
     first_run = AsyncMock()
     first_run.extract.side_effect = first_run_extract
-    crashed, perception, _ = _wire_process(
+    crashed, topics, _ = _wire_process(
         memory_library, _extraction_engine(memory_library, first_run), artifact_engine, topic_dir
     )
     await crashed.start()
     second_run = AsyncMock()
     second_run.extract.return_value = []
     try:
-        topic_id = await _apply(perception, "how do we deploy now")
-        await perception.scan_topics_once()
+        topic_id = await _apply(topics, "how do we deploy now")
+        await topics.perception.scan_topics_once()
         await crashed.wait_all()
-        await _apply(perception, "and staging?", topic_id)
-        await perception.scan_topics_once()
+        await _apply(topics, "and staging?", topic_id)
+        await topics.perception.scan_topics_once()
         await asyncio.wait_for(in_flight.wait(), timeout=5)
 
-        controller, perception, store = await _start_process(
+        controller, topics, store = await _start_process(
             memory_library,
             _extraction_engine(memory_library, second_run),
             artifact_engine,
@@ -684,7 +684,7 @@ async def test_crash_keeps_completed_progress_and_redoes_the_settlement_in_fligh
         )
         try:
             restored = store.get(_identity_scope().workspace_identity, topic_id)
-            await perception.scan_topics_once()
+            await topics.perception.scan_topics_once()
             await controller.wait_all()
         finally:
             await controller.stop()
@@ -725,7 +725,7 @@ async def test_next_one_shot_settlement_folds_on_from_the_fold_written_back(
     那一次，这次接着往后折，不再摘要已经折过的轮次。"""
     extractor = AsyncMock()
     extractor.extract.return_value = []
-    controller, perception, store = _wire_process(
+    controller, topics, store = _wire_process(
         memory_library,
         _extraction_engine(memory_library, extractor),
         artifact_engine,
@@ -734,14 +734,14 @@ async def test_next_one_shot_settlement_folds_on_from_the_fold_written_back(
     )
     await controller.start()
     try:
-        topic_id = await _apply(perception, "q1")
+        topic_id = await _apply(topics, "q1")
         for message in ("q2", "q3"):
-            await _apply(perception, message, topic_id)
-        await perception.scan_topics_once()
+            await _apply(topics, message, topic_id)
+        await topics.perception.scan_topics_once()
         await controller.wait_all()
         for message in ("q4", "q5"):
-            await _apply(perception, message, topic_id)
-        await perception.scan_topics_once()
+            await _apply(topics, message, topic_id)
+        await topics.perception.scan_topics_once()
         await controller.wait_all()
     finally:
         await controller.stop()
@@ -1070,7 +1070,7 @@ async def test_librarian_settlement_reads_an_entry_through_the_toc_and_cites_wha
             config=LibrarianConfig(),
         ),
     )
-    controller, perception, topics = _wire_process(
+    controller, topics, topic_store = _wire_process(
         memory_library,
         engine,
         ArtifactEngine.from_store(store, ArtifactConfig(enabled=True)),
@@ -1085,15 +1085,17 @@ async def test_librarian_settlement_reads_an_entry_through_the_toc_and_cites_wha
     )
     scope = _identity_scope()
     # 已经命名的话题收到交互之后不再命名，写作者的模型只回答这一条进展记录。
-    topics.create(scope.workspace_identity, topic_id="t1")
-    topics.append_named(scope.workspace_identity, "t1", title="deploy", summary="how we deploy")
+    topic_store.create(scope.workspace_identity, topic_id="t1")
+    topic_store.append_named(
+        scope.workspace_identity, "t1", title="deploy", summary="how we deploy"
+    )
     await controller.start()
     try:
-        topic_id = await _apply(perception, "how do we deploy now", "t1")
-        await perception.write_progress_entry(scope.workspace_identity, topic_id)
-        await _apply(perception, "and staging?", topic_id)
-        recorded_turn = topics.get(scope.workspace_identity, topic_id).interactions[0].turn
-        await perception.settle_and_retire_topic(scope.workspace_identity, topic_id)
+        topic_id = await _apply(topics, "how do we deploy now", "t1")
+        await topics.maintenance.write_progress_entry(scope.workspace_identity, topic_id)
+        await _apply(topics, "and staging?", topic_id)
+        recorded_turn = topic_store.get(scope.workspace_identity, topic_id).interactions[0].turn
+        await topics.lifecycle.settle_and_retire_topic(scope.workspace_identity, topic_id)
         [settled] = await controller.wait_all()
     finally:
         await controller.stop()

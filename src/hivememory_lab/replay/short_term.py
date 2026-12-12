@@ -72,6 +72,7 @@ from hivememory.core.models import (
 )
 from hivememory.engines.perception import topic_writer as topic_writer_module
 from hivememory.engines.perception.material import render_turn_text
+from hivememory.engines.perception.models import advance_reason
 from hivememory.engines.perception.topic_writer import TopicWriter
 from hivememory.i18n import get_progress_record_prompt_text, set_language
 from hivememory.infrastructure.llm.base import (
@@ -88,7 +89,6 @@ from hivememory.memory_library.short_term.topic_log import (
     apply_progress_entry,
     topic_from_created,
 )
-from hivememory.patchouli.services.perception import PerceptionFamiliar
 from hivememory.utils.json_parser import JSONParseError
 from hivememory.utils.token_estimator import estimate_tokens
 from hivememory_lab.common import (
@@ -321,7 +321,7 @@ async def replay_topic(
         if failed_until >= topic.interaction_count:
             return
         # 判定直接调用生产的规则，规则只有一份：上一条之后有交互，并且停下够久或积够了量。
-        reason = PerceptionFamiliar._advance_reason(
+        reason = advance_reason(
             topic,
             topic.recorded_until,
             idle_seconds,

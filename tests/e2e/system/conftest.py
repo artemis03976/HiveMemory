@@ -66,11 +66,11 @@ from hivememory.patchouli.runtime.bus import PatchouliBus
 from hivememory.patchouli.service import PatchouliService
 from hivememory.patchouli.services.lifecycle import LifecycleFamiliar
 from hivememory.patchouli.services.memory_generation import MemoryGenerationFamiliar
-from hivememory.patchouli.services.perception import PerceptionFamiliar
 from hivememory.patchouli.services.retrieval import RetrievalFamiliar
 from hivememory.patchouli.services.topic_working_set import TopicWorkingSet
 from tests.helpers.generation_bus import make_request_preparer
 from tests.helpers.memory_store import InMemoryVectorIndex
+from tests.helpers.topics import make_topic_services
 
 
 class _VectorStore(InMemoryVectorIndex):
@@ -175,15 +175,15 @@ async def patchouli_chat_stack(tmp_path) -> AsyncIterator[PatchouliChatStack]:
         library,
         local_bus,
     )
-    perception = PerceptionFamiliar(
+    topics = make_topic_services(
         engine=MemoryPerceptionEngine(PerceptionEngineConfig(fold_token_threshold=999999)),
-        topic_writer=None,
         store=short_term,
         # 为多轮会话样本预留话题容量；LRU 退役由资源归属层单独验证。
         working_set=TopicWorkingSet(max_resident=16),
         bus=local_bus,
         config=MemoryPerceptionConfig(),
     )
+    perception = topics.perception
     extractor = _Extractor()
     generation = MemoryGenerationFamiliar(
         generation_engine=MemoryGenerationEngine(
@@ -224,7 +224,7 @@ async def patchouli_chat_stack(tmp_path) -> AsyncIterator[PatchouliChatStack]:
             PatchouliLocalRoutes.TOPIC_RECORD_GENERATED_MEMORIES,
             perception.record_generated_memories,
         ),
-        (PatchouliLocalRoutes.TOPIC_RECORD_SETTLED, perception.record_settled),
+        (PatchouliLocalRoutes.TOPIC_RECORD_SETTLED, topics.lifecycle.record_settled),
         (PatchouliLocalRoutes.TOPIC_LIST_ACTIVE, retrieval.list_active_topics),
         (PatchouliLocalRoutes.GET_AGENT_PROFILE, retrieval.get_agent_profile),
         (PatchouliLocalRoutes.MEMORY_RETRIEVE, retrieval.retrieve_async),

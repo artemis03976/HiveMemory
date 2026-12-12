@@ -74,7 +74,8 @@ class PatchouliSystem(SubsystemProtocol):
 
     架构:
         - PatchouliRuntime (帕秋莉运行时): 记忆域运行时宿主
-            - PerceptionFamiliar (感知使魔): 话题的维护、沉淀与退役
+            - PerceptionFamiliar (感知使魔): 话题的接入与读取、话题扫描
+            - TopicLifecycle / TopicMaintenance: 话题的沉淀与退役；写进展记录与命名
             - RetrievalFamiliar (检索使魔): 上下文检索 (Hot)
             - MemoryGenerationFamiliar / Coordinator: 记忆生成执行与编排
             - LifecycleFamiliar (生命周期使魔): 活力维护与园艺任务
@@ -266,7 +267,7 @@ class PatchouliSystem(SubsystemProtocol):
         # 已经在那里完成。话题维护（写进展记录与命名）先行关闭：进行中的取消，排空期间写进话题的
         # 交互不再开始新的维护、不再等模型。话题随时落盘，关闭时不沉淀、也不为停下的话题写进展
         # 记录；排队中的生成工作保存到下次启动继续，还没执行的沉淀不保存，重启后重新沉淀。
-        await self.runtime.perception_familiar.close_maintenance()
+        await self.runtime.topic_maintenance.close()
         await self._interaction_submission_queue.drain_all(timeout=None)
         await self._interaction_submission_queue.stop()
         await self.runtime.shutdown_drain()

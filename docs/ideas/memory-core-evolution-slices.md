@@ -23,7 +23,6 @@ related_docs:
   - docs/ideas/lightweight-footprint.md
   - docs/ideas/experiment-field.md
   - docs/governance/baselines/librarian-cost-and-model-usage-observation-2026-12-09.md
-  - docs/todo/perception-familiar-split-by-mechanism.md
   - docs/todo/query-understanding-prefix-cache.md
   - docs/todo/update-base-version-and-base-changed-hint.md
 last_reviewed: 2026-12-11
@@ -140,7 +139,6 @@ last_reviewed: 2026-12-11
 以下事项边界清晰、范围收敛，可在主线间隙按需穿插，不阻塞上述切片：
 
 - [话题路由：新话题只由明确的请求开启](../plans/topic-opened-by-explicit-request.md)（消除派生会话与无请求无话题边界）；
-- [PerceptionFamiliar 按机制拆分](../todo/perception-familiar-split-by-mechanism.md)；
 - [查询分析的提示词命中前缀缓存](../todo/query-understanding-prefix-cache.md)；
 - [UPDATE 登记的基础版本与“基础已变”的提示](../todo/update-base-version-and-base-changed-hint.md)。
 
