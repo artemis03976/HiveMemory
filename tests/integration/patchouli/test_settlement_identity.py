@@ -34,14 +34,12 @@ from hivememory.engines.generation.models import (
 from hivememory.engines.perception.fold_summary import RuleFoldSummaryWriter
 from hivememory.engines.perception.memory_perception_engine import MemoryPerceptionEngine
 from hivememory.memory_library.adapters.artifact import FilesystemArtifactStorageAdapter
-from hivememory.memory_library.adapters.long_term import FileBasedStorageAdapter
-from hivememory.memory_library.adapters.mid_term import QdrantStorageAdapter
 from hivememory.memory_library.adapters.short_term import JsonlShortTermStorage
+from hivememory.memory_library.adapters.sqlite_record_store import SQLiteMemoryRecordStore
 from hivememory.memory_library.agent_profiles import AgentProfileStore
 from hivememory.memory_library.library import MemoryLibrary
 from hivememory.memory_library.stores import (
     ArtifactStore,
-    LongTermMemoryStore,
     MidTermMemoryStore,
     ShortTermMemoryStore,
 )
@@ -58,6 +56,7 @@ from hivememory.patchouli.services.perception import PerceptionFamiliar
 from hivememory.patchouli.services.topic_working_set import TopicWorkingSet
 from tests.helpers.generation_bus import register_topic_routes
 from tests.helpers.memory import make_memory_metadata
+from tests.helpers.memory_store import InMemoryVectorIndex, open_mid_term
 from tests.helpers.sessions import make_interaction_payload
 
 
@@ -93,26 +92,14 @@ class _Extractor:
         return self._draft().model_dump_json()
 
 
-class _LeakyVectorStore:
-    """向量服务即使泄漏受限命中，真实 adapter 也必须重验可见性。"""
-
-    def __init__(self, memory: MemoryAtom):
-        self.memory = memory
-
-    async def search_memories(self, **_kwargs):
-        return [{"memory": self.memory, "score": 0.98}]
-
-    async def get_memory_ids_by_alias(self, *_args, **_kwargs):
-        return []
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize("active_write", [False, True], ids=["settle", "write"])
 async def test_settle_skips_restricted_dedup_but_write_keeps_actor_visibility(
-    active_write: bool,
+    active_write: bool, tmp_path
 ) -> None:
     """同一受限内容对 SETTLE 不可见，WRITE 仍以提交者可见性命中并 TOUCH。
 
+    向量索引替身不按读取策略预过滤、把受限记忆当作候选交出，中期存储取回后必须重验可见性。
     两种生成模式以不同发起者查重；受限策略的 PRIVATE/TEAM 判定矩阵归 core
     可读性单测，这里取 PRIVATE 代表。
     """
@@ -131,22 +118,24 @@ async def test_settle_skips_restricted_dedup_but_write_keeps_actor_visibility(
         index=IndexLayer(title="相似记忆", summary="旧总结", memory_type="FACT"),
         payload=PayloadLayer(content="new content"),
     )
-    engine = MemoryGenerationEngine(
-        mid_term=MidTermMemoryStore(QdrantStorageAdapter(_LeakyVectorStore(existing))),
-        extractor=_Extractor(),
-        deduplicator=MemoryDeduplicator(DeduplicatorConfig()),
-    )
     request = GenerationRequest(
         context=GenerationContext(
             turns=[GenerationTurn(turn_id="turn-1", user_message="question", identity=from_actor)]
         ),
         write_focus=WriteFocus(content="new content") if active_write else None,
     )
-    outcomes = await engine.process(
-        request,
-        belong_to=belong_to,
-        from_actor=from_actor if active_write else system_actor_for_workspace(belong_to),
-    )
+    async with open_mid_term(tmp_path) as stack:
+        await stack.store.upsert(existing)
+        engine = MemoryGenerationEngine(
+            mid_term=stack.store,
+            extractor=_Extractor(),
+            deduplicator=MemoryDeduplicator(DeduplicatorConfig()),
+        )
+        outcomes = await engine.process(
+            request,
+            belong_to=belong_to,
+            from_actor=from_actor if active_write else system_actor_for_workspace(belong_to),
+        )
 
     assert [outcome.action for outcome in outcomes] == [
         GenerationAction.TOUCH if active_write else GenerationAction.CREATE
@@ -161,34 +150,6 @@ async def test_settle_skips_restricted_dedup_but_write_keeps_actor_visibility(
     assert atom.meta.provenance.contributing_agent_ids == (
         ("historical",) if active_write else ("agent-1",)
     )
-
-
-class _WritableVectorStore:
-    """外部 Qdrant 技术端口的内存替身，保留真实读写效果。"""
-
-    def __init__(self, memory: MemoryAtom) -> None:
-        self._memories = {memory.id: memory.model_copy(deep=True)}
-
-    async def search_memories(self, **_kwargs):
-        return [
-            {"memory": memory.model_copy(deep=True), "score": 0.9}
-            for memory in self._memories.values()
-        ]
-
-    async def get_memory_ids_by_alias(self, alias, *, limit, **_kwargs):
-        return [memory.id for memory in self._memories.values() if memory.index.alias == alias][
-            :limit
-        ]
-
-    async def upsert_memory(self, memory, **_kwargs):
-        self._memories[memory.id] = memory.model_copy(deep=True)
-
-    async def get_memory(self, key):
-        memory = self._memories.get(key.memory_id)
-        return memory.model_copy(deep=True) if memory is not None else None
-
-    async def get_memories_page(self, **_kwargs):
-        return [memory.model_copy(deep=True) for memory in self._memories.values()], None
 
 
 @pytest.mark.asyncio
@@ -211,7 +172,10 @@ async def test_settle_scan_persists_public_memory_without_merging_similar_privat
         ),
         payload=PayloadLayer(content="old private content"),
     )
-    mid_term = MidTermMemoryStore(QdrantStorageAdapter(_WritableVectorStore(private)))
+    records = SQLiteMemoryRecordStore(tmp_path / "memory.db")
+    await records.initialize()
+    mid_term = MidTermMemoryStore(records, InMemoryVectorIndex())
+    await mid_term.upsert(private)
     store = ShortTermMemoryStore(JsonlShortTermStorage(tmp_path / "topics"))
     artifacts = ArtifactStore(
         FilesystemArtifactStorageAdapter(root_dir=str(tmp_path / "artifacts"))
@@ -220,9 +184,6 @@ async def test_settle_scan_persists_public_memory_without_merging_similar_privat
         agent_profiles=AgentProfileStore(tmp_path / "agent_profiles"),
         short_term=store,
         mid_term=mid_term,
-        long_term=LongTermMemoryStore(
-            FileBasedStorageAdapter(archive_dir=str(tmp_path / "archive"))
-        ),
         artifact_store=artifacts,
     )
     bus = PatchouliBus()
@@ -295,3 +256,4 @@ async def test_settle_scan_persists_public_memory_without_merging_similar_privat
         assert len(await artifacts.list_by_memory(belong_to, str(public.id))) == 2
     finally:
         await controller.stop()
+        await records.close()

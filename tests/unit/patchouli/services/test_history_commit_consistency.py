@@ -10,7 +10,7 @@
 - 历史写入后不可变：提交后修改返回对象不影响已存历史。
 
 本文件使用真实 ``MemoryArtifactBuilder`` + ``ArtifactStore``（临时目录）与
-内存版 ``MidTermStoragePort``，不 mock 被测提交链本身。
+内存版中期存储，不 mock 被测提交链本身。
 """
 
 import asyncio
@@ -62,7 +62,7 @@ class _InMemoryMidTermPort:
         self.fail_upsert_for: set[str] = set()
         self.upsert_error: Exception = RuntimeError("canonical 写入失败（测试注入）")
 
-    async def upsert(self, memory: MemoryAtom, *, recompute_vectors: bool = True) -> None:
+    async def upsert(self, memory: MemoryAtom) -> None:
         if str(memory.id) in self.fail_upsert_for:
             raise self.upsert_error
         self.upsert_calls.append(memory)
@@ -130,9 +130,6 @@ class _InMemoryMidTermPort:
 
     async def delete(self, identity_scope: IdentityScope, memory_id: UUID) -> bool:
         return self._atoms.pop(self._make_key(identity_scope, memory_id), None) is not None
-
-    async def delete_by_key(self, key: WorkspaceMemoryKey) -> bool:
-        return self._atoms.pop(key, None) is not None
 
     async def search(
         self,

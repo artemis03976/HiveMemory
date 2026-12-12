@@ -1,14 +1,13 @@
 """
-MemoryLibrary — 三级存储协调层（书库）
+MemoryLibrary — 记忆存储协调层（书库）
 
-持有 ShortTermMemoryStore / MidTermMemoryStore / LongTermMemoryStore，
-负责各层之间的状态转移（archive / revive）。ArtifactStore 与 AgentProfileStore 也由它
-持有，但不在三层之中，不参与状态转移。
+持有 ShortTermMemoryStore 与 MidTermMemoryStore；ArtifactStore 与 AgentProfileStore 也由它
+持有，但不参与记忆的状态转移。
 
-状态转移协议：
+状态转移：
     短期 → 中期：由 Topic 结算触发的记忆生成驱动，Library 提供两端读写能力
-    中期 → 长期：MemoryLibrary.archive()  （纯数据搬运）
-    长期 → 中期：MemoryLibrary.revive()   （纯数据搬运）
+    中期 活跃 → 休眠：MemoryLibrary.archive()  （记录系统内切换状态，退出热检索）
+    中期 休眠 → 活跃：MemoryLibrary.revive()   （记录系统内切换状态，重新进入热检索）
 """
 
 from __future__ import annotations
@@ -16,12 +15,7 @@ from __future__ import annotations
 import logging
 from uuid import UUID
 
-from hivememory.core.models import (
-    MemoryEventLog,
-    MemoryEventType,
-    WorkspaceIdentity,
-    WorkspaceMemoryKey,
-)
+from hivememory.core.models import WorkspaceIdentity, WorkspaceMemoryKey
 from hivememory.memory_library.agent_profiles import AgentProfileStore
 from hivememory.memory_library.models import (
     StorageHealthComponent,
@@ -29,7 +23,6 @@ from hivememory.memory_library.models import (
 )
 from hivememory.memory_library.stores import (
     ArtifactStore,
-    LongTermMemoryStore,
     MidTermMemoryStore,
     ShortTermMemoryStore,
 )
@@ -39,12 +32,11 @@ logger = logging.getLogger(__name__)
 
 class MemoryLibrary:
     """
-    三级记忆书库。
+    记忆书库。
 
     图书馆隐喻:
-        short_term  — 工作台（内存 buffer，活跃话题）
-        mid_term    — 主书库（向量数据库，已入库记忆）
-        long_term   — 冷藏库（文件系统，低活跃度记忆）
+        short_term  — 工作台（活跃话题的日志）
+        mid_term    — 主书库（记录系统为真相，向量索引供检索；低活跃记忆在库中休眠）
         agent_profiles — 人偶图纸柜（每个 Agent Profile 一个文件，不是记忆）
     """
 
@@ -52,68 +44,47 @@ class MemoryLibrary:
         self,
         short_term: ShortTermMemoryStore,
         mid_term: MidTermMemoryStore,
-        long_term: LongTermMemoryStore,
         agent_profiles: AgentProfileStore,
         artifact_store: ArtifactStore | None = None,
     ) -> None:
         self.short_term = short_term
         self.mid_term = mid_term
-        self.long_term = long_term
         self.agent_profiles = agent_profiles
         self.artifact_store = artifact_store
         logger.info("MemoryLibrary 初始化完成")
 
-    # ========== 中期 → 长期（归档） ==========
-
     async def archive(self, key: WorkspaceMemoryKey) -> None:
-        """
-        将中期记忆迁移到冷存储。
-
-        流程: MidTermStore.get() → LongTermStore.persist() → MidTermStore.delete()
-        """
-        memory = await self.mid_term.get_by_key(key)
-        if memory is None:
-            raise ValueError(f"Memory {key.memory_id} not found in mid-term storage")
-        memory.payload.artifacts.events.append(MemoryEventLog(event_type=MemoryEventType.ARCHIVED))
-        await self.long_term.persist(memory)
-        await self.mid_term.delete_by_key(key)
-        logger.info("记忆已归档至冷存储: memory_id=%s", key.memory_id)
-
-    # ========== 长期 → 中期（复活） ==========
+        """低活跃记忆转为休眠、退出热检索；不存在或已休眠时抛 ``ValueError``。"""
+        await self.mid_term.archive(key)
+        logger.info("记忆已归档为休眠: memory_id=%s", key.memory_id)
 
     async def revive(
         self,
         belong_to: WorkspaceIdentity,
         memory_id: UUID,
     ) -> None:
-        """
-        从冷存储复活记忆到中期存储。
-
-        流程: LongTermStore.load() → MidTermStore.upsert() → LongTermStore.remove()
-        """
+        """休眠记忆转回活跃、重新进入热检索。"""
         key = WorkspaceMemoryKey(workspace_identity=belong_to, memory_id=memory_id)
-        memory = await self.long_term.load(key)
-        memory.payload.artifacts.events.append(MemoryEventLog(event_type=MemoryEventType.REVIVED))
-        # 复活重建必要索引：完整原子提交且重算向量，不视为内容修订。
-        await self.mid_term.upsert(memory, recompute_vectors=True)
-        await self.long_term.remove(key)
-        logger.info("记忆已从冷存储复活至向量库: memory_id=%s", memory_id)
+        await self.mid_term.revive(key)
+        logger.info("记忆已从休眠复活: memory_id=%s", memory_id)
+
+    async def is_archived(self, key: WorkspaceMemoryKey) -> bool:
+        """记忆是否已休眠。"""
+        return await self.mid_term.is_archived(key)
 
     async def delete(
         self,
         belong_to: WorkspaceIdentity,
         memory_id: UUID,
     ) -> bool:
-        """删除中期记忆（供公共路由绑定）。"""
-        deleted = await self.mid_term.delete(belong_to, memory_id)
-        return deleted
+        """显式删除中期记忆（供公共路由绑定）。"""
+        return await self.mid_term.delete(belong_to, memory_id)
 
     async def check_storage_health(self) -> StorageHealthReport:
         """返回完整记忆存储系统的健康报告。"""
         components = [
             await self.short_term.check_health(),
-            await self.mid_term.check_health(),
-            await self.long_term.check_health(),
+            *await self.mid_term.check_health(),
         ]
         if self.artifact_store is None:
             components.append(

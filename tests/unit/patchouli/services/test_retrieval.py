@@ -74,11 +74,8 @@ def _make_memory_library():
     library = Mock()
     library.short_term = Mock()
     library.mid_term = Mock()
-    library.long_term = Mock()
     library.mid_term.get_by_alias = AsyncMock()
     library.mid_term.patch_payload = AsyncMock()
-    library.long_term.query = AsyncMock()
-    library.long_term.is_archived = AsyncMock()
     return library
 
 

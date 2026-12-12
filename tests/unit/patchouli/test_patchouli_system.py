@@ -13,6 +13,7 @@ def _system_with_mocked_runtime() -> PatchouliSystem:
     system.runtime.start_memory_generation_queue = AsyncMock()
     system.runtime.resettle_retired_topics = AsyncMock()
     system.runtime.restore_saved_generation = AsyncMock()
+    system.runtime.close_storage = AsyncMock()
     system.runtime.local_routes_registered = False
     system.runtime.mount_local_routes = MagicMock()
     system._service = MagicMock()
@@ -86,3 +87,25 @@ async def test_stop_closes_topic_maintenance_before_draining_interactions():
     await system.stop()
 
     assert steps.mock_calls == [call.close_maintenance(), call.drain_interactions(timeout=None)]
+
+
+def _stoppable(system: PatchouliSystem) -> PatchouliSystem:
+    for name in ("shutdown_drain", "stop_memory_generation_queue", "stop_inference_workers"):
+        setattr(system.runtime, name, AsyncMock())
+    system.runtime.perception_familiar.close_maintenance = AsyncMock()
+    system._interaction_submission_queue.drain_all = AsyncMock()
+    system._interaction_submission_queue.stop = AsyncMock()
+    return system
+
+
+@pytest.mark.asyncio
+async def test_stop_closes_record_store_after_generation_queue_stops():
+    """生成队列排空期间仍在写记录系统：数据库在队列停止之后才关闭。"""
+    system = _stoppable(_system_with_mocked_runtime())
+    steps = MagicMock()
+    steps.attach_mock(system.runtime.stop_memory_generation_queue, "stop_generation")
+    steps.attach_mock(system.runtime.close_storage, "close_storage")
+
+    await system.stop()
+
+    assert steps.mock_calls == [call.stop_generation(), call.close_storage()]

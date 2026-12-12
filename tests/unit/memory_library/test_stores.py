@@ -1,142 +1,51 @@
-"""MidTermMemoryStore 门面参数透传与写前 alias 唯一性校验的单元测试。
+"""MidTermMemoryStore：记录系统为真相、向量索引按当前状态对账的协调行为。
 
-回归保护：``RetrievalFamiliar.get_memory`` 向 ``mid_term.get`` 传递
-``enforce_actor_visibility`` 关键字参数；store 门面曾不透传该参数导致
-GET 读取路径必然 TypeError（WRX-1 修复）。本文件同时锁定 get_by_alias
-与 search/scroll 的同构透传行为（list_memories 曾因门面 scroll/search
-缺参导致 /api/v1/memories 与 /api/v1/agents 全量 500），以及 ``upsert``
-在主后端写入前的 alias 唯一性兜底（第二层）。
+记录系统使用真实的 SQLite 实现，向量索引是内存替身（外部服务）。
 """
 
 from __future__ import annotations
 
 import asyncio
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 
-from hivememory.core.errors import MemoryAliasConflictError
+from hivememory.core.errors import MemoryAliasConflictError, StorageOfflineError
 from hivememory.core.models import (
     IndexLayer,
+    MemoryAccessPolicy,
     MemoryAtom,
     MemoryType,
+    MemoryVisibility,
     PayloadLayer,
     WorkspaceMemoryKey,
 )
-from hivememory.memory_library.ports import MidTermStoragePort
-from hivememory.memory_library.stores import MidTermMemoryStore
+from hivememory.memory_library import IndexSignature
 from hivememory.patchouli.contracts import MemoryListPage
 from hivememory.patchouli.services.retrieval import RetrievalFamiliar
-from hivememory.utils.time import utc_now
 from tests.helpers.memory import make_memory_metadata
+from tests.helpers.memory_store import InMemoryVectorIndex, open_mid_term
 from tests.helpers.workspace import make_identity_scope
 
-
-class _RecordingPort(MidTermStoragePort):
-    """记录 get/get_by_alias/search/scroll/count/patch_payload 收到的参数；其余方法不应被触达。"""
-
-    def __init__(self, *, name: str = "port", call_order: list[str] | None = None):
-        self.enforce_seen: list[bool] = []
-        self.name = name
-        self.call_order = call_order if call_order is not None else []
-        self.patch_calls: list[tuple[WorkspaceMemoryKey, dict]] = []
-        self.patch_result: object | None = None
-        # alias -> 当前占用者 memory_id 列表；缺省视为空闲。
-        self.alias_holders: dict[str, list] = {}
-
-    async def list_alias_holders(self, workspace_identity, alias, *, limit):
-        return list(self.alias_holders.get(alias, []))[:limit]
-
-    async def get(self, belong_to, memory_id, *, from_actor, enforce_actor_visibility=True):
-        self.enforce_seen.append(enforce_actor_visibility)
-        return None
-
-    async def get_by_alias(self, belong_to, alias, *, from_actor, enforce_actor_visibility=True):
-        self.enforce_seen.append(enforce_actor_visibility)
-        return None
-
-    async def get_by_key(self, key):  # pragma: no cover
-        raise AssertionError("not expected")
-
-    async def patch_payload(self, key, patch):
-        self.patch_calls.append((key, dict(patch)))
-        self.call_order.append(f"{self.name}:patch_payload")
-        return self.patch_result
-
-    async def upsert(self, memory, *, recompute_vectors=True):  # pragma: no cover
-        raise AssertionError("not expected")
-
-    async def delete(self, identity_scope, memory_id):  # pragma: no cover
-        raise AssertionError("not expected")
-
-    async def delete_by_key(self, key):  # pragma: no cover
-        raise AssertionError("not expected")
-
-    async def search(
-        self,
-        identity_scope,
-        query,
-        top_k,
-        filters=None,
-        mode="dense",
-        score_threshold=0.0,
-        *,
-        from_actor,
-        enforce_actor_visibility=True,
-    ):
-        self.enforce_seen.append(enforce_actor_visibility)
-        return []
-
-    async def scroll(
-        self,
-        identity_scope,
-        filters=None,
-        limit=100,
-        *,
-        cursor=None,
-        from_actor,
-        enforce_actor_visibility=True,
-    ):
-        self.enforce_seen.append(enforce_actor_visibility)
-        return [], None
-
-    async def count(
-        self, identity_scope, filters=None, *, from_actor, enforce_actor_visibility=True
-    ):
-        self.enforce_seen.append(enforce_actor_visibility)
-        return 0
-
-    async def list_all_for_maintenance(self):  # pragma: no cover
-        raise AssertionError("not expected")
+SCOPE = make_identity_scope(user_id="u1", agent_id="reader")
+WORKSPACE = SCOPE.workspace_identity
+READER = SCOPE.actor_identity
 
 
-class _MutatingPort(_RecordingPort):
-    """在记录端口之上支持成功的 upsert，或按 fail_with 注入可变操作失败。"""
-
-    def __init__(self, *, fail_with: Exception | None = None, **kwargs):
-        super().__init__(**kwargs)
-        self.fail_with = fail_with
-        self.upsert_calls: list[MemoryAtom] = []
-
-    async def upsert(self, memory, *, recompute_vectors=True):
-        if self.fail_with is not None:
-            raise self.fail_with
-        self.upsert_calls.append(memory)
-        self.call_order.append(f"{self.name}:upsert")
-
-    async def patch_payload(self, key, patch):
-        if self.fail_with is not None:
-            raise self.fail_with
-        return await super().patch_payload(key, patch)
-
-
-def _memory_atom(alias: str | None = None) -> MemoryAtom:
+def _memory(
+    alias: str | None = None,
+    *,
+    title: str = "Test",
+    visibility: MemoryVisibility = MemoryVisibility.PUBLIC,
+    source_agent_id: str = "writer",
+) -> MemoryAtom:
     return MemoryAtom(
-        id=uuid4(),
-        meta=make_memory_metadata(source_agent_id="agent1", user_id="user1"),
+        meta=make_memory_metadata(
+            source_agent_id=source_agent_id, user_id="u1", visibility=visibility
+        ),
         index=IndexLayer(
-            title="Secondary failure probe",
-            summary="Memory used to assert secondary failure propagation",
+            title=title,
+            summary="Summary for the test memory",
             tags=["test"],
             memory_type=MemoryType.FACT,
             alias=alias,
@@ -145,181 +54,421 @@ def _memory_atom(alias: str | None = None) -> MemoryAtom:
     )
 
 
-def test_store_forwards_enforce_flag_for_point_read():
-    """门面必须把 enforce_actor_visibility 透传给底层 port。"""
-    port = _RecordingPort()
-    store = MidTermMemoryStore(port)
-    scope = make_identity_scope()
+def _key(memory: MemoryAtom) -> WorkspaceMemoryKey:
+    return WorkspaceMemoryKey(workspace_identity=memory.workspace_identity, memory_id=memory.id)
 
-    asyncio.run(
-        store.get(
-            scope.workspace_identity,
-            uuid4(),
-            from_actor=scope.actor_identity,
-            enforce_actor_visibility=False,
+
+async def _until_committed(stack, memory: MemoryAtom, policy: MemoryAccessPolicy) -> None:
+    """轮询到记录系统中出现新的读取策略为止（有界）。"""
+    for _ in range(200):
+        current = await stack.records.get_active(_key(memory))
+        if current is not None and current.meta.access_policy == policy:
+            return
+        await asyncio.sleep(0.01)
+    raise AssertionError("读取策略的修改没有提交")
+
+
+class _GatedVectorWrites(InMemoryVectorIndex):
+    """第一次写向量时停在门口，直到测试放行；用来让较早的同步晚于较晚的提交完成。"""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.entered = asyncio.Event()
+        self.release = asyncio.Event()
+        self._gated = False
+
+    async def write_with_vectors(self, memory, signature) -> None:
+        if not self._gated:
+            self._gated = True
+            self.entered.set()
+            await self.release.wait()
+        await super().write_with_vectors(memory, signature)
+
+
+# ========== 存储与索引分离 ==========
+
+
+@pytest.mark.asyncio
+async def test_exact_reads_and_writes_work_while_index_offline(tmp_path):
+    """索引离线时写入仍落进记录系统，精确读、列表与计数照常；写入不报错。"""
+    async with open_mid_term(tmp_path) as stack:
+        memory = _memory("fact_offline")
+        stack.index.fail_with = StorageOfflineError(details={"operation": "test"})
+
+        await stack.store.upsert(memory)
+
+        assert (await stack.store.get(WORKSPACE, memory.id, from_actor=READER)).id == memory.id
+        assert (
+            await stack.store.get_by_alias(WORKSPACE, "fact_offline", from_actor=READER)
+        ).id == memory.id
+        page, _ = await stack.store.scroll(WORKSPACE, from_actor=READER)
+        assert [atom.id for atom in page] == [memory.id]
+        assert await stack.store.count(WORKSPACE, from_actor=READER) == 1
+
+
+@pytest.mark.asyncio
+async def test_search_fails_explicitly_while_index_offline(tmp_path):
+    """语义检索不以空列表伪装“没有相关记忆”：索引离线时错误照常传播。"""
+    async with open_mid_term(tmp_path) as stack:
+        await stack.store.upsert(_memory())
+        stack.index.fail_with = StorageOfflineError(details={"operation": "test"})
+
+        with pytest.raises(StorageOfflineError):
+            await stack.store.search(WORKSPACE, "query", 5, from_actor=READER)
+
+
+@pytest.mark.asyncio
+async def test_search_rechecks_candidates_against_the_record_store(tmp_path):
+    """索引给出的候选在记录系统中复核：已删除的键与发起者不可读的记忆都不返回。"""
+    async with open_mid_term(tmp_path) as stack:
+        visible = _memory("fact_visible")
+        private = _memory("fact_private", visibility=MemoryVisibility.PRIVATE)
+        deleted = _memory("fact_deleted")
+        for memory in (visible, private, deleted):
+            await stack.store.upsert(memory)
+        # 索引滞后：删除没有同步进索引，点还在。
+        stack.index.fail_with = StorageOfflineError(details={"operation": "test"})
+        await stack.store.delete(WORKSPACE, deleted.id)
+        stack.index.fail_with = None
+
+        hits = await stack.store.search(WORKSPACE, "query", 10, from_actor=READER)
+
+        assert [hit["memory"].id for hit in hits] == [visible.id]
+
+
+@pytest.mark.asyncio
+async def test_actor_visibility_is_enforced_unless_management_read(tmp_path):
+    """记录系统的读取按读取策略复核；管理读取跳过 actor 策略、仍看到全部。"""
+    async with open_mid_term(tmp_path) as stack:
+        private = _memory("fact_private", visibility=MemoryVisibility.PRIVATE)
+        await stack.store.upsert(private)
+
+        assert await stack.store.get(WORKSPACE, private.id, from_actor=READER) is None
+        assert await stack.store.count(WORKSPACE, from_actor=READER) == 0
+        managed = await stack.store.get(
+            WORKSPACE, private.id, from_actor=READER, enforce_actor_visibility=False
         )
-    )
-    asyncio.run(
-        store.get_by_alias(
-            scope.workspace_identity,
-            "alias",
-            from_actor=scope.actor_identity,
-            enforce_actor_visibility=False,
+        assert managed.id == private.id
+        assert (
+            await stack.store.count(WORKSPACE, from_actor=READER, enforce_actor_visibility=False)
+            == 1
         )
-    )
-
-    assert port.enforce_seen == [False, False]
 
 
-def test_store_forwards_enforce_flag_for_search_scroll_and_count():
-    """门面 search/scroll/count 同样必须透传 enforce_actor_visibility。"""
-    port = _RecordingPort()
-    store = MidTermMemoryStore(port)
-    scope = make_identity_scope()
+@pytest.mark.asyncio
+async def test_scroll_cursor_walks_every_memory_once(tmp_path):
+    """跟随 next_cursor 翻页不重不漏地取完全部活跃记忆，游标是 UUID 字符串。"""
+    async with open_mid_term(tmp_path) as stack:
+        memories = [_memory(title=f"m{i}") for i in range(5)]
+        for memory in memories:
+            await stack.store.upsert(memory)
 
-    asyncio.run(
-        store.search(
-            scope.workspace_identity,
-            "query",
-            from_actor=scope.actor_identity,
-            top_k=5,
-            enforce_actor_visibility=False,
-        )
-    )
-    asyncio.run(
-        store.scroll(
-            scope.workspace_identity,
-            from_actor=scope.actor_identity,
-            limit=10,
-            enforce_actor_visibility=False,
-        )
-    )
-    asyncio.run(
-        store.count(
-            scope.workspace_identity,
-            from_actor=scope.actor_identity,
-            enforce_actor_visibility=False,
-        )
-    )
+        seen, cursor = [], None
+        while True:
+            page, cursor = await stack.store.scroll(
+                WORKSPACE, limit=2, cursor=cursor, from_actor=READER
+            )
+            seen.extend(atom.id for atom in page)
+            if cursor is None:
+                break
+            assert str(UUID(cursor)) == cursor
 
-    assert port.enforce_seen == [False, False, False]
+        assert sorted(seen) == sorted(memory.id for memory in memories)
 
 
-def test_store_forwards_patch_payload_to_primary_and_secondary():
-    """patch_payload 必须把同一 patch 沿顺序转发 primary 与全部 secondary。"""
-    call_order: list[str] = []
-    primary = _RecordingPort(name="primary", call_order=call_order)
-    secondary = _RecordingPort(name="secondary", call_order=call_order)
-    store = MidTermMemoryStore(primary, secondary=[secondary])
-    scope = make_identity_scope()
-    memory_id = uuid4()
-    key = WorkspaceMemoryKey(workspace_identity=scope.workspace_identity, memory_id=memory_id)
-    patch = {
-        "meta.lifecycle.access_count": 4,
-        "meta.lifecycle.last_accessed_at": utc_now(),
-    }
-
-    result = asyncio.run(store.patch_payload(key, patch))
-
-    assert primary.patch_calls == [(key, patch)]
-    assert secondary.patch_calls == [(key, patch)]
-    assert call_order == ["primary:patch_payload", "secondary:patch_payload"]
-    assert result is primary.patch_result, "门面应返回 primary 的 patch_payload 结果"
+# ========== alias ==========
 
 
-def test_store_propagates_secondary_failure_for_upsert_and_patch():
-    """primary 成功后 secondary 失败时，门面必须让错误按序直接传播（不吞）。"""
-    primary = _MutatingPort(name="primary")
-    secondary = _MutatingPort(name="secondary", fail_with=RuntimeError("secondary down"))
-    store = MidTermMemoryStore(primary, secondary=[secondary])
-    memory = _memory_atom()
-    scope = make_identity_scope()
-    key = WorkspaceMemoryKey(workspace_identity=scope.workspace_identity, memory_id=memory.id)
-    patch = {"meta.lifecycle.access_count": 1}
+@pytest.mark.asyncio
+async def test_duplicate_alias_in_same_workspace_is_rejected_without_write(tmp_path):
+    """第二条同名记忆写入被拒绝：既有记录不变，新记录不落库也不进索引。"""
+    async with open_mid_term(tmp_path) as stack:
+        first, second = _memory("fact_shared"), _memory("fact_shared")
+        await stack.store.upsert(first)
 
-    with pytest.raises(RuntimeError, match="secondary down"):
-        asyncio.run(store.upsert(memory))
-    # primary 已成功写入，secondary 失败不被吞掉、也不回滚 primary。
-    assert primary.upsert_calls == [memory]
-    assert secondary.upsert_calls == []
+        with pytest.raises(MemoryAliasConflictError) as exc_info:
+            await stack.store.upsert(second)
 
-    with pytest.raises(RuntimeError, match="secondary down"):
-        asyncio.run(store.patch_payload(key, patch))
-    assert primary.patch_calls == [(key, patch)]
-    assert secondary.patch_calls == []
-    # 两次调用都是 primary 先执行、错误由 secondary 抛出。
-    assert primary.call_order == ["primary:upsert", "primary:patch_payload"]
+        assert exc_info.value.details["conflicting_memory_id"] == str(first.id)
+        assert await stack.store.get_by_key(_key(second)) is None
+        assert _key(second) not in stack.index.points
+        resolved = await stack.store.get_by_alias(WORKSPACE, "fact_shared", from_actor=READER)
+        assert resolved.id == first.id
 
 
-def test_store_upsert_rejects_alias_held_by_another_memory_without_writing():
-    """alias 已被同 Workspace 其他记忆占用时拒绝提交，primary 与 secondary 都不写入。
+@pytest.mark.asyncio
+async def test_alias_starting_with_topic_handle_prefix_is_rejected_without_write(tmp_path):
+    """以 ``topic:`` 开头的 alias 会被读取当成话题句柄：写入被拒绝，原因是 alias 被保留。"""
+    async with open_mid_term(tmp_path) as stack:
+        with pytest.raises(MemoryAliasConflictError) as exc_info:
+            await stack.store.upsert(_memory("topic:notes"))
 
-    捕获写前校验缺失、或校验放在主后端写入之后导致重名已落库的缺陷。
+        assert exc_info.value.details["reason"] == "alias_reserved"
+        assert await stack.store.list_alias_holders(WORKSPACE, "topic:notes") == []
+
+
+@pytest.mark.asyncio
+async def test_private_memory_still_occupies_alias(tmp_path):
+    """对写入方不可见的 PRIVATE 记忆同样占用 alias。
+
+    捕获占用查询叠加 actor 读取策略、只看见可见子集而放行重名的缺陷。
     """
-    primary = _MutatingPort(name="primary")
-    secondary = _MutatingPort(name="secondary")
-    store = MidTermMemoryStore(primary, secondary=[secondary])
-    memory = _memory_atom(alias="fact_shared")
-    holder_id = uuid4()
-    primary.alias_holders["fact_shared"] = [holder_id]
+    async with open_mid_term(tmp_path) as stack:
+        await stack.store.upsert(_memory("fact_private", visibility=MemoryVisibility.PRIVATE))
 
-    with pytest.raises(MemoryAliasConflictError) as exc_info:
-        asyncio.run(store.upsert(memory))
-
-    assert exc_info.value.details["reason"] == "alias_occupied"
-    assert exc_info.value.details["conflicting_memory_id"] == str(holder_id)
-    assert primary.upsert_calls == []
-    assert secondary.upsert_calls == []
+        with pytest.raises(MemoryAliasConflictError):
+            await stack.store.upsert(_memory("fact_private", source_agent_id="other"))
 
 
-def test_store_upsert_allows_memory_that_already_holds_its_alias():
-    """保留原 alias 的内容更新：自身占用不算冲突，提交正常写入。
+@pytest.mark.asyncio
+async def test_alias_ownership_follows_current_canonical_record(tmp_path):
+    """保留原 alias 的更新可提交；改名后旧 alias 被释放，可由其他记忆使用。"""
+    async with open_mid_term(tmp_path) as stack:
+        memory = _memory("fact_old")
+        await stack.store.upsert(memory)
+        memory.payload.content = "v2"
+        await stack.store.upsert(memory)
+        memory.index.alias = "fact_new"
+        await stack.store.upsert(memory)
+        successor = _memory("fact_old")
+        await stack.store.upsert(successor)
 
-    捕获把自身也计为占用者、导致任何带 alias 的记忆都无法再更新的缺陷。
-    """
-    primary = _MutatingPort(name="primary")
-    store = MidTermMemoryStore(primary)
-    memory = _memory_atom(alias="fact_owned")
-    primary.alias_holders["fact_owned"] = [memory.id]
-
-    asyncio.run(store.upsert(memory))
-
-    assert primary.upsert_calls == [memory]
+        old = await stack.store.get_by_alias(WORKSPACE, "fact_old", from_actor=READER)
+        renamed = await stack.store.get_by_alias(WORKSPACE, "fact_new", from_actor=READER)
+        assert old.id == successor.id
+        assert (renamed.id, renamed.payload.content) == (memory.id, "v2")
 
 
-def test_retrieval_familiar_get_memory_does_not_raise_type_error():
-    """回归：familiar.get_memory 携带 enforce 参数经门面调用不再 TypeError。"""
-    port = _RecordingPort()
-    familiar = RetrievalFamiliar(
-        engine=object(), memory_library=type("_Lib", (), {"mid_term": MidTermMemoryStore(port)})()
-    )
+@pytest.mark.asyncio
+async def test_archive_releases_alias_and_revive_into_occupied_alias_fails(tmp_path):
+    """归档即释放 alias；alias 已被新记忆占用时 revive 显式失败，记忆仍然休眠。"""
+    async with open_mid_term(tmp_path) as stack:
+        archived = _memory("fact_reused")
+        await stack.store.upsert(archived)
+        await stack.store.archive(_key(archived))
+        await stack.store.upsert(_memory("fact_reused"))
 
-    result = asyncio.run(
-        familiar.get_memory(
-            uuid4(),
-            belong_to=make_identity_scope().workspace_identity,
-            from_actor=make_identity_scope().actor_identity,
+        with pytest.raises(MemoryAliasConflictError):
+            await stack.store.revive(_key(archived))
+
+        assert await stack.store.is_archived(_key(archived)) is True
+
+
+# ========== 冷热状态 ==========
+
+
+@pytest.mark.asyncio
+async def test_archive_moves_memory_out_of_hot_retrieval_and_revive_brings_it_back(tmp_path):
+    """归档后记忆退出索引与读取、只按 ID 可知已休眠；复活后重新入索引并可读。"""
+    async with open_mid_term(tmp_path) as stack:
+        memory = _memory("fact_cold")
+        await stack.store.upsert(memory)
+
+        await stack.store.archive(_key(memory))
+
+        assert _key(memory) not in stack.index.points
+        assert await stack.store.get_by_key(_key(memory)) is None
+        assert await stack.store.is_archived(_key(memory)) is True
+
+        await stack.store.revive(_key(memory))
+
+        assert _key(memory) in stack.index.points
+        assert (await stack.store.get_by_key(_key(memory))).id == memory.id
+
+
+# ========== 合并 ==========
+
+
+@pytest.mark.asyncio
+async def test_commit_merge_updates_retained_and_removes_absorbed_together(tmp_path):
+    """合并在一个事务内写回保留记忆、删除被吸收记忆，索引随之更新。"""
+    async with open_mid_term(tmp_path) as stack:
+        retained, absorbed = _memory("fact_kept"), _memory("fact_absorbed")
+        await stack.store.upsert(retained)
+        await stack.store.upsert(absorbed)
+        retained.payload.content = "merged"
+
+        await stack.store.commit_merge(retained, _key(absorbed))
+
+        assert (await stack.store.get_by_key(_key(retained))).payload.content == "merged"
+        assert await stack.store.get_by_key(_key(absorbed)) is None
+        assert _key(absorbed) not in stack.index.points
+
+
+@pytest.mark.asyncio
+async def test_commit_merge_changes_nothing_when_absorbed_is_gone(tmp_path):
+    """被吸收的记忆已不存在时合并失败，保留记忆的写回一并回滚。"""
+    async with open_mid_term(tmp_path) as stack:
+        retained = _memory("fact_kept")
+        await stack.store.upsert(retained)
+        retained.payload.content = "merged"
+        missing = WorkspaceMemoryKey(workspace_identity=WORKSPACE, memory_id=uuid4())
+
+        with pytest.raises(ValueError, match="被吸收的记忆已不存在"):
+            await stack.store.commit_merge(retained, missing)
+
+        assert (await stack.store.get_by_key(_key(retained))).payload.content == "content"
+
+
+# ========== 局部更新 ==========
+
+
+@pytest.mark.asyncio
+async def test_lifecycle_only_patch_does_not_touch_the_index(tmp_path):
+    """访问计数这类不在投影中的动态字段只写记录系统，索引离线也不影响。"""
+    async with open_mid_term(tmp_path) as stack:
+        memory = _memory()
+        await stack.store.upsert(memory)
+        stack.index.fail_with = StorageOfflineError(details={"operation": "test"})
+
+        patched = await stack.store.patch_payload(_key(memory), {"meta.lifecycle.access_count": 7})
+
+        assert patched.meta.lifecycle.access_count == 7
+        assert (await stack.store.get_by_key(_key(memory))).meta.lifecycle.access_count == 7
+
+
+@pytest.mark.asyncio
+async def test_projection_patch_updates_index_without_recomputing_vectors(tmp_path):
+    """读取策略或置信度改变时只改索引投影，不重算向量。"""
+    async with open_mid_term(tmp_path) as stack:
+        memory = _memory()
+        await stack.store.upsert(memory)
+        policy = MemoryAccessPolicy(visibility=MemoryVisibility.PRIVATE, target_agent_id="reader")
+
+        await stack.store.patch_payload(_key(memory), {"meta.access_policy": policy})
+
+        point, signature = stack.index.points[_key(memory)]
+        assert point.meta.access_policy == policy
+        assert signature == stack.index.signature(await stack.store.get_by_key(_key(memory)))
+        assert stack.index.vector_writes == 1
+
+
+@pytest.mark.asyncio
+async def test_patch_rejects_paths_outside_the_whitelist(tmp_path):
+    """白名单之外的路径以 ValueError 拒绝，记录不变。"""
+    async with open_mid_term(tmp_path) as stack:
+        memory = _memory()
+        await stack.store.upsert(memory)
+
+        with pytest.raises(ValueError, match="不允许的字段路径"):
+            await stack.store.patch_payload(_key(memory), {"index.title": "changed"})
+
+        assert (await stack.store.get_by_key(_key(memory))).index.title == "Test"
+
+
+# ========== 同步顺序与对账 ==========
+
+
+@pytest.mark.asyncio
+async def test_earlier_sync_does_not_overwrite_a_later_commit(tmp_path):
+    """较早发起、较晚完成的同步不会把索引改回旧状态：最后写进索引的是最新的行。"""
+    index = _GatedVectorWrites()
+    async with open_mid_term(tmp_path, index=index) as stack:
+        memory = _memory()
+        first = asyncio.create_task(stack.store.upsert(memory))
+        await index.entered.wait()
+        policy = MemoryAccessPolicy(visibility=MemoryVisibility.PRIVATE, target_agent_id="reader")
+        second = asyncio.create_task(
+            stack.store.patch_payload(_key(memory), {"meta.access_policy": policy})
         )
-    )
+        await _until_committed(stack, memory, policy)
+        # 给较晚的同步留出机会：它若不与较早的同步串行，就会在此期间先写完。
+        await asyncio.sleep(0.05)
+        index.release.set()
+        await asyncio.gather(first, second)
 
-    assert result is None
-    assert port.enforce_seen == [True]
+        point, _ = index.points[_key(memory)]
+        assert point.meta.access_policy == policy
 
 
-def test_retrieval_familiar_list_memories_scroll_does_not_raise_type_error():
-    """回归：familiar.list_memories 无 query 走 scroll，经门面不再 TypeError。"""
-    port = _RecordingPort()
-    familiar = RetrievalFamiliar(
-        engine=object(), memory_library=type("_Lib", (), {"mid_term": MidTermMemoryStore(port)})()
-    )
+@pytest.mark.asyncio
+async def test_reconcile_restores_missing_fixes_stale_and_removes_orphan_points(tmp_path):
+    """对账让索引与记录系统一致：补上缺的点、修正过时的签名、删掉多出的点。"""
+    async with open_mid_term(tmp_path) as stack:
+        missing, stale = _memory(title="missing"), _memory(title="stale")
+        await stack.store.upsert(stale)
+        stack.index.fail_with = StorageOfflineError(details={"operation": "test"})
+        await stack.store.upsert(missing)
+        stack.index.fail_with = None
+        stack.index.points[_key(stale)] = (stale, IndexSignature("old", "old"))
+        orphan = _memory(title="orphan")
+        stack.index.points[_key(orphan)] = (orphan, stack.index.signature(orphan))
 
-    result = asyncio.run(
-        familiar.list_memories(
-            belong_to=make_identity_scope().workspace_identity,
-            from_actor=make_identity_scope().actor_identity,
-            enforce_actor_visibility=False,
+        await stack.store.reconcile()
+
+        assert set(stack.index.points) == {_key(missing), _key(stale)}
+        for memory in (missing, stale):
+            assert stack.index.points[_key(memory)][1] == stack.index.signature(memory)
+
+
+@pytest.mark.asyncio
+async def test_successful_sync_after_a_failure_reconciles_the_backlog(tmp_path):
+    """同步失败留下的差异在下一次成功的同步之后补齐，不必等维护任务。"""
+    async with open_mid_term(tmp_path) as stack:
+        missed = _memory(title="missed")
+        stack.index.fail_with = StorageOfflineError(details={"operation": "test"})
+        await stack.store.upsert(missed)
+        stack.index.fail_with = None
+
+        await stack.store.upsert(_memory(title="next"))
+
+        assert _key(missed) in stack.index.points
+
+
+@pytest.mark.asyncio
+async def test_model_change_rebuilds_index_and_blocks_search_until_reconciled(tmp_path):
+    """嵌入模型与登记的不同：重建索引，对账完成前检索显式失败，完成后恢复并登记新模型。"""
+    async with open_mid_term(tmp_path) as stack:
+        memory = _memory()
+        await stack.store.upsert(memory)
+        await stack.records.set_meta("vector_index_model", "old-model")
+
+        await stack.store.prepare_index()
+
+        assert stack.index.recreated == 1
+        with pytest.raises(StorageOfflineError):
+            await stack.store.search(WORKSPACE, "query", 5, from_actor=READER)
+
+        await stack.store.reconcile()
+
+        hits = await stack.store.search(WORKSPACE, "query", 5, from_actor=READER)
+        assert [hit["memory"].id for hit in hits] == [memory.id]
+        assert await stack.records.get_meta("vector_index_model") == stack.index.model_id
+
+
+@pytest.mark.asyncio
+async def test_empty_index_with_active_memories_is_rebuilt(tmp_path):
+    """索引被清空而记录系统中有记忆时进入重建，不重建集合，对账后检索恢复。"""
+    async with open_mid_term(tmp_path) as stack:
+        memory = _memory()
+        await stack.store.upsert(memory)
+        await stack.records.set_meta("vector_index_model", stack.index.model_id)
+        stack.index.points.clear()
+
+        await stack.store.prepare_index()
+
+        assert stack.index.recreated == 0
+        with pytest.raises(StorageOfflineError):
+            await stack.store.search(WORKSPACE, "query", 5, from_actor=READER)
+        await stack.store.reconcile()
+        assert _key(memory) in stack.index.points
+
+
+# ========== 调用方的参数兼容 ==========
+
+
+@pytest.mark.asyncio
+async def test_retrieval_familiar_reads_through_the_store(tmp_path):
+    """回归：familiar 的点读与无 query 列表带 enforce 参数经门面调用，不因签名不符而失败。"""
+    async with open_mid_term(tmp_path) as stack:
+        familiar = RetrievalFamiliar(
+            engine=object(), memory_library=type("_Lib", (), {"mid_term": stack.store})()
         )
-    )
 
-    assert result == MemoryListPage(memories=(), next_cursor=None, total=0)
-    assert port.enforce_seen == [False, False]
+        missing = await familiar.get_memory(uuid4(), belong_to=WORKSPACE, from_actor=READER)
+        page = await familiar.list_memories(
+            belong_to=WORKSPACE, from_actor=READER, enforce_actor_visibility=False
+        )
+
+        assert missing is None
+        assert page == MemoryListPage(memories=(), next_cursor=None, total=0)

@@ -384,6 +384,11 @@ class PatchouliRuntime:
         )
 
     @property
+    def record_store_path(self) -> Path:
+        """中期记忆记录系统的数据库文件；相对路径按工作目录（数据根）解析。"""
+        return Path(self._patchouli_config.record_store.db_path)
+
+    @property
     def saved_generation_path(self) -> Path:
         """关闭时保存未执行生成工作的文件；相对路径按工作目录（数据根）解析。"""
         return Path(self._patchouli_config.shutdown.pending_work_file)
@@ -457,34 +462,28 @@ class PatchouliRuntime:
         if reranker_config.enabled:
             self.reranker_service = get_fast_embed_reranker_service(config=reranker_config)
 
-        # MemoryLibrary：三层存储协调层，在引擎构建前初始化以便注入
+        # MemoryLibrary：记忆存储协调层，在引擎构建前初始化以便注入
         self.memory_library = self._build_memory_library()
 
     def _build_memory_library(self) -> MemoryLibrary:
-        """构建 MemoryLibrary（三层存储协调层）"""
+        """构建 MemoryLibrary：短期话题日志、中期记录系统与派生向量索引、Artifact 与 Agent Profile"""
         from hivememory.memory_library import (
             AgentProfileStore,
-            FileBasedStorageAdapter,
             JsonlShortTermStorage,
-            LongTermMemoryStore,
             MemoryLibrary,
             MidTermMemoryStore,
-            QdrantStorageAdapter,
+            QdrantVectorIndex,
             ShortTermMemoryStore,
+            SQLiteMemoryRecordStore,
         )
 
         short_term = ShortTermMemoryStore(JsonlShortTermStorage(self.topic_dir))
+        self.record_store = SQLiteMemoryRecordStore(self.record_store_path)
+        self.vector_index = QdrantVectorIndex(self.storage)
         mid_term = MidTermMemoryStore(
-            primary=QdrantStorageAdapter(self.storage),
+            record_store=self.record_store,
+            vector_index=self.vector_index,
             change_publisher=MemoryChangePublisher(self._local_bus),
-        )
-
-        archiver_config = self._patchouli_config.lifecycle.archiver
-        long_term = LongTermMemoryStore(
-            port=FileBasedStorageAdapter(
-                archive_dir=archiver_config.archive_dir,
-                compress=archiver_config.compression,
-            )
         )
 
         artifact_config = self._patchouli_config.artifacts
@@ -505,7 +504,6 @@ class PatchouliRuntime:
         return MemoryLibrary(
             short_term=short_term,
             mid_term=mid_term,
-            long_term=long_term,
             agent_profiles=AgentProfileStore(self._patchouli_config.agent_profiles.root_dir),
             artifact_store=artifact_store,
         )
@@ -840,7 +838,13 @@ class PatchouliRuntime:
         return report.healthy
 
     async def ensure_storage_ready(self) -> None:
+        """启动时等 Qdrant 就绪，再打开中期记忆的记录系统。"""
         await self.storage.ensure_ready()
+        await self.record_store.initialize()
+
+    async def close_storage(self) -> None:
+        """关闭记录系统：合并 WAL 并释放数据库文件；在生成队列停止之后调用。"""
+        await self.record_store.close()
 
 
 __all__ = [

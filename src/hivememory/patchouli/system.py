@@ -257,6 +257,8 @@ class PatchouliSystem(SubsystemProtocol):
         # 队列停止后任务都已有终态；关闭时保存的工作不写进历史，下次启动后继续执行。
         self.runtime.save_task_history()
         await self.runtime.stop_inference_workers()
+        # 生成队列已停止，之后不再有写入记录系统的工作。
+        await self.runtime.close_storage()
 
         self._bridge.unmount()
 

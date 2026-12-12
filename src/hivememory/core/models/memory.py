@@ -389,31 +389,6 @@ class MemoryAtom(BaseModel):
         alias = alias[:40]
         return f"{type_prefix}_{alias}"
 
-    def to_qdrant_payload(self) -> dict[str, Any]:
-        """
-        转换为 Qdrant Payload 格式，并原子投影 Workspace 索引字段。
-
-        平铺字段只服务存储预过滤；领域读取仍以 ``workspace_identity`` 为准。
-        """
-        meta_payload = self.meta.model_dump()
-        workspace = self.workspace_identity
-        meta_payload.update(
-            {
-                "owner_user_id": workspace.owner_user_id,
-                "workspace_key": workspace.workspace_key,
-                "workspace_id": workspace.workspace_id,
-            }
-        )
-        return {
-            "schema_version": self.schema_version,
-            "id": str(self.id),
-            "meta": meta_payload,
-            "index": {
-                **self.index.model_dump(),
-            },
-            "payload": self.payload.model_dump(),
-        }
-
     model_config = ConfigDict(
         validate_assignment=True,
         json_schema_extra={

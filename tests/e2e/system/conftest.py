@@ -24,7 +24,6 @@ from hivememory.config.patchouli import (
     ReinforcementEngineConfig,
     VitalityCalculatorConfig,
 )
-from hivememory.core.models import MemoryAtom, MemoryLifecycleState
 from hivememory.engines.artifacts.engine import ArtifactEngine
 from hivememory.engines.generation.deduplicator import MemoryDeduplicator
 from hivememory.engines.generation.edits import OutputRetry
@@ -42,14 +41,12 @@ from hivememory.gateway.contracts import GatewayPublicRoutes
 from hivememory.gateway.runtime import GatewayRuntime
 from hivememory.gateway.service import GatewayService
 from hivememory.memory_library.adapters.artifact import FilesystemArtifactStorageAdapter
-from hivememory.memory_library.adapters.long_term import FileBasedStorageAdapter
-from hivememory.memory_library.adapters.mid_term import QdrantStorageAdapter
 from hivememory.memory_library.adapters.short_term import JsonlShortTermStorage
+from hivememory.memory_library.adapters.sqlite_record_store import SQLiteMemoryRecordStore
 from hivememory.memory_library.agent_profiles import AgentProfileStore
 from hivememory.memory_library.library import MemoryLibrary
 from hivememory.memory_library.stores import (
     ArtifactStore,
-    LongTermMemoryStore,
     MidTermMemoryStore,
     ShortTermMemoryStore,
 )
@@ -75,55 +72,32 @@ from hivememory.patchouli.services.perception import PerceptionFamiliar
 from hivememory.patchouli.services.retrieval import RetrievalFamiliar
 from hivememory.patchouli.services.topic_working_set import TopicWorkingSet
 from tests.helpers.generation_bus import make_request_preparer
+from tests.helpers.memory_store import InMemoryVectorIndex
 
 
-class _VectorStore:
-    """外部向量服务的内存替身，真实 adapter 继续执行归属和读取策略校验。"""
+class _VectorStore(InMemoryVectorIndex):
+    """外部向量服务的内存替身；记录系统与中期存储保持真实。
+
+    语义匹配由替身提供：只有登记在 ``search_matches`` 中的查询命中对应 alias，其余查询没有
+    命中。``write_allowed`` 清除时写向量停在外部服务边界，写入调用随之不返回，验收借此
+    精确区分进程关闭与生成完成的先后。
+    """
 
     def __init__(self) -> None:
-        self._memories: dict[str, MemoryAtom] = {}
-        self.client = self
-        self.search_matches: dict[str, tuple[str, ...]] = {}
+        super().__init__()
         self.write_allowed = asyncio.Event()
         self.write_allowed.set()
 
-    async def get_collections(self) -> list:
-        return []
+    async def search_keys(self, belong_to, query, top_k, filters, mode, score_threshold, **_):
+        if query not in self.search_matches:
+            return []
+        return await super().search_keys(
+            belong_to, query, top_k, filters, mode, score_threshold, **_
+        )
 
-    async def search_memories(
-        self, *, query_text: str, top_k: int, **_kwargs: Any
-    ) -> list[dict[str, Any]]:
-        """语义匹配由外部服务替身提供，领域侧的排序和编译保持真实。"""
-        selected = self.search_matches.get(query_text, ())
-        return [
-            {"memory": atom.model_copy(deep=True), "score": 1.0}
-            for atom in self._memories.values()
-            if atom.index.alias in selected
-        ][:top_k]
-
-    async def get_memory_ids_by_alias(self, alias: str, *, limit: int, **_kwargs: Any) -> list:
-        return [atom.id for atom in self._memories.values() if atom.index.alias == alias][:limit]
-
-    async def upsert_memory(self, memory: MemoryAtom, **_kwargs: Any) -> None:
-        # 验收可在外部存储边界暂停落库，精确区分进程关闭与生成完成的先后。
+    async def write_with_vectors(self, memory, signature) -> None:
         await self.write_allowed.wait()
-        self._memories[str(memory.id)] = memory.model_copy(deep=True)
-
-    async def get_memory(self, key) -> MemoryAtom | None:
-        atom = self._memories.get(str(key.memory_id))
-        return atom.model_copy(deep=True) if atom is not None else None
-
-    async def get_memory_by_alias(self, alias: str, **_kwargs: Any) -> MemoryAtom | None:
-        matches = [atom for atom in self._memories.values() if atom.index.alias == alias]
-        return matches[0].model_copy(deep=True) if matches else None
-
-    async def patch_memory_payload(self, key, *, lifecycle=None, access_policy=None) -> None:
-        """持久化生命周期整段 patch，便于通过正式读取断言引用计数。"""
-        atom = self._memories[str(key.memory_id)]
-        if lifecycle is not None:
-            atom.meta.lifecycle = MemoryLifecycleState.model_validate(lifecycle)
-        if access_policy is not None:
-            atom.meta.access_policy = type(atom.meta.access_policy).model_validate(access_policy)
+        await super().write_with_vectors(memory, signature)
 
 
 class _Extractor:
@@ -180,7 +154,9 @@ async def patchouli_chat_stack(tmp_path) -> AsyncIterator[PatchouliChatStack]:
     local_bus = PatchouliBus()
     short_term = ShortTermMemoryStore(JsonlShortTermStorage(tmp_path / "topics"))
     vector_store = _VectorStore()
-    mid_term = MidTermMemoryStore(QdrantStorageAdapter(vector_store))
+    records = SQLiteMemoryRecordStore(tmp_path / "memory.db")
+    await records.initialize()
+    mid_term = MidTermMemoryStore(records, vector_store)
     artifacts = ArtifactStore(
         FilesystemArtifactStorageAdapter(root_dir=str(tmp_path / "artifacts"))
     )
@@ -189,7 +165,6 @@ async def patchouli_chat_stack(tmp_path) -> AsyncIterator[PatchouliChatStack]:
         agent_profiles=agent_profiles,
         short_term=short_term,
         mid_term=mid_term,
-        long_term=LongTermMemoryStore(FileBasedStorageAdapter(archive_dir=str(tmp_path))),
         artifact_store=artifacts,
     )
     retrieval_config = MemoryRetrievalConfig(retriever=DenseRetrieverConfig(top_k=5))
@@ -307,5 +282,6 @@ async def patchouli_chat_stack(tmp_path) -> AsyncIterator[PatchouliChatStack]:
     finally:
         await queue.stop()
         await controller.stop()
+        await records.close()
         bridge.unmount()
         global_bus.unregister(GatewayPublicRoutes.PROCESS)

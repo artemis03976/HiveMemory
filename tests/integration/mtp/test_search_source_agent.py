@@ -5,8 +5,6 @@ from datetime import UTC, datetime
 
 import pytest
 import pytest_asyncio
-from qdrant_client import AsyncQdrantClient
-from qdrant_client.models import Distance, VectorParams
 
 from hivememory.agent_runtime.frame import FrameExecutionPolicy
 from hivememory.agent_runtime.mtp.context import MTPExecutionContext, MTPExecutionResult
@@ -27,14 +25,10 @@ from hivememory.core.mtp import MTP_LEFT_DELIMITER, MTP_RIGHT_DELIMITER
 from hivememory.engines.retrieval.engine import RetrievalEngine
 from hivememory.engines.retrieval.reranker import NoopReranker
 from hivememory.engines.retrieval.retriever import DenseRetriever
-from hivememory.infrastructure.storage.vector_store import QdrantMemoryStore
-from hivememory.memory_library.adapters.long_term import FileBasedStorageAdapter
-from hivememory.memory_library.adapters.mid_term import QdrantStorageAdapter
 from hivememory.memory_library.adapters.short_term import JsonlShortTermStorage
 from hivememory.memory_library.agent_profiles import AgentProfileStore
 from hivememory.memory_library.library import MemoryLibrary
 from hivememory.memory_library.stores import (
-    LongTermMemoryStore,
     MidTermMemoryStore,
     ShortTermMemoryStore,
 )
@@ -44,6 +38,7 @@ from hivememory.patchouli.contracts.public_routes import PatchouliRoutes
 from hivememory.patchouli.runtime.bus import PatchouliBus
 from hivememory.patchouli.services.retrieval import RetrievalFamiliar
 from tests.helpers.memory import make_memory_metadata
+from tests.helpers.memory_store import open_local_qdrant_mid_term
 from tests.helpers.operations import HarnessKoakumaRuntime
 from tests.helpers.workspace import make_identity_scope, make_runtime_scope, make_workspace_identity
 
@@ -52,33 +47,20 @@ ACTOR = ActorIdentity(user_id="owner-1", agent_id="reader-agent", team_id="reade
 WORKSPACE = make_workspace_identity(owner_user_id=ACTOR.user_id)
 
 
-class _DeterministicEmbedding:
-    """令所有候选语义分数相同，只替换边界外的 embedding provider。"""
-
-    async def encode(self, *, dense_texts: str, sparse_texts: str | None = None) -> list[float]:
-        return [0.25, 0.75]
-
-
 @pytest_asyncio.fixture
 async def search_stack(tmp_path) -> AsyncIterator[tuple[KoakumaRuntime, MidTermMemoryStore]]:
-    """真实 MTP、workspace 入口、检索与 Qdrant 内存模式组成隔离链路。"""
-    qdrant = QdrantMemoryStore.__new__(QdrantMemoryStore)
-    qdrant.client = AsyncQdrantClient(location=":memory:")
-    qdrant.collection_name = "mtp_search_source_agent"
-    qdrant.embedding_service = _DeterministicEmbedding()
-    try:
-        await qdrant.client.create_collection(
-            collection_name=qdrant.collection_name,
-            vectors_config={"dense_text": VectorParams(size=2, distance=Distance.COSINE)},
-        )
-        mid_term = MidTermMemoryStore(QdrantStorageAdapter(qdrant, use_sparse=False))
+    """真实 MTP、workspace 入口、检索、记录系统与 Qdrant 内存模式索引组成隔离链路。
+
+    来源 Agent 过滤由索引的预过滤执行，验证投影中的贡献者字段与过滤语法在真实 Qdrant 上一致。
+    """
+    async with open_local_qdrant_mid_term(
+        tmp_path, collection_name="mtp_search_source_agent"
+    ) as stack:
+        mid_term = stack.store
         library = MemoryLibrary(
             agent_profiles=AgentProfileStore(tmp_path / "agent_profiles"),
             short_term=ShortTermMemoryStore(JsonlShortTermStorage(tmp_path / "topics")),
             mid_term=mid_term,
-            long_term=LongTermMemoryStore(
-                FileBasedStorageAdapter(archive_dir=str(tmp_path / "archive"))
-            ),
         )
         retrieval_config = MemoryRetrievalConfig(
             retriever=DenseRetrieverConfig(
@@ -96,8 +78,6 @@ async def search_stack(tmp_path) -> AsyncIterator[tuple[KoakumaRuntime, MidTermM
         global_bus = GlobalSystemBus()
         global_bus.register(PatchouliRoutes.MEMORY_RETRIEVE, application.retrieve)
         yield HarnessKoakumaRuntime(bus=global_bus, config=KoakumaConfig()), mid_term
-    finally:
-        await qdrant.client.close()
 
 
 def _memory(

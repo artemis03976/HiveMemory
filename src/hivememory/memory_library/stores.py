@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import threading
 from collections.abc import Callable, Collection, Mapping, Sequence
@@ -12,7 +13,10 @@ from datetime import datetime
 from typing import Any, Literal
 from uuid import UUID, uuid4
 
-from hivememory.core.errors import MemoryAliasConflictError
+from pydantic import ValidationError
+
+from hivememory.core.errors import MemoryAliasConflictError, StorageOfflineError
+from hivememory.core.memory_access import memory_is_readable
 from hivememory.core.models import (
     TOPIC_HANDLE_PREFIX,
     ActorIdentity,
@@ -26,7 +30,7 @@ from hivememory.core.models import (
 )
 from hivememory.core.models.artifact import ArtifactRef
 from hivememory.core.models.memory_change import MemoryChangeEvent
-from hivememory.engines.lifecycle.models import ArchiveRecord
+from hivememory.core.models.query import QueryFilters
 from hivememory.engines.perception.models import TriggerReason
 from hivememory.memory_library.models import (
     ArtifactIntegrityResult,
@@ -35,10 +39,10 @@ from hivememory.memory_library.models import (
 )
 from hivememory.memory_library.ports import (
     ArtifactStoragePort,
-    LongTermStoragePort,
     MemoryChangePublisherPort,
-    MidTermStoragePort,
+    MemoryRecordStoragePort,
     ShortTermStoragePort,
+    VectorIndexPort,
 )
 from hivememory.memory_library.topic_log import (
     UNNAMED_TOPIC_TITLE,
@@ -64,6 +68,9 @@ from hivememory.memory_library.topic_log import (
 )
 
 logger = logging.getLogger(__name__)
+
+#: 记录系统中登记建当前向量索引所用嵌入模型的键。
+VECTOR_INDEX_MODEL_KEY = "vector_index_model"
 
 
 class ShortTermMemoryStore:
@@ -388,22 +395,43 @@ def _now() -> float:
 
 
 class MidTermMemoryStore:
-    """中期记忆存储（向量库）。
+    """中期记忆存储：记录系统是唯一真相，向量索引按记录系统的当前状态对账。
 
-    alias 唯一性不变量：同一 Workspace 的中期库内，一个 alias
-    至多被一条 Memory 占用。``upsert`` 是全部完整写入（生成、手工编辑、
-    Profile 管理、revive）的汇聚点，也是唯一能覆盖所有路径的检查点，因此
-    在主后端写入前校验；归档即释放 alias，revive 撞名显式失败。
-    ``patch_payload`` 白名单不含 ``index.alias``，该路径无需校验。
+    **真相与索引**：每次写入先在记录系统的一个事务内提交，再对受影响的记忆做单条同步，使
+    它在索引中的点与当前行一致。同步失败不回滚已成立的真相、不向调用方报错，只记告警并标记
+    索引可能落后，由之后的对账补齐。精确读、列表与计数只读记录系统；检索由索引给出候选键，
+    再从记录系统批量取回，并以 ``memory_is_readable`` 复核归属与读取策略。
 
-    生产 Runtime 注入变更发布端口；四个提交入口都在 finally 中内联等待
-    失效通知，提交失败与删除未命中同样通知，不回滚已完成的后端写入。
-    例外是只改 ``meta.lifecycle`` 的 patch：动态统计字段独立成
+    **同步的顺序**：所有写索引的操作都经过同一把锁，并在锁内读记录系统的当前行，所以最后一次
+    写进索引的总是最新状态，不会被较早发起、较晚完成的同步覆盖。
+
+    **alias 唯一性**：同一 Workspace 的活跃记忆中，一个 alias 至多被一条占用。``upsert`` 在写入
+    前校验（含话题句柄前缀），记录系统的唯一约束兜底并发；归档即释放 alias，revive 撞名显式失败。
+
+    **失效通知**：生产 Runtime 注入变更发布端口；提交入口都在 finally 中内联等待失效通知，
+    提交失败与未命中同样通知。只改 ``meta.lifecycle`` 的 patch 不发通知：动态统计字段独立成
     ``MemoryLifecycleState`` 聚合，正是为了让它们的更新不使读取视图失效。
     """
 
     # 动态状态聚合的 dotted 前缀；patch 路径全部落在其下时不发布变更通知。
     _LIFECYCLE_PATCH_PREFIX = "meta.lifecycle."
+
+    # patch_payload 允许的 canonical dotted 字段白名单。
+    _PATCH_ALLOWED_PATHS = frozenset(
+        {
+            "meta.lifecycle.access_count",
+            "meta.lifecycle.last_accessed_at",
+            "meta.lifecycle.event_vitality_boost",
+            "meta.lifecycle.vitality_score",
+            "meta.lifecycle.confidence_score",
+            "meta.lifecycle.verification_status",
+            "meta.lifecycle.decay_anchor_at",
+            "meta.access_policy",
+        }
+    )
+
+    # 落在索引投影中的 patch 路径：改到它们时同步索引，其余 patch 不触碰索引。
+    _INDEXED_PATCH_PATHS = frozenset({"meta.lifecycle.confidence_score", "meta.access_policy"})
 
     # 唯一性判定只需确认"除自身外是否还有其他占用者"：自身至多一条，
     # 因此取两条即可覆盖。
@@ -411,30 +439,118 @@ class MidTermMemoryStore:
 
     def __init__(
         self,
-        primary: MidTermStoragePort,
-        secondary: list[MidTermStoragePort] | None = None,
+        record_store: MemoryRecordStoragePort,
+        vector_index: VectorIndexPort,
         *,
         change_publisher: MemoryChangePublisherPort | None = None,
     ) -> None:
-        self._primary = primary
-        self._secondary: list[MidTermStoragePort] = secondary or []
+        self._records = record_store
+        self._index = vector_index
         self._change_publisher = change_publisher
+        self._index_lock = asyncio.Lock()
+        # 有单条同步失败、尚未被对账补齐。
+        self._index_may_lag = False
+        # 索引被清空或按新模型重建、对账尚未填满；期间语义检索显式失败。
+        self._rebuilding = False
 
-    async def upsert(self, memory: MemoryAtom, *, recompute_vectors: bool = True) -> None:
-        """提交完整 canonical Memory；primary 写入后沿顺序同步 secondary。
+    # ========== 写入 ==========
 
-        写入前校验 alias 唯一性，冲突时抛 ``MemoryAliasConflictError`` 且不
-        产生任何写入。沿用串行写入假设：并发写入者之间"检查→
-        写入"的竞态不在保证范围内。
+    async def upsert(self, memory: MemoryAtom) -> None:
+        """提交完整 canonical Memory。
+
+        写入前校验 alias，冲突时抛 ``MemoryAliasConflictError`` 且不产生任何写入；并发写入者
+        之间的竞态由记录系统的唯一约束兜底，同样以该错误报告。
         """
         try:
             await self.ensure_alias_available(memory)
-            await self._primary.upsert(memory, recompute_vectors=recompute_vectors)
-            for secondary in self._secondary:
-                await secondary.upsert(memory, recompute_vectors=recompute_vectors)
+            await self._records.upsert(memory)
+            await self._sync_after_commit(_key_of(memory))
         finally:
-            # primary 失败或 secondary 部分提交后也不能继续信任读取投影。
             await self._publish_change(memory.workspace_identity, memory.id, "upsert")
+
+    async def patch_payload(
+        self,
+        key: WorkspaceMemoryKey,
+        patch: Mapping[str, Any],
+    ) -> MemoryAtom | None:
+        """受限局部更新：在一个事务内只改白名单字段，返回更新后的 Memory。
+
+        ``patch`` 是 canonical dotted field path 到完整替换值的 mapping；只允许
+        ``meta.lifecycle.*`` 白名单字段与 ``meta.access_policy`` 整体替换。资源不存在返回
+        ``None``；空 patch、未知路径或值未通过领域校验时以 ``ValueError`` 拒绝，不写入。
+        不推进版本、不写版本 Artifact。
+        """
+        if not patch:
+            raise ValueError("patch_payload 不允许空 patch")
+        unknown = set(patch) - self._PATCH_ALLOWED_PATHS
+        if unknown:
+            raise ValueError(f"patch_payload 不允许的字段路径: {sorted(unknown)}")
+        affects_read_view = any(not path.startswith(self._LIFECYCLE_PATCH_PREFIX) for path in patch)
+        try:
+            result = await self._records.patch(key, lambda atom: _apply_patch(atom, patch))
+            if result is not None and not self._INDEXED_PATCH_PATHS.isdisjoint(patch):
+                await self._sync_after_commit(key)
+            return result
+        finally:
+            if affects_read_view:
+                await self._publish_change(key.workspace_identity, key.memory_id, "patch")
+
+    async def delete(self, belong_to: WorkspaceIdentity, memory_id: UUID) -> bool:
+        """显式删除活跃记忆并留下删除记录；未命中同样失效可能残留的读取投影。"""
+        key = WorkspaceMemoryKey(workspace_identity=belong_to, memory_id=memory_id)
+        try:
+            deleted = await self._records.delete_active(key)
+            if deleted:
+                await self._sync_after_commit(key)
+            return deleted
+        finally:
+            await self._publish_change(belong_to, memory_id, "delete")
+
+    async def archive(self, key: WorkspaceMemoryKey) -> None:
+        """活跃记忆转为休眠、退出热检索；不存在或已休眠时抛 ``ValueError``。"""
+        try:
+            await self._records.archive(key)
+            await self._sync_after_commit(key)
+        finally:
+            await self._publish_change(key.workspace_identity, key.memory_id, "delete")
+
+    async def revive(self, key: WorkspaceMemoryKey) -> None:
+        """休眠记忆转回活跃、重新进入热检索；alias 已被占用时抛 ``MemoryAliasConflictError``。"""
+        try:
+            await self._records.revive(key)
+            await self._sync_after_commit(key)
+        finally:
+            await self._publish_change(key.workspace_identity, key.memory_id, "upsert")
+
+    async def commit_merge(self, retained: MemoryAtom, absorbed_key: WorkspaceMemoryKey) -> None:
+        """在一个事务内写回保留的记忆并删除被吸收的记忆（不留删除记录）。
+
+        被吸收的记忆已不存在时抛 ``ValueError``，两者都不改变。
+        """
+        try:
+            await self._records.commit_merge(retained, absorbed_key)
+            await self._sync_after_commit(_key_of(retained))
+            await self._sync_after_commit(absorbed_key)
+        finally:
+            await self._publish_change(retained.workspace_identity, retained.id, "upsert")
+            await self._publish_change(
+                absorbed_key.workspace_identity, absorbed_key.memory_id, "delete"
+            )
+
+    async def _publish_change(
+        self,
+        belong_to: WorkspaceIdentity,
+        memory_id: UUID,
+        operation: Literal["upsert", "patch", "delete"],
+    ) -> None:
+        """通过注入端口内联通知，等待失效完成后才结束提交调用。"""
+        if self._change_publisher is None:
+            return
+        await self._change_publisher.publish_change(
+            MemoryChangeEvent(belong_to=belong_to, memory_id=memory_id, operation=operation)
+        )
+
+    # ========== alias ==========
 
     async def list_alias_holders(
         self,
@@ -443,8 +559,8 @@ class MidTermMemoryStore:
         *,
         limit: int = _ALIAS_HOLDER_PROBE_LIMIT,
     ) -> list[UUID]:
-        """返回 Workspace 中期库内占用 ``alias`` 的 memory_id（primary 为准）。"""
-        return await self._primary.list_alias_holders(workspace_identity, alias, limit=limit)
+        """返回 Workspace 内占用 ``alias`` 的活跃记忆 ID，不叠加 actor 读取策略。"""
+        return await self._records.list_alias_holders(workspace_identity, alias, limit=limit)
 
     async def ensure_alias_available(self, memory: MemoryAtom) -> None:
         """校验 ``memory`` 的 alias 可以使用：不是话题句柄，也未被同 Workspace 的其他 Memory 占用。
@@ -475,6 +591,8 @@ class MidTermMemoryStore:
                 },
             )
 
+    # ========== 读取 ==========
+
     async def get(
         self,
         belong_to: WorkspaceIdentity,
@@ -483,12 +601,12 @@ class MidTermMemoryStore:
         from_actor: ActorIdentity,
         enforce_actor_visibility: bool = True,
     ) -> MemoryAtom | None:
-        return await self._primary.get(
-            belong_to,
-            memory_id,
-            from_actor=from_actor,
-            enforce_actor_visibility=enforce_actor_visibility,
+        atom = await self._records.get_active(
+            WorkspaceMemoryKey(workspace_identity=belong_to, memory_id=memory_id)
         )
+        if atom is None or not _readable(atom, belong_to, from_actor, enforce_actor_visibility):
+            return None
+        return atom
 
     async def get_by_alias(
         self,
@@ -498,173 +616,232 @@ class MidTermMemoryStore:
         from_actor: ActorIdentity,
         enforce_actor_visibility: bool = True,
     ) -> MemoryAtom | None:
-        return await self._primary.get_by_alias(
-            belong_to,
-            alias,
-            from_actor=from_actor,
-            enforce_actor_visibility=enforce_actor_visibility,
-        )
+        atom = await self._records.get_active_by_alias(belong_to, alias)
+        if atom is None or not _readable(atom, belong_to, from_actor, enforce_actor_visibility):
+            return None
+        return atom
 
     async def get_by_key(self, key: WorkspaceMemoryKey) -> MemoryAtom | None:
-        return await self._primary.get_by_key(key)
+        """内部可信路径按复合键读取活跃记忆：只按归属定位，不做 actor 可见性过滤。"""
+        return await self._records.get_active(key)
 
-    async def patch_payload(
-        self,
-        key: WorkspaceMemoryKey,
-        patch: Mapping[str, Any],
-    ) -> MemoryAtom | None:
-        """受限局部更新：primary 提交并返回结果，同一 patch 沿顺序同步 secondary。
-
-        任一存储失败按顺序直接传播，不回滚已成功的写入（存储按顺序提交，没有跨存储事务）。只改
-        ``meta.lifecycle`` 动态状态的 patch 不发布变更通知；涉及其他路径（如
-        ``meta.access_policy``）时与其他提交入口一样在 finally 中通知。
-        """
-        affects_read_view = any(not path.startswith(self._LIFECYCLE_PATCH_PREFIX) for path in patch)
-        try:
-            result = await self._primary.patch_payload(key, patch)
-            for secondary in self._secondary:
-                await secondary.patch_payload(key, patch)
-            return result
-        finally:
-            if affects_read_view:
-                await self._publish_change(key.workspace_identity, key.memory_id, "patch")
-
-    async def delete(self, belong_to: WorkspaceIdentity, memory_id: UUID) -> bool:
-        """删除 canonical；未命中同样失效可能残留的读取投影。"""
-        try:
-            result = await self._primary.delete(belong_to, memory_id)
-            for secondary in self._secondary:
-                await secondary.delete(belong_to, memory_id)
-            return result
-        finally:
-            await self._publish_change(belong_to, memory_id, "delete")
-
-    async def delete_by_key(self, key: WorkspaceMemoryKey) -> bool:
-        """按复合归属键删除；通知不依赖后端是否命中。"""
-        try:
-            result = await self._primary.delete_by_key(key)
-            for secondary in self._secondary:
-                await secondary.delete_by_key(key)
-            return result
-        finally:
-            await self._publish_change(key.workspace_identity, key.memory_id, "delete")
-
-    async def _publish_change(
-        self,
-        belong_to: WorkspaceIdentity,
-        memory_id: UUID,
-        operation: Literal["upsert", "patch", "delete"],
-    ) -> None:
-        """通过注入端口内联通知，等待失效完成后才结束提交调用。"""
-        if self._change_publisher is None:
-            return
-        await self._change_publisher.publish_change(
-            MemoryChangeEvent(belong_to=belong_to, memory_id=memory_id, operation=operation)
-        )
+    async def is_archived(self, key: WorkspaceMemoryKey) -> bool:
+        """记忆是否已休眠（退出热检索）。"""
+        return await self._records.is_dormant(key)
 
     async def search(
         self,
         belong_to: WorkspaceIdentity,
         query: str,
         top_k: int,
-        filters=None,
+        filters: QueryFilters | None = None,
         mode: str = "dense",
         score_threshold: float = 0.0,
         *,
         from_actor: ActorIdentity,
         enforce_actor_visibility: bool = True,
-    ):
-        return await self._primary.search(
+    ) -> list[dict[str, Any]]:
+        """语义检索，返回 ``{"memory", "score"}`` 列表，按分数降序。
+
+        索引离线时以存储离线错误传播；索引重建中同样显式失败，不以空结果伪装“没有相关记忆”。
+        索引滞后残留的已删除或已休眠的键在取回时自然丢弃。
+        """
+        if self._rebuilding:
+            raise StorageOfflineError(
+                "向量索引重建中",
+                details={"operation": "search", "reason": "vector_index_rebuilding"},
+            )
+        hits = await self._index.search_keys(
             belong_to,
             query,
             top_k,
-            filters=filters,
-            mode=mode,
-            score_threshold=score_threshold,
+            filters or QueryFilters(),
+            mode,
+            score_threshold,
             from_actor=from_actor,
             enforce_actor_visibility=enforce_actor_visibility,
         )
+        atoms = await self._records.get_active_many(belong_to, [memory_id for memory_id, _ in hits])
+        # 索引预过滤不是授权事实；命中返回前仍以 canonical Memory 重验策略。
+        return [
+            {"memory": atoms[memory_id], "score": score}
+            for memory_id, score in hits
+            if memory_id in atoms
+            and _readable(atoms[memory_id], belong_to, from_actor, enforce_actor_visibility)
+        ]
 
     async def scroll(
         self,
         belong_to: WorkspaceIdentity,
-        filters=None,
+        filters: QueryFilters | None = None,
         limit: int = 100,
         *,
         cursor: str | None = None,
         from_actor: ActorIdentity,
         enforce_actor_visibility: bool = True,
     ) -> tuple[list[MemoryAtom], str | None]:
-        return await self._primary.scroll(
+        """按 memory_id 顺序读取一页活跃记忆，返回本页与下一页的游标（取完时为 None）。"""
+        memories, next_cursor = await self._records.page_active(
             belong_to,
-            filters,
-            limit,
+            filters=filters or QueryFilters(),
+            reader=from_actor if enforce_actor_visibility else None,
+            limit=limit,
             cursor=cursor,
-            from_actor=from_actor,
-            enforce_actor_visibility=enforce_actor_visibility,
         )
+        readable = [
+            memory
+            for memory in memories
+            if _readable(memory, belong_to, from_actor, enforce_actor_visibility)
+        ]
+        return readable, next_cursor
 
     async def count(
         self,
         belong_to: WorkspaceIdentity,
-        filters=None,
+        filters: QueryFilters | None = None,
         *,
         from_actor: ActorIdentity,
         enforce_actor_visibility: bool = True,
     ) -> int:
-        return await self._primary.count(
+        """按与 ``scroll`` 相同的归属、可见性与业务过滤条件计数。"""
+        return await self._records.count_active(
             belong_to,
-            filters,
-            from_actor=from_actor,
-            enforce_actor_visibility=enforce_actor_visibility,
+            filters=filters or QueryFilters(),
+            reader=from_actor if enforce_actor_visibility else None,
         )
 
     async def list_all_for_maintenance(self, limit: int = 10000) -> list[MemoryAtom]:
-        return await self._primary.list_all_for_maintenance(limit)
+        return await self._records.list_active(limit)
 
-    async def check_health(self) -> StorageHealthComponent:
-        primary_health = await self._primary.check_health()
-        if not primary_health.healthy:
-            return primary_health
-        for index, secondary in enumerate(self._secondary):
-            health = await secondary.check_health()
-            if not health.healthy and health.required:
-                return StorageHealthComponent(
-                    name=f"mid_term.secondary.{index}",
-                    healthy=False,
-                    required=True,
-                    detail=health.detail,
-                )
-        return primary_health
+    async def check_health(self) -> list[StorageHealthComponent]:
+        """记录系统与向量索引各一项；两者都是必需组件。"""
+        return [await self._records.check_health(), await self._index.check_health()]
+
+    # ========== 索引 ==========
+
+    async def prepare_index(self) -> None:
+        """启动时检查索引是否与当前嵌入模型一致；只做与记忆条数无关的检查。
+
+        登记的模型与当前模型不同时删除并按当前维度重建索引；索引为空而记录系统中有活跃记忆时
+        同样需要填满。两种情况都进入“索引重建中”，直到对账完成。
+        """
+        recorded = await self._records.get_meta(VECTOR_INDEX_MODEL_KEY)
+        if recorded != self._index.model_id:
+            logger.info(
+                "嵌入模型与索引登记的不同，重建向量索引: recorded=%s, current=%s",
+                recorded,
+                self._index.model_id,
+            )
+            await self._index.recreate()
+            self._rebuilding = True
+        elif await self._index.count() == 0 and await self._records.has_active():
+            logger.info("向量索引为空，从记录系统重建")
+            self._rebuilding = True
+
+    async def reconcile(self) -> None:
+        """让索引与记录系统的当前状态一致；失败时原样抛出，“可能落后”标记保留。
+
+        先批量比较：读出索引中全部点的签名与记录系统全部活跃记忆应有的签名，在锁外找出
+        缺点、签名不同或多出的键；再只对这些键做单条同步。比较用的快照只用来挑出可能不一致
+        的键，修正仍在锁内按当前行完成，快照过时不会写错。
+        """
+        stored = await self._index.stored_signatures()
+        expected = {
+            _key_of(memory): self._index.signature(memory)
+            for memory in await self._records.list_active()
+        }
+        stale = [
+            key for key in expected.keys() | stored.keys() if expected.get(key) != stored.get(key)
+        ]
+        for key in stale:
+            await self._sync(key)
+        self._index_may_lag = False
+        if self._rebuilding:
+            await self._records.set_meta(VECTOR_INDEX_MODEL_KEY, self._index.model_id)
+            self._rebuilding = False
+            logger.info("向量索引重建完成: memories=%d", len(expected))
+        elif stale:
+            logger.info("向量索引对账补齐: fixed=%d", len(stale))
+
+    async def _sync(self, key: WorkspaceMemoryKey) -> None:
+        """让一条记忆在索引中的点与记录系统的当前行一致；失败时原样抛出。"""
+        async with self._index_lock:
+            memory = await self._records.get_active(key)
+            stored = await self._index.stored_signature(key)
+            if memory is None:
+                if stored is not None:
+                    await self._index.delete(key)
+                return
+            expected = self._index.signature(memory)
+            if stored is None or stored.vector_input_hash != expected.vector_input_hash:
+                await self._index.write_with_vectors(memory, expected)
+            elif stored.projection_hash != expected.projection_hash:
+                await self._index.write_projection(memory, expected)
+
+    async def _sync_after_commit(self, key: WorkspaceMemoryKey) -> None:
+        """提交之后的单条同步：失败不影响已成立的真相，记告警并标记索引可能落后。"""
+        try:
+            await self._sync(key)
+        except Exception as exc:
+            # 索引是派生物：同步因任何原因失败都不能让已经提交的写入报错，原因与堆栈记入日志，
+            # 由对账补齐。取消不在此列，照常传播。
+            self._index_may_lag = True
+            logger.warning(
+                "向量索引同步失败，留待对账: reason=vector_index_sync_failed, memory_id=%s, "
+                "error_class=%s",
+                key.memory_id,
+                type(exc).__name__,
+                exc_info=True,
+            )
+            return
+        if self._index_may_lag:
+            await self.reconcile_quietly()
+
+    async def reconcile_quietly(self) -> None:
+        """对账一次；失败只记告警、保留“可能落后”标记，供后台与维护任务调用。"""
+        try:
+            await self.reconcile()
+        except Exception as exc:
+            self._index_may_lag = True
+            logger.warning(
+                "向量索引对账失败，下次再试: reason=vector_index_reconcile_failed, "
+                "error_class=%s",
+                type(exc).__name__,
+                exc_info=True,
+            )
 
 
-class LongTermMemoryStore:
-    """长期记忆存储（冷存储）。"""
+def _key_of(memory: MemoryAtom) -> WorkspaceMemoryKey:
+    return WorkspaceMemoryKey(workspace_identity=memory.workspace_identity, memory_id=memory.id)
 
-    def __init__(self, port: LongTermStoragePort) -> None:
-        self._port = port
 
-    async def persist(self, memory: MemoryAtom) -> None:
-        await self._port.persist(memory)
+def _apply_patch(atom: MemoryAtom, patch: Mapping[str, Any]) -> MemoryAtom:
+    """把 patch 值赋到原子的副本上，由模型的赋值校验拒绝非法值。"""
+    updated = atom.model_copy(deep=True)
+    try:
+        for path, value in patch.items():
+            if path == "meta.access_policy":
+                updated.meta.access_policy = value
+            else:
+                setattr(updated.meta.lifecycle, path.rsplit(".", 1)[-1], value)
+    except ValidationError as exc:
+        raise ValueError(f"patch_payload 值未通过领域校验: {exc}") from exc
+    return updated
 
-    async def load(self, key: WorkspaceMemoryKey) -> MemoryAtom:
-        return await self._port.load(key)
 
-    async def remove(self, key: WorkspaceMemoryKey) -> None:
-        await self._port.remove(key)
-
-    async def is_archived(self, key: WorkspaceMemoryKey) -> bool:
-        return await self._port.is_archived(key)
-
-    async def query(
-        self,
-        limit: int = 100,
-        vitality_threshold: float | None = None,
-    ) -> list[ArchiveRecord]:
-        return await self._port.query(limit=limit, vitality_threshold=vitality_threshold)
-
-    async def check_health(self) -> StorageHealthComponent:
-        return await self._port.check_health()
+def _readable(
+    memory: MemoryAtom,
+    belong_to: WorkspaceIdentity,
+    from_actor: ActorIdentity,
+    enforce_actor_visibility: bool,
+) -> bool:
+    """Workspace ownership 硬边界 + actor 读取策略（中期存储唯一的授权重验点）。"""
+    return memory_is_readable(
+        memory,
+        workspace_identity=belong_to,
+        actor_identity=from_actor,
+        enforce_actor_visibility=enforce_actor_visibility,
+    )
 
 
 class ArtifactStore:
@@ -701,4 +878,4 @@ class ArtifactStore:
         return await self._port.check_health()
 
 
-__all__ = ["ShortTermMemoryStore", "MidTermMemoryStore", "LongTermMemoryStore", "ArtifactStore"]
+__all__ = ["ShortTermMemoryStore", "MidTermMemoryStore", "ArtifactStore"]

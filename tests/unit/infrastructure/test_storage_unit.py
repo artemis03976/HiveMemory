@@ -14,19 +14,11 @@ from qdrant_client.models import Document
 from hivememory.config.patchouli import QdrantConfig
 from hivememory.config.shared import EmbeddingConfig
 from hivememory.core.errors import StorageOfflineError, StorageReadError, StorageWriteError
-from hivememory.core.models import (
-    IndexLayer,
-    MemoryAtom,
-    MemoryType,
-    PayloadLayer,
-    WorkspaceMemoryKey,
-)
+from hivememory.core.models import WorkspaceMemoryKey
 from hivememory.core.models.query import QueryFilters
 from hivememory.engines.retrieval.filter_adapter import QdrantFilterConverter
-from hivememory.engines.retrieval.memory_codec import MemoryDecodeError
 from hivememory.infrastructure.storage import QdrantMemoryStore
 from hivememory.infrastructure.storage.qdrant_client import wait_for_qdrant_ready
-from tests.helpers.memory import make_memory_metadata
 from tests.helpers.workspace import make_identity_scope
 
 
@@ -34,9 +26,10 @@ def _identity_scope(user_id: str = "user1", agent_id: str = "agent1"):
     return make_identity_scope(user_id=user_id, agent_id=agent_id)
 
 
-def _alias_filter(identity_scope):
+def _workspace_filter():
+    scope = _identity_scope()
     return QdrantFilterConverter().convert(
-        QueryFilters(), identity_scope.workspace_identity, from_actor=identity_scope.actor_identity
+        QueryFilters(), scope.workspace_identity, from_actor=scope.actor_identity
     )
 
 
@@ -71,6 +64,7 @@ class TestQdrantMemoryStore:
                 return [0.1] * 1024
 
         store.embedding_service.encode = AsyncMock(side_effect=side_effect)
+        store.embedding_service.dimension = 1024
 
         return store
 
@@ -113,6 +107,8 @@ class TestQdrantMemoryStore:
 
     @pytest.mark.asyncio
     async def test_ensure_ready_creates_missing_collection(self, storage):
+        """新集合的稠密向量维度取自嵌入服务，不假设固定的模型。"""
+        storage.embedding_service.dimension = 768
         storage.client.info = AsyncMock(return_value=MagicMock())
         storage.client.get_collections = AsyncMock(return_value=MagicMock(collections=[]))
         storage.client.create_collection = AsyncMock()
@@ -122,7 +118,7 @@ class TestQdrantMemoryStore:
         storage.client.create_collection.assert_awaited_once()
         call_kwargs = storage.client.create_collection.call_args.kwargs
         assert call_kwargs["collection_name"] == "test"
-        assert "dense_text" in call_kwargs["vectors_config"]
+        assert call_kwargs["vectors_config"]["dense_text"].size == 768
         # 缺省按 CPU 核数分 segment，每个 segment 预分配上百 MB；新集合只用一个。
         assert call_kwargs["optimizers_config"].default_segment_number == 1
 
@@ -154,262 +150,97 @@ class TestQdrantMemoryStore:
             storage.client.update_collection.assert_not_awaited()
 
     @pytest.mark.asyncio
-    async def test_upsert_memory_dense_only(self, storage):
-        memory = MemoryAtom(
-            meta=make_memory_metadata(source_agent_id="agent1", user_id="user1"),
-            index=IndexLayer(
-                title="Test",
-                summary="Summary must be longer than 10 chars",
-                tags=["tag"],
-                memory_type=MemoryType.FACT,
-            ),
-            payload=PayloadLayer(content="Content"),
+    async def test_encode_returns_dense_vector_and_bm25_document(self, storage):
+        """两份编译文本分别编码为稠密向量与交给 Qdrant 计算的 BM25 文档。"""
+        vectors = await storage.encode("dense text", "sparse text")
+
+        assert len(vectors["dense_text"]) == 1024
+        assert isinstance(vectors["sparse_text"], Document)
+        assert (vectors["sparse_text"].text, vectors["sparse_text"].model) == (
+            "sparse text",
+            "qdrant/bm25",
         )
 
+    @pytest.mark.asyncio
+    async def test_upsert_point_writes_vectors_and_payload_at_the_stable_point_id(self, storage):
         storage.client.upsert = AsyncMock()
+        key = self._key()
 
-        await storage.upsert_memory(memory, use_sparse=False)
+        await storage.upsert_point(key, {"dense_text": [0.1]}, {"id": "m"})
 
-        # 验证是否调用了 embedding service
-        storage.embedding_service.encode.assert_called_once()
-
-        # 验证是否调用了 upsert
-        storage.client.upsert.assert_called_once()
-        call_args = storage.client.upsert.call_args
-        points = call_args.kwargs["points"]
-        assert len(points) == 1
-
-        # 验证 point.vector 中包含 dense_text
-        vector = points[0].vector
-        assert "dense_text" in vector
-        # 维度契约：encode 输出长度等于配置的向量维度
-        assert len(vector["dense_text"]) == 1024
-
-    @pytest.mark.asyncio
-    async def test_upsert_memory_hybrid(self, storage):
-        memory = MemoryAtom(
-            meta=make_memory_metadata(source_agent_id="agent1", user_id="user1"),
-            index=IndexLayer(
-                title="Test",
-                summary="Summary must be longer than 10 chars",
-                tags=["tag"],
-                memory_type=MemoryType.FACT,
-            ),
-            payload=PayloadLayer(content="Content"),
+        [point] = storage.client.upsert.call_args.kwargs["points"]
+        assert (point.id, point.vector, point.payload) == (
+            QdrantMemoryStore.point_id(key),
+            {"dense_text": [0.1]},
+            {"id": "m"},
         )
 
+    @pytest.mark.asyncio
+    async def test_overwrite_payload_replaces_payload_without_touching_vectors(self, storage):
+        storage.client.overwrite_payload = AsyncMock()
         storage.client.upsert = AsyncMock()
+        key = self._key()
 
-        await storage.upsert_memory(memory, use_sparse=True)
+        await storage.overwrite_payload(key, {"id": "m"})
 
-        storage.client.upsert.assert_called_once()
-        points = storage.client.upsert.call_args.kwargs["points"]
-
-        vector = points[0].vector
-        assert "dense_text" in vector
-        assert "sparse_text" in vector
-        assert len(vector["dense_text"]) == 1024
-        assert isinstance(vector["sparse_text"], Document)
-        assert vector["sparse_text"].text
-        assert vector["sparse_text"].model == "qdrant/bm25"
+        storage.client.overwrite_payload.assert_awaited_once_with(
+            collection_name="test", payload={"id": "m"}, points=[QdrantMemoryStore.point_id(key)]
+        )
+        storage.client.upsert.assert_not_awaited()
 
     @pytest.mark.asyncio
-    async def test_upsert_memory_without_recompute_replaces_payload_via_set_payload(self, storage):
-        """recompute_vectors=False 时经 set_payload 整份替换 payload 并保留既有向量。"""
-        memory = self._make_memory()
+    async def test_search_points_sparse_uses_bm25_document_query(self, storage):
+        hit = MagicMock(payload={"id": "m1"}, score=0.42)
+        storage.client.query_points = AsyncMock(return_value=MagicMock(points=[hit]))
 
-        storage.client.set_payload = AsyncMock()
-        storage.client.upsert = AsyncMock()
-
-        await storage.upsert_memory(memory, recompute_vectors=False)
-
-        expected_point_id = QdrantMemoryStore._point_id(
-            WorkspaceMemoryKey(workspace_identity=memory.workspace_identity, memory_id=memory.id)
-        )
-        storage.client.set_payload.assert_awaited_once_with(
-            collection_name="test",
-            payload=memory.to_qdrant_payload(),
-            points=[expected_point_id],
-        )
-        # 向量保留机制：不重写点（upsert），也不触发 embedding 重算
-        storage.client.upsert.assert_not_called()
-        storage.embedding_service.encode.assert_not_called()
-
-    @pytest.mark.asyncio
-    async def test_patch_memory_payload_sets_nested_lifecycle_key(self, storage):
-        """patch_memory_payload 将受限字段映射为 Qdrant 嵌套 key 的局部 set_payload。"""
-        scope = _identity_scope()
-        key = WorkspaceMemoryKey(
-            workspace_identity=scope.workspace_identity,
-            memory_id=uuid4(),
-        )
-        storage.client.set_payload = AsyncMock()
-
-        await storage.patch_memory_payload(key, lifecycle={"access_count": 3})
-
-        storage.client.set_payload.assert_awaited_once_with(
-            collection_name="test",
-            payload={"access_count": 3},
-            points=[QdrantMemoryStore._point_id(key)],
-            key="meta.lifecycle",
-        )
-
-        storage.client.set_payload.reset_mock()
-        await storage.patch_memory_payload(key, access_policy={"visibility": "PUBLIC"})
-
-        storage.client.set_payload.assert_awaited_once_with(
-            collection_name="test",
-            payload={"visibility": "PUBLIC"},
-            points=[QdrantMemoryStore._point_id(key)],
-            key="meta.access_policy",
-        )
-
-    @pytest.mark.asyncio
-    async def test_search_memories_sparse_uses_bm25_document_query(self, storage):
-        mock_point = MagicMock()
-        mock_point.payload = self._make_memory().to_qdrant_payload()
-        mock_point.score = 0.42
-        mock_point.id = "point-1"
-
-        response = MagicMock()
-        response.points = [mock_point]
-        storage.client.query_points = AsyncMock(return_value=response)
-
-        results = await storage.search_memories(
-            query_text="red braised lamb recipe",
+        results = await storage.search_points(
+            "red braised lamb recipe",
             top_k=3,
-            filters={"meta.user_id": "user1"},
+            score_threshold=0.5,
+            filters=_workspace_filter(),
             mode="sparse",
+            fields=["id"],
         )
 
-        assert len(results) == 1
-        assert results[0]["score"] == 0.42
-        assert results[0]["id"] == "point-1"
-        assert results[0]["memory"].payload.content == "Content"
+        assert results == [({"id": "m1"}, 0.42)]
         call_args = storage.client.query_points.call_args.kwargs
         assert call_args["using"] == "sparse_text"
-        assert isinstance(call_args["query"], Document)
-        assert call_args["query"].text == "red braised lamb recipe"
-        assert call_args["query"].model == "qdrant/bm25"
+        assert (call_args["query"].text, call_args["query"].model) == (
+            "red braised lamb recipe",
+            "qdrant/bm25",
+        )
+        # 分数阈值只作用于稠密检索。
+        assert call_args["score_threshold"] is None
 
     @pytest.mark.asyncio
-    async def test_search_memories_dense_uses_dense_vector_query(self, storage):
-        mock_point = MagicMock()
-        mock_point.payload = self._make_memory().to_qdrant_payload()
-        mock_point.score = 0.88
-        mock_point.id = "point-2"
+    async def test_search_points_dense_uses_dense_vector_query(self, storage):
+        hit = MagicMock(payload={"id": "m2"}, score=0.88)
+        storage.client.query_points = AsyncMock(return_value=MagicMock(points=[hit]))
 
-        response = MagicMock()
-        response.points = [mock_point]
-        storage.client.query_points = AsyncMock(return_value=response)
-
-        results = await storage.search_memories(
-            query_text="dense query",
+        results = await storage.search_points(
+            "dense query",
             top_k=2,
+            score_threshold=0.5,
+            filters=_workspace_filter(),
             mode="dense",
+            fields=["id"],
         )
 
-        assert len(results) == 1
-        assert results[0]["score"] == 0.88
-        assert results[0]["memory"].payload.content == "Content"
+        assert results == [({"id": "m2"}, 0.88)]
         call_args = storage.client.query_points.call_args.kwargs
         assert call_args["using"] == "dense_text"
         assert len(call_args["query"]) == 1024
-
-    @staticmethod
-    def _make_memory() -> MemoryAtom:
-        return MemoryAtom(
-            meta=make_memory_metadata(source_agent_id="agent1", user_id="user1"),
-            index=IndexLayer(
-                title="Test Memory",
-                summary="Summary must be longer than 10 chars",
-                tags=["tag"],
-                memory_type=MemoryType.FACT,
-            ),
-            payload=PayloadLayer(content="Content"),
-        )
-
-    # ========== get_memory_by_alias ==========
+        assert call_args["score_threshold"] == 0.5
 
     @pytest.mark.asyncio
-    async def test_get_memory_by_alias_found(self, storage):
-        """scroll 返回匹配点时，正确还原 MemoryAtom"""
-        mem = MemoryAtom(
-            meta=make_memory_metadata(source_agent_id="agent1", user_id="user1"),
-            index=IndexLayer(
-                title="My Tool",
-                summary="A code snippet tool for testing",
-                tags=["tool"],
-                memory_type=MemoryType.RESOURCE,
-                alias="res_my_tool",
-            ),
-            payload=PayloadLayer(content="print('hello')"),
-        )
-        payload = mem.to_qdrant_payload()
-
-        mock_point = MagicMock()
-        mock_point.payload = payload
-        storage.client.scroll = AsyncMock(return_value=([mock_point], None))
-
-        identity_scope = _identity_scope()
-        result = await storage.get_memory_by_alias(
-            "res_my_tool",
-            query_filter=_alias_filter(identity_scope),
+    async def test_scroll_payloads_returns_next_offset_as_string(self, storage):
+        storage.client.scroll = AsyncMock(
+            return_value=([MagicMock(payload={"id": "m"})], "next-point")
         )
 
-        assert result is not None
-        assert result.index.alias == "res_my_tool"
-        assert result.payload.content == "print('hello')"
-        storage.client.scroll.assert_called_once()
+        payloads, offset = await storage.scroll_payloads(fields=["id"], limit=1)
 
-    @pytest.mark.asyncio
-    async def test_get_memory_by_alias_not_found(self, storage):
-        """scroll 返回空列表时，返回 None"""
-        storage.client.scroll = AsyncMock(return_value=([], None))
-
-        identity_scope = _identity_scope()
-        result = await storage.get_memory_by_alias(
-            "nonexistent_alias",
-            query_filter=_alias_filter(identity_scope),
-        )
-
-        assert result is None
-
-    @pytest.mark.asyncio
-    async def test_get_memory_by_alias_with_workspace_filter(self, storage):
-        """Alias 查询必须包含 owner/workspace hard filter。"""
-        storage.client.scroll = AsyncMock(return_value=([], None))
-        identity_scope = _identity_scope(user_id="user_42")
-
-        await storage.get_memory_by_alias(
-            "some_alias",
-            query_filter=_alias_filter(identity_scope),
-        )
-
-        call_args = storage.client.scroll.call_args
-        scroll_filter = call_args.kwargs.get("scroll_filter") or call_args[1].get("scroll_filter")
-        # Alias 之外，嵌套 hard filter 同时约束 canonical owner/workspace。
-        assert scroll_filter.must[-1].key == "index.alias"
-        # legacy OR 分支删除后，ownership 过滤是单一 must 条件组。
-        current_owner_conditions = scroll_filter.must[0].must[0].must
-        field_keys = [cond.key for cond in current_owner_conditions]
-        assert field_keys == [
-            "meta.owner_user_id",
-            "meta.workspace_key",
-            "meta.workspace_id",
-        ]
-
-    @pytest.mark.asyncio
-    async def test_get_memory_by_alias_exception(self, storage):
-        """storage 异常时抛出 StorageReadError"""
-        storage.client.scroll = AsyncMock(side_effect=_sdk_rejection())
-
-        with pytest.raises(StorageReadError):
-            identity_scope = _identity_scope()
-            await storage.get_memory_by_alias(
-                "broken_alias",
-                query_filter=_alias_filter(identity_scope),
-            )
+        assert (payloads, offset) == ([{"id": "m"}], "next-point")
 
     # ========== 存储失败传播 ==========
 
@@ -421,69 +252,56 @@ class TestQdrantMemoryStore:
 
     @pytest.mark.asyncio
     async def test_delete_failure_raises_storage_write_error(self, storage):
-        """删除失败必须传播，不能返回 False 让归档等调用方误判为已处理。"""
-        storage.client.retrieve = AsyncMock(return_value=[])
+        """删除失败必须传播，不能让调用方误判为已处理。"""
         storage.client.delete = AsyncMock(side_effect=_sdk_rejection())
 
         with pytest.raises(StorageWriteError):
-            await storage.delete_memory(self._key())
+            await storage.delete_point(self._key())
 
     @pytest.mark.asyncio
     async def test_delete_connection_failure_raises_storage_offline(self, storage):
         """连接类异常归类为离线，与写入本身失败区分。"""
-        storage.client.retrieve = AsyncMock(return_value=[])
         storage.client.delete = AsyncMock(side_effect=ConnectionError("refused"))
 
         with pytest.raises(StorageOfflineError):
-            await storage.delete_memory(self._key())
+            await storage.delete_point(self._key())
 
     @pytest.mark.parametrize(
         "write_call",
         [
-            lambda store, memory: store.upsert_memory(memory),
-            lambda store, memory: store.upsert_memory(memory, recompute_vectors=False),
-            lambda store, memory: store.patch_memory_payload(
-                WorkspaceMemoryKey(
-                    workspace_identity=memory.workspace_identity, memory_id=memory.id
-                ),
-                lifecycle={"access_count": 1},
-            ),
+            lambda store, key: store.upsert_point(key, {"dense_text": [0.1]}, {}),
+            lambda store, key: store.overwrite_payload(key, {}),
         ],
-        ids=["upsert", "upsert_keep_vectors", "patch_payload"],
+        ids=["upsert_point", "overwrite_payload"],
     )
     @pytest.mark.asyncio
     async def test_write_failure_raises_storage_write_error(self, storage, write_call):
-        """写入与局部更新失败以结构化写入错误传播，不泄漏 Qdrant 客户端异常类型。"""
+        """写入与 payload 替换失败以结构化写入错误传播，不泄漏 Qdrant 客户端异常类型。"""
         failure = AsyncMock(side_effect=_sdk_rejection())
         storage.client.upsert = failure
-        storage.client.set_payload = failure
+        storage.client.overwrite_payload = failure
 
         with pytest.raises(StorageWriteError):
-            await write_call(storage, self._make_memory())
+            await write_call(storage, self._key())
 
     @pytest.mark.parametrize(
-        "list_call",
+        "read_call",
         [
-            lambda store: store.get_memories_page(
-                filters=_alias_filter(_identity_scope()),
-            ),
-            lambda store: store.count_memories(
-                filters=_alias_filter(_identity_scope()),
-            ),
-            lambda store: store.get_all_memories_for_maintenance(),
+            lambda store: store.scroll_payloads(fields=["id"], limit=10),
+            lambda store: store.count_points(),
         ],
-        ids=["get_memories_page", "count_memories", "get_all_memories_for_maintenance"],
+        ids=["scroll_payloads", "count_points"],
     )
     @pytest.mark.asyncio
-    async def test_list_failure_raises_storage_read_error_instead_of_empty(
-        self, storage, list_call
+    async def test_read_failure_raises_storage_read_error_instead_of_empty(
+        self, storage, read_call
     ):
-        """列表读取与计数失败不能伪装成"没有记忆"的空列表或零。"""
+        """读取与计数失败不能伪装成"没有点"的空列表或零。"""
         storage.client.scroll = AsyncMock(side_effect=_sdk_rejection())
         storage.client.count = AsyncMock(side_effect=_sdk_rejection())
 
         with pytest.raises(StorageReadError):
-            await list_call(storage)
+            await read_call(storage)
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
@@ -513,9 +331,9 @@ class TestQdrantMemoryStore:
         storage.client.retrieve = AsyncMock(side_effect=failure)
 
         with pytest.raises(expected_type) as caught:
-            await storage.get_memory(self._key())
+            await storage.retrieve_payload(self._key(), ["id"])
 
-        assert caught.value.details == {"operation": "get_memory"}
+        assert caught.value.details == {"operation": "retrieve_payload"}
         assert caught.value.__cause__ is failure
 
     @pytest.mark.asyncio
@@ -528,28 +346,17 @@ class TestQdrantMemoryStore:
         )
 
         with pytest.raises(KeyError) as caught:
-            await storage.get_memory(self._key())
+            await storage.retrieve_payload(self._key(), ["id"])
 
         assert caught.value is error
 
     @pytest.mark.asyncio
-    async def test_single_record_decode_failure_remains_a_decode_failure(self, storage):
-        """成功读取但领域 payload 损坏时保留解码错误，不能伪装为存储读取失败。"""
-        storage.client.retrieve = AsyncMock(return_value=[MagicMock(payload={})])
-
-        with pytest.raises(MemoryDecodeError):
-            await storage.get_memory(self._key())
-
-    @pytest.mark.asyncio
-    async def test_embedding_failure_does_not_enter_storage_write_boundary(self, storage):
-        """Embedding 不可达不等于 Qdrant 离线，且尚未发送任何写入。"""
+    async def test_embedding_failure_is_not_reclassified_as_storage_failure(self, storage):
+        """Embedding 不可达不等于 Qdrant 离线：编码在存储调用边界之外，原样传播。"""
         storage.embedding_service.encode.side_effect = OSError("embedding unavailable")
-        storage.client.upsert = AsyncMock()
 
         with pytest.raises(OSError, match="embedding unavailable"):
-            await storage.upsert_memory(self._make_memory())
-
-        storage.client.upsert.assert_not_awaited()
+            await storage.encode("dense", "sparse")
 
     @pytest.mark.asyncio
     async def test_cancelled_write_propagates_cancellation(self, storage):
@@ -557,7 +364,7 @@ class TestQdrantMemoryStore:
         storage.client.delete = AsyncMock(side_effect=asyncio.CancelledError())
 
         with pytest.raises(asyncio.CancelledError):
-            await storage.delete_memory(self._key())
+            await storage.delete_point(self._key())
 
     @pytest.mark.asyncio
     async def test_readiness_timeout_reports_offline_with_sdk_cause(self, storage):

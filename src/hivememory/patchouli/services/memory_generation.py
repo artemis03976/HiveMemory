@@ -55,7 +55,6 @@ from hivememory.engines.generation.models import (
     GenerationRequest,
     MergeFocus,
 )
-from hivememory.engines.memory_compiler import embedding_inputs_changed
 from hivememory.patchouli.control.memory_generation.models import (
     MemoryGenerationResult,
     MemoryGenerationSource,
@@ -433,10 +432,7 @@ class MemoryGenerationFamiliar:
             creation_source=spec.source.creation_artifact_intent,
             update_source=spec.source.version_update_source,
             source_artifact_refs=absorbed.payload.artifacts.refs,
-        )
-
-        await self._mid_term.delete_by_key(
-            WorkspaceMemoryKey(workspace_identity=spec.belong_to, memory_id=absorbed.id)
+            absorbs=WorkspaceMemoryKey(workspace_identity=spec.belong_to, memory_id=absorbed.id),
         )
         self._absorbed_into[absorbed.id] = retained.id
         settlement = None
@@ -691,6 +687,7 @@ class MemoryGenerationFamiliar:
         creation_source: Literal["ARCHIVE", "WRITE", "IMPORT", "MANUAL", "SYSTEM"],
         update_source: Literal["UPDATE", "MERGE", "MANUAL_EDIT", "SYSTEM_REWRITE"],
         source_artifact_refs: list[ArtifactRef] | None = None,
+        absorbs: WorkspaceMemoryKey | None = None,
     ) -> None:
         """单个 outcome 的提交流水线：字段分配 → artifact 挂载 → 持久化。
 
@@ -698,6 +695,7 @@ class MemoryGenerationFamiliar:
           计数与 ``last_accessed_at``。
         - CREATE/UPDATE：版本与内容时间在此提交边界分配；版本记录写入是
           内容提交成功的前置条件（builder 失败直接传播，不静默降级）。
+        - ``absorbs`` 给出时是合并：被吸收的记忆与这一条的写回在同一事务内删除。
         """
         atom = outcome.atom
         if atom is None:  # 调用方已跳过空 atom；此处守卫保证类型收窄。
@@ -743,16 +741,11 @@ class MemoryGenerationFamiliar:
             cited_segments=outcome.cited_segments,
         )
 
-        # 新建没有上一版向量可保留；修订与合并写回只在向量输入文本变化时重算。
-        before = outcome.memory_before_snapshot
-        recompute = before is None or embedding_inputs_changed(before, atom)
-        await self._mid_term.upsert(atom, recompute_vectors=recompute)
-        logger.info(
-            "记忆已存储: memory_id=%s, action=%s, recompute_vectors=%s",
-            atom.id,
-            action.value,
-            recompute,
-        )
+        if absorbs is None:
+            await self._mid_term.upsert(atom)
+        else:
+            await self._mid_term.commit_merge(atom, absorbs)
+        logger.info("记忆已存储: memory_id=%s, action=%s", atom.id, action.value)
 
     async def _attach_memory_artifact(
         self,

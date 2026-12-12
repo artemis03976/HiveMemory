@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from contextlib import AsyncExitStack
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -35,7 +36,6 @@ from hivememory.engines.generation.engine import MemoryGenerationEngine
 from hivememory.engines.generation.extractor import LLMMemoryExtractor
 from hivememory.engines.generation.models import GenerationRequest
 from hivememory.memory_library.adapters.artifact import FilesystemArtifactStorageAdapter
-from hivememory.memory_library.adapters.mid_term import QdrantStorageAdapter
 from hivememory.memory_library.adapters.short_term import JsonlShortTermStorage
 from hivememory.memory_library.agent_profiles import AgentProfileStore
 from hivememory.memory_library.library import MemoryLibrary
@@ -79,6 +79,7 @@ from tests.helpers.generation_bus import make_request_preparer, register_topic_r
 from tests.helpers.intent_dispatch import install_intent_admission
 from tests.helpers.llm import DEFAULT_LLM_PARAMS, CallbackLLMService
 from tests.helpers.memory import make_memory_metadata
+from tests.helpers.memory_store import open_mid_term
 from tests.helpers.workspace import (
     AccessTestComposition,
     make_access_composition,
@@ -98,44 +99,6 @@ class _UnusedPort:
             raise AssertionError(f"本协作测试不应调用 {name}")
 
         return fail
-
-
-class _VectorStore:
-    """向量后端替身；只保存完整原子副本，不替换 adapter、store 或管理行为。"""
-
-    def __init__(self) -> None:
-        self.atoms: dict[WorkspaceMemoryKey, MemoryAtom] = {}
-
-    async def upsert_memory(self, atom, **kwargs):
-        key = WorkspaceMemoryKey(workspace_identity=atom.workspace_identity, memory_id=atom.id)
-        self.atoms[key] = atom.model_copy(deep=True)
-
-    async def delete_memory(self, key):
-        return self.atoms.pop(key, None) is not None
-
-    async def get_memory(self, key):
-        atom = self.atoms.get(key)
-        return atom.model_copy(deep=True) if atom is not None else None
-
-    async def get_memory_by_alias(self, alias, **kwargs):
-        return next(
-            (
-                atom.model_copy(deep=True)
-                for atom in self.atoms.values()
-                if atom.index.alias == alias
-            ),
-            None,
-        )
-
-    async def search_memories(self, *, top_k, **kwargs):
-        # 固定相似度只替代向量计算，策略过滤与查重决策仍由真实链路执行。
-        return [
-            {"memory": atom.model_copy(deep=True), "score": 0.85} for atom in self.atoms.values()
-        ][:top_k]
-
-    async def get_memory_ids_by_alias(self, alias, *, query_filter, limit):
-        # 当前集成链只有一个 Workspace；归属和 policy 仍由真实 adapter 校验。
-        return [atom.id for atom in self.atoms.values() if atom.index.alias == alias][:limit]
 
 
 @dataclass
@@ -173,21 +136,30 @@ async def _registered_thread(
 
 @pytest_asyncio.fixture
 async def chain(tmp_path):
-    """真实 RPC 与通知链，未参与本场景的生成/生命周期服务只作失败占位。"""
+    """真实 RPC 与通知链，未参与本场景的生成/生命周期服务只作失败占位。
+
+    中期存储使用真实的记录系统，向量索引是内存替身。
+    """
+    async with AsyncExitStack() as exit_stack:
+        async for result in _chain(tmp_path, exit_stack):
+            yield result
+
+
+async def _chain(tmp_path, exit_stack: AsyncExitStack):
     local_bus = PatchouliBus()
     bus = GlobalSystemBus()
     install_intent_admission(bus)
     runtime = make_workspace_read_view(global_bus=bus)
     runtime.subscribe(bus)
-    store = MidTermMemoryStore(
-        QdrantStorageAdapter(_VectorStore()), change_publisher=MemoryChangePublisher(local_bus)
+    mid_term = await exit_stack.enter_async_context(
+        open_mid_term(tmp_path, change_publisher=MemoryChangePublisher(local_bus))
     )
+    store = mid_term.store
     profile_store = AgentProfileStore(tmp_path / "agent_profiles")
     library = MemoryLibrary(
-        ShortTermMemoryStore(JsonlShortTermStorage(tmp_path / "topics")),
-        store,
-        _UnusedPort(),
-        profile_store,
+        short_term=ShortTermMemoryStore(JsonlShortTermStorage(tmp_path / "topics")),
+        mid_term=store,
+        agent_profiles=profile_store,
     )
     retrieval = RetrievalFamiliar(_UnusedPort(), library)
     artifacts = ArtifactStore(FilesystemArtifactStorageAdapter(str(tmp_path / "artifacts")))

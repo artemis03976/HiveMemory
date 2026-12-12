@@ -308,8 +308,8 @@ class TestRuntimeStorageHealth:
             return_value=StorageHealthReport(
                 components=(
                     StorageHealthComponent("short_term", True),
-                    StorageHealthComponent("mid_term", True),
-                    StorageHealthComponent("long_term", True),
+                    StorageHealthComponent("record_store", True),
+                    StorageHealthComponent("vector_index", True),
                 )
             )
         )
@@ -325,7 +325,7 @@ class TestRuntimeStorageHealth:
                 components=(
                     StorageHealthComponent("short_term", True),
                     StorageHealthComponent(
-                        "mid_term",
+                        "vector_index",
                         False,
                         detail="qdrant down",
                     ),

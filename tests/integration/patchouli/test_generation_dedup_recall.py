@@ -35,8 +35,11 @@ from hivememory.engines.generation.models import (
     GenerationTurn,
 )
 from hivememory.infrastructure.storage.vector_store import QdrantMemoryStore
-from hivememory.memory_library import MidTermMemoryStore
-from hivememory.memory_library.adapters.mid_term import QdrantStorageAdapter
+from hivememory.memory_library import (
+    MidTermMemoryStore,
+    QdrantVectorIndex,
+    SQLiteMemoryRecordStore,
+)
 from tests.helpers.memory import make_memory_metadata
 
 _CONFIG = load_app_config()
@@ -77,8 +80,8 @@ class _FixedDraftExtractor(BaseMemoryExtractor):
 
 
 @pytest_asyncio.fixture
-async def mid_term():
-    """真实 embedding 与 Qdrant 上的中期库；每个测试独占一个集合，结束时删除。"""
+async def mid_term(tmp_path):
+    """真实 embedding 与 Qdrant 上的中期库；每个测试独占一个集合与临时记录系统，结束时删除。"""
     storage = QdrantMemoryStore(
         qdrant_config=_CONFIG.patchouli.storage.model_copy(
             update={"collection_name": f"dedup_recall_{uuid4().hex}"}
@@ -86,9 +89,12 @@ async def mid_term():
         embedding_config=_CONFIG.shared.embedding.default,
     )
     await storage.create_collection()
+    records = SQLiteMemoryRecordStore(tmp_path / "memory.db")
+    await records.initialize()
     try:
-        yield MidTermMemoryStore(QdrantStorageAdapter(storage))
+        yield MidTermMemoryStore(records, QdrantVectorIndex(storage))
     finally:
+        await records.close()
         await storage.client.delete_collection(collection_name=storage.collection_name)
         await storage.client.close()
 

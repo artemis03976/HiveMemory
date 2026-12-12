@@ -72,9 +72,7 @@ def _topic_boundary(tmp_path, *, max_resident_topics: int = 5, clock: _FakeClock
         bus=bus,
         config=SimpleNamespace(settle_after_seconds=900),
     )
-    library = MemoryLibrary(
-        short_term=store, mid_term=Mock(), long_term=Mock(), agent_profiles=Mock()
-    )
+    library = MemoryLibrary(short_term=store, mid_term=Mock(), agent_profiles=Mock())
     retrieval = RetrievalFamiliar(
         engine=Mock(),
         memory_library=library,
