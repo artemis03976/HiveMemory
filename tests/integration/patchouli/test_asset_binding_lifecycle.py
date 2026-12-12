@@ -22,10 +22,10 @@ from hivememory.core.protocol.models import InteractionPayload
 from hivememory.engines.perception.memory_perception_engine import MemoryPerceptionEngine
 from hivememory.memory_library.short_term.jsonl_storage import JsonlShortTermStorage
 from hivememory.memory_library.short_term.store import ShortTermMemoryStore
-from hivememory.patchouli.services.perception import PerceptionFamiliar
 from hivememory.patchouli.services.topic_working_set import TopicWorkingSet
 from hivememory.workspace.assets.store import InMemoryWorkspaceAssetStore
 from tests.helpers.sessions import make_interaction_payload
+from tests.helpers.topics import make_topic_services
 from tests.helpers.workspace import make_identity_scope, make_workspace_identity
 
 
@@ -56,14 +56,13 @@ def _make_ready_asset(asset_store: InMemoryWorkspaceAssetStore, workspace):
 def _make_familiar_with_store(tmp_path):
     """组装真实 Familiar + Store（binding 写入走 receive_interaction 真实链路）。"""
     store = ShortTermMemoryStore(JsonlShortTermStorage(tmp_path / "topics"))
-    familiar = PerceptionFamiliar(
+    familiar = make_topic_services(
         engine=MemoryPerceptionEngine(config=PerceptionEngineConfig(fold_token_threshold=999999)),
-        topic_writer=None,
         store=store,
         working_set=TopicWorkingSet(),
         bus=Mock(request=AsyncMock(return_value=None)),
         config=SimpleNamespace(settle_after_seconds=900),
-    )
+    ).perception
     return familiar, store
 
 

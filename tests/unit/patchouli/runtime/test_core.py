@@ -26,10 +26,10 @@ from hivememory.patchouli.contracts.local_routes import PatchouliLocalRoutes
 from hivememory.patchouli.control.memory_generation.saved_work import SavedWorkReport
 from hivememory.patchouli.runtime.bus import PatchouliBus
 from hivememory.patchouli.runtime.core import PatchouliRuntime
-from hivememory.patchouli.services.perception import PerceptionFamiliar
 from hivememory.patchouli.services.topic_working_set import TopicWorkingSet
 from tests.helpers.llm import DEFAULT_LLM_PARAMS
 from tests.helpers.sessions import make_logical_block
+from tests.helpers.topics import make_topic_services
 from tests.helpers.workspace import make_identity_scope
 
 
@@ -60,6 +60,8 @@ def _create_runtime():
         runtime._test_runtime_events = runtime_events
         runtime._services = {
             "perception": Mock(),
+            "topic_lifecycle": Mock(),
+            "topic_maintenance": Mock(),
             "retrieval": Mock(),
             "generation": Mock(),
             "generation_coordinator": Mock(),
@@ -159,14 +161,16 @@ def _runtime_with_topic_logs(tmp_path, *, max_resident=5):
     store = ShortTermMemoryStore(JsonlShortTermStorage(tmp_path / "topics"))
     working_set = TopicWorkingSet(max_resident=max_resident)
     runtime.memory_library.short_term = store
-    runtime._services["perception"] = PerceptionFamiliar(
+    topics = make_topic_services(
         engine=Mock(build_block=Mock()),
-        topic_writer=None,
         store=store,
         working_set=working_set,
         bus=runtime.local_bus,
         config=SimpleNamespace(settle_after_seconds=60),
     )
+    runtime._services["perception"] = topics.perception
+    runtime._services["topic_lifecycle"] = topics.lifecycle
+    runtime._services["topic_maintenance"] = topics.maintenance
     return runtime, store, working_set
 
 

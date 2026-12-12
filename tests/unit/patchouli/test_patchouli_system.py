@@ -80,22 +80,25 @@ async def test_stop_closes_topic_maintenance_before_draining_interactions():
         "stop_inference_workers",
     ):
         setattr(system.runtime, name, AsyncMock())
-    system.runtime.perception_familiar.close_maintenance = AsyncMock()
+    system.runtime.topic_maintenance.close = AsyncMock()
     system._interaction_submission_queue.drain_all = AsyncMock()
     system._interaction_submission_queue.stop = AsyncMock()
     steps = MagicMock()
-    steps.attach_mock(system.runtime.perception_familiar.close_maintenance, "close_maintenance")
+    steps.attach_mock(system.runtime.topic_maintenance.close, "close_topic_maintenance")
     steps.attach_mock(system._interaction_submission_queue.drain_all, "drain_interactions")
 
     await system.stop()
 
-    assert steps.mock_calls == [call.close_maintenance(), call.drain_interactions(timeout=None)]
+    assert steps.mock_calls == [
+        call.close_topic_maintenance(),
+        call.drain_interactions(timeout=None),
+    ]
 
 
 def _stoppable(system: PatchouliSystem) -> PatchouliSystem:
     for name in ("shutdown_drain", "stop_memory_generation_queue", "stop_inference_workers"):
         setattr(system.runtime, name, AsyncMock())
-    system.runtime.perception_familiar.close_maintenance = AsyncMock()
+    system.runtime.topic_maintenance.close = AsyncMock()
     system._interaction_submission_queue.drain_all = AsyncMock()
     system._interaction_submission_queue.stop = AsyncMock()
     return system

@@ -5,6 +5,8 @@ owner: patchouli-workspace-system
 scope: short-term-memory-mechanism-topic-naming-progress-lifecycle-folding-and-read-out
 code_paths:
   - src/hivememory/patchouli/services/perception.py
+  - src/hivememory/patchouli/services/topic_lifecycle.py
+  - src/hivememory/patchouli/services/topic_maintenance.py
   - src/hivememory/patchouli/services/topic_working_set.py
   - src/hivememory/patchouli/control/memory_generation/
   - src/hivememory/memory_library/short_term/store.py
@@ -30,7 +32,7 @@ related_docs:
   - docs/workspace/sessions.md
   - docs/alice/agent-runtime.md
   - docs/system/import-bus.md
-last_reviewed: 2026-12-06
+last_reviewed: 2026-12-11
 ---
 
 # 短期记忆
@@ -380,13 +382,13 @@ plugin 模式下，HiveMemory 不在每一轮开头主动推送话题内容。�
 |:---|:---|
 | 话题（读取值） | `TopicData`；标题与摘要是 `topic_title`、`topic_summary`，是否已经命名是 `named`；一条进展记录是 `TopicProgressEntry`，一次折叠是 `TopicFold`（`summary` 只存这一次的摘要，`topic_fold_summary` 按顺序拼接）；话题池界面与话题路由读的快照是 `TopicSnapshot`，其中最后一轮的节选是 `last_turn_excerpt` |
 | 一轮交互在话题里的形式 | `LogicalBlock`（这一轮的事件集加 block id、时间与 token 估算） |
-| 编排话题的一生 | `PerceptionFamiliar`（`patchouli/services/perception.py`），模块说明里有逐个触发的处理与占用规则 |
+| 编排话题的一生 | 分在三个类，共用同一份 `ShortTermMemoryStore` 与 `TopicWorkingSet`，各自的模块说明里有逐个触发的处理与占用规则：`PerceptionFamiliar`（`patchouli/services/perception.py`）接收交互、为写入预先确定话题、把生成一侧的结果记回话题并交出查询、话题扫描；`TopicLifecycle`（`topic_lifecycle.py`）沉淀、退役、为新话题腾位置（`retire_lru_for_new_topic`）、删除、记下沉淀到达终态与启动时读回；`TopicMaintenance`（`topic_maintenance.py`）写进展记录与命名 |
 | 话题池、最久没用的顺序与占用 | `TopicWorkingSet`；每个驻留话题一条 `ResidentTopic`；同一话题的占用叫 lease，接收交互用 `acquire_waiting` 排队等（放开时直接交给排在最前的等待者），沉淀、删除与为新话题腾位置用 `acquire` 试一次 |
-| 写进展记录与命名的执行 | `PerceptionFamiliar` 的维护任务表，每个话题至多一件；写入之后看命名（`name_topic`），话题扫描开始写进展记录；关闭时 `close_maintenance` 取消进行中的 |
+| 写进展记录与命名的执行 | `TopicMaintenance` 的维护任务表，每个话题至多一件；写入之后看命名（`start_naming_if_needed`，执行是 `name_topic`），话题扫描开始写进展记录（`start_progress_entry_if_due`，执行是 `write_progress_entry`）；关闭时 `close` 取消进行中的 |
 | 一次性沉淀的折叠 | 接纳时 `MemoryGenerationCoordinator.submit_settlement` 只冻结；生成控制器（`MemoryGenerationTaskController`）的队列 handler 对每个任务先直接调用 `MemoryGenerationRequestPreparer.prepare` 准备请求（沉淀：馆长取全部交互，一次性生成需要折叠时经 Patchouli 本地路由 `topic.fold` 请感知折叠；沉淀与写入并入本话题当前生成的记忆；更新与合并原样通过），再调用 `generation.execute_spec`。`topic.fold` 由 `PerceptionFamiliar.fold` 处理：`MemoryPerceptionEngine.fold` 判断阈值、选出要折叠的轮次、用它持有的折叠摘要写作者写摘要，返回这一次的 `TopicFold`；感知先经 `ShortTermMemoryStore.get_folds` 读话题当前的折叠记录（含日志还在的退役话题，话题已经删除时用冻结的那份）交给引擎，再经 `append_fold` 追加、发事件，把这次要用的全部折叠记录交回。组合根只在没有馆长、提取器也不是 No-Op 时把写作者交给感知引擎，并让准备请求的组件折叠（`settlement_folds`） |
 | 命名之前的样子 | 标题是 `memory_library/short_term/topic_log.py` 的 `UNNAMED_TOPIC_TITLE`（“新建话题”），摘要是 `topic_excerpt` 截过的这一轮用户消息；接收交互取交互中的用户消息，为写入预先确定话题时由公开路由 `PREPARE_TOPIC` 的 `user_message` 交来 |
 | 命名的记录 | 日志 `named` 记录 `TopicNamedRecord`（标题、摘要与写下的时刻），读回时以最近一条为准；旧日志中建立记录的标题不是 `UNNAMED_TOPIC_TITLE` 的话题，`named` 读回为真 |
-| 生成的时机 | 话题扫描 `PerceptionFamiliar.scan_topics_once` 逐个检查 `TopicWorkingSet.list_unleased()` 给出的话题（没有被占用的驻留话题与各自停下的秒数），先写进展记录、再沉淀，两者共用 `_advance_reason` 判断位置该不该往前推；积了多少是位置之后各轮 `LogicalBlock.total_tokens` 之和，已经折叠的轮次也计入；沉淀的原因是 `TriggerReason`（停下为 `IDLE_TIMEOUT`，按量为 `VOLUME_THRESHOLD`），只作记录，不影响处理 |
+| 生成的时机 | 话题扫描 `PerceptionFamiliar.scan_topics_once` 逐个检查 `TopicWorkingSet.list_unleased()` 给出的话题（没有被占用的驻留话题与各自停下的秒数），先问 `TopicMaintenance` 写进展记录、再问 `TopicLifecycle.settle_if_due` 沉淀，两者共用 `engines/perception/models.py` 的 `advance_reason` 判断位置该不该往前推；积了多少是位置之后各轮 `LogicalBlock.total_tokens` 之和，已经折叠的轮次也计入；沉淀的原因是 `TriggerReason`（停下为 `IDLE_TIMEOUT`，按量为 `VOLUME_THRESHOLD`），只作记录，不影响处理 |
 | 日志与存储 | `ShortTermMemoryStore`（每件事一个写入方法），套用记录的函数在 `memory_library/short_term/topic_log.py`，文件由 `JsonlShortTermStorage` 读写 |
 | 写进展记录、命名、写折叠摘要 | `TopicWriter`（`engines/perception/topic_writer.py`）写进展记录的一条（`write_progress_entry`）与命名（`write_name`），两者都以 JSON 输出；`LLMFoldSummaryWriter`（模型以 JSON 写五栏：`decisions`、`rejected`、`facts`、`preferences`、`files`）与 `RuleFoldSummaryWriter`（只有标题与代码取出的部分）；写进展记录与折叠摘要共用 `material.render_numbered_turn` 渲染轮次 |
 | 旧版本写下的折叠记录 | 日志 `fold` 记录的 `covers_earlier_folds`：缺省为真，表示旧版本写下的累积摘要，读回时清空它之前各条折叠记录的摘要，拼接结果与旧版本相同；新写的记录为假 |

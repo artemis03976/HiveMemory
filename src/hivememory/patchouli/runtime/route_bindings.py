@@ -148,18 +148,16 @@ def build_patchouli_route_bindings(
         ),
         RouteBinding.of(PatchouliLocalRoutes.TOPIC_FOLD, runtime.perception_familiar.fold),
         RouteBinding.of(
-            PatchouliLocalRoutes.TOPIC_RECORD_SETTLED, runtime.perception_familiar.record_settled
+            PatchouliLocalRoutes.TOPIC_RECORD_SETTLED, runtime.topic_lifecycle.record_settled
         ),
         RouteBinding.of(
             PatchouliLocalRoutes.TOPIC_LIST_ACTIVE,
             list_active_topics,
         ),
-        RouteBinding.of(
-            PatchouliLocalRoutes.TOPIC_DELETE, runtime.perception_familiar.delete_topic
-        ),
+        RouteBinding.of(PatchouliLocalRoutes.TOPIC_DELETE, runtime.topic_lifecycle.delete_topic),
         RouteBinding.of(
             PatchouliLocalRoutes.TOPIC_SETTLE_AND_RETIRE,
-            runtime.perception_familiar.settle_and_retire_topic,
+            runtime.topic_lifecycle.settle_and_retire_topic,
         ),
     )
 

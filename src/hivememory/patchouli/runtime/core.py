@@ -21,6 +21,8 @@
     │                                         │
     │  PatchouliRuntime                       │
     │      ├── PerceptionFamiliar             │
+    │      ├── TopicLifecycle                 │
+    │      ├── TopicMaintenance               │
     │      ├── RetrievalFamiliar              │
     │      ├── GenerationFamiliar             │
     │      ├── GenerationCoordinator          │
@@ -81,6 +83,8 @@ if TYPE_CHECKING:
     from hivememory.patchouli.services.memory_generation import MemoryGenerationFamiliar
     from hivememory.patchouli.services.perception import PerceptionFamiliar
     from hivememory.patchouli.services.retrieval import RetrievalFamiliar
+    from hivememory.patchouli.services.topic_lifecycle import TopicLifecycle
+    from hivememory.patchouli.services.topic_maintenance import TopicMaintenance
 
 logger = logging.getLogger(__name__)
 
@@ -89,6 +93,8 @@ class _PatchouliServices(TypedDict, total=False):
     """``_register_services`` 装配的内部服务；按键取值即得对应类型。"""
 
     perception: PerceptionFamiliar
+    topic_lifecycle: TopicLifecycle
+    topic_maintenance: TopicMaintenance
     retrieval: RetrievalFamiliar
     generation: MemoryGenerationFamiliar
     generation_coordinator: MemoryGenerationCoordinator
@@ -348,7 +354,7 @@ class PatchouliRuntime:
 
         async def restore() -> RestoredTopicPoolReport:
             loaded = self.memory_library.short_term.load()
-            self.perception_familiar.restore_topics(loaded.topics)
+            self.topic_lifecycle.restore_topics(loaded.topics)
             self._retired_topics_to_resettle = loaded.retired
             return RestoredTopicPoolReport(
                 restored=len(loaded.topics),
@@ -376,7 +382,7 @@ class PatchouliRuntime:
         retired, self._retired_topics_to_resettle = self._retired_topics_to_resettle, []
         if not retired:
             return
-        resubmitted = await self.perception_familiar.resettle_retired_topics(retired)
+        resubmitted = await self.topic_lifecycle.resettle_retired_topics(retired)
         logger.info(
             "已重新发起退役话题的最后一次沉淀: retired=%d, resubmitted=%d",
             len(retired),
@@ -707,7 +713,8 @@ class PatchouliRuntime:
         """
         注册微服务到运行时
 
-        当前注册：perception、retrieval、generation、generation_coordinator、lifecycle。
+        当前注册：perception、topic_lifecycle、topic_maintenance、retrieval、generation、
+        generation_coordinator、lifecycle。
         MemoryGenerationTaskController 通过 local bus 请求生成执行，不再注入馆长本体。
         """
         from hivememory.patchouli.control.memory_generation import (
@@ -719,6 +726,8 @@ class PatchouliRuntime:
         from hivememory.patchouli.services.memory_generation import MemoryGenerationFamiliar
         from hivememory.patchouli.services.perception import PerceptionFamiliar
         from hivememory.patchouli.services.retrieval import RetrievalFamiliar
+        from hivememory.patchouli.services.topic_lifecycle import TopicLifecycle
+        from hivememory.patchouli.services.topic_maintenance import TopicMaintenance
         from hivememory.patchouli.services.topic_working_set import TopicWorkingSet
 
         self._services["retrieval"] = RetrievalFamiliar(
@@ -764,14 +773,32 @@ class PatchouliRuntime:
             ),
         )
 
+        # 感知、话题的生命周期与话题的维护共用同一份话题存储与驻留记录。
         perception_config = self._patchouli_config.perception
-        self._services["perception"] = PerceptionFamiliar(
-            engine=self._engines["perception"],
-            topic_writer=self._build_topic_writer(),
-            store=self.memory_library.short_term,
-            working_set=TopicWorkingSet(max_resident=perception_config.max_resident_topics),
+        topic_store = self.memory_library.short_term
+        working_set = TopicWorkingSet(max_resident=perception_config.max_resident_topics)
+        topic_lifecycle = TopicLifecycle(
+            store=topic_store,
+            working_set=working_set,
             bus=self._local_bus,
             config=perception_config,
+            runtime_events=self._runtime_events,
+        )
+        topic_maintenance = TopicMaintenance(
+            topic_writer=self._build_topic_writer(),
+            store=topic_store,
+            working_set=working_set,
+            config=perception_config,
+            runtime_events=self._runtime_events,
+        )
+        self._services["topic_lifecycle"] = topic_lifecycle
+        self._services["topic_maintenance"] = topic_maintenance
+        self._services["perception"] = PerceptionFamiliar(
+            engine=self._engines["perception"],
+            store=topic_store,
+            working_set=working_set,
+            lifecycle=topic_lifecycle,
+            maintenance=topic_maintenance,
             runtime_events=self._runtime_events,
         )
 
@@ -784,6 +811,16 @@ class PatchouliRuntime:
     def perception_familiar(self) -> PerceptionFamiliar:
         """访问感知使魔服务。"""
         return self._services["perception"]
+
+    @property
+    def topic_lifecycle(self) -> TopicLifecycle:
+        """访问话题的生命周期：沉淀、退役、腾位置、删除与启动读回。"""
+        return self._services["topic_lifecycle"]
+
+    @property
+    def topic_maintenance(self) -> TopicMaintenance:
+        """访问话题的维护：写进展记录与命名。"""
+        return self._services["topic_maintenance"]
 
     @property
     def retrieval_familiar(self) -> RetrievalFamiliar:

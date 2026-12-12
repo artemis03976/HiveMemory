@@ -1,4 +1,4 @@
-"""感知层数据模型：沉淀的触发原因与交给生成层的沉淀材料。"""
+"""感知层数据模型：沉淀的触发原因、判断该不该往前推的规则，与交给生成层的沉淀材料。"""
 
 from __future__ import annotations
 
@@ -29,6 +29,30 @@ class TriggerReason(str, Enum):
     VOLUME_THRESHOLD = "volume_threshold"
     LRU_EVICTION = "lru_eviction"  # 话题池满时最久没用的话题被挤出：先沉淀再退役
     MANUAL_SETTLE = "manual_settle"  # 用户手动沉淀并退役话题
+
+
+def advance_reason(
+    topic: TopicData,
+    position: int,
+    idle_seconds: float,
+    *,
+    after_seconds: float,
+    after_tokens: int,
+) -> TriggerReason | None:
+    """写进展记录与沉淀共用的规则：第 ``position`` 轮之后有交互，并且话题停下超过
+    ``after_seconds``（按驻留记录的访问时间）或这些交互积了超过 ``after_tokens``，就该往前推。
+
+    停下够久时返回 ``IDLE_TIMEOUT``（同时积够了也一样），只是积够了时返回 ``VOLUME_THRESHOLD``，
+    不该推时返回 ``None``。两个维度推进的是同一个位置，同一段不会因另一个维度再生成一次。各轮的
+    token 按写入时的估算相加，已经折叠的轮次也算。
+    """
+    if position >= topic.interaction_count:
+        return None
+    if idle_seconds > after_seconds:
+        return TriggerReason.IDLE_TIMEOUT
+    if sum(block.total_tokens for block in topic.interactions[position:]) > after_tokens:
+        return TriggerReason.VOLUME_THRESHOLD
+    return None
 
 
 # ============ 沉淀材料 (Perception -> Generation) ============
@@ -123,4 +147,5 @@ class TopicSettleMaterial(BaseModel):
 __all__ = [
     "TriggerReason",
     "TopicSettleMaterial",
+    "advance_reason",
 ]

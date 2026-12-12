@@ -26,8 +26,8 @@ from hivememory.memory_library.short_term.topic_log import (
 from hivememory.patchouli.contracts.local_routes import PatchouliLocalRoutes
 from hivememory.patchouli.control.memory_generation import MemoryGenerationRequestPreparer
 from hivememory.patchouli.runtime.bus import PatchouliBus
-from hivememory.patchouli.services.perception import PerceptionFamiliar
 from hivememory.patchouli.services.topic_working_set import TopicWorkingSet
+from tests.helpers.topics import make_topic_services
 
 
 def make_generation_bus(
@@ -101,18 +101,19 @@ def register_topic_routes(
     """在真实总线上注册话题读取、读取与记下本话题生成的记忆、折叠、记下沉淀完成五条路由，都落在
     ``store`` 上。
 
-    本话题生成的记忆、折叠与沉淀完成由真实的感知使魔处理，话题不在池中或不存在时不记。折叠由
+    本话题生成的记忆与折叠由真实的感知、沉淀完成由真实的话题生命周期处理，话题不在池中或不存在时
+    不记。折叠由
     ``engine`` 完成（缺省是默认配置、没有折叠摘要的写作者的引擎，这时不应请求折叠，与组合根在
     不折叠时一样）。
     """
-    perception = PerceptionFamiliar(
+    topics = make_topic_services(
         engine=engine or MemoryPerceptionEngine(PerceptionEngineConfig()),
-        topic_writer=None,
         store=store,
         working_set=TopicWorkingSet(),
         bus=bus,
         config=MemoryPerceptionConfig(),
     )
+    perception = topics.perception
 
     async def get_topic(topic_id: str, *, belong_to: WorkspaceIdentity) -> TopicData | None:
         return store.get(belong_to, topic_id)
@@ -125,7 +126,7 @@ def register_topic_routes(
         PatchouliLocalRoutes.TOPIC_RECORD_GENERATED_MEMORIES, perception.record_generated_memories
     )
     bus.register(PatchouliLocalRoutes.TOPIC_FOLD, perception.fold)
-    bus.register(PatchouliLocalRoutes.TOPIC_RECORD_SETTLED, perception.record_settled)
+    bus.register(PatchouliLocalRoutes.TOPIC_RECORD_SETTLED, topics.lifecycle.record_settled)
 
 
 __all__ = ["make_generation_bus", "make_request_preparer", "register_topic_routes"]

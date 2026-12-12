@@ -28,10 +28,10 @@ from hivememory.patchouli.control.memory_generation.models import (
     MemoryGenerationTask,
 )
 from hivememory.patchouli.runtime.bus import PatchouliBus
-from hivememory.patchouli.services.perception import PerceptionFamiliar
 from hivememory.patchouli.services.retrieval import RetrievalFamiliar
 from hivememory.patchouli.services.topic_working_set import TopicWorkingSet
 from tests.helpers.sessions import make_interaction_payload
+from tests.helpers.topics import make_topic_services
 from tests.helpers.workspace import make_identity_scope
 
 
@@ -64,14 +64,14 @@ def _topic_boundary(tmp_path, *, max_resident_topics: int = 5, clock: _FakeClock
     )
     working_set = TopicWorkingSet(max_resident=max_resident_topics, clock=clock)
     bus = PatchouliBus()
-    familiar = PerceptionFamiliar(
+    topics = make_topic_services(
         engine=engine,
-        topic_writer=None,
         store=store,
         working_set=working_set,
         bus=bus,
         config=SimpleNamespace(settle_after_seconds=900),
     )
+    familiar = topics.perception
     library = MemoryLibrary(short_term=store, mid_term=Mock(), agent_profiles=Mock())
     retrieval = RetrievalFamiliar(
         engine=Mock(),
@@ -82,8 +82,10 @@ def _topic_boundary(tmp_path, *, max_resident_topics: int = 5, clock: _FakeClock
     bus.register(PatchouliLocalRoutes.TOPIC_GET, retrieval.get_topic)
     bus.register(PatchouliLocalRoutes.TOPIC_LIST_ACTIVE, retrieval.list_active_topics)
     bus.register(PatchouliLocalRoutes.TOPIC_PREPARE, familiar.prepare_topic)
-    bus.register(PatchouliLocalRoutes.TOPIC_DELETE, familiar.delete_topic)
-    bus.register(PatchouliLocalRoutes.TOPIC_SETTLE_AND_RETIRE, familiar.settle_and_retire_topic)
+    bus.register(PatchouliLocalRoutes.TOPIC_DELETE, topics.lifecycle.delete_topic)
+    bus.register(
+        PatchouliLocalRoutes.TOPIC_SETTLE_AND_RETIRE, topics.lifecycle.settle_and_retire_topic
+    )
 
     async def admit_settlement(payload):
         return MemoryGenerationTask(
