@@ -9,6 +9,7 @@ code_paths:
   - src/hivememory/memory_library/short_term/store.py
   - src/hivememory/memory_library/short_term/topic_log.py
   - src/hivememory/patchouli/services/perception.py
+  - src/hivememory/patchouli/services/topic_lifecycle.py
   - src/hivememory/patchouli/services/topic_working_set.py
   - src/hivememory/engines/perception/
   - src/hivememory/engines/generation/librarian.py
@@ -30,6 +31,7 @@ related_current:
   - docs/contracts/mcp.md
 related_ideas:
   - docs/ideas/memory-three-tier-architecture.md
+  - docs/ideas/memory-read-side.md
   - docs/ideas/long-running-agent-intra-turn-context-folding.md
   - docs/ideas/external-session-and-topic-projection.md
   - docs/ideas/PatchouliPageFoldingRawEvidenceDesign.md
@@ -38,7 +40,7 @@ related_docs:
   - docs/research/agent-context-compaction-research.md
 related_todos:
   - docs/todo/conversation-compact-command.md
-last_reviewed: 2026-12-09
+last_reviewed: 2026-12-11
 ---
 
 # 短期记忆：话题的进展及其维护
@@ -47,7 +49,9 @@ last_reviewed: 2026-12-09
 
 本文是短期记忆的设计：短期记忆以话题为载体，话题的进展回答“进行到哪一步”；包括它由什么组成、什么时候写、话题的生命周期与存储、折叠，以及前台在什么时候用到它。V1 在 v0.8.1 中实现并初步成立，之后的演进见第 1.5 节。正文是已定的设计，候选设计标“候选”；已经实现的部分以当前事实文档为准，本文只链接。
 
-相邻的设计各在一处维护：短期在三层架构中的定位、退役话题留存为经历档案及与中期 → 长期的同构代谢见[三层架构、同构代谢与工作态驱动](./memory-three-tier-architecture.md)；一轮进行中的事件接收、封口与恢复见[长 Turn Idea](./long-running-agent-intra-turn-context-folding.md)；原始资料的保存见[全链路原始资料保存](./PatchouliPageFoldingRawEvidenceDesign.md)；沉淀时写什么、主动写入能拿到什么材料，属于短期到中期的过渡，见[写入链路](../plans/memory-flow-write-path.md)；会话与话题的交接与路由见[外部会话 Idea](./external-session-and-topic-projection.md)。
+[三层架构](./memory-three-tier-architecture.md)说明短期怎样参与沉淀与当前工作的判断。如何在话题退役后找回进展和原文、查找引用这段原文的记忆版本，见[读取链路](./memory-read-side.md#4-切片-2-如何接通短期与中期候选)。
+
+一轮之内怎样接收事件、封口与恢复，见[长 Turn Idea](./long-running-agent-intra-turn-context-folding.md)。[原始资料保存](./PatchouliPageFoldingRawEvidenceDesign.md)讨论原文的保留范围。[写入链路](../plans/memory-flow-write-path.md)讨论沉淀与主动写入用哪些材料。会话与话题的交接和路由见[外部会话 Idea](./external-session-and-topic-projection.md)。
 
 ## 1. 目标与原则
 

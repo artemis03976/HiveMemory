@@ -3,7 +3,7 @@ title: Ideas
 status: current
 owner: project
 scope: unimplemented-design-rules-and-index
-last_reviewed: 2026-12-11
+last_reviewed: 2026-12-12
 ---
 
 # Ideas
@@ -25,7 +25,7 @@ last_reviewed: 2026-12-11
 | [记忆置信度：起始值与浮动](./memory-confidence.md) | 置信度的起始值由来源推出，并由带证据的事件推动浮动 |
 | [记忆核心：v0.8.2 之后的候选演进切片](./memory-core-evolution-slices.md) | 承接三层架构与 v0.8.2 现状，将记忆核心后续演进拆分为可独立验证的候选切片与升级门槛 |
 | [记忆核心：类型体系](./memory-type-system.md) | 记忆类型的用途、划分与回放检验 |
-| [记忆核心：读的一侧](./memory-read-side.md) | 读侧的总体思路：三种访问方式、索引的四条轴与跨三层的覆盖、查询一侧的三个时机、交付与反馈 |
+| [记忆核心：读取链路](./memory-read-side.md) | 读取与工作的双循环，怎样组合互补的记忆，并在新证据改变问题时重新查证 |
 | [查询长度与分数阈值](./query-length-and-score-thresholds.md) | agent 写的短查询稳不稳，固定的余弦阈值在不同长度的查询上是否还是同一个意思 |
 | [短期记忆：话题的进展及其维护](./short-term-memory-and-context-compaction.md) | 话题作为前台可读的进展记录：话题的进展、什么时候写一条、沉淀与退役、折叠与读回，两种模式的分工，从 V1 到 V2 的演进 |
 | [话题命名的更新：话题漂移多少还算原话题](./topic-naming-and-drift.md) | 让话题的标题与摘要随进展更新，先要回答话题漂移到什么程度还算原话题 |
@@ -43,6 +43,7 @@ last_reviewed: 2026-12-11
 | [AE2 与 HiveMemory 的架构同构性](./ae2-hivememory-architecture-analogy.md) | 以 AE2 的子网、Pattern 与合成 CPU 类比 HiveMemory 的架构方向 |
 | [生命力分数长期演进](./VitalityScoringLongTermEvolutionIdeas.md) | 生命力评分由真实使用数据校准，以及落库后的演化质量 |
 | [记忆核心：三层架构、同构代谢与工作态驱动](./memory-three-tier-architecture.md) | 短期、中期、长期的职责重定、冷热归档与长期层剥离、短→中→长同构代谢，以及工作态驱动的双向联动 |
+| [Gateway：在工作中发现记忆需求](./gateway-memory-demand-discovery.md) | 工作中出现新线索时，Gateway 能否帮助判断何时值得回查记忆、何时值得提示执行者 |
 | [Agent 轨迹与多 Agent TDA](./TDA_Agent_Research_Ideas.md) | 用拓扑数据分析解释 agent 轨迹的成功、成本与失败 |
 | [Memory-Centric Agent TDA](./TDA_Memory_Centric_Agent_Ideas.md) | 多视图记忆图能否形成优于平面检索的信号 |
 

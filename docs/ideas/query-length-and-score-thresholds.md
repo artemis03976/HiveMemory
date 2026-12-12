@@ -17,14 +17,14 @@ related_docs:
   - docs/ideas/experiment-field.md
   - docs/ideas/memory-read-side.md
   - docs/research/single-vector-retrieval-limits-and-usage-signals.md
-last_reviewed: 2026-12-10
+last_reviewed: 2026-12-11
 ---
 
 # 查询长度与分数阈值
 
 ## 来由
 
-嵌入模型的分数会随查询的长度与措辞漂移，长文本的嵌入会彼此靠拢，余弦的尺度也因模型而异（[外部调研](../research/single-vector-retrieval-limits-and-usage-signals.md)第 1、4 节）。落到 HiveMemory 上，是两个具体问题：agent 写的短查询稳不稳；固定的余弦阈值，在不同长度的查询上是否还是同一个意思。本文只记这两个问题；读侧的总体框架见[读的一侧](./memory-read-side.md)。
+嵌入模型的分数会随查询的长度与措辞漂移，长文本的嵌入会彼此靠拢，余弦的尺度也因模型而异（[外部调研](../research/single-vector-retrieval-limits-and-usage-signals.md)第 1、4 节）。落到 HiveMemory 上，是两个具体问题：agent 写的短查询稳不稳；固定的余弦阈值，在不同长度的查询上是否还是同一个意思。本文只记这两个问题；查询怎样参与召回与交付，见[读取链路](./memory-read-side.md)。
 
 ## 一、agent 写的短查询
 
