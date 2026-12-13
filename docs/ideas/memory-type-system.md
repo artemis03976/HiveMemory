@@ -19,14 +19,15 @@ code_paths:
   - integrations/hivememory/
 related_docs:
   - docs/plans/memory-flow-write-path.md
-  - docs/plans/memory-library-shape-and-index.md
+  - docs/ideas/memory-maintenance.md
+  - docs/patchouli/memory-library.md
   - docs/ideas/memory-three-tier-architecture.md
   - docs/ideas/memory-read-side.md
   - docs/research/memory-core-external-references.md
   - docs/archive/ideas/memory-as-tool-skill-plugin-boundary.md
   - docs/ideas/external-actor-registration-and-runtime-access.md
   - docs/applications/MealAssistantProductSpec.md
-last_reviewed: 2026-12-11
+last_reviewed: 2026-12-12
 ---
 
 # 记忆核心：类型体系
@@ -165,7 +166,7 @@ last_reviewed: 2026-12-11
    | 谁消费 | 任何读者，例如外部 harness 的 agent 在自己的环境里运行 | 只在经 HiveMemory 执行时 |
    | 归属 | 知识，是记忆的一部分 | MaaT，即工具宿主 |
 
-3. 可执行物是从记忆编译出的派生物，与索引同一原则（[库的形状](../plans/memory-library-shape-and-index.md)第 3.2 节）：可以重建，挂在记忆的版本上，版本变了即失效；生成链只写知识，不产出可执行物。
+3. 可执行物由记忆编译而来。可以借用[派生索引](../patchouli/memory-library.md#12-中期记录系统与派生索引)的思路，按来源版本重建，版本变化时失效。生成链只写知识，不产出可执行物。
 4. v0.8 不新增机制，并关闭 RUN 的用户工具路径（解析记忆、把正文放进沙箱执行的那一条）；`sys_*` 系统工具走另一条路径，不受影响；可运行的轴或 MaaT 落地之后再打开。
 
 理由：类型本身是在声明记忆的使用形态。最初的想法其实是给记忆加一个 runnable 修饰符，而不是单列一个类型；CODE_SNIPPET 同时承担了代码知识、RUN 的门槛与最高的固有价值三件事，而生成链写出的 CODE_SNIPPET 是带说明文字的 Markdown，基本运行不了：能否运行是某一份内容的性质，不是类型的。
@@ -301,7 +302,7 @@ last_reviewed: 2026-12-11
 候选设计：
 
 - 可以按对象、情境或结果查找相似的经历，各次发生仍保留各自的证据。核对某一次时，从对应的记忆版本读回它引用的原文。
-- 演化：跨多次经历的教训作为知识演化，并链接回那些经历作为依据，这一步属于维护（[中期库](../plans/memory-library-shape-and-index.md#4-生命周期维护)第 4 节）；Preference 中“逐渐了解”的部分，依据就是经历，例如连续三次拒绝辣菜推荐是三次经历。
+- **演化**。跨多次经历归纳的教训应能回到各次经历核实。已有归纳是否需要纠正或收窄适用范围，见[记忆的维护与演化](./memory-maintenance.md)。例如，连续三次拒绝辣菜推荐是三次经历，可以作为逐渐了解偏好（Preference）的依据。
 - 用途：工作流中，动手之前对照相似的经历；助手场景中，推荐与反馈的案例（[MealAssistant 产品规格](../applications/MealAssistantProductSpec.md)已把“用户对某次推荐的反馈”映射为 REFLECTION）、共同经历与对话的连续性、Preference 归纳的依据。时间轴的设计要把助手场景中未结的话头考虑进去，个人助手比工作流更需要“下次见面问一句面试怎么样了”。
 - 背景与经过留在一条经历里，只把用户说出的 Preference、Decision 与真正独立的知识拆出去，被动结算产出的碎片可能减少。
 

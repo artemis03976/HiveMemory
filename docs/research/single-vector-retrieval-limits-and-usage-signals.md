@@ -4,12 +4,12 @@ status: baseline
 owner: patchouli
 scope: single-vector-embedding-retrieval-limits-query-document-asymmetry-and-implicit-feedback
 snapshot_at: 2026-12-10
-last_reviewed: 2026-12-11
+last_reviewed: 2026-12-12
 related_docs:
   - docs/ideas/memory-read-side.md
   - docs/ideas/query-length-and-score-thresholds.md
   - docs/patchouli/retrieval.md
-  - docs/plans/memory-library-shape-and-index.md
+  - docs/patchouli/memory-library.md
 ---
 
 # 单向量嵌入检索的结构性限制与使用信号：文献与本地对照

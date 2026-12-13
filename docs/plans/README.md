@@ -3,7 +3,7 @@ title: Plans
 status: current
 owner: project
 scope: plan-rules-and-navigation-by-maturity
-last_reviewed: 2026-12-11
+last_reviewed: 2026-12-12
 ---
 
 # Plans
@@ -21,7 +21,6 @@ last_reviewed: 2026-12-11
 ## 未成型（`draft`）
 
 - [记忆核心：写入链路](./memory-flow-write-path.md)：从短期到中期：两条写入路径的汇合、主动写入的背景、Patchouli 作为馆长与保存来源
-- [记忆核心：中期库的形状、索引与维护](./memory-library-shape-and-index.md)：中期记录、可重建索引和需要维护的关系
 - [话题路由：新话题只由明确的请求开启](./topic-opened-by-explicit-request.md)：消除第一轮没有请求的会话：派生会话接上来源会话，没有请求也无处续接的一轮
 
 ## 规则

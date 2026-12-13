@@ -25,7 +25,7 @@ related_docs:
   - docs/ideas/memory-three-tier-architecture.md
   - docs/ideas/external-actor-registration-and-runtime-access.md
   - docs/ideas/long-running-agent-intra-turn-context-folding.md
-last_reviewed: 2026-12-12
+last_reviewed: 2026-12-13
 ---
 
 # Gateway：在工作中发现记忆需求
@@ -46,7 +46,7 @@ last_reviewed: 2026-12-12
 
 第一种情形还要核对两次查询是否在找同一件事，真正漏掉的材料是否在当时已经存在。若核对后仍有依据，可以随报告指出“这些样本可能满足此前重评查询改写的条件”，附上原决定和样本。是否开始评估是另一项决定。
 
-这里可以检验[记忆驱动的自主性](../VISION.md#阶段-e探索长期自主性)。定时任务能决定什么时候生成报告。过去留下的目标、当时搁置的理由和眼下的新证据，才使这份报告多出一个值得考虑的行动方向。
+这里可以检验[记忆驱动的主动性](../VISION.md#23-记忆驱动的主动性)。定时任务能决定什么时候生成报告。过去留下的目标、当时搁置的理由和眼下的新证据，才使这份报告多出一个值得考虑的行动方向。
 
 ## 2. Gateway 现在能看到什么
 

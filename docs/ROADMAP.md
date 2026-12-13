@@ -10,14 +10,14 @@ updates:
   - docs/ideas/
   - docs/todo/
   - docs/archive/plans/
-last_reviewed: 2026-12-11
+last_reviewed: 2026-12-13
 ---
 
 # HiveMemory 开发路线图
 
 本文维护版本阶段、当前完成度、依赖关系和相关入口：当前版本围绕什么功能、为什么是它，以及哪些方向仍是候选。已经生效的详细设计进入 Architecture、System 或子系统文档；跨版本质量目标进入 Governance；已决定要做的工作进入 Plans，从未成型的设计直到实施；尚未决定做的方向进入 Ideas；完成的计划在收尾时删除，只在 [Archived Plans](./archive/plans/README.md) 登记。
 
-版本功能优先由真实使用中观察到的问题决定（[VISION](./VISION.md) 第 10.10 节）。计划之间不预先排定顺序：哪份计划先成型，哪份就可以作为下一个方向；尚未决定做的方向留在 Idea，不预先分配版本号（第 4.1 节）。
+版本功能遵循[真实使用优先于架构完整](./VISION.md#51-设计原则)的原则。计划之间不预先排定顺序，哪份计划先成型，哪份就可以作为下一个方向。尚未决定做的方向留在 Idea，不预先分配版本号（第 4.1 节）。
 
 ## 1. 状态口径与当前状态
 
@@ -205,11 +205,11 @@ Completed，当前事实见[桌面客户端](./frontend/desktop-client.md)：托
 
 ### 5.2 Alice 高级编排
 
-Deferred。plan-and-execute、多角色协作、parallel specialists、review loop 和任务图需经过 VISION 中 Alice 存在价值的判定，并与“外部 harness + 同一 Patchouli 记忆库”比较；优先验证能证明记忆作为状态与控制输入有价值的能力。
+Deferred。plan-and-execute、多角色协作、parallel specialists、review loop 和任务图需符合[Alice 的能力取舍标准](./VISION.md#34-alice-存在的理由)，并与“外部 harness + 同一 Patchouli 记忆库”比较。优先验证能证明记忆作为状态与控制输入有价值的能力。
 
 ### 5.3 高级记忆生命周期
 
-Deferred。记忆的分裂与合并、完整 rollback、branch invalidation、provenance reverse index 和 L3 复活，等待真实演化与恢复需求；落库之后的演化质量记在[生命力分数长期演进](./ideas/VitalityScoringLongTermEvolutionIdeas.md)方向 6。记忆价值体系的重新设计不等于提前实现全部生命周期能力。
+Deferred。记忆的分裂与合并、完整 rollback、branch invalidation、provenance reverse index 和 L3 复活，等待真实演化与恢复需求。落库后如何复核结论、处理取代与冲突，见[记忆的维护与演化](./ideas/memory-maintenance.md)。记忆价值体系的重新设计不等于提前实现全部生命周期能力。
 
 ### 5.4 执行基座与不可信代码沙箱
 
@@ -224,7 +224,7 @@ Deferred。目标是统一执行 provider 的环境绑定、输出、退出码�
 | 领域幂等与 reconciliation | 新的提交/导入入口先明确所需的业务幂等，再独立设计存量领域操作的补偿 | [Idempotency Governance](./governance/reliability/idempotency-and-retry.md) |
 | 数据模型可变性治理 | 按具体 DTO/聚合风险分批 | [Mutability Governance](./governance/data-model/mutability.md) |
 | 跨用户认证及权限治理 | 外部 connector 先落实所需的身份映射，不能把 scope 字段当作认证 | [Identity Governance](./governance/security/identity-and-execution-safety.md)、[身份与访问体系 Idea](./ideas/identity-and-access-model.md) |
-| 通用长期 workflow / DAG | Research 先验证最小真实流程，再决定是否提炼通用机制 | [VISION](./VISION.md) |
+| 通用长期 workflow / DAG | Research 先验证最小真实流程，再决定是否提炼通用机制 | [功能决策门槛](./VISION.md#52-功能决策门槛) |
 | Conversation Branching | 依赖来源、生命周期和真实编辑需求 | [原始资料保存 Idea](./ideas/PatchouliPageFoldingRawEvidenceDesign.md#8-与编辑回退和分支的关系)第 8 节、[Issue #6](https://github.com/artemis03976/HiveMemory/issues/6) |
 
 ### 5.6 controller 模式的外部 harness 接入
@@ -233,7 +233,7 @@ Candidate。controller 模式把 Codex、Claude Code、pi 一类成熟的 harnes
 
 ## 6. 长期方向与评估
 
-长期取舍遵循 [VISION](./VISION.md)：先证明开放记忆基础设施的实际价值，再验证 Alice 的 memory-native 运行能否带来额外收益。模型与 harness 的更换不应迫使用户重建长期知识资产；Actor 可替换也不表示其执行过程或能力可以完全等价迁移。评估逐步在同一任务和记忆库上比较无记忆、普通检索、外部 harness + Patchouli、Alice + Patchouli，记录跨会话复用、来源可查、错误与重复记忆、用户修正成本、执行可靠性、延迟和资源开销；新增功能、抽象层数和目录重排本身不作为成功指标。
+长期取舍遵循[项目愿景](./VISION.md#33-开放记忆基础设施与原生运行时)。先证明开放记忆基础设施的实际价值，再验证 Alice 的原生运行能否带来额外收益。更换模型和 harness 时，用户应能保留知识资产。Actor 可替换也不表示其执行过程或能力可以完全等价迁移。按[四级对照基线](./VISION.md#四级对照基线)评估跨会话复用、来源可查、错误与重复记忆、用户修正成本、执行可靠性、延迟和资源开销。新增功能、抽象层数和目录重排本身不作为成功指标。
 
 ## 7. 路线图维护规则
 

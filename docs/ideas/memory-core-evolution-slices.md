@@ -13,7 +13,7 @@ related_docs:
   - docs/ideas/memory-three-tier-architecture.md
   - docs/ideas/memory-read-side.md
   - docs/plans/memory-flow-write-path.md
-  - docs/plans/memory-library-shape-and-index.md
+  - docs/ideas/memory-maintenance.md
   - docs/evaluation/memory-evaluation.md
   - docs/evaluation/halumem-2026-12-09.md
   - docs/evaluation/merit-2026-12-11.md
@@ -25,7 +25,7 @@ related_docs:
   - docs/governance/baselines/librarian-cost-and-model-usage-observation-2026-12-09.md
   - docs/todo/query-understanding-prefix-cache.md
   - docs/todo/update-base-version-and-base-changed-hint.md
-last_reviewed: 2026-12-11
+last_reviewed: 2026-12-13
 ---
 
 # 记忆核心：v0.8.2 之后的候选演进切片
@@ -52,8 +52,8 @@ last_reviewed: 2026-12-11
 | 切片 0 | 补齐馆长（编辑集版）的 HaluMem 复测、MERIT 评测与日常花费基线（已完成） | 无（仅基于现状运行） | [HaluMem 复测](../evaluation/halumem-2026-12-09.md)、[MERIT 评测](../evaluation/merit-2026-12-11.md)、[馆长花费基线](../governance/baselines/librarian-cost-and-model-usage-observation-2026-12-09.md) |
 | 切片 1 | 引入 SQLite 记录系统底座，Qdrant 退化为可重建热索引，冷热归档状态化（已实施） | 无 | 当前设计见 [MemoryLibrary 与存储层](../patchouli/memory-library.md#12-中期记录系统与派生索引)（`storage-form` 已关闭） |
 | 切片 2 | 话题退役后找回进展，在记忆版本与历史交互之间双向回查 | 切片 1 | [读取链路](./memory-read-side.md#4-切片-2-如何接通短期与中期候选)、[原始资料保存](./PatchouliPageFoldingRawEvidenceDesign.md) |
-| 切片 3 | 补齐馆长生产缺口并评估替代 `one_shot`，对齐主动写入与被动结算 | 切片 0（切片 1 可提供原子提交） | 解开 [写入链路计划](../plans/memory-flow-write-path.md) 的 `path-meet` |
-| 切片 4 | 让维护能区分选读、采纳与纠错，利用修订、删除与取代记录 | 切片 1、3 | [置信度](./memory-confidence.md)、[读取反馈](./memory-read-side.md#6-怎样从读取中学习候选) |
+| 切片 3 | 补齐馆长生产缺口并评估替代 `one_shot`，对齐主动写入与被动结算 | 切片 0 | 解开 [写入链路计划](../plans/memory-flow-write-path.md) 的 `path-meet` |
+| 切片 4 | 让维护能区分选读、采纳与纠错，利用修订、删除与取代记录 | 切片 1、3 | [置信度](./memory-confidence.md)、[记忆的维护与演化](./memory-maintenance.md)、[读取反馈](./memory-read-side.md#6-怎样从读取中学习候选) |
 | 切片 5 | 验证结合当前工作选择和交付记忆是否改善行动 | 生产检索的对照数据，按需使用切片 2 的来源或切片 4 的反馈 | [读取链路](./memory-read-side.md#5-从线索到交付候选) |
 | 切片 6 | 从相关中期记忆提炼长期原则，验证工作态驱动在 controller / Alice 中的作用 | 切片 4、5 及长程数据 | [三层架构 Idea](./memory-three-tier-architecture.md) |
 
@@ -71,7 +71,7 @@ last_reviewed: 2026-12-11
 ### 切片 1：事务型记录系统底座与冷热状态化（已实施）
 
 - **落地**：`storage-form` 已关闭（存储与索引彻底分离：SQLite 记录系统为真相，Qdrant 退化为可随时重建的派生热检索索引），本切片已经实施，当前设计见 [MemoryLibrary 与存储层](../patchouli/memory-library.md#12-中期记录系统与派生索引)第 1.2、1.3 与 3 节。
-- **留待后续切片的部分**：断定边（`supersedes` / `contradicts`）表留待切片 4 有真实生产读写方时按增量迁移添加；馆长整次结算多条记忆的整批原子提交留待切片 3，切片 1 先落地单事务原子合并与最小 `deleted_memories` 表。
+- [合并的单次事务](../patchouli/generation.md#41-合并任务)覆盖保留记忆的写回与被吸收记忆的删除。一次结算的多项改动怎样提交见切片 3，如何使用显式删除记录见切片 4。
 
 ### 切片 2：短期与中期的关联及历史回查
 
@@ -91,6 +91,7 @@ last_reviewed: 2026-12-11
 - **范围（候选）**：
   - 补齐馆长已知缺口（单 Workspace 并发馆长串行锁、可见性隔离策略、按需读取已有记忆的引用段）；
   - 若切片 0 基线通过，推动馆长成为默认沉淀方式，并明确 `one_shot` 与折叠机制的退场或保留边界；
+  - 对照独立修订与必须一起生效的修改，分别评估[提交前的语义核验与多条结果的提交范围](../plans/memory-flow-write-path.md#35-一次结算中哪些改动应当一起提交候选)。
   - 重新收口 [写入链路计划](../plans/memory-flow-write-path.md) 的 `path-meet`：在馆长作为终态收尾者的前提下，确定主动写入的背景来源（同步点 vs 保持轻量 + 来源链接）以及是否退出脆弱的 dense top-1 查重合并。
 - **升级为 Plan 的条件**：切片 0 给出清晰的质量与花费结论；owner 就 `path-meet` 及 `one_shot` 去留作出决定。
 
@@ -100,9 +101,9 @@ last_reviewed: 2026-12-11
 - **范围（候选）**：
   - 落地 [置信度 Idea](./memory-confidence.md) 的最小路径：修订不再一律重置为 1.0；按系统可知来源给出起始值；馆长 `revise_memory` 区分“当初记错了”与“后来情况变了”；
   - 馆长读取删除记录与长期指令，避免重复提取用户已明确删掉的噪声类型；
-  - 试验让检索与读取利用取代关系（`supersedes`）。查现状时降低旧决定的优先级，查历史时保留旧版并说明取代关系。
+  - 试验让读取利用[经核实的取代或冲突判断](./memory-maintenance.md#33-哪些判断需要保存)。查现状时保留仍适用的例外，查历史时说明当时生效的规定和后来发生的变化。
   - 把检索后打开全文作为选读信号，用于检验检索结果。资源路径、符号和版本锚能否核对成功，另作验证依据。
-- **升级为 Plan 的条件**是明确每种信号的生产方、使用方与能支持的判断。涉及断定边时需有实际的写入与读取需求，涉及置信度时需说明存量记忆与 `min_confidence` 过滤的兼容方案。
+- **升级为 Plan 的条件**是明确每种信号的生产方、使用方与能支持的判断。只有存在跨记忆查证或纠正判断的实际需求，才考虑单独保存判断。涉及置信度时需说明存量记忆与 `min_confidence` 过滤的兼容方案。
 
 ### 切片 5：结合当前工作选择和交付记忆
 
@@ -118,7 +119,7 @@ last_reviewed: 2026-12-11
 
 ### 切片 6（远期）：中期 → 长期同构沉淀与主动式运行时延伸
 
-- **解决什么问题**：真正落地 [三层架构 Idea](./memory-three-tier-architecture.md) 中的长期记忆层，并验证 [VISION](../VISION.md) 中 memory-native 原生运行时的结构性优势。
+- **解决什么问题**：真正落地 [三层架构 Idea](./memory-three-tier-architecture.md) 中的长期记忆层，并检验[愿景中的 H4](../VISION.md#h4alice-能产生外挂模式无法轻易获得的优势)，看原生运行时能否带来外部接入难以获得的稳定收益。
 - **范围（候选）**：
   - 从一组相关的中期记忆中提炼跨周期原则、心智模型与可复用 Pattern，比较阶段结束时复盘和跨语境反复印证后提前提炼的效果，保留指向中期记忆与短期原文的来源。
   - 将“长期先验 + 短期焦点激活中期工作集 + 演化/冲突信号”接入 controller 模式与 Alice 原生运行时，验证上下文编译、任务恢复与记忆状态变化驱动的主动唤醒。

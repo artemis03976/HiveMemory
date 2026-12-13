@@ -10,17 +10,18 @@ related_current:
   - docs/patchouli/retrieval.md
 related_docs:
   - docs/ideas/memory-three-tier-architecture.md
+  - docs/ideas/memory-maintenance.md
   - docs/ideas/memory-core-evolution-slices.md
-last_reviewed: 2026-12-11
+last_reviewed: 2026-12-12
 ---
 
 # 生命力分数计算：长期演进方向
 
-本文源于“生命力分数 100→67”缺陷修复后的进一步思考。它保存候选方向，不承诺实施顺序；当前公式、强化事件、gardening 与 archive/revive 语义以[记忆生命周期](../patchouli/lifecycle.md)为准，存储状态以 [MemoryLibrary](../patchouli/memory-library.md)为准。
+本文讨论生命力分数如何随时间与使用变化。当前公式、强化事件、定期维护和归档与复活的行为见[记忆生命周期](../patchouli/lifecycle.md)，存储状态见 [MemoryLibrary](../patchouli/memory-library.md)。知识是否仍然适用、分歧怎样核实，见[记忆的维护与演化](./memory-maintenance.md)。本文各方向均为候选。
 
 ## 0. 现状与设计矛盾
 
-当前三段式公式、四种强化事件、定期 gardening 和显式 archive/revive 已经落地，因此本文对它们的描述仍可作为问题背景。其余五个方向均未实现：`MetaData` 没有 per-memory `decay_rate`、review/salience 字段，Lifecycle 没有 Promoter 或 INTERFERENCE 事件，也没有持久化复习历史。
+当前三段式公式、四种强化事件、定期 gardening 和显式 archive/revive 提供了讨论的起点。下面五个方向还需分别验证。
 
 其中“短→中→长逐层晋升”的原始设想与当前存储语义存在关键冲突。ShortTermMemoryStore 保存的是对话 topic buffers，并不是 MemoryAtom 的初级层；Generation 从结算材料生成 MemoryAtom 后直接写入 MidTerm；退出普通检索热集合的记忆是中期自身的 `dormant` 休眠状态（记忆核心切片 1 起不再有单独的冷归档存储），而不是高价值记忆的成熟层。关于这一冲突的上位解耦方向（让长期层回归跨周期固化与慢演化，并与短期 → 中期采用同构的“变冷 + 跨语境高频”按主题簇沉淀）见[三层架构、同构代谢与工作态驱动](./memory-three-tier-architecture.md)。未来若研究 consolidation，必须先定义“语义巩固”究竟意味着生成摘要、合并版本、冻结策略还是新的存储状态，不能直接复用现有 `archive/revive` 名称制造相反语义。
 
@@ -202,50 +203,8 @@ V(t) = V_0 · D(t) + A(access) + B(events)
 
 ### 风险
 
-- 误判会无脑打压有效记忆，阈值需要谨慎调参
+- 新旧两条记忆可能各有适用范围。相似度可以引出[复核](./memory-maintenance.md#1-两条发布规定能否同时成立)，仅凭相似就削弱旧记忆可能让有效的约束更难找到。
 - 不在主线需求路径上，价值密度低于前 4 个方向
-
----
-
-## 方向 6: 落库之后的演化质量
-
-### 范围
-
-记忆的生命周期维护与记忆的整理和写入原则上分属两件事：未来的"记忆的分裂与合并""记忆冲突检测"等，都属于落库之后怎样保证记忆的演化质量。只是写入时的查重与合并让两者有重叠。两者的边界（由什么触发、看哪些记忆、回答什么问题）见[中期库计划](../plans/memory-library-shape-and-index.md#4-生命周期维护)第 4 节：写入一侧回答"这段新经历是否改变了库"，维护一侧回答"库本身是否仍然一致、好用"。
-
-### 现状
-
-- Lifecycle 现在只有生命力计算、按生命力归档与显式复活；
-- 合并只作为写入时查重的后果存在（相似时先新建，再由合并任务补进命中的记忆），没有基于整个库的合并；
-- 冲突检测需要记忆之间的关系，而关系层（`relates_to`、`supersedes`、`depends_on`）没有任何写入方；
-- 没有记忆的分裂；
-- 验证状态没有写入方。
-
-### 参考：Anthropic 的离线整理（dreaming）
-
-依据是 Anthropic 工程团队的文章 [The components of agent memory](https://www.anthropic.com/research/components-of-agent-memory)（2026-11-06，2026-11-15 阅读）。文中把会话之后的离线整理称为 dreaming，思路来自 Letta 与 UC Berkeley 的 sleep-time compute；文章的外部事实见[外部参考](../research/memory-core-external-references.md)第 4 节。维护一侧的要点：
-
-- **对照原始轨迹纠错**：会话中写下的笔记可能一开始就错，也可能随环境变化过时；离线时以原始轨迹为基准检查笔记并改写。在 Pokémon 实验中，一条写错方位的笔记让 agent 反复掉回原路、最终没能通过；纠正后 agent 回到正确的路线并到达下一座城市。
-- **建立并维护组织方式（wiki）**：每个主题一页、互相链接，由多轮离线整理逐步增删改。约 35 万个文件的公司语料上，128 轮之后只靠 wiki 回答的得分由 13% 升到 48%；wiki 加搜索由 54% 升到 61%（只用搜索为 53%），每题约省 2 万 token。需要跨多份文档综合的问题，wiki 为 87%，只搜索为 73%；单份文档就能回答的问题没有提升；有一次 wiki 长得比原文还大，等于没有抽象。
-- **跨会话补缺口**：单次会话只看到自己，离线整理能看到多次会话，修补悬空的链接、补上索引页。
-- **把笔记提升到常驻的顶层，并保持顶层小**：细节下沉、只在顶层留下链接。
-- **代价与节奏**：离线整理要花算力，持续检查全部记忆不现实；文中的建议是只盯住容易变化的信息，或按访问频率调整节奏。维护组织方式也要花算力，还要防止错误逐渐累积。
-
-### 参考：Perplexity 的后台维护（Dream）
-
-依据是 Perplexity 工程团队的文章 [Brain: Agentic memory as a knowledge wiki](https://www.perplexity.ai/hub/blog/brain-agentic-memory-as-a-knowledge-wiki)（2026-08-19，2026-11-15 阅读）；文章的外部事实见[外部参考](../research/memory-core-external-references.md)第 5 节。维护一侧的要点：
-
-- 后台 agent 每次从上一版 wiki 出发增量更新，而不是从零重建；新信息加到相关页面，过时的内容按时移除（例如用户换了工作，wiki 应反映新的职位，并优先保留与新职责相关的信息）。
-- 定向阶段读取删除记录与长期指令，用户删掉的内容不会被再次加回。
-- 改动先写进暂存的输出树，通过确定性校验（格式、必备字段、引用格式）与语义核验（有证据支撑、与图的其余部分一致）后，由受控的同步步骤统一应用，改动可在 git 历史中查看。
-- 它把写入（由新会话触发）与维护（移除过时内容）放在同一个后台 agent 中；HiveMemory 把两者分开，边界见[中期库计划](../plans/memory-library-shape-and-index.md#4-生命周期维护)第 4 节。
-
-### 与本文其他方向的关系（候选）
-
-- 方向 2 要求先定义 consolidation 的产物：文中的 wiki 页面是一种具体答案，即由整理产出、指回来源的派生页面，可以重建，不改写原有记忆。
-- 方向 3 的复习调度与"按访问频率调整整理节奏"相通：HiveMemory 已有访问次数、生命力与最近访问时间，可以用来决定先整理哪些记忆。
-- 方向 5 的干扰建模与冲突检测相关，但冲突检测先要有记忆之间的关系。
-- 维护作出的分裂、合并与纠错都经 MemoryGenerationFamiliar 提交，写入者仍只有一个；对照轨迹纠错与冲突检测依赖写入时留下的接口：证据能定位到轮次或事件、修订是局部修改、验证状态有写入方（[写入链路计划](../plans/memory-flow-write-path.md)第 4 节）。
 
 ---
 

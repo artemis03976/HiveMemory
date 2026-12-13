@@ -27,7 +27,8 @@ code_paths:
   - src/hivememory/patchouli/services/memory_generation.py
 related_docs:
   - docs/plans/memory-flow-write-path.md
-  - docs/plans/memory-library-shape-and-index.md
+  - docs/ideas/memory-read-side.md
+  - docs/ideas/memory-maintenance.md
   - docs/ideas/memory-type-system.md
   - docs/evaluation/memory-evaluation.md
   - docs/research/memory-core-external-references.md
@@ -41,12 +42,14 @@ related_docs:
   - docs/patchouli/artifacts.md
   - docs/todo/generation-dedup-decision-signal.md
   - docs/todo/passive-extraction-volume-and-retention.md
-last_reviewed: 2026-11-28
+last_reviewed: 2026-12-12
 ---
 
 # 记忆核心：短期到中期的流转
 
-> 2026-12-01 归档：决定要做的方向改为在 `plans/` 中从未成型的计划开始设计，不再设总纲。v0.8 的目标、原则与顺序并入 [ROADMAP](../../ROADMAP.md) 第 3 节；第 4.2 节的评判方式与“样本统计不作为设计依据”并入评测集计划第 7 节（现为[记忆评测](../../evaluation/memory-evaluation.md)第 2 节）；第 3 节的启发并入[写入链路](../../plans/memory-flow-write-path.md)第 3.4 节与[库的形状](../../plans/memory-library-shape-and-index.md)第 3.2 节；第 5 节的搁置项并入这两份计划与已有的 Todo；第 2 节的代码现状不再单独维护，以代码与事实文档为准；第 4.1 节的开放问题以各计划的阻塞问题为准。下文是归档时的原文。
+> 2026-12-01 归档：决定要做的方向改为在 `plans/` 中从未成型的计划开始设计，不再设总纲。v0.8 的目标、原则与顺序并入 [ROADMAP](../../ROADMAP.md) 第 3 节；第 4.2 节的评判方式与“样本统计不作为设计依据”并入评测集计划第 7 节（现为[记忆评测](../../evaluation/memory-evaluation.md)第 2 节）；第 3 节的启发并入[写入链路](../../plans/memory-flow-write-path.md)第 3.4 节与《库的形状》第 3.2 节；第 5 节的搁置项并入这两份计划与已有的 Todo；第 2 节的代码现状不再单独维护，以代码与事实文档为准；第 4.1 节的开放问题以各计划的阻塞问题为准。下文是归档时的原文。
+>
+> 下文《库的形状》的章节号沿用归档时的版本，见 `ac8df14e` 中的 `docs/plans/memory-library-shape-and-index.md`。拆分前最后一版见 `827ff6d4`。存储机制见 [MemoryLibrary](../../patchouli/memory-library.md)，设计分别见[读取链路](../../ideas/memory-read-side.md)、[写入链路](../../plans/memory-flow-write-path.md)和[记忆的维护与演化](../../ideas/memory-maintenance.md)。
 
 ## 0. 文档性质与阅读路径
 
@@ -56,7 +59,7 @@ last_reviewed: 2026-11-28
 |:---|:---|
 | 本文（总纲） | 目标与原则（第 1 节）；共用的代码现状（第 2 节）；外部调研中尚未写进子文档的启发（第 3 节）；顺序、开放问题的位置与评判方式（第 4 节）；搁置项、与其他文档的关系和升级为计划的条件（第 5 至 7 节） |
 | [写入链路](../../plans/memory-flow-write-path.md) | 对照已有记忆的判断与修订、主动写入的背景与短期记忆、时间线、什么值得写；馆长与结算；来源；写入与维护的边界；两条写入路径的汇合 |
-| [库的形状、图索引与保存形态](../../plans/memory-library-shape-and-index.md) | 平铺的库、时空图索引、关系层；保存形态 |
+| 库的形状、图索引与保存形态 | 平铺的库、时空图索引、关系层；保存形态 |
 | [类型体系](../../ideas/memory-type-system.md) | 类型的用途、判据、已移出的三处与剩下的类型 |
 | [记忆评测](../../evaluation/memory-evaluation.md) | 用公开评测集与 agent 工作流数据检验记忆核心 |
 | [外部参考](../../research/memory-core-external-references.md) | 调研过的项目与文章的外部事实 |
@@ -80,7 +83,7 @@ last_reviewed: 2026-11-28
 - **价值由写入者判定**：只有终端的 Patchouli 才有资格决定“看到了什么但不写成记忆”，入口不给价值标记（[写入链路](../../plans/memory-flow-write-path.md)第 1 节）。
 - **写入与维护分属**：dreaming 一类的工作属于生命周期维护；记忆的分裂与合并、冲突检测属于落库之后的演化质量（[写入链路](../../plans/memory-flow-write-path.md)第 4 节）。
 - **知识不等于工具**：知识由模型的推理消费，工具由环境执行；“记忆作为工具”的对象与目标要从头考虑，在孵化中（[写入链路](../../plans/memory-flow-write-path.md)第 3.3 节）。
-- **动态检索、渐进式披露**：记忆动态检索加载，保留从索引到正文的渐进式披露；存储平铺，分层由派生的时空图索引承担（[库的形状](../../plans/memory-library-shape-and-index.md)第 1 节）。
+- **动态检索、渐进式披露**：记忆动态检索加载，保留从索引到正文的渐进式披露；存储平铺，分层由派生的时空图索引承担（《库的形状》第 1 节）。
 - **记忆的价值在长时间段内衡量**：agent memory 的重点在可演化与动态维护；一个系统连续跑一周、一个月，它积累的内容能否有效用在未来的运行中，以及需要多少人类的介入，才是这个领域真正的价值。单轮召回只是 RAG（第 4.2 节）。
 - **样本统计不作为设计依据**：设计从底层机制出发，不从数据推出。样本以 owner 自己的 HiveMemory 开发会话为主，从中得到的特征只对 owner 现在的使用成立，不能推广；数据只用来验收已建成的机制。
 - **完整性的上限在 harness**：作为第三方拿不到真正完整的会话记录，保存了原始会话记录也改变不了这一点；owner 因此一直在开发自己的 harness，让会话记录透明、可见、可操控（[写入链路](../../plans/memory-flow-write-path.md)第 2.2 节）。
@@ -159,7 +162,7 @@ last_reviewed: 2026-11-28
 外部事实见[外部参考](../../research/memory-core-external-references.md)第 4 至 6 节；落进设计的部分已写在各子文档中（例如“环境能重新告诉你的不记”、常驻的小索引、证据定位到会话片段、检索子 agent）。还有几点没有写进子文档：
 
 1. **删除记录与长期指令**：owner 删掉的流水账与 PR 记录，应作为决定被馆长尊重，不能下次又提取回来；“不为 PR 单独写工作记录”这类偏好可以作为长期指令交给馆长，而不是写死在生成提示词里。这也呼应“只说明记忆的用途，不规定写法”（Perplexity 的 Brain 与 Anthropic）。
-2. **一次运行的改动整体暂存、校验通过后统一提交**：Perplexity 的 Dream 从上一版出发、整体暂存、确定性校验加语义核验、受控同步、保留版本历史。HiveMemory 已有唯一写入者与版本记录，馆长也已是循环结束后统一提交暂存的草稿；缺的是提交前的校验，与[库的形状](../../plans/memory-library-shape-and-index.md)第 3.2 节“有事务的记录系统”是同一件事。
+2. **一次运行的改动整体暂存、校验通过后统一提交**：Perplexity 的 Dream 从上一版出发、整体暂存、确定性校验加语义核验、受控同步、保留版本历史。HiveMemory 已有唯一写入者与版本记录，馆长也已是循环结束后统一提交暂存的草稿；缺的是提交前的校验，与《库的形状》第 3.2 节“有事务的记录系统”是同一件事。
 3. **审计是“人批准”的替代**：Obelisk 的记忆层要人批准，Nowledge Mem 的维护也要用户批准；HiveMemory 的目标是全自主维护，所以审计能力（版本加证据）更重要。
 4. **差异与保留**：这些项目多是单 agent、单用户、产品内置，写笔记与做整理的是同一个模型，没有被动提取，前提是强模型自己会判断什么该记；HiveMemory 是多个 harness、多个 agent 共用一个库，有可见范围的约束，还要兜住不主动写的 agent 与纯聊天，所以被动路径不能取消，但它的角色从“提取”转向对照已有记忆与维护。文中的数字来自它们自己的基准，只作方向参考；论文测的都是问答准确率，没有测跨 agent 的知识传递、偏好的遵守与自主维护的成本，而这些正是 HiveMemory 的目标。
 
@@ -185,7 +188,7 @@ last_reviewed: 2026-11-28
 | 短期记忆：话题进度的判定 | [短期记忆](../../ideas/short-term-memory-and-context-compaction.md)第 9 节 |
 | 什么值得写成记忆 | 孵化中 |
 | 第一当事人“没写”算不算判断 | 搁置，[写入链路](../../plans/memory-flow-write-path.md)第 6 节 |
-| 记忆的保存形态 | [库的形状](../../plans/memory-library-shape-and-index.md)第 4.2 节 |
+| 记忆的保存形态 | 《库的形状》第 5 节的 `storage-form` |
 | 首个评测切片、原始时间怎样带进评测 | [记忆评测](../../evaluation/memory-evaluation.md)第 3、5 节 |
 | 用什么评判新的流转更好 | 本文第 4.2 节 |
 
@@ -204,11 +207,11 @@ last_reviewed: 2026-11-28
 
 owner 每天实际使用 HiveMemory，这本身就是现成的长程试验场；这里的数据用于验收已建成的机制，不用于推出设计。公开评测集的选择与接入见[记忆评测](../../evaluation/memory-evaluation.md)；在已有对话数据上回放检验 LLM 能否把握一套设计，做法与结果见[类型体系](../../ideas/memory-type-system.md)第 9 节，可复用的部分在[回放脚本](../../../scripts/replay/mid_term.py)。
 
-**统一的检验题**：让一个候选机制连续跑一个月，库会收敛还是退化？按相似度合并使细节漂移、整篇重写在多次修订后走样、过时的状态一直累积、索引的错误自我强化（[库的形状](../../plans/memory-library-shape-and-index.md)第 2.3 节）都属于这一类。好的机制应有这些长程性质：重复执行稳定（同一份证据再整理一遍，结果不变）、增长有界、错误能被纠正、人工介入作为一项成本记账。这也连到类型体系：事实会过时、决定会被推翻、状态会到期、偏好缓慢变化、做法越用越好，这种记忆在一个月里会发生什么、该怎样维护，是检验类型的维度之一（[类型体系](../../ideas/memory-type-system.md)第 5 节）。
+**统一的检验题**：让一个候选机制连续跑一个月，库会收敛还是退化？按相似度合并使细节漂移、整篇重写在多次修订后走样、过时的状态一直累积、索引的错误自我强化（《库的形状》第 2.3 节）都属于这一类。好的机制应有这些长程性质：重复执行稳定（同一份证据再整理一遍，结果不变）、增长有界、错误能被纠正、人工介入作为一项成本记账。这也连到类型体系：事实会过时、决定会被推翻、状态会到期、偏好缓慢变化、做法越用越好，这种记忆在一个月里会发生什么、该怎样维护，是检验类型的维度之一（[类型体系](../../ideas/memory-type-system.md)第 5 节）。
 
 ## 5. 搁置项
 
-- 读的一侧：日常路径上怎样送达、怎样从读者反推好的写入、使用中的反馈，只零星提过（[库的形状](../../plans/memory-library-shape-and-index.md)第 2.1 节）。
+- 读的一侧：日常路径上怎样送达、怎样从读者反推好的写入、使用中的反馈，只零星提过（《库的形状》第 2.1 节）。
 - 现有记忆的去向：新流转上线时，旧库要不要重新整理、重新归类、挂进索引，没有讨论。
 - 被动记忆保留“进行中”的措辞、细节过细：不单独打补丁，随流转的重新设计处理；数量与保留率见[被动提取数量 Todo](../../todo/passive-extraction-volume-and-retention.md)。
 - 话题归并由 LLM 判定、不能保证合理：由跨会话话题 Todo（已删除，最后版本在 `f8fd7112`）跟踪。
@@ -217,9 +220,9 @@ owner 每天实际使用 HiveMemory，这本身就是现成的长程试验场；
 
 - 已归档的[统一的交互记忆](unified-interaction-memory.md)：轨迹、断言、整理与消费水位的设想，曾被视为 v0.8 可能的出发点；消费水位的语义已经退场（[写入链路](../../plans/memory-flow-write-path.md)第 2.3 节），断言层作为“生成之前汇合”的做法不采用为当前方向（同文第 5 节），“没写”算不算判断搁置在同文第 6 节。
 - [短期记忆](../../ideas/short-term-memory-and-context-compaction.md)：短期这一层，话题的进展、生命周期、折叠与读回，以及沉淀时馆长按进展记录读原文。V1 在 v0.8.1 中实现，话题折叠的重构完成之后初步成立；之后是两种模式的统一（候选）与兼容长 turn 的 V2。
-- [生命力分数长期演进](../../ideas/VitalityScoringLongTermEvolutionIdeas.md)与记忆价值体系的重新设计（[ROADMAP](../../ROADMAP.md) 第 4.7 节）：维护一侧；落库之后的演化质量（分裂与合并、冲突检测、对照轨迹纠错）记在其方向 6，边界见[写入链路](../../plans/memory-flow-write-path.md)第 4 节。
-- [Memory-Centric Agent TDA](../../ideas/TDA_Memory_Centric_Agent_Ideas.md)：多视图的记忆图能否优于平面检索，与[库的形状](../../plans/memory-library-shape-and-index.md)第 4.1 节相关。
-- [耐久性与故障恢复](../../governance/reliability/durability-and-recovery.md)：跨存储写入的事务边界、对账与 archive、revive 的恢复，与[库的形状](../../plans/memory-library-shape-and-index.md)第 3.2 节相关。
+- [生命力分数长期演进](../../ideas/VitalityScoringLongTermEvolutionIdeas.md)与记忆价值体系的重新设计（[ROADMAP](../../ROADMAP.md) 第 4.7 节）：维护一侧；落库之后的演化质量（分裂与合并、冲突检测、对照轨迹纠错）现见[记忆的维护与演化](../../ideas/memory-maintenance.md)，边界见[写入链路](../../plans/memory-flow-write-path.md)第 4 节。
+- [Memory-Centric Agent TDA](../../ideas/TDA_Memory_Centric_Agent_Ideas.md)：多视图的记忆图能否优于平面检索，与《库的形状》第 4.1 节相关。
+- [耐久性与故障恢复](../../governance/reliability/durability-and-recovery.md)：跨存储写入的事务边界、对账与 archive、revive 的恢复，与《库的形状》第 3.2 节相关。
 - 已归档的 [MaaT 与 Skill/Plugin 边界](memory-as-tool-skill-plugin-boundary.md)：可执行记忆与 RUN 的早期草案，前提已变（RUN 的用户工具路径关闭、CODE_SNIPPET 并入资源记忆）；“记忆作为工具”的对象与目标在孵化中，已作出的边界见 [ADR-0003](../../architecture/decisions/0003-memory-as-a-tool-and-mtp-run-boundary.md)。
 
 ## 7. 升级为计划的条件

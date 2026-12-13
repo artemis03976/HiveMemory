@@ -20,7 +20,7 @@ related_current:
 related_docs:
   - docs/VISION.md
   - docs/plans/memory-flow-write-path.md
-  - docs/plans/memory-library-shape-and-index.md
+  - docs/ideas/memory-maintenance.md
   - docs/evaluation/memory-evaluation.md
   - docs/ideas/memory-core-evolution-slices.md
   - docs/ideas/memory-read-side.md
@@ -30,7 +30,7 @@ related_docs:
   - docs/ideas/VitalityScoringLongTermEvolutionIdeas.md
   - docs/ideas/PatchouliPageFoldingRawEvidenceDesign.md
   - docs/research/memory-core-external-references.md
-last_reviewed: 2026-12-11
+last_reviewed: 2026-12-13
 ---
 
 # 记忆核心：三层架构、同构代谢与工作态驱动
@@ -118,7 +118,7 @@ Agent 不应对书中的所有内容抱持同一种态度。书页本身应表�
 
 解决当前归档层尴尬的关键，是将**“存储/索引的冷热状态”**从**“长期记忆层”**中彻底剥离：
 
-- **冷热代谢属于存储与索引状态**：低活跃的中期记忆退出高频向量索引（由 `active` 转为 `dormant` 休眠状态），目的是控制热库信噪比与检索成本。若以事务型记录系统（如 SQLite）作为真相，向量库退化为可重建的热检索索引（衔接 [中期库计划](../plans/memory-library-shape-and-index.md)第 3.2 节），则“归档/复活”不再是跨库搬运文件，而是同库内的状态切换与索引增删。这一点已随切片 1 落地：休眠是记录系统中的状态，归档与复活各是一个事务（[MemoryLibrary 与存储层](../patchouli/memory-library.md#13-休眠记忆)第 1.3 节）；潜意识唤醒与长期层仍是候选。
+- **冷热代谢属于存储与索引状态**。低活跃的中期记忆可由活跃转为休眠，退出热检索索引，仍保存在同一记录系统中。归档与复活的事务边界见[休眠记忆](../patchouli/memory-library.md#13-休眠记忆)。按线索唤醒和向长期层沉淀仍是两个独立的候选方向。
 - **休眠不等于死亡**：退出热索引的中期记录仍留在记录系统中，保留低成本的精确关键词、实体与关联线索。平时对日常检索零噪声，但在命中强线索或中期检索稀疏时，可被**潜意识唤醒**回 `active` 状态。
 - **长期层回归自身语义**：卸掉“防膨胀回收站”的职责后，长期层专门承担跨周期的稳定沉淀与慢时间尺度演化。
 
@@ -180,7 +180,7 @@ flowchart TB
 - **短期**提供工作焦点。话题、最近的交互与进展能帮助识别当前对象和阶段，同一话题在排错与上线时需要的材料可能完全不同。
 - **中期**提供跨工作积累的决定、约束和案例。核实时沿版本与引用读原文，遇到明确线索时也可以试验回查休眠记录。
 
-插件模式下，外部 harness 掌握上下文，只能在可获得的线索和可用的送达时机内提供帮助。自有运行时还可以让同一套判断参与上下文编译与任务恢复（[愿景](../VISION.md)第 5.3 节）。
+插件模式下，外部 harness 掌握上下文，只能在可获得的线索和可用的送达时机内提供帮助。自有运行时还可以让同一套判断参与上下文编译与任务恢复，见[记忆作为运行时状态与控制输入](../VISION.md#memory-as-runtime-state-and-control-input)。
 
 ## 5. 主要未知项与验证方向
 
@@ -199,8 +199,8 @@ flowchart TB
 
 - **[记忆核心：v0.8.2 之后的候选演进切片](./memory-core-evolution-slices.md)**：承接本文理念，将落地路径拆分为可独立验证的候选切片与升级为 Plan 的门槛。
 - **[读取链路](./memory-read-side.md)** 说明如何按工作的需要选择、展开和核实材料，怎样在短期与中期之间双向回查，以及如何观察使用效果。
-- **[中期库的形状、索引与维护](../plans/memory-library-shape-and-index.md)** 说明中期记录、派生索引与演化关系的边界，以及生命周期维护的职责。
+- **[记忆的维护与演化](./memory-maintenance.md)** 讨论如何复核既有知识，判断哪些结论需要纠正、哪些只在特定条件下成立。
 - **[写入链路](../plans/memory-flow-write-path.md)**：承担短期 → 中期两条写入路径汇合与馆长角色的具体设计。
 - **[短期记忆：话题的进展及其维护](./short-term-memory-and-context-compaction.md)**：承担短期层的话题进展、双维触发与读回机制；本文将其纳入三层同构代谢与向下工作态焦点的整体模型。
 - **[记忆核心：类型体系](./memory-type-system.md)** 与 **[记忆置信度](./memory-confidence.md)**：承担记忆认识论地位与可信信号的具体表达。
-- **[生命力分数长期演进](./VitalityScoringLongTermEvolutionIdeas.md)**：承担生命力计算与落库后演化质量的专项探索；其中“巩固化循环与当前冷归档存储语义的冲突”在本文第 3、4 节给出上位解耦方向。
+- **[生命力分数长期演进](./VitalityScoringLongTermEvolutionIdeas.md)** 讨论使用与衰减怎样影响生命力。知识的跨层沉淀与存储的冷热变化见本文第 3、4 节。
