@@ -21,6 +21,8 @@ import {
 import { createServer } from 'node:net'
 import { join } from 'node:path'
 
+import { restoreSourceTimes } from './source-times.js'
+
 export const MANAGEMENT_CREDENTIAL_COOKIE = 'hivememory_management'
 
 const BACKEND_START_TIMEOUT_MS = 120_000
@@ -64,7 +66,10 @@ export class LocalServices {
       return { attached: true, credential: null }
     }
     if (!this.layout.attachToRunning) await refuseOccupiedPorts(this.layout.ports)
+    // 恢复源码的修改时间与 Qdrant 的启动同时进行，在后端开始导入之前完成。
+    const restoring = this.restoreSourceTimes()
     await this.ensureQdrant()
+    await restoring
     const credential = randomBytes(32).toString('base64url')
     await this.startBackend(credential)
     return { attached: false, credential }
@@ -161,6 +166,29 @@ export class LocalServices {
       await this.qdrantExited
       rmSync(join(this.runDir, 'qdrant.pid'), { force: true })
       this.log('Qdrant 已结束')
+    }
+  }
+
+  /**
+   * 覆盖安装之后，把随包源码的修改时间恢复成打包时的值，数据根中已有的字节码缓存因此继续有效。
+   *
+   * 这只省下重新编译的时间：恢复失败时只记日志，后端照常启动，重新编译所有导入的模块。
+   * 不会拒绝，调用方可以先启动、稍后再等待。
+   */
+  async restoreSourceTimes() {
+    if (!this.layout.sourceTimes) return
+    const { rootDir, manifest } = this.layout.sourceTimes
+    const started = Date.now()
+    try {
+      const result = await restoreSourceTimes(rootDir, manifest)
+      if (!result.needed) return
+      const elapsed = ((Date.now() - started) / 1000).toFixed(1)
+      this.log(
+        `恢复源码修改时间: files=${result.restored} failed=${result.failed}`
+          + `${result.firstError ? ` first_error=${result.firstError}` : ''} elapsed_s=${elapsed}`,
+      )
+    } catch (error) {
+      this.log(`恢复源码修改时间失败: ${error.code ?? error.message}`)
     }
   }
 

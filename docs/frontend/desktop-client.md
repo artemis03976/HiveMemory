@@ -7,6 +7,7 @@ code_paths:
   - desktop/src/main.js
   - desktop/src/services.js
   - desktop/src/layout.js
+  - desktop/src/source-times.js
   - desktop/src/starting.html
   - desktop/scripts/package.mjs
   - src/hivememory/server/__main__.py
@@ -19,7 +20,7 @@ related_docs:
   - docs/workspace/authentication.md
   - docs/system/configuration.md
   - docs/patchouli/generation.md
-last_reviewed: 2026-12-11
+last_reviewed: 2026-12-14
 ---
 
 # 桌面客户端
@@ -53,8 +54,8 @@ HiveMemory 是个人软件，后端在用户自己的电脑上运行。桌面客
 1. 单实例：第二次打开只显示已有窗口；带 `--quit` 打开时（安装程序在覆盖安装与卸载之前这样启动，第 8 节），已有实例正常退出，没有运行中的实例时什么都不启动。
 2. 安装版取得数据根（第 5 节）；以 `--hidden` 启动（登录 Windows 时）只进托盘、不显示窗口。
 3. 安装版检查 8769、6333 与 6334（Qdrant 的 gRPC），任一被占用时说明原因并退出。端口固定：插件都写死 8769，换端口要改所有插件。被占用多半是开发用的 `ps1 serve`、Qdrant 或另一个 HiveMemory；安装版附着到开发用的 Qdrant 会读写 checkout 的记忆库，所以不附着。开发实例在 `dev.env` 中换一组端口之后，可以与安装版同时运行（[安装与启动](../help/setup.md#47-与桌面安装版同时开发)）。
-4. 启动 Qdrant：工作目录是 `<数据根>\.hivememory\run`，pid 写在同目录的 `qdrant.pid`（与开发脚本共用，主进程意外退出后可以用 `hivememory-dev.ps1 stop-qdrant` 结束它）。
-5. 生成管理凭据，以 `python -m hivememory.server --desktop` 启动后端：工作目录是数据根，环境变量带上数据根、日志路径与端口（`HIVEMEMORY_BACKEND_PORT` 与 Qdrant 的端口），stdin 的第一行是凭据（第 4 节）。安装版另以 `PYTHONPYCACHEPREFIX` 把字节码缓存写到 `<数据根>\.hivememory\pycache`，不写进安装目录。
+4. 启动 Qdrant：工作目录是 `<数据根>\.hivememory\run`，pid 写在同目录的 `qdrant.pid`（与开发脚本共用，主进程意外退出后可以用 `hivememory-dev.ps1 stop-qdrant` 结束它）。安装版同时检查随包源码的修改时间，覆盖安装之后把它们恢复成打包时的值（第 8 节），在启动后端之前完成。
+5. 生成管理凭据，以 `python -m hivememory.server --desktop` 启动后端：工作目录是数据根，环境变量带上数据根、日志路径与端口（`HIVEMEMORY_BACKEND_PORT` 与 Qdrant 的端口），stdin 的第一行是凭据（第 4 节）。安装版另以 `PYTHONPYCACHEPREFIX` 把字节码缓存写到 `<数据根>\.hivememory\pycache`，不写进安装目录。解释器按源码修改时间的整秒与文件大小判断缓存是否有效，所以第 4 步先恢复修改时间，覆盖安装之后没改过的模块不再重新编译。
 6. 等后端能响应 `/health`，把凭据放进窗口的内存会话，再等推理模型就绪（第 7 节），然后加载后端页面。
 
 后端与 Qdrant 以 detached 子进程启动：非 detached 的子进程会被放进随主进程结束而结束的 job，主进程被强制结束时，后端会在关闭中途被杀掉。后端用不带控制台的 `pythonw.exe`：venv 的 `python.exe` 只是转发器，detached 的转发器没有控制台，Windows 会给真正的解释器新开一个空的控制台窗口，用户关掉它时后端立即被结束。
@@ -145,6 +146,7 @@ HiveMemory 是个人软件，后端在用户自己的电脑上运行。桌面客
 - **启动页字体**：electron-builder 的 `files` 把前端依赖 `@fontsource-variable/manrope` 中的字体文件复制到程序内启动页旁的 `fonts`，与前端打包进页面的是同一个文件，启动页不另带字体副本。
 - **Qdrant**：取自开发环境 `.hivememory\dev.env` 的 `QDRANT_BIN`，与开发时同一个版本。
 - **安装包**：electron-builder 生成按用户安装的 NSIS 安装包，默认装在 `%LOCALAPPDATA%\Programs\HiveMemory`，版本号取自 `_version.py`。Electron 只带中文与英文两个语言包（`electronLanguages`）。载荷是 zip（`useZip`，关闭差分包），直接解压到安装目录：7z 载荷要先解压到临时目录再复制，一万多个文件多写、多删一遍；不做自动升级，用不上只能配 7z 的差分包。
+- **源码修改时间**：后端的启动时间几乎都花在导入 Python 模块上，字节码缓存在数据根，按源码修改时间的整秒与文件大小判断是否有效。打包链逐个文件保留修改时间，安装程序解压时却把它们全部改成安装时刻：不做处理时，每次覆盖安装之后缓存全部失效，第一次启动要重新编译并写回约 3,500 个模块，从启动后端到它开始装配系统的中位数约 17 s，平时约 6 s。所以打包时记下随包 Python 与后端源码（`resources\python`、`resources\backend\src`）中每个 `.py` 的修改时间，写成 `resources\backend\source-times.json`；主进程启动时先看哨兵文件 `_version.py` 的修改时间，与清单不符说明刚刚覆盖安装过，就把全部文件恢复成清单中的值，哨兵最后恢复，中途被打断时下次启动从头再来。恢复与 Qdrant 的启动同时进行，单个文件失败只计数，那个模块照常重新编译；清单读不到时只记日志，后端照常启动。效果（2026-12-14 在 owner 的电脑上实测）：恢复 8,447 个文件 0.6～0.8 s；第一次装上带清单的版本时，缓存仍按上一次安装时刻写成，照样整体重建一次（16.6 s）；之后的覆盖安装只重新编译改过的模块，同一安装包再装一次时重写 0 个字节码，启动后端到开始装配系统 7.5 s，不安装的重启 5.3 s。插件目录中的代码由 harness 自己的 Python 运行，不在清单中。
 - **覆盖安装与卸载前的退出**：electron-builder 的安装程序发现程序在运行时直接结束安装目录下的全部进程，后端与 Qdrant 也在其中，来不及正常关闭。`desktop/installer/installer.nsh` 先以 `--quit` 启动一次程序，请运行中的实例正常退出（后端把待生成的工作与写入句柄写盘），等安装目录下的进程都退出，最多 60 秒，再走默认的检查，仍在运行的强制结束。
 
 不做代码签名：运行安装包时 Windows SmartScreen 会提示，需要选“更多信息”再选“仍要运行”。不做自动升级：用户下载新版安装包覆盖安装，安装程序先请正在运行的 HiveMemory 正常退出；覆盖安装保留数据根与 userData 中的设置。关闭时保存的生成工作在新版本中读不回时进入 rejected 文件，配置中残留已删除的键时启动失败并在错误框中给出原因。
@@ -153,7 +155,7 @@ HiveMemory 是个人软件，后端在用户自己的电脑上运行。桌面客
 
 日志都在 `<数据根>\.hivememory\logs`：
 
-- `desktop.log`：主进程，记录启动、数据根、关闭耗时与失败；
+- `desktop.log`：主进程，记录启动、数据根、覆盖安装之后恢复源码修改时间的文件数与耗时、关闭耗时与失败；
 - `backend.log`、`runtime-events.jsonl`：后端日志与运行时事件；
 - `backend.stdout.log`：后端在日志配置生效之前的输出，以及删除数据的一次性运行；
 - `qdrant.log`、`qdrant.err.log`。
@@ -172,7 +174,7 @@ HiveMemory 是个人软件，后端在用户自己的电脑上运行。桌面客
 
 ## 11. 代码与测试入口
 
-- 主进程与服务管理：`desktop/src/main.js`、`desktop/src/services.js`、`desktop/src/layout.js`；启动页：`desktop/src/starting.html`；打包：`desktop/scripts/package.mjs`。
+- 主进程与服务管理：`desktop/src/main.js`、`desktop/src/services.js`、`desktop/src/layout.js`；源码修改时间的记录与恢复：`desktop/src/source-times.js`；启动页：`desktop/src/starting.html`；打包：`desktop/scripts/package.mjs`。
 - 后端桌面模式、删除记忆数据的一次性模式：`src/hivememory/server/__main__.py`，测试 `tests/unit/server/test_main.py`；凭据：`server/management_credential.py`，测试 `tests/unit/server/test_management_credential.py`、`tests/unit/server/routers/test_app_lifespan.py`。
 - 数据根：`src/hivememory/config/files.py`，测试 `tests/unit/system/test_access_registration_files.py`、`tests/unit/system/test_config_agent_runtime.py`。
 - 预设 Agent：门面 `system/system.py`，Patchouli `application/agent_profile_management_service.py`，测试 `tests/unit/system/test_hivememory_system.py`、`tests/unit/patchouli/application/test_agent_profile_management_service.py`。

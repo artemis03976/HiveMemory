@@ -12,6 +12,7 @@ last_reviewed: 2026-12-14
 
 此后完成的 Todo 在收尾时删除，不再存入本目录（[文档治理规范](../../DOCUMENTATION.md)第 10 节），只在这里登记一行：标题、完成日期、PR，以及删除前最后版本所在的 commit；仍约束当前实现的结论已写进当前事实文档，处置过程见该 PR 合并到主线的提交说明。
 
+- 桌面端启动慢：覆盖安装后的首次启动重新编译全部字节码：2026-12-14 完成，PR #284，安装后按打包时记下的清单恢复随包源码的修改时间，见[桌面客户端](../../frontend/desktop-client.md#8-打包与升级)第 8 节；litellm 相关的部分并入[轻量化](../../ideas/lightweight-footprint.md)第 4.3 节；文件删除，主线上最后版本在 commit `5b2e4619`
 - 连接器补发同一会话的多份记录时发生乱序：2026-12-14 完成，PR #283，连接器按会话归组、按开始时间依次补发，登记时记下没有处理的会话结构，见 [Import Bus](../../system/import-bus.md#84-结束判定与游标)第 8.4 节；文件删除，删除前最后版本在 commit `9f6360f2`
 - PerceptionFamiliar 按机制拆分：2026-12-11 完成，PR #281，拆为感知（接入与读取、话题扫描）、`TopicLifecycle` 与 `TopicMaintenance`，见[短期记忆](../../architecture/short-term-memory.md#101-代码里的名字)第 10.1 节；文件删除，删除前最后版本在 commit `5b2e4619`
 - Memory alias 后续事项（alias 占用查询没有 payload index）：2026-12-11 完成，PR #280，随记忆核心 SQLite 记录系统解决：alias 查询改在记录系统中进行，活跃 alias 由部分唯一索引约束，见 [MemoryLibrary](../../patchouli/memory-library.md#12-中期记录系统与派生索引)；文件删除，删除前最后版本在 commit `0f11314d`
