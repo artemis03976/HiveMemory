@@ -13,6 +13,9 @@
  * 运行的是开发实例，端口与开发脚本一样读自 .hivememory/dev.env，在那里换一组端口就能与安装版同时运行。
  *
  * 只有安装版代为安装插件：代为安装会把 harness 改指到本实例的插件目录，并改写用户环境变量中的凭据。
+ *
+ * sourceTimes：随包源码修改时间的清单与它的根目录，只有安装版有。安装程序把源码的修改时间改成
+ * 安装时刻，启动后端之前按清单恢复，数据根中的字节码缓存才继续有效（source-times.js）。
  */
 
 import { existsSync, readFileSync } from 'node:fs'
@@ -30,6 +33,7 @@ export function checkoutLayout(repoRoot) {
     frontendIndex: join(repoRoot, 'frontend', 'dist', 'index.html'),
     qdrantBin: devEnv.QDRANT_BIN,
     qdrantStorage: devEnv.QDRANT_STORAGE_PATH || join(repoRoot, '.hivememory', 'qdrant'),
+    sourceTimes: null,
     ports: {
       backend: portSetting(devEnv, 'HIVEMEMORY_BACKEND_PORT', DEFAULT_PORTS.backend),
       qdrantHttp: portSetting(devEnv, 'QDRANT_HTTP_PORT', DEFAULT_PORTS.qdrantHttp),
@@ -57,6 +61,7 @@ export function installedLayout(resourcesDir, dataRoot) {
     frontendIndex: join(programRoot, 'frontend', 'dist', 'index.html'),
     qdrantBin: join(resourcesDir, 'qdrant', 'qdrant.exe'),
     qdrantStorage: join(dataRoot, '.hivememory', 'qdrant'),
+    sourceTimes: { rootDir: resourcesDir, manifest: join(programRoot, 'source-times.json') },
     ports: DEFAULT_PORTS,
   }
 }

@@ -6,7 +6,8 @@
  *             site-packages，整个目录可以随安装位置移动
  *   backend/  与仓库根相同的布局：src/hivememory、configs（config.yaml 与各模板）、
  *             frontend/dist 与 integrations（外部 harness 的插件）；后端按源码位置找到
- *             随程序发布的配置、前端与插件
+ *             随程序发布的配置、前端与插件。另有 source-times.json：python/ 与 backend/src
+ *             中每个 .py 的修改时间，安装后由主进程恢复（src/source-times.js）
  *   qdrant/   qdrant.exe，取自 .hivememory/dev.env 的 QDRANT_BIN，与开发时同一个版本
  * Electron 的运行时由 electron 包自带的 install.js 放进 node_modules/electron/dist，作为
  * electron-builder 的 electronDist。
@@ -21,6 +22,8 @@ import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from
 import { basename, dirname, join, relative, resolve } from 'node:path'
 
 import builder from 'electron-builder'
+
+import { recordSourceTimes } from '../src/source-times.js'
 
 const DESKTOP_DIR = resolve(import.meta.dirname, '..')
 const REPO_ROOT = resolve(DESKTOP_DIR, '..')
@@ -140,6 +143,9 @@ const dirOnly = process.argv.includes('--dir')
 rmSync(BUILD_DIR, { recursive: true, force: true })
 preparePython()
 prepareBackend()
+// 随包的源码都已就位：之后的步骤不再改动它们。
+const sourceCount = recordSourceTimes(BUILD_DIR, join(BUILD_DIR, 'backend', 'source-times.json'))
+console.log(`> recorded modification times of ${sourceCount} source files`)
 prepareQdrant()
 prepareElectron()
 
