@@ -13,7 +13,7 @@ code_paths:
 related_docs:
   - docs/evaluation/memory-evaluation.md
   - docs/ideas/memory-type-system.md
-  - docs/plans/memory-library-shape-and-index.md
+  - docs/ideas/memory-read-side.md
   - docs/ideas/TDA_Memory_Centric_Agent_Ideas.md
   - docs/ideas/ae2-hivememory-architecture-analogy.md
   - docs/frontend/desktop-client.md
@@ -188,7 +188,7 @@ last_reviewed: 2026-12-11
 | 档位 | 例子 | 进场方式 |
 |:---|:---|:---|
 | 只在脑子里的模糊概念 | 一个直觉或比喻 | 先写一张五行卡片：一句话说清想法；它落在哪个插座；如果成立，哪个数字会变、往哪个方向变；最便宜的验证用多少数据、多长时间；什么结果算失败。第三行写不出来，就说明还不能实验，先进入孵化场（第 4.8 节） |
-| Idea 中的长期想法 | [Memory-Centric Agent TDA](./TDA_Memory_Centric_Agent_Ideas.md)、[库的形状与图索引](../plans/memory-library-shape-and-index.md) | 从文档里抽出一条可以检验的主张。TDA 那份文档第 0 节列出的前提（离线只读、先建扁平检索与普通图指标的基线、在真实记忆空间里验证 component 与 cycle 是否有稳定且可行动的语义）可以直接作为入场条件。例如：H0 连通分量能否找出 owner 合并或删除过的重复簇，属于"整理"；拓扑感知检索在隐式正例上能否胜过扁平检索，属于"找" |
+| Idea 中的长期想法 | [Memory-Centric Agent TDA](./TDA_Memory_Centric_Agent_Ideas.md)、[读取链路](./memory-read-side.md) | 从文档里抽出一条可以检验的主张。TDA 那份文档第 0 节列出的前提（离线只读、先建扁平检索与普通图指标的基线、在真实记忆空间里验证 component 与 cycle 是否有稳定且可行动的语义）可以直接作为入场条件。例如：H0 连通分量能否找出 owner 合并或删除过的重复簇，属于"整理"；拓扑感知检索在隐式正例上能否胜过扁平检索，属于"找" |
 | 系统形态与愿景级的想法 | [AE2 同构](./ae2-hivememory-architecture-analogy.md)（子网、Pattern、Crafting CPU）、全局共享、全自主维护 | 四个插座量不出这类想法，换两种实验：**spike**，做最小的端到端原型（如两个试验实例作为子网互相调用，或把一组可应用的记忆当作 Pattern 交给 agent 完成一类重复任务），证据是第一处摩擦出现在哪里，而不是分数；**仿真**，几个 agent 在同一个试验实例上协作跑任务，统计重复、冲突与陈旧，用裁判会删掉多少条近似维护成本 |
 
 ### 4.4 实例隔离：第三类数据
@@ -317,7 +317,7 @@ last_reviewed: 2026-12-11
 
 **示例**：第 1 节那条备忘录，展开成三种解读——
 
-- **检索结果按层展开**：`memory_search` 只给标题与摘要、`memory_read` 才给全文，已经是两层；推广为“经历节点 → 记忆 → 段 → 原始事件”的 N 层，后两层由[写入链路](../plans/memory-flow-write-path.md)第 5 节的轮次指向提供。若成立，改变的是读的一侧：agent 先拿到很短的前缀，按需往下钻。
+- 读者可以**按层展开检索结果**。拿到一行记忆摘要后，先打开正文，核对某一版引用的交互片段，再向前后展开。用同一组任务比较直接交付正文和[按需展开](./memory-read-side.md#53-交付与停止)，观察找到依据所需的阅读量与工具调用次数。
 - **常驻上下文的稳定前缀**：模型的前缀缓存要求提示词开头稳定；常驻索引按“越稳定越靠前”排列，披露只在尾部增长。若成立，改变的是常驻小索引的组织方式与 token 成本。
 - **别名的命名空间**：别名已经带类型前缀（`fact_`、`res_`）；按层级命名之后，按前缀浏览本身就是一种渐进式披露。若成立，改变的是寻址方式，而不是检索。
 

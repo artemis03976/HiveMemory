@@ -13,7 +13,7 @@ related_contracts:
   - docs/contracts/routes-and-events.md
   - docs/contracts/mtp.md
   - docs/contracts/mcp.md
-last_reviewed: 2026-12-11
+last_reviewed: 2026-12-13
 ---
 
 # HiveMemory 项目总览
@@ -141,9 +141,9 @@ HiveMemory 不是通用 AGI，也不是已经完成的分布式 Agent 平台。�
 | 当前内容基线 | `v0.8.2` | 与最近已发布基线相同；下一个版本的目标尚未确定 |
 | 规范代码版本 | `0.8.2` | 由 `src/hivememory/_version.py` 唯一声明，Python 构建、运行时、HTTP API 与前端包清单保持一致 |
 
-版本号与发布状态是两个不同事实。`pyproject.toml` 通过 setuptools dynamic metadata 读取规范代码版本，FastAPI/OpenAPI 与 `/health` 直接复用运行时版本，前端清单由 CI 一致性检查约束。当前代码和前后端清单为 0.8.2，发布标签 v0.8.2 在合并后创建，最近的发布标签为 v0.8.1。版本目标判定与核对记录见 [v0.8.2 收尾审计](./archive/plans/v0.8.2-release-closeout-audit.md)。Python PEP 440 与 npm SemVer 对预发布后缀的规范化方式不同，因此当前门禁不发布预发布包；未来若需要 rc/beta，必须先为两种生态补充显式映射和构建产物校验，不能绕过一致性检查。
+版本号与发布状态是两个不同事实。`pyproject.toml` 通过 setuptools dynamic metadata 读取规范代码版本，FastAPI/OpenAPI 与 `/health` 直接复用运行时版本，前端清单由 CI 一致性检查约束。版本目标判定与核对记录见 [v0.8.2 收尾审计](./archive/plans/v0.8.2-release-closeout-audit.md)。Python PEP 440 与 npm SemVer 对预发布后缀的规范化方式不同，因此当前门禁不发布预发布包。未来若需要 rc/beta，必须先为两种生态补充显式映射和构建产物校验，不能绕过一致性检查。
 
-发布信息以 Git tag 为准，开发中的设计状态以本文、[当前架构](./architecture/overview.md)和[路线图](./ROADMAP.md)为准。
+发布信息以 Git tag 为准。已落地的能力见[当前架构](./architecture/overview.md)，近期优先考虑什么见[路线图](./ROADMAP.md#近期工作)，计划是否可以实施见 [Plans](./plans/README.md)。
 
 ## 5. 当前已具备的能力
 
@@ -287,7 +287,7 @@ Agent 使用 `⟪ VERB | TARGET | ARGS ⟫` 在生成中主动检索、读取、
 
 - [文档治理与维护规范](./DOCUMENTATION.md)：分类、状态、目录和 PR 闭环；
 - [项目愿景](./VISION.md)：长期定位、假设和取舍原则；
-- [开发路线图](./ROADMAP.md)：发布历史、当前阶段和未来计划；
+- [开发路线图](./ROADMAP.md)记录发布历史，[近期工作](./ROADMAP.md#近期工作)说明当前验证目标和优先顺序。
 - [文档迁移清单](./archive/plans/documentation-migration-inventory.md)：已经完成的旧文档迁移动作与批次记录。
 
 ### 9.2 当前架构
@@ -323,8 +323,8 @@ Agent 使用 `⟪ VERB | TARGET | ARGS ⟫` 在生成中主动检索、读取、
 - [Governance](./governance/README.md)：跨版本可靠性、安全和数据模型治理主题及其阶段性基线；
 - [Research](./research/README.md)：外部 Memory、Agent 系统、论文与技术方案的调研需求、证据快照、设计比较和适配分析；
 - [Evaluation](./evaluation/README.md)：记忆评测的评判方式、各层的覆盖与缺口，以及每次评测的读数；
-- [Plans](./plans/README.md)：已经决定要做的工作，从未成型的设计直到实施；
-- [Ideas](./ideas/README.md)：尚未决定做的候选方向与长期假设；
+- [Plans](./plans/README.md)按成熟度列出已决定解决的问题，从草稿到实施。
+- [Ideas](./ideas/README.md)保存候选方向与长期假设，可从中提取独立的工作。
 - [Todo](./todo/README.md)：小范围缺陷和技术债；
 - [Help](./help/README.md)：Docker/本地安装、配置来源、Provider/Model 管理与排障；
 - [Applications](./applications/README.md)：产品规格、试验假设与验证证据；
@@ -354,8 +354,8 @@ Agent 使用 `⟪ VERB | TARGET | ARGS ⟫` 在生成中主动检索、读取、
 | Frontend 状态、页面、传输或控制面 | Frontend 对应当前文档；用户操作变化同时检查 Help |
 | 安装、配置、端口或排障方式 | Help 对应指南与根 README |
 | 应用目标、假设或验收证据 | Applications 对应规格；不得反写为系统当前事实 |
-| 尚未实现的新功能 | Plans，不写入当前能力 |
-| 版本阶段或排期 | ROADMAP |
-| 已完成计划或被替代设计 | 合并当前事实后进入 Archive |
+| 尚未实现的新功能 | 候选方向查 Ideas，已决定解决的具体问题查 Plans |
+| 版本阶段或近期工作顺序 | ROADMAP |
+| 已完成计划或被替代设计 | 按文档治理规范第 10 节分拣，已完成的计划删除并在归档索引登记 |
 
 具体评审清单见[DOCUMENTATION.md](./DOCUMENTATION.md)。

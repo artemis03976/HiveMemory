@@ -28,7 +28,7 @@ related_docs:
   - docs/VISION.md
   - docs/ideas/execution-environment.md
   - docs/archive/ideas/execution-thread-definition.md
-last_reviewed: 2026-12-07
+last_reviewed: 2026-12-13
 ---
 
 # 外部 Actor 的接入登记与运行时访问
@@ -74,7 +74,7 @@ last_reviewed: 2026-12-07
 | HiveMemory 能否发起任务 | 不能 | 能；被动请求（定时任务、队列任务）只能在此模式下存在 |
 | 对外部 harness 的控制 | 无 | 任务边界：actor 选择、输入、生命周期与取消、执行轨迹回流；harness 内部的 loop、工具、上下文压缩与子 agent 派生仍由其自身管理（子 agent 不被识别为执行线程，见 E-5） |
 | 现有代码 | Import Bus 与 `/api/v1/import/turns`、各 harness 的连接器、MCP 入口、能力层 | Alice 的 chat 链路与任务进程（内部 CPU） |
-| [VISION](../VISION.md) 中的对应 | 兼容轨（第 8.1 节）；四级对照基线的第 3 组“外部 harness + Patchouli”（第 13.1 节） | 以 Alice 为内部 CPU 时即原生轨（第 8.2 节）；以外部 harness 为 CPU 的形态在 VISION 中没有对应 |
+| 与项目愿景的对应 | [兼容轨](../VISION.md#33-开放记忆基础设施与原生运行时)，对应[四级对照基线](../VISION.md#四级对照基线)的第 3 组“外部 harness + Patchouli” | 以 Alice 为内部 CPU 时对应[原生轨](../VISION.md#33-开放记忆基础设施与原生运行时)。以外部 harness 为 CPU 的形态在愿景中没有对应 |
 
 两种模式并存时，共用的设计受到以下约束：
 
@@ -353,11 +353,11 @@ Import Bus 不在 user turn 开始时返回记忆 context，取得记忆属于�
 
 | 选项 | 内容 | 影响 |
 |:---|:---|:---|
-| A | 只由 harness 经 MCP 工具主动调用 | 是否检索由模型决定，可能该用的记忆没有被用上；与 [VISION](../VISION.md) 假设 H3（主动记忆交互优于纯预检索注入）的检验方式一致 |
+| A | 只由 harness 经 MCP 工具主动调用 | 是否检索由模型决定，可能该用的记忆没有被用上。这种用法可以检验[愿景中的 H3](../VISION.md#h3主动记忆交互优于纯预检索注入) |
 | B | 连接器在用户提交消息时自动检索并注入上下文（经能力层，不经 Import Bus） | 每条消息都承担一次检索的延迟与成本，经 Gateway 分析时还多一次模型调用；受 harness hook 时限约束（Claude Code 的 `UserPromptSubmit` 默认 30 秒，超时后追加的上下文被丢弃），超时则本轮没有记忆 |
 | C | 两者并存 | 需要避免同一轮重复检索与重复注入 |
 
-**设计**：取选项 A。plugin 模式下不提供主动预检索，记忆只经 MCP 工具到达 harness，由 agent 自己选择使用。真实使用中该用而未用记忆的情况，作为 VISION 假设 H3 的检验样本（候选）。
+**设计**：取选项 A。plugin 模式下不提供主动预检索，记忆只经 MCP 工具到达 harness，由 agent 自己选择使用。真实使用中该用而未用记忆的情况，作为上述 H3 的检验样本（候选）。
 
 **现状**：MCP 的工具说明与服务说明写明何时检索、结果是带日期的历史证据、仓库中的代码与文档以及 harness 自己的指令与记忆文件优先于检索结果；连接器把本插件的记忆工具调用写成能力调用（回声标记），生成视图对检索与读取只渲染一行摘要，取回的记忆不会随对话回流被再提取（[MCP 记忆访问](../contracts/mcp.md)第 3、6 节）。HiveMemory 不读取、不写入 harness 的记忆文件，两边冲突时按上述优先级处理。
 

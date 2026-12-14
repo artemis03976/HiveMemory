@@ -18,7 +18,7 @@ related_documents:
   - docs/workspace/README.md
   - docs/patchouli/memory-library.md
   - docs/alice/orchestration.md
-last_reviewed: 2026-12-11
+last_reviewed: 2026-12-13
 ---
 
 # AE2 与 HiveMemory 的架构同构性
@@ -101,7 +101,7 @@ AE2 子网不只是“另一个网络”。它可以拥有自己的存储、设�
 
 Patchouli 当前已经拥有短期话题工作台、中期记忆库（SQLite 记录系统为真相，Qdrant 为派生的检索索引，低活跃记忆在库中休眠）和 Artifact 证据旁路，详见 [MemoryLibrary 与存储层](../patchouli/memory-library.md)。它同时负责长期记忆的唯一事实所有权，因此不能被简化成“被动保存数据的磁盘”。
 
-这与 HiveMemory 的 Memory-Native 命题一致：持久化资产承担跨执行周期的主状态，Context 是针对当前任务编译出的临时工作视图，详见 [项目愿景](../VISION.md)。
+这与 HiveMemory 的 Memory-Native 命题一致。持久化资产承担跨执行周期的主状态，Context 是针对当前任务编译出的临时工作视图，详见[持久化资产与临时上下文](../VISION.md#31-持久化资产与临时上下文)。
 
 ### 3.2 Pattern 对应的是可应用的记忆子集
 
@@ -516,6 +516,6 @@ AE2 可以统一搬运多种材料，但输入、配方、存储和机器仍然�
 3. 能够定义最小纵向闭环、迁移策略、回滚边界和验收指标；
 4. 能够解决或明确隔离缓存污染、并发串扰、越权访问和执行资产逃逸；
 5. 能说明需要同步更新的当前文档、MTP/Capability 契约、路由、事件、配置和帮助文档；
-6. 该方向不会只是为了追求架构完整而扩大 Alice，且符合 [VISION.md](../VISION.md) 中“真实使用优先于架构完整”的门槛。
+6. 该方向符合[真实使用优先于架构完整](../VISION.md#51-设计原则)的原则。若涉及扩展 Alice，还需说明[为什么需要原生运行时](../VISION.md#34-alice-存在的理由)。
 
 本文的最终用途不是证明 HiveMemory 已经是 AE2，而是提供一套架构检查语言：面对任何新设计，可以追问它究竟是存储资产、Pattern 契约、执行机器、Job CPU、网络端口还是子网边界。如果一个组件同时承担其中三四种角色，通常意味着所有权、状态寿命或权限边界正在重新变得模糊。

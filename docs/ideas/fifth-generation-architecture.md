@@ -19,7 +19,7 @@ related_docs:
   - docs/ideas/external-actor-registration-and-runtime-access.md
   - docs/archive/ideas/pending-intent-migration.md
   - docs/system/import-bus.md
-last_reviewed: 2026-12-07
+last_reviewed: 2026-12-13
 ---
 
 # 第五代架构：Workspace 网络
@@ -53,7 +53,7 @@ last_reviewed: 2026-12-07
 - Patchouli 的 prepare/finalize 承担了 Alice 会话的编排（Profile、话题、检索与编译、附件、交互提交与物化派发），记忆库因此认识执行者的类型；
 - 包依赖与声明方向相反：下层大量导入 system，workspace 与 system 互相导入。
 
-第五代的命题：把 HiveMemory 从“为 Alice 服务的记忆系统”变为“任何执行者都能接入的记忆网络”。Alice 是网络中的一种执行单元，外部 harness 经同一套入口接入；VISION 中兼容轨与原生轨共享同一事实核心（[VISION](../VISION.md)第 8.3 节），由此有了可以落地的结构。
+第五代的设想是让任何执行者都能接入同一记忆网络。Alice 是其中一种执行单元，外部 harness 也经这套入口接入。这为[兼容轨与原生轨共享同一事实核心](../VISION.md#33-开放记忆基础设施与原生运行时)提供了一种候选结构。
 
 **演进方式**：按流程纵切迁移，一次把一条完整链路迁到新架构，不按组件横切、靠委托与兼容入口维持中间态。横切容易脱离实际运行情况而做理想设计；纵切更容易得到实际成果。演进期间的兼容范围不设统一规则，由各计划按自身情况决定。
 

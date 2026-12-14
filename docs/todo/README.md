@@ -3,7 +3,7 @@ title: Todo
 status: current
 owner: project
 scope: small-defects-and-technical-debt-rules-and-index
-last_reviewed: 2026-12-11
+last_reviewed: 2026-12-13
 ---
 
 # Todo
@@ -12,6 +12,7 @@ last_reviewed: 2026-12-11
 
 当前事项：
 
+- [连接器补发同一会话的多份记录时发生乱序](./connector-cross-file-replay-order.md)：Codex 离线积压轮次的提交次序及其他连接器的同类风险
 - [Memory 域之外的时间语义统一](./time-semantics-outside-memory-domain.md)：限流器、耗时统计与话题域的时间字段仍用墙钟或 naive 时间；
 - [自定义背景，以及桌面端界面偏好的持久化](./custom-background-and-preference-persistence.md)：自定义背景与毛玻璃，以及重启后保留主题等界面偏好；
 - [前端细节优化：动效、响应速度与自适应布局](./frontend-ui-polish.md)：前端 UI 优化之后剩下的细节；

@@ -4,17 +4,17 @@ status: baseline
 owner: patchouli
 scope: single-vector-embedding-retrieval-limits-query-document-asymmetry-and-implicit-feedback
 snapshot_at: 2026-12-10
-last_reviewed: 2026-12-10
+last_reviewed: 2026-12-12
 related_docs:
   - docs/ideas/memory-read-side.md
   - docs/ideas/query-length-and-score-thresholds.md
   - docs/patchouli/retrieval.md
-  - docs/plans/memory-library-shape-and-index.md
+  - docs/patchouli/memory-library.md
 ---
 
 # 单向量嵌入检索的结构性限制与使用信号：文献与本地对照
 
-> 本文分两部分。第 1 至 3 节记录外部论文的结论，第 4 节是一次本地对照试验的结果，第 5 节是对 HiveMemory 的对照。**这些都不代表 HiveMemory 的当前能力、owner 的决定或路线图承诺**；据此提出的设计见[记忆核心：读的一侧](../ideas/memory-read-side.md)。
+> 本文分两部分。第 1 至 3 节记录外部论文的结论，第 4 节是一次本地对照试验的结果，第 5 节是对 HiveMemory 的对照。**这些都不代表 HiveMemory 的当前能力、owner 的决定或路线图承诺**；据此提出的设计见[记忆核心：读取链路](../ideas/memory-read-side.md)。
 
 ## 0. 研究问题、来源与取证边界
 
