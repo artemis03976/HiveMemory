@@ -200,6 +200,28 @@ class ClaudeCodeReader:
         # SessionStart 在第一条由人发出的消息之前触发，首次见到时没有进行中的轮次。
         return complete_size(path)
 
+    def conversation_id(self, path: str) -> str | None:
+        """第一个带 ``sessionId`` 的条目给出的会话标识；没有这样的条目时为 ``None``。
+
+        Claude Code 续会话写入同一份会话记录，一份会话记录对应一个会话。
+        """
+        for _, _, entry in read_entries(path, 0, prefilter=b'"sessionId"'):
+            session = entry.get("sessionId")
+            if isinstance(session, str) and session:
+                return session
+        return None
+
+    def unrecognized_structure(self, path: str) -> list[str]:
+        """``session_id_differs_from_file_name``：会话标识与会话记录的文件名不同。
+
+        Claude Code 以会话标识命名会话记录；不同时这份记录可能是复制自另一个会话的副本，
+        与那个会话的记录含有同样的轮次。
+        """
+        session = self.conversation_id(path)
+        if session is not None and session != Path(path).stem:
+            return ["session_id_differs_from_file_name"]
+        return []
+
     def last_turn_id(self, path: str, offset: int) -> str | None:
         """``offset`` 之后最后开启的一轮；hook 据此写结束记录。
 

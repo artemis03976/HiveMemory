@@ -45,7 +45,7 @@ related_plans:
   - docs/archive/plans/codex-plugin-integration.md
   - docs/archive/plans/pi-plugin-integration.md
   - docs/archive/plans/claude-code-wake-turns.md
-last_reviewed: 2026-12-06
+last_reviewed: 2026-12-14
 ---
 
 # Import Bus
@@ -267,7 +267,7 @@ Gateway 请求时限（`gateway.workflow.default_request_timeout_ms`，默认 80
 - `integrations/.claude-plugin/marketplace.json`：本地 marketplace `hivememory-local`，只列出插件 `hivememory-connector`（来源 `./hivememory`），供本机安装，不发布；Claude Code 与 Codex 都从它安装。
 - `integrations/hivememory/.claude-plugin/plugin.json` 与 `hooks/hooks.json`：Claude Code 的插件清单与五个命令 hook；插件说明同时覆盖对话回流与记忆访问。hook 在 Git Bash 中执行，解释器取 `${HIVEMEMORY_PYTHON:-$(command -v python3 || command -v python)}`：插件页安装时把运行 HiveMemory 的 Python 写进 `HIVEMEMORY_PYTHON`，没有时用 PATH 上的 Python。Codex 按自己的清单读取另外的 hook 与 MCP 文件，不读这两个文件。
 - `integrations/hivememory/.mcp.json`：插件声明的 MCP server `hivememory`（HTTP，`${HIVEMEMORY_URL:-http://127.0.0.1:8769}/mcp`），请求头带 principal、`Bearer ${HIVEMEMORY_CLAUDE_CODE_TOKEN}`、用户与 Agent 声明；插件启用后 Claude Code 自动连接，HiveMemory 不可用时重试后标为连接失败，工具不出现，工作照常进行（[MCP 记忆访问](../contracts/mcp.md)）。
-- `hivememory_hook.py`：启动脚本，把插件根目录放进导入路径后交给 `connector` 的命令行入口。第一个参数是 harness（`claude-code` 或 `codex`），决定来源标识、principal、默认 Agent、凭据变量、读取器与 hook 处理；其后是 `hook <事件>`、`sync --transcript <路径>` 或 `sync --all`，后台同步的命令沿用同一个 harness 参数。
+- `hivememory_hook.py`：启动脚本，把插件根目录放进导入路径后交给 `connector` 的命令行入口。第一个参数是 harness（`claude-code` 或 `codex`），决定来源标识、principal、默认 Agent、凭据变量、读取器与 hook 处理；其后是 `hook <事件>`、`sync --transcript <路径>` 或 `sync --all`，后台同步的命令沿用同一个 harness 参数。两种同步都以会话为单位：`sync --transcript` 同步这份会话记录所属的整个会话，`sync --all` 同步全部已登记的会话（第 8.4 节）。
 - `connector/core/`：与 harness 无关的公共骨架——配置、状态与游标、提交与结果分类、同步循环、日志、本插件记忆工具的回声标记规则，以及用户消息中宿主附加的块（`user_message.py`，第 8.3 节）；`connector/claude_code/`：Claude Code 会话记录的读取器与 hook 处理；`connector/codex/`：Codex 的（第 10 节）。
 - `scripts/transcript_stats.py`：维护工具，只统计会话记录的字段名、类型、计数与固定标记，不输出正文，用于在 Claude Code 升级后核对记录结构；其中 `user_message_tags` 列出导入为用户消息的条目中出现过的行首标签名，并标出导入时是否被去掉（与读取器使用同一张表）。
 
@@ -311,6 +311,8 @@ hook 同步运行但只做本地工作（登记会话记录、写结束记录、
 - **结局先于提交写入**：结束记录写入状态后才提交，重发沿用原结局；同步与 hook 同时为同一轮写结局时，先写入的生效，提交以状态中保存的为准。
 - **首次见到的会话记录**：首个条目晚于连接器首次运行时间的从头读取；更早的（接入之前已有、后来被恢复的会话）不回填已经结束的轮次，游标位置由读取器决定：Claude Code 放在当前末尾（`SessionStart` 在第一条消息之前触发，首次见到时没有进行中的轮次）；Codex 在最后一轮仍在进行时放在这一轮的开头，否则放在末尾（第 10.2 节）。
 - **游标失效**：游标不在行首，或最后确认的一轮不再从记录的位置开始（会话记录被重写或缩短）时，从头扫描，在最后一个已确认轮次之后继续；找不到该轮时停止处理这份会话记录并写入拒绝记录，不重发整个会话。会话记录被删除时移除它的状态，不写拒绝记录。
+- **同一会话的多份会话记录**：一个外部会话可能分布在几份会话记录中。Codex 会在同一线程下换一份新文件续写（第 10.3 节）；Claude Code 续会话写入同一份，一份会话记录就是一个会话。连接器从每份会话记录的内容读出它属于哪个会话（Codex 取线程 ID，Claude Code 取会话标识），把同一会话的几份按开始时间排列，从最早的一份起依次同步。一份还有没提交的轮次（仍在进行、尚未收尾或提交失败）时停下，不处理更晚开始的。这样做是因为服务端按到达顺序处理同一会话的轮次，感知在每一轮到达时就写进展：较晚的轮次先到，进展就会把决定的先后写反，之后原文补齐也改不回来。例如服务离线期间同一线程的三份会话记录都有积压，恢复后最早一份的轮次先全部提交，然后才轮到第二份、第三份；最早一份重发再次失败时，后两份都不提交。几个后台同步同时处理同一会话时，每份会话记录仍由自己的同步锁串行化，每个同步都只在前一份提交完之后才处理下一份，因此不会互相越过。被阻塞（游标丢失）或已被删除的会话记录不会再提交，越过它继续，以免整个会话永远停住。不同会话互不等待。
+- **登记时记下没有处理的结构**：读取器不认识的条目与字段一律跳过，但决定会话身份与先后的结构例外。首次登记一份会话记录时，读取器列出其中连接器没有处理的这类结构，连接器按原因码写入日志（`unrecognized structure reason=<原因码>`），harness 改变记录方式时立刻留下痕迹，而不是等到进展写错才被发现。Claude Code 只有一个原因码：`session_id_differs_from_file_name`，会话标识与会话记录的文件名不同（Claude Code 以会话标识命名会话记录），这份记录可能是复制自另一个会话的副本，含有那个会话同样的轮次。Codex 的原因码见第 10.3 节。
 
 ### 8.5 提交结果的处理
 
@@ -323,6 +325,8 @@ hook 同步运行但只做本地工作（登记会话记录、写结束记录、
 | 413、422（这一轮内容本身的问题） | 写入拒绝记录，前进 |
 | 其他 4xx（凭据未配置或不一致、身份声明、准入、地址或版本不对） | 保留游标，停止处理：这是连接器配置的问题，前进会让后续轮次全部丢失，修正配置后补发 |
 | 500 等其他 5xx | 同一轮连续第三次时写入拒绝记录并前进，否则保留游标、停止 |
+
+停止处理一份会话记录时，同一会话中更晚开始的会话记录也不处理（第 8.4 节）。
 
 服务端按推导出的交互标识去重，在其查重保留窗口内，确认丢失后的重发不会形成重复交互。
 
@@ -400,7 +404,7 @@ hook 同步运行但只做本地工作（登记会话记录、写结束记录、
 
 ## 10. Codex 插件
 
-Codex 与 Claude Code 合用插件目录 `integrations/hivememory/` 与 Python 连接器：Codex 的 `PreToolUse` 可以改写 MCP 工具参数，接入沿用 Claude Code 的形态——插件声明 HiveMemory 的 `/mcp`，hook 为写入、更新与读当前话题补上可信的轮次信息，会话记录读取器把轮次回流 Import Bus（owner 决定，2026-11-08）。游标、确认后前进、提交结果的分类与重发去重都是公共骨架（第 8.4、8.5 节）。会话记录与 hook 的结构依据 Codex 0.167.0，在 Windows 原生核对；安装与配置的操作步骤见[接入 Codex](../help/codex-plugin.md)。
+Codex 与 Claude Code 合用插件目录 `integrations/hivememory/` 与 Python 连接器：Codex 的 `PreToolUse` 可以改写 MCP 工具参数，接入沿用 Claude Code 的形态——插件声明 HiveMemory 的 `/mcp`，hook 为写入、更新与读当前话题补上可信的轮次信息，会话记录读取器把轮次回流 Import Bus（owner 决定，2026-11-08）。游标、确认后前进、提交结果的分类与重发去重都是公共骨架（第 8.4、8.5 节）。会话记录与 hook 的结构依据 Codex 0.167.0，换文件续写按 0.177 写出的会话记录核对，都在 Windows 原生核对；安装与配置的操作步骤见[接入 Codex](../help/codex-plugin.md)。
 
 ### 10.1 组成
 
@@ -419,8 +423,8 @@ hook 只做本地工作，网络提交交给后台同步进程，规则与第 8.
 
 | hook | 行为 |
 |:---|:---|
-| `SessionStart` | 登记会话记录并撤销已结束标记（续会话在同一份会话记录末尾追加），唤醒全部已登记会话记录的同步 |
-| `Stop` | 把输入中 `turn_id` 那一轮记为 `completed`，唤醒这份会话记录的同步 |
+| `SessionStart` | 登记会话记录并撤销已结束标记（续会话通常在同一份会话记录末尾追加，也可能换一份新文件，见第 10.3 节），唤醒全部已登记会话的同步 |
+| `Stop` | 把输入中 `turn_id` 那一轮记为 `completed`，唤醒这份会话记录所属线程的同步：同一线程更早的会话记录先提交（第 8.4 节） |
 | `Interrupt` | 把输入中 `turn_id` 那一轮记为 `cancelled`，唤醒同步 |
 | `SessionEnd` | 标记会话已结束，唤醒同步 |
 | `PreToolUse` | matcher `^mcp__hivememory__(memory_write\|memory_update\|memory_read)$`：写入、更新与 `aliases` 含 `topic:current` 的读取，把当前一轮的信息补进工具参数 `turn`；其余读取不输出 |
@@ -429,13 +433,14 @@ hook 只做本地工作，网络提交交给后台同步进程，规则与第 8.
 - 子 Agent 中触发的 hook（输入带 `agent_id`）不登记、不同步：只导入顶层会话，子 Agent 交回的消息随父会话的那一轮导入，与 dsh 插件相同（第 9.3 节）。
 - `codex exec` 先写下第一轮的开始记录、再触发 `SessionStart`：连接器首次运行时间记在第一个 hook 触发的时刻，安装插件后的第一个会话因此按接入之前已有的会话登记。读取器把游标放在仍在进行的这一轮的开头，这一轮结束后照常导入，`PreToolUse` 也读得到它；之前已经结束的轮次不回填。
 - 续会话时 Codex 给出的会话记录路径带 Windows 扩展长度前缀 `\\?\`，会话开始时的不带；连接器去掉这个前缀，同一份会话记录只保存一份状态。
-- `PreToolUse` 的当前一轮是输入中 `turn_id` 那一轮。它从游标处的最近上文读起，以生成导入请求体的同一函数构造轮次信息，回流时服务端推导出同一个交互标识。输出 `permissionDecision: allow` 与 `updatedInput`（原参数加上 `turn`，覆盖模型自己填写的值）：Codex 只在给出 `allow` 时采用改写。子 Agent 中的调用（输入带 `agent_id`，`session_id` 是根会话，`turn_id` 与 `transcript_path` 是子 Agent 自己的）从子 Agent 的会话记录取得根轮（`task_started` 的 `root_turn_id`），在根会话已登记的会话记录中读取，写入因此归到派生它的那一轮。读不到当前一轮或任何失败时不输出，写入与更新由 MCP 入口以 `request.turn_required` 拒绝。
+- `PreToolUse` 的当前一轮是输入中 `turn_id` 那一轮。它从游标处的最近上文读起，以生成导入请求体的同一函数构造轮次信息，回流时服务端推导出同一个交互标识。输出 `permissionDecision: allow` 与 `updatedInput`（原参数加上 `turn`，覆盖模型自己填写的值）：Codex 只在给出 `allow` 时采用改写。子 Agent 中的调用（输入带 `agent_id`，`session_id` 是根会话，`turn_id` 与 `transcript_path` 是子 Agent 自己的）从子 Agent 的会话记录取得根轮（`task_started` 的 `root_turn_id`），在根线程已登记的会话记录中找到含根轮的那一份读取（根线程换文件续写过时，根轮在较晚的那份里），写入因此归到派生它的那一轮。读不到当前一轮或任何失败时不输出，写入与更新由 MCP 入口以 `request.turn_required` 拒绝。
 
 ### 10.3 轮次的切分与映射
 
-会话记录是 `CODEX_HOME/sessions/<年>/<月>/<日>/rollout-<时间>-<线程ID>.jsonl`，每行为 `{type, payload}`：
+会话记录是 `CODEX_HOME/sessions/<年>/<月>/<日>/rollout-<时间>-<线程ID>.jsonl`，每行为 `{type, payload}`。分页历史的线程也可能换一份新文件续写，例如回退之后：新文件名为 `rollout-<时间>-<线程ID>_<分段ID>.jsonl`，会话元数据的 `id` 仍是线程 ID，`history_base` 指向它继承的那一份记录；新文件只写之后的轮次，换文件之后前一份不再写入。同一线程的几份会话记录按第 8.4 节的规则依次同步。
 
-- 第一行 `session_meta` 的 `id` 是线程 ID，作为外部会话标识；它的时间是会话开始时间。
+- 第一行 `session_meta` 的 `id` 是线程 ID，作为外部会话标识；它的时间是这份会话记录开始的时间，同一线程的几份按它排列。
+- 登记时记下的结构（第 8.4 节）：第一行不是带线程 ID 的会话元数据时为 `no_thread_id`，读不出任何轮次；`history_mode` 既不是 `paginated` 也没有写明时为 `history_mode`，轮次内容的写法可能与读取依赖的不同；会话元数据带 `forked_from_ordinal_exclusive`（fork 出的线程继承了父线程的一段历史）时为 `fork_inherited_history`，连接器不区分继承的部分与这个线程自己的轮次。
 - 一轮从 `event_msg` 的 `task_started` 开始（`turn_id` 为外部轮次标识），到同一 `turn_id` 的 `task_complete` 或 `turn_aborted` 为止。之后出现下一轮而没有结束记录的一轮按被打断处理。一轮的开始时间取 `task_started` 条目的时间戳，用途与第 8.3 节相同。
 - 内容只读 `event_msg` 中的 `item_completed` 条目；同一内容另有 `response_item` 形式的模型输入输出，其中工具参数是 hook 改写前的，不读取。`turn_context` 的 `model` 是 `model_used`。
 - `UserMessage` 的文本是用户消息，一轮中有多条时按顺序以空行拼接，图片写占位；每条先按 Claude Code 连接器的同一张表去掉宿主附加的块（第 8.3 节），去掉后为空的不计入。模型输入中注入的环境上下文不在其中；提问工具的回答 `<send_user_message_question_reply>` 不在表中，原样保留。`AgentMessage` → `assistant_message`；`Reasoning` → `thought`（有原文取原文，否则取摘要，都没有时跳过）；`McpToolCall`、`CommandExecution`、`DynamicToolCall`、`FileChange`、`WebSearch` → `tool_call`（结局取条目状态，MCP 结果带 `isError` 时为 `error`）；等待子 Agent 的 `CollabAgentToolCall` 中已完成的子 Agent 消息 → `subagent_message`，其他子 Agent 调用 → `tool_call`。其他类型的条目不读取。
@@ -546,6 +551,7 @@ pi 的会话记录是一棵树：条目以 `id` 与 `parentId` 相连，`/tree` 
 - 编排器不持有提交队列、不注册维护任务；关闭时只等待在途请求，不排空队列。
 - RuntimeEvent 不携带正文，发布失败不改变结果。
 - 连接器只在得到确认，或判定这一轮不可重试并写入拒绝记录之后前进游标；hook 不做网络请求，不阻塞 Claude Code 与 Codex：Claude Code 压缩之后的指针只读连接器状态。dsh 插件的水位遵循同一规则，事件监听只做本地工作，不阻塞 dsh。pi 扩展的待提交列表同样只在确认或写入拒绝记录之后移出一轮；结束标记写在会话记录中，网络提交在后台进行，会话关闭时的等待有上限。
+- 同一外部会话的轮次按发生的先后提交：服务端按到达顺序处理，无法从中还原原始先后，所以由连接器保证。Python 连接器把同一会话的几份会话记录按开始时间依次同步，较早一份还有没提交的轮次时不提交较晚的；dsh 插件与 pi 扩展的状态本来就按会话保存，按轮次在会话中的先后提交。
 
 ## 13. 已知限制
 
@@ -564,9 +570,10 @@ pi 的会话记录是一棵树：条目以 `id` 与 `parentId` 相连，`/tree` 
 - Claude Code 的会话记录有时只记下同一条消息并行发出的多个调用中最后一个的结果，其余调用以没有结局的形式导入，生成材料中缺少这些结果；连接器无法补回会话记录没有保存的内容。
 - 连接器依赖 Claude Code 未公开承诺的会话记录格式；本地记录中的思考多数只有签名，连接器只能转交有正文的部分。唤醒条目的识别依赖 `turnOrigin` 的取值与子 Agent 交回的 `origin.handbackReportText`，字段变化或旧版本不写 `turnOrigin` 时，唤醒之后的续作不再单独成轮、不会导入。30 分钟无新条目即按中断结束的规则，会把等待权限确认超过 30 分钟、恰逢其他会话唤醒补发的一轮按中断提交，之后写入的内容不再导入。连接器在 Linux（WSL）与 Windows 原生上实际运行过，Windows 上的文件锁以持续重试取得。
 
-- Codex 插件依赖 Codex 未公开承诺的会话记录格式与插件、hook 机制，按 0.167.0 核对；升级后需要重新核对。插件的 hook 要在 Codex 中审阅信任后才运行，每次更新插件都要重新信任；未信任、被禁用或出错时写入缺少轮次信息而被拒绝、读 `topic:current` 读不到，此时模型自己填写的轮次信息也不会被覆盖，服务端无法分辨它不是适配器补上的。
+- Codex 插件依赖 Codex 未公开承诺的会话记录格式与插件、hook 机制，按 0.167.0 核对，换文件续写按 0.177 核对；升级后需要重新核对，登记时日志中的 `unrecognized structure` 行提示需要核对的会话记录。插件的 hook 要在 Codex 中审阅信任后才运行，每次更新插件都要重新信任；未信任、被禁用或出错时写入缺少轮次信息而被拒绝、读 `topic:current` 读不到，此时模型自己填写的轮次信息也不会被覆盖，服务端无法分辨它不是适配器补上的。
 - Codex 插件的 MCP 地址写死为 `127.0.0.1:8769`；后端在别的地址时，用户要在自己的配置中整条重写这个 server。
-- Codex 的 fork、回退与上下文压缩对会话记录与游标的影响未经实测：fork 出的会话记录若带有父会话的轮次，会以新会话重复导入；回退不撤回已经导入的轮次。代码执行模式中间接调用的记忆工具不做回声标记。
+- Codex 的回退换一份新文件续写，被回退的轮次已经导入、不撤回，与之后重新发起的轮次各自成轮。fork 与上下文压缩对会话记录与游标的影响未经实测：fork 出的会话记录若带有父会话的轮次，会以新会话重复导入，这样的会话记录登记时在日志中记为 `fork_inherited_history`。代码执行模式中间接调用的记忆工具不做回声标记。
+- 同一会话较早的会话记录末尾一轮没有结束记录时（例如 Codex 崩溃后换了新文件），较晚的会话记录要等这一轮按 30 分钟静止判定结束之后才提交。新换的会话记录开头几轮的最近轮次只取同一份会话记录，不含前一份的最后几轮，话题路由在换文件处看不到上文。
 
 - dsh 插件依赖 dsh 开发者预览版的插件服务与会话事件，跨版本可能不兼容：`engines.dsh` 限定在 0.2.x，桌面端升级会同时升级 dsh。dsh 的 PTC 模式（默认关闭）下记忆工具在 `run_code` 内部调用，会话记录只有外层调用，回声标记不生效。
 - dsh 中同名 skill 由离 Agent 更近的来源胜出：桌面端的各模式自己扫描用户与项目的 skill 目录，那里的同名 `hivememory` 会遮蔽插件提供的使用手册 skill，并且不随插件更新。
@@ -604,6 +611,6 @@ pi 的会话记录是一棵树：条目以 `id` 与 `parentId` 相连，`/tree` 
 - 装配与关闭：`tests/unit/system/application/test_api_services.py`、`tests/unit/system/test_hivememory_system.py`、`tests/unit/system/test_lifecycle.py`；配置：`tests/unit/system/test_config_agent_runtime.py`；
 - 真实队列与感知的协作、交互的发起者是参与者、系统自身的 principal 未登记与目标不是参与者驻留的 Workspace 时的拒绝：`tests/integration/system/test_import_bus_submission.py`；经 MCP 写入后回流落在写入派发的话题：`tests/integration/system/test_mcp_memory_access.py`；离线 E2E：`tests/e2e/system/test_import_turns.py`；
 - 用户消息中宿主附加的块（表中从行首开始的完整块去掉，代码块、粘贴的内容、行内提及与表外的标签保留）：`tests/unit/connectors/test_user_message.py`；
-- 连接器（含唤醒开启的一轮与它的用户消息、由人发出的消息去掉宿主附加的块、子 Agent 交回的事件、上一轮提交之后的续作单独提交、回声标记、`PreToolUse` 的轮次信息与之后的导入一致、读取只在读 `topic:current` 时补上轮次信息、插件声明与 hooks matcher 和常量一致、principal、缺省 Agent、凭据变量与 hook 的解释器变量和插件服务一致、按 harness 取凭据、会话记录写明的结局、确认带回的话题记为最近所在的话题与旧状态文件的读回、压缩之后的 `SessionStart` 只注入指针、不发网络请求，其他来源与没有话题时不输出）：`tests/unit/connectors/test_claude_code_reader.py`、`tests/unit/connectors/test_claude_code_hooks.py`、`tests/unit/connectors/test_sync.py`；Codex（轮次切分、用户消息的拼接与去掉宿主附加的块、事件映射、回声标记与结局、根轮的取得、`PreToolUse` 的输出与子 Agent 归属、读取只在读 `topic:current` 时补上轮次信息、扩展长度前缀、清单与插件服务的登记一致、hook 经启动脚本选择解释器）：`tests/unit/connectors/test_codex_reader.py`、`tests/unit/connectors/test_codex_hooks.py`；
+- 连接器（含唤醒开启的一轮与它的用户消息、由人发出的消息去掉宿主附加的块、子 Agent 交回的事件、上一轮提交之后的续作单独提交、回声标记、`PreToolUse` 的轮次信息与之后的导入一致、读取只在读 `topic:current` 时补上轮次信息、插件声明与 hooks matcher 和常量一致、principal、缺省 Agent、凭据变量与 hook 的解释器变量和插件服务一致、按 harness 取凭据、会话记录写明的结局、确认带回的话题记为最近所在的话题与旧状态文件的读回、压缩之后的 `SessionStart` 只注入指针、不发网络请求，其他来源与没有话题时不输出，会话标识与文件名不同时登记时记下，同一会话的几份会话记录按开始时间依次提交、较早一份没提交完时不提交较晚的、被阻塞的不挡住较晚的）：`tests/unit/connectors/test_claude_code_reader.py`、`tests/unit/connectors/test_claude_code_hooks.py`、`tests/unit/connectors/test_sync.py`；Codex（轮次切分、用户消息的拼接与去掉宿主附加的块、事件映射、回声标记与结局、根轮的取得、`PreToolUse` 的输出与子 Agent 归属（含根线程换文件续写之后）、读取只在读 `topic:current` 时补上轮次信息、扩展长度前缀、清单与插件服务的登记一致、hook 经启动脚本选择解释器、唤醒当前会话记录时先提交同一线程更早的会话记录、补发全部会话时一个线程停下不挡住其他线程、登记时记下没有处理的会话结构）：`tests/unit/connectors/test_codex_reader.py`、`tests/unit/connectors/test_codex_hooks.py`；
 - dsh 插件（轮次投影、回声标记与结局、写入与读当前话题时的轮次信息与之后的导入一致、水位与补发）：`integrations/hivememory/node/test/dsh-*.test.js`；事件种类是导入接受的，principal、缺省 Agent 与凭据变量和插件服务登记的一致，包清单的入口与 bundle 配置存在、补丁指向的使用手册 skill 目录存在：`tests/unit/connectors/test_deepseek_harness_plugin.py`；
 - pi 扩展（一轮的条目只取结束标记回溯的一段、fork 复制的标记不导入、原始输入、事件映射、回声标记与结局、写入与读当前话题时的轮次信息与之后的导入一致、只交给模型的工具、待提交与补发、关闭时有上限的等待，以及事件处理的整体流程）：`integrations/hivememory/node/test/`，与 dsh 插件的测试和公共部分的测试（提交分类、按 harness 取凭据）一起以 `npm test` 运行（CI 的 `node-connectors` 任务）；共用的记忆工具与 MCP server 的工具名、参数一致，principal、缺省 Agent 与凭据变量和插件服务登记的一致，包清单指向的扩展与 skill 存在：`tests/unit/connectors/test_pi_extension.py`。

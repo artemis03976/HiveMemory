@@ -10,7 +10,7 @@ matcher 与连接器常量一致，principal、缺省 Agent、凭据变量与 ho
 安装时登记、写入的一致；
 子代理、元条目、压缩摘要、注入的内容、系统条目与不认识的条目跳过；中断标记
 结束一轮；重复写入的块按消息与块位置去重；只读完整行；游标之前的条目不形成
-轮次。
+轮次；会话标识取自记录内容，与文件名不同时报告。
 """
 
 from __future__ import annotations
@@ -455,6 +455,21 @@ def test_prompt_without_session_id_falls_back_to_transcript_name(tmp_path):
     [turn] = reader.read(str(log.path), 0)
 
     assert turn.conversation_id == "3f2a-session"
+
+
+def test_session_id_differing_from_file_name_is_reported(tmp_path):
+    """会话标识取自记录内容；与文件名不同（例如复制自另一个会话的副本）时报告原因码。"""
+    original = TranscriptWriter(tmp_path / "s-original.jsonl", session_id="s-original")
+    original.turn("p1")
+    copy = TranscriptWriter(tmp_path / "s-copy.jsonl", session_id="s-original")
+    copy.turn("p1")
+
+    assert [reader.conversation_id(str(log.path)) for log in (original, copy)] == [
+        "s-original",
+        "s-original",
+    ]
+    assert reader.unrecognized_structure(str(original.path)) == []
+    assert reader.unrecognized_structure(str(copy.path)) == ["session_id_differs_from_file_name"]
 
 
 def test_rewritten_blocks_are_deduplicated_by_message_and_block_position(tmp_path):

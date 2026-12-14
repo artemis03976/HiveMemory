@@ -7,6 +7,9 @@
     python hivememory_hook.py <harness> sync --transcript <会话记录路径>
     python hivememory_hook.py <harness> sync --all
 
+``sync --transcript`` 同步这份会话记录所属的整个会话，``sync --all`` 同步全部已登记的
+会话；同一会话分布在几份会话记录中时，按开始时间依次提交。
+
 harness 决定来源标识、principal、默认 Agent、凭据变量、会话记录读取器与 hook
 处理。hook 入口无论成败都以 0 退出：连接器的任何失败都只进日志，不能打断
 harness。只有 ``PreToolUse`` 在补上轮次信息时、Claude Code 的 ``SessionStart`` 在压缩
@@ -80,13 +83,18 @@ def main(arguments: list[str]) -> int:
                     if output is not None:
                         sys.stdout.write(json.dumps(output))
         elif command[:2] == ["sync", "--transcript"] and len(command) == 3:
-            sync.sync(command[2])
+            # 同步这份会话记录所属的整个会话：同一会话更早的会话记录先提交。
+            for transcripts in sync.conversations():
+                if command[2] in transcripts:
+                    sync.sync_conversation(transcripts)
         elif command == ["sync", "--all"]:
-            for transcript in store.registered_transcripts():
+            for transcripts in sync.conversations():
                 try:
-                    sync.sync(transcript)
+                    sync.sync_conversation(transcripts)
                 except Exception:
-                    log.write(f"sync failed transcript={transcript}\n{traceback.format_exc()}")
+                    log.write(
+                        f"sync failed transcripts={','.join(transcripts)}\n{traceback.format_exc()}"
+                    )
         else:
             log.write(f"unknown arguments: {arguments}")
     except Exception:

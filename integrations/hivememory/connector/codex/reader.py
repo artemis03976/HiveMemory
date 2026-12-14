@@ -1,10 +1,14 @@
 """Codex 会话记录（rollout JSONL）的读取器：切分轮次并映射为导入事件。
 
-会话记录在 ``CODEX_HOME/sessions/<年>/<月>/<日>/rollout-<时间>-<线程ID>.jsonl``，
-续会话在同一文件末尾追加。每行是 ``{"type", "payload"}``，读取依赖的结构：
+会话记录在 ``CODEX_HOME/sessions/<年>/<月>/<日>/rollout-<时间>-<线程ID>.jsonl``。
+续会话通常在同一文件末尾追加；分页历史的线程也可能换一份新文件续写（例如回退之后），
+文件名为 ``rollout-<时间>-<线程ID>_<分段ID>.jsonl``，会话元数据以 ``history_base`` 指向
+它继承的那一份记录，自己只写之后的轮次，换文件之后前一份不再写入。同一线程因此可能分布
+在几份会话记录中：读取器每次只读一份，同步按线程 ID 归组，按每份的开始时间排列。
+每行是 ``{"type", "payload"}``，读取依赖的结构：
 
 - 第一行 ``session_meta`` 的 ``payload.id`` 是线程 ID，作为外部会话标识；
-  ``payload.timestamp`` 是会话开始时间。
+  ``payload.timestamp`` 是这份会话记录开始的时间。
 - 一轮以 ``event_msg`` 的 ``task_started`` 开始（``payload.turn_id`` 为轮次标识，
   条目的 ``timestamp`` 为开始时间，子 Agent 会话记录中另有指向派生它的那一轮的
   ``root_turn_id``），以同一 ``turn_id`` 的 ``task_complete`` 或 ``turn_aborted``
@@ -30,7 +34,9 @@
   不带插件 ID，按插件 ID 识别会漏掉回声标记。
 - 回复正文不随轮次上传，服务端从助手消息事件得到。
 
-会话记录格式依据 Codex 0.167.0；不认识的条目与字段一律跳过，不报错。
+会话记录格式依据 Codex 0.167.0，换文件续写的结构按 0.177 写出的会话记录核对；不认识的
+条目与字段一律跳过，不报错。决定会话身份与先后、而连接器没有处理的结构例外，登记时按
+原因码写入日志（:meth:`CodexReader.unrecognized_structure`）。
 """
 
 from __future__ import annotations
@@ -102,7 +108,7 @@ class CodexReader:
     source = HARNESS.source
 
     def read(self, path: str, offset: int) -> list[TranscriptTurn]:
-        conversation_id = self.thread_id(path)
+        conversation_id = self.conversation_id(path)
         if conversation_id is None:
             return []
         turns: list[TranscriptTurn] = []
@@ -167,11 +173,33 @@ class CodexReader:
             return turns[-1].start_offset
         return complete_size(path)
 
-    def thread_id(self, path: str) -> str | None:
-        """会话记录所属线程的 ID；文件不存在或第一行不是会话元数据时为 ``None``。"""
+    def conversation_id(self, path: str) -> str | None:
+        """会话记录所属线程的 ID；文件不存在或第一行不是会话元数据时为 ``None``。
+
+        同一线程换文件续写时，各份会话记录的会话元数据给出同一个线程 ID。
+        """
         meta = _session_meta(path)
         thread = meta.get("id") if meta is not None else None
         return thread if isinstance(thread, str) and thread else None
+
+    def unrecognized_structure(self, path: str) -> list[str]:
+        """会话元数据中连接器没有处理的结构：
+
+        - ``no_thread_id``：第一行不是带线程 ID 的会话元数据，读不出任何轮次；
+        - ``history_mode``：历史模式既不是分页（``paginated``）也没有写明，轮次内容的写法
+          可能与读取依赖的不同；
+        - ``fork_inherited_history``：fork 出的线程继承了父线程的一段历史，连接器不区分
+          继承的部分与这个线程自己的轮次。
+        """
+        meta = _session_meta(path)
+        if meta is None or self.conversation_id(path) is None:
+            return ["no_thread_id"]
+        reasons = []
+        if meta.get("history_mode") not in (None, "paginated"):
+            reasons.append("history_mode")
+        if meta.get("forked_from_ordinal_exclusive") is not None:
+            reasons.append("fork_inherited_history")
+        return reasons
 
     def root_turn_id(self, path: str, turn_id: str) -> str | None:
         """子 Agent 会话记录中一轮的根轮：派生这个子 Agent 的那一轮。

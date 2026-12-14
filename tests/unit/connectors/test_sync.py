@@ -6,7 +6,9 @@
 沿用原结局；首次见到的旧会话不回填；游标失效时从最后一个已确认的轮次之后
 继续，找不到该轮时停止处理并写入拒绝记录；并发读改写不损坏状态；凭据只取
 本 harness 自己的环境变量；会话记录写明结局的轮次按该结局直接提交；确认带回的
-话题记为会话最近所在的话题，没有带回时保留原来的，旧状态文件照常读回。
+话题记为会话最近所在的话题，没有带回时保留原来的，旧状态文件照常读回；同一会话分布
+在几份会话记录中时按开始时间依次提交，前一份还有没提交的轮次时后一份不越过它，被阻塞
+的前一份不挡住后一份；登记时把连接器没有处理的会话结构写入日志。
 """
 
 from __future__ import annotations
@@ -33,7 +35,7 @@ from connector.core.sync import (
 )
 from connector.core.transcript import complete_size
 
-from tests.unit.connectors.codex_rollouts import RolloutWriter
+from tests.unit.connectors.codex_rollouts import THREAD_ID, RolloutWriter
 from tests.unit.connectors.transcripts import TranscriptWriter, text, tool_use
 
 STARTED_AT = 1792569600.0  # 合成会话记录第一个条目的时间
@@ -621,6 +623,101 @@ def test_config_reads_only_the_harness_own_token(harness, token):
     )
 
     assert config.token == token
+
+
+def _later_segment(tmp_path: Path, segment_id: str, started: str) -> RolloutWriter:
+    """同一线程换文件续写的一份分段。"""
+    return RolloutWriter(
+        tmp_path,
+        started=started,
+        segment_id=segment_id,
+        history_mode="paginated",
+        history_base={"thread_id": THREAD_ID, "end_ordinal_exclusive": 1, "end_byte_offset": 1},
+    )
+
+
+def _sync_all(sync: TranscriptSync) -> None:
+    """与 ``sync --all`` 相同：逐个会话同步。"""
+    for transcripts in sync.conversations():
+        sync.sync_conversation(transcripts)
+
+
+def test_backlog_across_transcripts_of_one_thread_is_submitted_in_start_order(tmp_path):
+    """同一线程分布在三份会话记录中、离线积压：最早一份提交失败时后面的都不提交；恢复后
+    按开始时间依次提交，与文件名或状态文件的先后无关，中断后重新发起的轮次各自提交。"""
+    first = RolloutWriter(tmp_path, started="2026-11-08T10:00:00.000Z")
+    first.turn("t1")
+    first.start("t2")
+    first.user("被中断的提问")
+    first.abort()
+    # 文件名按分段 ID 排在后面的一份先开始。
+    second = _later_segment(tmp_path, "z-segment", "2026-11-08T11:00:00.000Z")
+    second.turn("t3", question="被中断的提问")
+    second.turn("t4")
+    third = _later_segment(tmp_path, "b-segment", "2026-11-08T12:00:00.000Z")
+    third.turn("t5")
+    transport = FakeTransport(OSError("connection refused"))
+    sync, _ = _harness(tmp_path, transport, reader=CodexReader())
+    for rollout in (third, second, first):
+        sync.register(str(rollout.path))
+
+    _sync_all(sync)
+    offline = transport.turn_ids()
+    _sync_all(sync)
+
+    assert offline == ["t1"]
+    assert transport.turn_ids() == ["t1", "t1", "t2", "t3", "t4", "t5"]
+
+
+def test_unfinished_turn_in_an_earlier_transcript_holds_back_later_ones(tmp_path):
+    """前一份会话记录末尾的一轮还没有结束时，后一份的轮次不提交；它结束后按先后提交。"""
+    first = RolloutWriter(tmp_path, started="2026-11-08T10:00:00.000Z")
+    first.turn("t1")
+    first.start("t2")
+    first.user("还在进行")
+    second = _later_segment(tmp_path, "s2", "2026-11-08T11:00:00.000Z")
+    second.turn("t3")
+    transport = FakeTransport()
+    sync, _ = _harness(tmp_path, transport, reader=CodexReader())
+    for rollout in (first, second):
+        sync.register(str(rollout.path))
+
+    _sync_all(sync)
+    while_unfinished = transport.turn_ids()
+    first.abort()
+    _sync_all(sync)
+
+    assert while_unfinished == ["t1"]
+    assert transport.turn_ids() == ["t1", "t2", "t3"]
+
+
+def test_blocked_earlier_transcript_does_not_hold_back_later_ones(tmp_path):
+    """前一份会话记录因游标丢失被阻塞后不会再提交，同一线程较晚的会话记录照常提交。"""
+    first = RolloutWriter(tmp_path, started="2026-11-08T10:00:00.000Z")
+    first.turn("t1")
+    second = _later_segment(tmp_path, "s2", "2026-11-08T11:00:00.000Z")
+    second.turn("t2")
+    transport = FakeTransport()
+    sync, store = _harness(tmp_path, transport, reader=CodexReader())
+    for rollout in (first, second):
+        sync.register(str(rollout.path))
+    with store.update(str(first.path)) as state:
+        state.blocked = True
+
+    _sync_all(sync)
+
+    assert transport.turn_ids() == ["t2"]
+
+
+def test_registration_logs_structure_the_connector_does_not_handle(tmp_path):
+    """登记时把读取器报告的、连接器没有处理的会话结构按原因码写入日志。"""
+    rollout = RolloutWriter(tmp_path, forked_from_ordinal_exclusive=12)
+    sync, _ = _harness(tmp_path, FakeTransport(), reader=CodexReader())
+
+    sync.register(str(rollout.path))
+
+    log = (tmp_path / "state" / "connector.log").read_text(encoding="utf-8")
+    assert f"unrecognized structure reason=fork_inherited_history transcript={rollout.path}" in log
 
 
 def test_turn_outcome_stated_by_the_transcript_is_submitted(tmp_path):

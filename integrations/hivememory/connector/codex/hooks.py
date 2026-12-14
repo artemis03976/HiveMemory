@@ -6,9 +6,10 @@ Codex 的后台同步进程，HiveMemory 不可用时不影响 Codex：
 - ``SessionStart``：登记这份会话记录（续会话撤销已结束标记），并补发全部已登记
   会话记录中尚未提交的已结束轮次；
 - ``Stop``、``Interrupt``：按输入中的 ``turn_id`` 把这一轮记为 ``completed`` 或
-  ``cancelled``，再同步这份会话记录。两者都早于这一轮的结束记录写入会话记录，
-  同步会短暂等待它写完；会话记录写明的结局优先于这里的记录；
-- ``SessionEnd``：标记会话已结束，同步这份会话记录；
+  ``cancelled``，再同步这份会话记录所属的线程（同一线程更早的会话记录先提交）。两者
+  都早于这一轮的结束记录写入会话记录，同步会短暂等待它写完；会话记录写明的结局优先于
+  这里的记录；
+- ``SessionEnd``：标记会话已结束，同步这份会话记录所属的线程；
 - ``PreToolUse``（只匹配本插件的写入、更新与读取工具）：写入、更新与读当前话题
   时把当前一轮的信息补进工具参数，见 :func:`pre_tool_use`。
 
@@ -20,7 +21,6 @@ Codex 的后台同步进程，HiveMemory 不可用时不影响 Codex：
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
-from pathlib import Path
 from typing import Any
 
 from connector.codex.reader import CodexReader, hook_tool_name
@@ -73,9 +73,10 @@ def pre_tool_use(
     读取不需要确定话题，原样放行，同样为 ``None``。
 
     当前一轮是输入中 ``turn_id`` 那一轮。子 Agent 中的调用（输入带 ``agent_id``）
-    归到派生它的那一轮：从子 Agent 自己的会话记录取得根轮，再在根会话（输入中
-    的 ``session_id``）已登记的会话记录中读取。从游标处的最近上文读起，与轮次
-    结束时导入读取的范围相同，服务端因此推导出同一个交互标识。
+    归到派生它的那一轮：从子 Agent 自己的会话记录取得根轮，再在根线程（输入中
+    的 ``session_id``）已登记的会话记录中找到含这一轮的那一份；根线程换文件续写过时，
+    这一轮在较晚的那份里。从游标处的最近上文读起，与轮次结束时导入读取的范围相同，
+    服务端因此推导出同一个交互标识。
 
     输出原参数加上轮次信息，``updatedInput`` 整体替换工具参数，模型自己填写的
     轮次信息被覆盖；Codex 只在同时给出 ``permissionDecision: allow`` 时采用改写，
@@ -90,38 +91,35 @@ def pre_tool_use(
         return None
     if payload.get("tool_name") == _MEMORY_READ and not reads_current_topic(tool_input):
         return None
+    candidates = [transcript]
     if payload.get("agent_id"):
         root_turn = reader.root_turn_id(transcript, turn_id)
-        root_transcript = _registered_transcript(store, payload.get("session_id"))
-        if root_turn is None or root_transcript is None:
+        if root_turn is None:
             return None
-        transcript, turn_id = root_transcript, root_turn
-    state = store.load(transcript)
-    turns = reader.read(transcript, state.read_offset if state is not None else 0)
-    index = next((i for i, turn in enumerate(turns) if turn.turn_id == turn_id), None)
-    if index is None:
-        return None
-    earlier = turns[:index][-RECENT_TURNS:]
-    return {
-        "hookSpecificOutput": {
-            "hookEventName": "PreToolUse",
-            "permissionDecision": "allow",
-            "updatedInput": {
-                **tool_input,
-                TURN_PARAM: turn_info(reader.source, turns[index], earlier),
-            },
-        }
-    }
-
-
-def _registered_transcript(store: StateStore, thread_id: Any) -> str | None:
-    """根会话已登记的会话记录：Codex 以线程 ID 结尾命名会话记录文件。"""
-    if not isinstance(thread_id, str) or not thread_id:
-        return None
-    return next(
-        (path for path in store.registered_transcripts() if Path(path).stem.endswith(thread_id)),
-        None,
-    )
+        thread_id = payload.get("session_id")
+        candidates = [
+            path
+            for path in store.registered_transcripts()
+            if reader.conversation_id(path) == thread_id
+        ]
+        turn_id = root_turn
+    for path in candidates:
+        state = store.load(path)
+        turns = reader.read(path, state.read_offset if state is not None else 0)
+        index = next((i for i, turn in enumerate(turns) if turn.turn_id == turn_id), None)
+        if index is not None:
+            earlier = turns[:index][-RECENT_TURNS:]
+            return {
+                "hookSpecificOutput": {
+                    "hookEventName": "PreToolUse",
+                    "permissionDecision": "allow",
+                    "updatedInput": {
+                        **tool_input,
+                        TURN_PARAM: turn_info(reader.source, turns[index], earlier),
+                    },
+                }
+            }
+    return None
 
 
 def _transcript_path(payload: Mapping[str, Any]) -> str | None:
