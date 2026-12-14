@@ -10,7 +10,7 @@ updates:
   - docs/ideas/
   - docs/todo/
   - docs/archive/plans/
-last_reviewed: 2026-12-13
+last_reviewed: 2026-12-14
 ---
 
 # HiveMemory 开发路线图
@@ -45,7 +45,7 @@ last_reviewed: 2026-12-13
 1. [话题历史的持续保存](./plans/topic-history-preservation.md)。先确定退役后原文与进展应保留到什么时候。即使没有生成中期记忆，也要能在保留期内还原工作经过，并核对每次生成的材料边界。
 2. [短期向中期的有序沉淀](./plans/ordered-short-to-mid-term-settlement.md)。让中期等到本批短期进展写成后再处理。若主要缺口来自进展未写成就开始沉淀，可以先处理这一项。
 
-[连接器跨文件补发乱序](./todo/connector-cross-file-replay-order.md)单独跟踪。进入话题前已经打乱的轮次，即使依次沉淀，仍会把工作顺序记错。
+连接器跨文件补发乱序已经修正：同一会话分布在几份会话记录中时，连接器按开始时间依次补发（[Import Bus](./system/import-bus.md#84-结束判定与游标)第 8.4 节），两项计划因此可以依赖轮次按发生的先后进入话题。
 
 **后续读取方向仍为 Candidate。** 前四项来自[切片 2 的两条读法](./ideas/memory-read-side.md#41-两条读法共用一份证据)，第五项延伸到[馆长修订](./plans/memory-flow-write-path.md#5-两条写入路径在哪里汇合)。下表只比较前台与馆长怎样使用材料。
 

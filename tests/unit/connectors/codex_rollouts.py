@@ -3,7 +3,8 @@
 字段形状按 Windows 上 Codex 0.167.0 写出的会话记录核对：第一行 ``session_meta``，
 每轮以 ``event_msg`` 的 ``task_started`` 开始、以 ``task_complete`` 或
 ``turn_aborted`` 结束，内容是 ``item_completed`` 中的结构化条目；同一内容另有
-``response_item`` 形式的模型输入输出。
+``response_item`` 形式的模型输入输出。同一线程换文件续写的分段按 0.177 写出的会话记录
+核对：文件名在线程 ID 之后带 ``_<分段ID>``，会话元数据的 ``id`` 仍是线程 ID。
 """
 
 from __future__ import annotations
@@ -18,7 +19,11 @@ PLUGIN_ID = "hivememory-connector@hivememory-local"
 
 
 class RolloutWriter:
-    """逐条追加会话记录条目，并记录每轮开始的字节位置。"""
+    """逐条追加会话记录条目，并记录每轮开始的字节位置。
+
+    ``segment_id`` 给出时写的是换文件续写的一份分段；``meta_fields`` 补进会话元数据，
+    例如 ``history_base``。
+    """
 
     def __init__(
         self,
@@ -27,9 +32,12 @@ class RolloutWriter:
         thread_id: str = THREAD_ID,
         started: str = STARTED,
         parent_thread_id: str | None = None,
+        segment_id: str | None = None,
+        **meta_fields: Any,
     ) -> None:
         self.thread_id = thread_id
-        self.path = directory / f"rollout-2026-11-08T10-00-00-{thread_id}.jsonl"
+        suffix = f"_{segment_id}" if segment_id else ""
+        self.path = directory / f"rollout-2026-11-08T10-00-00-{thread_id}{suffix}.jsonl"
         self.turn_offsets: dict[str, int] = {}
         self._current = ""
         self._counter = 0
@@ -41,6 +49,7 @@ class RolloutWriter:
             "originator": "codex_exec",
             "cli_version": "0.167.0",
             "thread_source": "subagent" if parent_thread_id else "user",
+            **meta_fields,
         }
         if parent_thread_id:
             meta["parent_thread_id"] = parent_thread_id

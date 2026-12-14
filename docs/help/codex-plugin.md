@@ -17,7 +17,7 @@ related_docs:
   - docs/system/import-bus.md
   - docs/help/setup.md
   - docs/help/claude-code-plugin.md
-last_reviewed: 2026-11-26
+last_reviewed: 2026-12-14
 ---
 
 # 接入 Codex
@@ -109,7 +109,7 @@ default_tools_approval_mode = "approve"
 - 用户回到之前的工作时，agent 按 skill 读 `topic:current`，得到这一轮所在话题的进展记录索引；第一次读要等 HiveMemory 为这一轮确定话题，这一轮已经写入过时直接沿用。
 - 正常结束的一轮在轮次结束后很快导入；失败的一轮没有结束通知，在下一轮结束、会话结束或下一次打开会话时导入；被中断的一轮按取消导入。
 - 子 Agent 中的写入落在父会话中派生它的那一轮；子 Agent 自己的会话不导入，它交回给父 Agent 的消息随父会话的那一轮导入。
-- 续会话（`codex resume` 或 `codex exec resume`）的新轮次接着导入，之前的轮次不重复导入。
+- 续会话（`codex resume` 或 `codex exec resume`）的新轮次接着导入，之前的轮次不重复导入。Codex 在同一会话下换一份新文件续写时（例如回退之后），这个会话的轮次仍按发生的先后导入；HiveMemory 暂不可用期间积压的轮次，恢复后从最早的一轮起依次补发。
 - 插件安装之前就开始的会话不回填已经结束的轮次；首次见到时仍在进行的一轮（例如安装后第一个 `codex exec` 会话的第一轮）照常导入。
 
 ## 9. 排查
@@ -123,6 +123,7 @@ default_tools_approval_mode = "approve"
 | 写入要求逐次确认，或无头运行时写入失败 | 自己在 `config.toml` 中声明了 `[mcp_servers.hivememory]` 而没有写 `default_tools_approval_mode = "approve"`（第 5 节） |
 | `connector.log` 中没有 `confirmed`，有 `stopped ... status=403` | 凭据或访问登记的问题，同上；连接器保留了进度，修正后补发 |
 | `connector.log` 中什么都没有 | hook 没有运行：检查信任状态；`HIVEMEMORY_PYTHON` 没有设置时，检查命令行中能否运行 `python` |
+| `connector.log` 中有 `unrecognized structure reason=...` | 这份会话记录带有连接器没有处理的结构，例如 Codex 升级改变了记录方式（`history_mode`），或会话是 fork 出来的（`fork_inherited_history`，可能重复导入父会话的轮次）。导入照常进行，但这份会话记录的轮次可能读错或重复，把这一行反馈给维护者 |
 
 ## 10. 更新与卸载
 

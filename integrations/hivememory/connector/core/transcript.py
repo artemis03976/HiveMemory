@@ -71,6 +71,20 @@ class TranscriptReader(Protocol):
         """接入之前已经开始的会话记录首次见到时游标的位置：此前已经结束的轮次不回填。"""
         ...
 
+    def conversation_id(self, path: str) -> str | None:
+        """会话记录所属外部会话的标识，取自记录内容；文件不存在或读不出时为 ``None``。
+
+        同一会话可能分布在多份会话记录中，同步按它归组，组内按 ``started_at`` 排列。
+        """
+        ...
+
+    def unrecognized_structure(self, path: str) -> list[str]:
+        """会话记录中决定会话身份或轮次先后、而连接器没有处理的结构，按稳定的原因码列出。
+
+        登记时写入日志：harness 改变记录方式时立刻留下痕迹，而不是静默地读错会话或先后。
+        """
+        ...
+
 
 def read_entries(
     path: str, offset: int, *, prefilter: bytes | None = None

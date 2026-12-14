@@ -20,6 +20,11 @@
 5. **游标失效**（会话记录被重写或缩短，游标不在行首或最后确认的一轮不再从
    记录的位置开始）：从头扫描，在最后一个已确认的轮次之后继续；找不到该轮
    时停止处理这份会话记录并写入拒绝记录，不重发整个会话。
+6. **同一会话的多份会话记录**：harness 可能把一个会话写进几份会话记录（Codex 换文件
+   续写），后一份开始之后前一份不再写入。它们按会话归组、按开始时间依次同步：前一份
+   还有没有提交的轮次时停下，不处理更晚开始的。服务端按到达顺序处理同一会话的轮次，
+   后开始的轮次因此不会越过先开始的积压。被阻塞或已被删除的会话记录不会再提交，越过它
+   继续。
 
 重发由服务端按推导出的交互标识去重：在服务端查重的保留窗口内（同一服务
 进程、最近接纳的若干交互），确认丢失后的重发不会形成重复交互。会话记录
@@ -145,9 +150,44 @@ class TranscriptSync:
         offset = 0 if origin == "new" else self._reader.existing_offset(path)
         if self._store.register(path, origin=origin, offset=offset):
             self._log.write(f"registered transcript={path} origin={origin} offset={offset}")
+            for reason in self._reader.unrecognized_structure(path):
+                self._log.write(f"unrecognized structure reason={reason} transcript={path}")
+
+    def conversations(self) -> list[list[str]]:
+        """全部已登记会话记录按外部会话归组，组内按开始时间排列。
+
+        读不出会话或开始时间的会话记录（例如已被删除）各自成组，同步时照常处理。
+        """
+        groups: dict[str, list[tuple[float, str]]] = {}
+        alone: list[list[str]] = []
+        for path in self._store.registered_transcripts():
+            conversation = self._reader.conversation_id(path)
+            started = self._reader.started_at(path)
+            if conversation is None or started is None:
+                alone.append([path])
+            else:
+                groups.setdefault(conversation, []).append((started, path))
+        return [[path for _, path in sorted(group)] for group in groups.values()] + alone
+
+    def sync_conversation(self, transcripts: list[str]) -> None:
+        """依次同步同一会话的会话记录（:meth:`conversations` 给出的一组）。
+
+        一份还有没有提交的轮次时停下，不处理更晚开始的。被阻塞或已被删除的会话记录
+        不会再提交，越过它继续。每份会话记录仍由自己的同步锁串行化：几个进程同时同步
+        同一会话时，每个进程都只在前一份提交完之后才处理下一份。
+        """
+        for path in transcripts:
+            report = self.sync(path)
+            if report.stopped in ("blocked", "missing"):
+                continue
+            if report.stopped is not None or self._has_unsubmitted_turns(path):
+                return
 
     def sync(self, path: str) -> SyncReport:
-        """提交游标之后已经结束的轮次；同一份会话记录同时只有一个同步在运行。"""
+        """提交这一份会话记录游标之后已经结束的轮次；同一份会话记录同时只有一个同步在运行。
+
+        同一会话的其他会话记录不在这里处理，按先后同步整个会话用 :meth:`sync_conversation`。
+        """
         report = SyncReport()
         with self._store.sync_lock(path):
             flush_polls = 0
@@ -218,6 +258,11 @@ class TranscriptSync:
                 return progressed
             state = refreshed
         return progressed
+
+    def _has_unsubmitted_turns(self, path: str) -> bool:
+        """游标之后是否还有轮次：仍在进行、尚未收尾，或提交没有成功。"""
+        state = self._store.load(path)
+        return state is not None and bool(self._reader.read(path, state.offset))
 
     def _content_settled(
         self,

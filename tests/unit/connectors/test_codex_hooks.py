@@ -2,8 +2,9 @@
 
 保护的契约：子 Agent 中的事件不登记会话记录；``Stop`` 与 ``Interrupt`` 按输入中的
 轮次写结局；``PreToolUse`` 的输出带 ``permissionDecision: allow`` 与覆盖模型填写
-的轮次信息，子 Agent 中的写入归到派生它的那一轮，与之后导入的同名字段一致；读取
-只在读 ``topic:current`` 时补上，其余读取不输出；命令行入口写出的输出是 ASCII 转义的 JSON。
+的轮次信息，子 Agent 中的写入归到派生它的那一轮（根线程换文件续写过也一样），与之后
+导入的同名字段一致；读取只在读 ``topic:current`` 时补上，其余读取不输出；命令行入口写出的
+输出是 ASCII 转义的 JSON；唤醒当前会话记录的同步时，同一线程更早的会话记录先提交。
 """
 
 from __future__ import annotations
@@ -132,15 +133,18 @@ def test_pre_tool_use_allows_the_call_with_the_current_turn_overriding_the_model
 
 
 def test_pre_tool_use_inside_a_subagent_uses_the_turn_that_spawned_it(tmp_path):
-    """子 Agent 中的写入归到根会话中派生它的那一轮。"""
-    root = RolloutWriter(tmp_path)
+    """子 Agent 中的写入归到根线程中派生它的那一轮；根线程换文件续写过时，这一轮在较晚的那份里。"""
+    earlier = RolloutWriter(tmp_path)
+    earlier.turn("old-turn")
+    root = RolloutWriter(tmp_path, segment_id="segment-2", started="2026-11-08T11:00:00.000Z")
     root.start("root-turn")
     root.user("让子 Agent 去查")
     child = RolloutWriter(tmp_path, thread_id="child-thread", parent_thread_id=THREAD_ID)
     child.start("child-turn", root_turn_id="root-turn")
     child.user("查一下配置")
     store = StateStore(tmp_path / "state")
-    store.register(str(root.path), origin="new", offset=0)
+    for rollout in (earlier, root):
+        store.register(str(rollout.path), origin="new", offset=0)
 
     output = pre_tool_use(
         _write_payload(child.path, "child-turn", agent_id="child-thread"),
@@ -256,6 +260,64 @@ def test_pre_tool_use_entry_writes_ascii_json(tmp_path, monkeypatch, capsys):
         json.loads(out)["hookSpecificOutput"]["updatedInput"]["turn"]["user_message"]
         == "记住这个约定"
     )
+
+
+def test_waking_the_current_transcript_submits_earlier_transcripts_of_the_thread_first(
+    tmp_path, monkeypatch
+):
+    """轮次结束唤醒当前会话记录的同步时，同一线程更早的会话记录中积压的轮次先提交。"""
+    first = RolloutWriter(tmp_path, started="2026-11-08T10:00:00.000Z")
+    first.turn("t1")
+    second = RolloutWriter(tmp_path, segment_id="s2", started="2026-11-08T11:00:00.000Z")
+    second.turn("t2")
+    current = RolloutWriter(tmp_path, segment_id="s3", started="2026-11-08T12:00:00.000Z")
+    current.turn("t3")
+    store = StateStore(tmp_path / "state")
+    for rollout in (first, second, current):
+        store.register(str(rollout.path), origin="new", offset=0)
+    submitted: list[str] = []
+
+    def transport(url, body, headers, timeout):
+        submitted.append(json.loads(body)["external_turn_id"])
+        return 200, b'{"status": "accepted"}'
+
+    monkeypatch.setenv("HIVEMEMORY_CONNECTOR_STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.setattr(
+        "connector.__main__.ImportClient", lambda config: ImportClient(config, transport=transport)
+    )
+
+    assert main(["codex", "sync", "--transcript", str(current.path)]) == 0
+
+    assert submitted == ["t1", "t2", "t3"]
+
+
+def test_sync_all_keeps_other_threads_going_when_one_is_held_back(tmp_path, monkeypatch):
+    """补发全部会话时，一个线程因提交失败停下，其他线程照常提交。"""
+    held = RolloutWriter(tmp_path)
+    held.turn("t1")
+    other = RolloutWriter(tmp_path, thread_id="other-thread")
+    other.turn("u1")
+    store = StateStore(tmp_path / "state")
+    for rollout in (held, other):
+        store.register(str(rollout.path), origin="new", offset=0)
+    accepted: list[str] = []
+
+    def transport(url, body, headers, timeout):
+        turn_id = json.loads(body)["external_turn_id"]
+        if turn_id == "t1":
+            raise OSError("connection reset")
+        accepted.append(turn_id)
+        return 200, b'{"status": "accepted"}'
+
+    monkeypatch.setenv("HIVEMEMORY_CONNECTOR_STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.setattr(
+        "connector.__main__.ImportClient", lambda config: ImportClient(config, transport=transport)
+    )
+
+    assert main(["codex", "sync", "--all"]) == 0
+
+    assert accepted == ["u1"]
+    assert store.load(str(held.path)).offset == 0
 
 
 def test_resumed_session_path_with_extended_prefix_is_the_same_transcript(setup):

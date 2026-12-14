@@ -1,4 +1,5 @@
-"""Codex 会话记录读取器的单元测试：轮次切分、用户消息、事件映射、回声标记与结局。
+"""Codex 会话记录读取器的单元测试：轮次切分、用户消息、事件映射、回声标记与结局，以及会话
+标识与连接器没有处理的会话结构。
 
 使用按 Codex 0.167.0 字段形状合成的会话记录。另核对插件中 Codex 一侧的声明与
 连接器常量、插件服务安装时的登记一致。
@@ -177,6 +178,40 @@ def test_root_turn_of_a_subagent_turn_is_the_turn_that_spawned_it(tmp_path):
 
     assert reader.root_turn_id(str(child.path), "child-turn") == "root-turn"
     assert reader.root_turn_id(str(child.path), "missing") is None
+
+
+@pytest.mark.parametrize(
+    ("meta_fields", "reasons"),
+    [
+        (
+            {
+                "history_mode": "paginated",
+                "history_base": {"thread_id": THREAD_ID, "end_ordinal_exclusive": 9},
+            },
+            [],
+        ),
+        ({"history_mode": "unknown-mode"}, ["history_mode"]),
+        ({"forked_from_ordinal_exclusive": 12}, ["fork_inherited_history"]),
+    ],
+    ids=["continued-segment", "unknown-history-mode", "fork-inherits-history"],
+)
+def test_unrecognized_structure_reports_fields_the_connector_does_not_handle(
+    tmp_path, meta_fields, reasons
+):
+    """换文件续写的分段属于同一线程，不报告；没写明处理方式的历史模式与 fork 继承的历史报告原因码。"""
+    rollout = RolloutWriter(tmp_path, segment_id="segment-2", **meta_fields)
+
+    assert reader.conversation_id(str(rollout.path)) == THREAD_ID
+    assert reader.unrecognized_structure(str(rollout.path)) == reasons
+
+
+def test_transcript_without_session_meta_has_no_thread_and_is_reported(tmp_path):
+    """第一行不是会话元数据时读不出线程，也就读不出轮次，登记时报告 ``no_thread_id``。"""
+    path = tmp_path / "rollout.jsonl"
+    path.write_text('{"type":"event_msg","payload":{"type":"task_started"}}\n', encoding="utf-8")
+
+    assert (reader.conversation_id(str(path)), reader.read(str(path), 0)) == (None, [])
+    assert reader.unrecognized_structure(str(path)) == ["no_thread_id"]
 
 
 def test_started_at_and_turn_id_at_read_the_session_and_turn_start(tmp_path):
