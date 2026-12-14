@@ -20,25 +20,25 @@ related_ideas:
 related_docs:
   - docs/archive/plans/v0.7.2-generation-material-and-raw-evidence.md
   - docs/archive/todo/generation-material-filtering-and-truncation.md
-last_reviewed: 2026-12-07
+last_reviewed: 2026-12-13
 ---
 
 # 从 ConversationSession 到 Topic 与 Memory Artifact 的原始资料保存
 
-本文是原始资料保存的设计：**ConversationSession 保存完整对话，Topic 保存已交接的完整资料，记忆生成阶段冻结相应来源 Artifact，再由 Memory 引用。** 从 Topic 往后的部分已经实现（第 0 节），交到 Topic 之前的环节与保存承诺是候选设计；会话原始数据是否持久化另行计划，本文不以新增独立原始记录仓库为前提。
+本文讨论一段对话怎样成为可以回查的资料。ConversationSession 管理会话，Topic 接收属于这项工作的交互，Artifact 固定生成的来源范围，Memory 引用依据。会话持久化可以独立考虑，本文不预设另建原始记录仓库。
 
 当前能力以 [Workspace](../workspace/README.md)、[短期记忆](../architecture/short-term-memory.md)、[Artifacts 与来源追踪](../patchouli/artifacts.md)和[记忆生成](../patchouli/generation.md)为准。Alice compact 的算法与检查点见 [Agent Runtime](../alice/agent-runtime.md#31-会话上下文视图)与[会话资源](../workspace/sessions.md)；话题的折叠只在一次性生成沉淀时、在生成任务里压缩材料（[短期记忆](../architecture/short-term-memory.md#44-折叠)第 4.4 节），它的候选设计在[短期记忆 Idea](./short-term-memory-and-context-compaction.md)第 6.1 节。本文维护原始资料的保存、交接与来源生命周期。正文是已定的设计，候选设计标“候选”。
 
 ## 0. Topic 之后的原始证据保存与生成材料
 
-从 Topic 往后的链路已经实现：Topic 保存全部交互记录与折叠记录，折叠只推进折叠位置、不丢弃原文；结算冻结全部记录，来源 InteractionArtifact 覆盖已折叠的轮次并带折叠记录（[短期记忆](../architecture/short-term-memory.md)、[Artifacts](../patchouli/artifacts.md)）。交到 Topic 之前的环节（Session 侧的保存、进程与入口的交接、会话持久化）与第 7 节的保存承诺，是本文仍开放的范围。
+[短期记忆](../architecture/short-term-memory.md)保留已接收的原文，折叠只改变生成视图。一次沉淀捕获的[交互快照](../patchouli/artifacts.md#21-interactionartifact)包含已折叠的轮次和已有折叠记录。多次沉淀会重复保存先前的原文，进展目录则只留在话题日志中，随日志清理而消失。保存工作历史和固定某次生成的来源范围需要分别考虑。
 
 ### 0.1 已定的设计
 
 - **不截断一轮交互**：一轮交互的内容不被任何一个上限数字截断，最多只限制单次工具调用的结果（`max_result_chars`）。工具输出可能是整份文件或日志，其余内容是对话与推理本身，任何一个单轮或单条的上限数字都会截掉一轮的过程。
 - **价值不由入口判定**：结算不按入口的价值标记筛选材料，`worth_saving` 已移除；价值体系另行重新设计，不在现有信号上增补。
 - **R-1 不分片**：完整材料超出提取模型的窗口时，不按范围分片生成。话题本来就是用来聚合同一语义的片段，再按范围分片生成，相当于人为打散这一结构；按范围分片、再由后台异步 refinement 的做法同样不采用。单个超大轮次照常接收；一次性生成在沉淀时照常折叠，读各次折叠的摘要与最后一次折叠之后的原文，完整资料只做保存。
-- **R-2 Topic 完整资料的保全**：Topic 在原始数据上按顺序保存全部接收到的交互记录，以及一份话题折叠的记录，作为之后来源 Artifact 的数据。折叠因此只推进折叠位置，不丢弃原文。
+- **R-2 Topic 完整资料的保全**。话题按顺序保留全部已接收的交互、进展与折叠记录。折叠只推进折叠位置，不丢弃原文。进展即使晚于某次生成写成，也属于工作历史，但不能补进那次生成的来源范围。
 
 现状中的一个缺口：一次性生成的材料在单轮上百次工具调用这类情况下仍可能超出提取模型的窗口，任务以 `model_context_window_exceeded` 失败，原文留在来源 InteractionArtifact 中但没有记忆引用它（[记忆生成](../patchouli/generation.md#8-当前限制)第 8 节）；这类材料怎样消费，随[长 Turn Idea](./long-running-agent-intra-turn-context-folding.md)的分段一起考虑，属于短期记忆 V2。
 
@@ -46,11 +46,12 @@ last_reviewed: 2026-12-07
 
 上下文压缩允许原文退出模型的工作视图，但摘要具有损失，不能因此让原文在资料层消失。后续用户纠正、记忆更新、高保真提取、审计和调试，都可能重新需要当时未被摘要选中的细节。未来的对话编辑、回退和分支，也需要能够区分完整记录与某次执行使用的派生视图。
 
-保存原文、控制模型输入、生成正式记忆是三项独立决策：
+同一份资料涉及四个可以分别判断的问题。
 
 - 原文保存决定哪些实际接收的资料仍可查回，以及保留期限、容量和删除规则。
-- 上下文压缩决定某次模型调用需要看到哪些内容；Alice 与 Patchouli 分别维护各自视图。
+- 上下文压缩决定某次模型调用需要看到哪些内容。Alice 与 Patchouli 分别维护各自视图。
 - 记忆生成决定哪些内容形成或更新正式 Memory，并记录其来源。
+- [历史回查](./memory-read-side.md#41-两条读法共用一份证据)决定读者能从什么线索重新找到原文。生成时未被选作依据的材料，将来仍可能有用。
 
 “已退出上下文”不等于“资料可删除”，“保存了资料”也不等于“已生成 Memory”。本文所说的完整，是约定接收范围内实际取得的原始事件、工具输入输出、交互结局和关联资料，不承诺恢复外部 harness 从未交付的内容，也不包含模型未公开的内部推理。
 
@@ -63,8 +64,8 @@ last_reviewed: 2026-12-07
 | Session | [ConversationSessionService](../../src/hivememory/workspace/sessions/service.py)按封口顺序保存 `ConversationTurn` 与 payload 深拷贝；有容量限制，同会话只允许一个进程认领；删除不级联 Topic/Memory，关闭时清空（[会话资源](../workspace/sessions.md)） | 进程内记录，没有编辑、回退、分支或会话持久化；保存范围受 payload 与生产者实际输出约束 |
 | 主动交接 | [交互封口](../../src/hivememory/core/protocol/sealing.py)组装 `InteractionPayload`；任务进程对有输出的 completed/cancelled/failed 封口、写入会话并提交交互 | 只在轮次封口时交接；Session 写入与 Patchouli 应用不是跨系统原子事务 |
 | Topic | [PerceptionFamiliar](../../src/hivememory/patchouli/services/perception.py)按顺序保存全部交互记录与折叠记录，折叠只推进折叠位置；一次性生成的材料在沉淀任务里由二者推出 | 每个话题一条只追加的日志，发生时落盘，正常关闭与进程崩溃之后都读回（不 fsync，断电可能丢失最后几行）；退役前保存全部记录，没有容量上限以外的背压（[短期记忆](../architecture/short-term-memory.md#7-保存与重启)） |
-| 沉淀与生成 | [TopicSettleMaterial](../../src/hivememory/engines/perception/models.py)冻结全部记录，不按入口价值标记筛选；[生成协调器](../../src/hivememory/patchouli/control/memory_generation/coordinator.py)接纳时冻结 `InteractionArtifactInput`，沉淀的模型视图在生成任务执行时由[准备请求](../../src/hivememory/patchouli/control/memory_generation/request_preparer.py)按沉淀方式构建；主动写入取话题的进展记录与最近几轮 | 一次性生成读折叠摘要，不读取已折叠的原文；模型选择不能证明全部资料已保存 |
-| 来源 Artifact | [InteractionArtifactBuilder](../../src/hivememory/engines/artifacts/interaction.py)冻结交到它的全部记录，覆盖已折叠的轮次；来源 InteractionArtifact 在生成之前捕获 | 捕获是 best-effort，不能据此宣称完整证据必然保存；强制写入的 Memory version artifact 是另一项承诺 |
+| 沉淀与生成 | [沉淀材料](../../src/hivememory/engines/perception/models.py)冻结全部原文、已有折叠与进展。模型视图由[请求准备](../../src/hivememory/patchouli/control/memory_generation/request_preparer.py)按沉淀方式构建，主动写入另取进展与最近几轮 | [话题扫描](../../src/hivememory/patchouli/services/perception.py)启动写进展后即可触发沉淀，冻结时可能还没有这批交互的进展 |
+| 来源 Artifact | [生成协调器](../../src/hivememory/patchouli/control/memory_generation/coordinator.py)把进展交给生成请求。[交互快照](../../src/hivememory/engines/artifacts/interaction.py)保存交互与折叠，未保存进展 | 捕获失败时生成仍能继续，版本记录成功也无法证明原文已保全 |
 
 Session 是进程内资源，不跨重启恢复；Topic 的日志跨重启读回，Artifact 已有文件保存能力。
 
@@ -119,17 +120,17 @@ Alice compact 和 Topic folding 可以复用 token 计算、分段与摘要校�
 
 ### 5.2 从 Topic 资料到 Artifact
 
-生成接纳或执行时绑定稳定的来源范围，避免任务重试读取已变化的 Topic 或 Session 而悄悄切换证据。话题结算的这一部分已经实现：结算冻结全部交互记录与折叠记录，来源 InteractionArtifact 覆盖已折叠的轮次（[Artifacts](../patchouli/artifacts.md)）。冻结资料集可以比该次模型真正读取的片段更广，但不能声称未读部分已经影响生成结论。
+话题历史随交互、进展和折叠记录持续追加。进展是整理工作经过的目录，原始事件仍是核对原话的依据。每次生成的来源范围需要固定，后续追加不能改写旧范围。即使读者后来能看到更多历史，也不能据此推断当时的模型读过这些内容。
 
 生成来源至少要能解释三件事：原始资料来自哪里、这份快照覆盖哪些交互与事件、某次提取实际消费哪些范围。记忆的版本记录已经引用到段（轮次标识加事件序号区间，[记忆生成](../patchouli/generation.md#22-段标签与记忆引用)）；其余粒度与引用结构需结合既有 Artifact 模型评估，不在本文冻结字段或新增类型。工具结果若只保存短标识、附件若只留下随时可能失效的临时 ref，也不能声称已经保存了其完整正文。
 
-候选生命周期要求：Topic 退役或被删除之前，仍有保留责任的资料应已由生成任务接管、形成独立来源快照，或按明确保留规则继续可用；不能因为模型只消费了摘要，就删除尚无其他承接方的完整资料。冻结任务接纳不等于 Artifact 已写入：二者之间由结算任务携带冻结的全部记录；Artifact 捕获失败时这次结算的原文不再保存在任何地方，是否允许这一缺口随第 7 节的保存承诺决定。
+在承诺保留的范围内，释放唯一原文之前要确认已有其他持有者接管。生成队列接纳材料时，来源 Artifact 可能还没有写入。若捕获失败，清理话题日志可能丢失未被其他快照覆盖的原文。保存期限与失败处理见第 7 节。
 
 ### 5.3 Memory 的来源关联
 
 Memory 关联来源 Artifact，不把原始对话嵌入每条知识正文。一份来源可以支撑多条 Memory，也可以在后续修订中被再次读取；生成任务的身份与原始交互身份不互相替代。
 
-没有产生 Memory 的资料，也需要明确释放规则。TOUCH、DISCARD、生成失败或取消，不应隐含地决定是否保留证据。话题结算中这一点已经实现：来源 InteractionArtifact 在生成之前捕获，提取失败、没有产出或结果为 TOUCH 时原文仍保存在其中，只是没有记忆引用它（[记忆生成](../patchouli/generation.md)第 5 节）。不同结果的挂载行为见 [Artifacts](../patchouli/artifacts.md)；后续计划要明确完整资料链在这些结果下的承诺。
+没有产生 Memory 的资料也需要明确释放规则。当前交互快照在生成之前捕获。捕获成功后，提取失败、没有产出或结果为 TOUCH 时，仍可能有一份没有记忆指向的快照。不同结果的挂载行为见 [Artifacts](../patchouli/artifacts.md#3-生成链中的写入顺序)。
 
 ### 5.4 导入轮次的原始时间（候选）
 
@@ -190,17 +191,17 @@ Memory 关联来源 Artifact，不把原始对话嵌入每条知识正文。一�
 |:---|:---|
 | 完整范围与跨入口 | 哪些事件、工具结果、多模态与附件内容被承诺保存；来源未提供与投影丢失如何区分；混合来源 Topic 如何保留可靠 provenance |
 | 交接与引用 | 封口及增量资料何时算保存成功；正文复制与稳定引用如何取舍；Session 删除、Topic 结束或接纳结果未知时由谁继续持有 |
-| 冻结与生成 | 来源范围在结算时绑定，冻结全部交互记录与折叠记录，已经实现；来源 Artifact 捕获失败与取消后的资料如何处置，随第 7 节的保存承诺决定 |
+| 冻结与生成 | 持续追加的历史与每次生成的固定范围怎样共用原文，发生失败或取消时怎样保护尚未交接的资料 |
 | 容量与生命周期 | 进程内完整性的容量、保留期限、背压和释放条件；Artifact 引用共享、孤立资料、敏感内容删除及 shutdown 的承诺范围 |
 | 后续编辑能力 | 未来修订/分支如何寻址来源、使派生视图失效并处理既有记忆；与会话持久化的范围如何分别安排 |
 
-### 9.3 升级为 Plan 的门槛
+### 9.3 怎样确定一次交付的边界
 
-进入实施计划之前，需要明确一个可独立验收的切片，而不是要求同时完成 compact、增量交接、持久化和高级会话功能：
+从实际缺口提取可独立验收的工作。每次只对涉及的交接与保存范围回答以下问题，不要求同时完成压缩、增量交接、持久化和高级会话功能。
 
 1. 通过实际案例明确要保全的资料范围、质量收益与当前丢失点，并决定接收和交接成功的含义。
 2. 确定 Session、Topic、任务持有材料与 Artifact 的生命周期和稳定引用保障，覆盖跨入口、失败、重试、取消与关闭。
-3. 明确保留、容量、隐私和删除规则；证明完整保全承诺与延迟目标、失败处理相容。
-4. 绑定版本或里程碑，确定相关契约、迁移与验证归属；实现、验收和代码审查完成后，再按最终代码更新 Workspace、Perception、Generation、Artifacts 与 Import Bus 的当前事实文档。
+3. 明确保留、容量、隐私和删除规则，核对资料保全与延迟目标、失败处理是否相容。
+4. 按 [Plans](../plans/README.md#成型时补齐的内容) 在成型时确定相关契约、迁移与验证归属。
 
 会话原始数据持久化可以独立立项，不是开始梳理和贯通进程内完整资料链的前置条件。
