@@ -3,7 +3,7 @@ title: Plans
 status: current
 owner: project
 scope: plan-rules-and-navigation-by-maturity
-last_reviewed: 2026-12-13
+last_reviewed: 2026-12-15
 ---
 
 # Plans
@@ -16,11 +16,15 @@ last_reviewed: 2026-12-13
 
 ## 已成型（`planned`）
 
-当前没有。
+- [话题系统：交互时间线的建立与回读](./topic-interaction-timeline.md) | 在隔离目录中按给定归属回放交互，重启或重建索引后按原范围读回
 
 ## 未成型（`draft`）
 
-- [话题历史的持续保存](./topic-history-preservation.md)：原文与进展随话题追加，退役后保留工作历史，每次生成的来源范围仍可核对
+- [话题系统与短期记忆的分离](./topic-short-term-separation.md)：话题独立管理交互与活跃池，原文与短期进展分文件保存，迁移旧日志
+- [话题历史的持续保存](./topic-history-preservation.md)：退役或丢弃后保留已有资料，重启后仍能识别重发并查回首次话题
+- [记忆生成的来源引用](./memory-generation-source-references.md)：按版本定位生成时的交互范围，核对实际引用的原话
+- [生成任务的材料引用与按需装配](./memory-generation-task-material.md)：接纳时固定取材范围，执行时按引用装配生成材料
+- [生成任务的持久化与恢复](./memory-generation-task-recovery.md)：重启后按原顺序和范围继续已接纳的工作，避免遗漏或重复提交
 - [短期向中期的有序沉淀](./ordered-short-to-mid-term-settlement.md)：先让进展覆盖本批交互，再交给中期处理，后续交互仍可进入话题
 - [记忆核心：写入链路](./memory-flow-write-path.md)：从短期到中期：两条写入路径的汇合、主动写入的背景、Patchouli 作为馆长与保存来源
 - [话题路由：新话题只由明确的请求开启](./topic-opened-by-explicit-request.md)：消除第一轮没有请求的会话：派生会话接上来源会话，没有请求也无处续接的一轮
