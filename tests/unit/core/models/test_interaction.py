@@ -1,4 +1,5 @@
-"""轮次事件的单元测试：单个事件的字段规则、一轮事件集的不变量、回复正文与最后一条助手消息。"""
+"""轮次事件与交互的单元测试：单个事件的字段规则、一轮事件集的不变量、封口交互的身份与事件约束、
+回复正文与最后一条助手消息。"""
 
 from __future__ import annotations
 
@@ -8,7 +9,10 @@ import pytest
 from pydantic import ValidationError
 
 from hivememory.core.models import (
+    ActorIdentity,
+    Interaction,
     TurnEvent,
+    WorkspaceAssetRef,
     final_assistant_message,
     turn_reply_text,
     validate_turn_events,
@@ -177,6 +181,68 @@ class TestValidateTurnEvents:
     def test_rejects_turns_that_break_an_invariant(self, events, match):
         with pytest.raises(ValueError, match=match):
             validate_turn_events(events)
+
+
+def _interaction(events: list[TurnEvent], **fields: Any) -> Interaction:
+    return Interaction(
+        **{
+            "interaction_id": "i1",
+            "session_id": "s1",
+            "identity": ActorIdentity(user_id="u1", agent_id="claude-code"),
+            "outcome": "completed",
+            "turn_events": events,
+            **fields,
+        }
+    )
+
+
+class TestInteraction:
+    @pytest.mark.parametrize(
+        "events",
+        [
+            [
+                _user(),
+                _text(1, 1),
+                _call(2, response_index=1, tool_args={"paths": ["a.md", {"line": 3}]}),
+                _call(3, "a2", response_index=1, status="success", result="ok"),
+                _text(5, 2),
+            ],
+            [_subagent(1), _text(4, 1), _call(6, response_index=1)],
+        ],
+        ids=["with-user-request", "wake-without-user-request"],
+    )
+    def test_events_round_trip_in_source_order(self, events):
+        """有用户请求的一轮与后台唤醒的一轮都能封口；序号的起点与间隔、未记录的工具结局、来源时间
+        的缺失与附件引用经 JSON 往返后不变。"""
+        interaction = _interaction(
+            events,
+            started_at=1700000000.5,
+            used_attachments=(WorkspaceAssetRef(token="tok", asset_id="asset"),),
+        )
+
+        restored = Interaction.model_validate_json(interaction.model_dump_json())
+
+        assert restored == interaction
+        assert [event.sequence for event in restored.turn_events] == [
+            event.sequence for event in events
+        ]
+        assert (restored.started_at, restored.completed_at) == (1700000000.5, None)
+
+    @pytest.mark.parametrize(
+        ("events", "fields", "match"),
+        [
+            ([], {}, "must not be empty"),
+            ([_text(-1)], {}, "non-negative and strictly increasing"),
+            ([_text(2), _call(3), _call(4)], {}, "duplicate tool_call action_id"),
+            ([_user()], {"interaction_id": ""}, "at least 1 character"),
+            ([_user()], {"session_id": ""}, "at least 1 character"),
+        ],
+        ids=["empty", "negative-sequence", "duplicate-call", "blank-interaction", "blank-session"],
+    )
+    def test_rejects_interactions_that_break_an_invariant(self, events, fields, match):
+        """交互与来源会话的标识不能为空；事件非空、序号非负，其余规则与提交的一轮相同。"""
+        with pytest.raises(ValidationError, match=match):
+            _interaction(events, **fields)
 
 
 def test_reply_text_joins_assistant_messages_in_sequence_order_with_blank_lines():
