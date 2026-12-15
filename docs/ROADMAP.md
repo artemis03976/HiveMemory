@@ -38,9 +38,7 @@ last_reviewed: 2026-12-15
 
 ### 近期工作
 
-**优先验证[话题系统：交互时间线的建立与回读](./plans/topic-interaction-timeline.md)（已成型，尚未实施）。** 在隔离目录中给定话题归属，验证没有记忆加工时也能追加完整交互，重启后认出重交，补入新材料或重建索引后仍能按原范围查证。
-
-现在追加一轮原文时，[短期存储](../src/hivememory/memory_library/short_term/store.py)要一并重建包含进展、折叠和沉淀位置的 `TopicData`。先独立验证[话题时间线](./ideas/topic-system.md#24-每条时间线各自向前)，再根据回放结果复核在线接入、存量迁移和端到端查重。[`PerceptionFamiliar`](../src/hivememory/patchouli/services/perception.py) 的改造留到话题与短期记忆分离时处理。
+**[话题时间线](./patchouli/memory-library.md#16-话题时间线独立保存的交互原文)已在隔离目录中独立验证。** 给定话题归属，没有记忆加工时也能追加完整交互，重启后认出重交，写入中断、补入新材料或重建索引之后仍按原范围读回（[回查话题时间线](./help/topic-timeline-replay.md)）。线上仍由[短期存储](../src/hivememory/memory_library/short_term/store.py)保存交互，追加一轮要一并重建包含进展、折叠和沉淀位置的 `TopicData`；在线接入、存量迁移、端到端查重与 [`PerceptionFamiliar`](../src/hivememory/patchouli/services/perception.py) 的改造留给下面第 1 项。
 
 **后续目标是让一次工作在多次沉淀和话题退役后仍有据可查。** 日常实例的回查发现，多次沉淀反复保存同一批原文，进展目录却可能在退役后消失。有时中期已经拿到了交互，短期进展还没写完。以下六项保留为草稿，尚未绑定版本。
 
