@@ -16,7 +16,7 @@ related_docs:
   - docs/todo/conversation-compact-command.md
   - docs/archive/ideas/unified-interaction-memory.md
   - docs/archive/plans/import-bus-authorization-in-capability-layer.md
-last_reviewed: 2026-12-07
+last_reviewed: 2026-12-14
 ---
 
 # 外部会话消息的接收与 Topic 投影
@@ -32,7 +32,7 @@ last_reviewed: 2026-12-07
 - **共用的提交模型**：`InteractionPayload` 是 owner 提出的共用提交模型，不是待选方案；外部输入要补的字段细节待定（第 8 节）。
 - 文中“A1”指访问边界：两阶段认证与两阶段授权（[身份与授权](../workspace/identity-and-authorization.md#2-访问边界两阶段认证与两阶段授权)第 2 节）。
 
-外部 harness 通常拥有确定性的 session/conversation，而 Patchouli 需要根据内容把交互分配到 Topic，以便组织记忆生成资料。两者都是有意义的分桶，但回答不同问题：Session 负责对外会话连续性、顺序和展示；Topic 负责记忆侧的相关性划分和短期工作集。压缩机制见[短期记忆](./short-term-memory-and-context-compaction.md)，完整资料保存见 [Raw Evidence](./PatchouliPageFoldingRawEvidenceDesign.md)，长 turn 的输入与封口见[专项 Idea](./long-running-agent-intra-turn-context-folding.md)。
+外部 harness 按会话组织前台对话，Patchouli 按上下文连续性记录交互的首次话题归属。一个会话可以切换话题，同一话题也可以汇集多段会话。短期记忆据此维护正在进行的工作，话题历史的保存独立于活跃话题池。完整资料见[原始资料保存](./PatchouliPageFoldingRawEvidenceDesign.md)，轮内输入与封口见[长 Turn Idea](./long-running-agent-intra-turn-context-folding.md)。
 
 **Topic 与会话解耦**：Topic 不再承担上下文的控制，它组织记忆生成的材料，并以话题的进展向前台提供“进行到哪一步”：另一个会话被路由回已有话题、或会话压缩之后：plugin 模式下只读出、不控制（[短期记忆](./short-term-memory-and-context-compaction.md)第 7 节）；controller 模式下话题的进展最好直接注入上下文，两种模式的分工见同文第 1.4 节。实际使用的对话上下文由 ConversationSession 提供，原样积累，不受外界干涉；CPU 管理派生视图的预算与压缩。Patchouli 通过接收到的交互组织材料，不在生成时反向读取 Session 或 CPU 上下文。
 
@@ -51,8 +51,8 @@ last_reviewed: 2026-12-07
 | 事项 | 设计 |
 |:---|:---|
 | 会话操作 | 新建与恢复控制对外会话连续性；会话内 compact 的语义与“不设跨会话交接摘要”由[短期记忆](./short-term-memory-and-context-compaction.md#81-已完成的范围)维护 |
-| Topic 与 Session | Topic 不绑定 Session，workspace 共享一个 Topic 池；Gateway 的路由候选为整个 workspace 的 Topic。同一主题在不同会话中的讨论路由到同一个 Topic，记忆材料的语义保持连贯。Session 与 Topic 之间只有路由关联：会话包含若干进程，每个进程的交互记录路由到某个 Topic |
-| 跨会话连续性 | 用户有意分开的会话，靠中期与长期记忆接续；想回到原来的话题时恢复原会话 |
+| Topic 与 Session | 同一 Workspace 的会话共享活跃话题池。Gateway 从池中已收到交互的话题里选择候选。多段会话可以接续同一话题，保留退役或丢弃后的历史不使它重新成为候选 |
+| 跨会话连续性 | 想回到原来的对话时恢复会话。新会话也可以接上活跃话题的进展，跨工作使用中期知识与长期认识 |
 | Gateway 的会话提示 | 由 Gateway 识别“本轮消息属于另一个会话的话题”，向用户提议恢复已有的会话或新开会话；放到后续版本；现在 Gateway 的话题路由只为一轮确定话题，不做会话提示 |
 | 前端 | 左侧是 session 列表（新建、恢复、重命名、加载历史）；没有“当前 Topic”；`topic_info` 是异步的记忆标注（进程结束后得知本轮归入了哪个 Topic）；Topic 池在记忆面板，作为短期库的整理视图，保留 settle 与 delete 管理 |
 
@@ -114,7 +114,7 @@ Session 是由用户或调用软件控制的会话总容器，维护稳定来源
 
 `ordered_interaction_refs` 指向本地保留的封口 `InteractionPayload`，表达逻辑顺序，不要求把全部历史装进一个无限增长对象。Session 记录与封口内容共同构成本地接收历史；内容的存放位置、分页、保留范围和容量待定（第 8 节），不能用内部 queue 代替历史存储。进程内首版只承诺实际保存窗口，容量不足必须显式拒绝或报告，不能静默丢事件。会话资源不能当派生 cache 随便淘汰；删除或关闭 Session 不默认级联删除已形成的 Topic 或 Memory，provenance 引用过期时明确不可回查。route cursor 只是可重建的路由投影，不决定既有交互的来源或内容。
 
-完整资料的跨环节保留按[全链路 Raw Evidence](./PatchouliPageFoldingRawEvidenceDesign.md)收敛：Topic 要在自己的生命周期内持有已交接的资料或稳定引用，不能只保留依赖 Session 不被删除的临时指针。这里的保留窗口与引用过期不是允许 folding 删除唯一原文的例外，会话持久化另行计划。
+交互成功应用后，Patchouli 持有原文或可独立读取的稳定引用。原会话的压缩、删除与关闭都不应中断这条证据链。交接与来源的边界见[原始资料保存](./PatchouliPageFoldingRawEvidenceDesign.md#5-交接冻结与来源引用)。
 
 Session 不在事务上拥有 Topic，`session_id` 也不进入 `ActorIdentity` 作为身份事实：actor 身份不含 `session_id`，旧交互 Artifact 只读兼容额外键并保留原始 hash 校验。候选交互输入直接携带本地 `session_id`，结合 A1 的可信访问范围定位并校验 Session，不增加 SessionRef/InteractionContext 两层包装。不同来源相同 external_conversation_id 不合并；受信 source namespace 与 Workspace、用户的映射构成 Session 定位坐标，消息声称的 speaker 不授予 Session 访问权。
 
@@ -389,4 +389,4 @@ Topic 身份、路由关联和资料快照分别交接。主动意图不要求�
 
 写入需要话题，所以由第一次写入建立话题，写入派发即生成的时点不变，话题何时、由谁建立收在一处。不采用的做法：写入挂在这一轮的交互标识上，交互应用到哪个话题，写入就归到哪个话题，写入从不建立话题；它等于先采用按会话时间线切段的短期记忆形态，与已归档的[统一的交互记忆 Idea](../archive/ideas/unified-interaction-memory.md)第 3.3 节的切点设想同向。
 
-短期记忆的单位是话题：交互按内容跨会话归并进话题，每个话题一条只追加的日志；按时间线切段由交互记录的推进进度承担，不另按会话切段（[短期记忆 Idea](./short-term-memory-and-context-compaction.md)第 1.2 节）。
+短期进展按话题内的交互顺序整理，无须再按会话切段。同一轮后来被另一项工作引用，仍然可以核对当时的归属。参见[短期记忆的定位](./short-term-memory-and-context-compaction.md#12-定位)。

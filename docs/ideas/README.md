@@ -3,7 +3,7 @@ title: Ideas
 status: current
 owner: project
 scope: unimplemented-design-rules-and-index
-last_reviewed: 2026-12-13
+last_reviewed: 2026-12-14
 ---
 
 # Ideas
@@ -18,7 +18,7 @@ last_reviewed: 2026-12-13
 
 | Idea | 简述 |
 |:---|:---|
-| [全链路原始资料保存](./PatchouliPageFoldingRawEvidenceDesign.md) | 从会话到话题再到 Artifact 的原始资料保存 |
+| [原始资料保存：交互、话题归属与生成来源](./PatchouliPageFoldingRawEvidenceDesign.md) | 接收交互时保全原文，生成时固定来源范围，区分历史保留和读取授权 |
 | [身份与访问体系](./identity-and-access-model.md) | 身份、认证与授权的单独主线 |
 | [长时间运行 Agent 的 Turn 内上下文折叠](./long-running-agent-intra-turn-context-folding.md) | 长 turn 内的原子事件流、分段、封口与恢复 |
 | [轻量化：模型依赖、运行内存与包体](./lightweight-footprint.md) | 减少模型依赖、常驻内存、安装包体积与启动耗时 |
@@ -27,7 +27,7 @@ last_reviewed: 2026-12-13
 | [记忆核心：类型体系](./memory-type-system.md) | 记忆类型的用途、划分与回放检验 |
 | [记忆核心：读取链路](./memory-read-side.md) | 读取与工作的双循环，怎样组合互补的记忆，并在新证据改变问题时重新查证 |
 | [查询长度与分数阈值](./query-length-and-score-thresholds.md) | agent 写的短查询稳不稳，固定的余弦阈值在不同长度的查询上是否还是同一个意思 |
-| [短期记忆：话题的进展及其维护](./short-term-memory-and-context-compaction.md) | 话题作为前台可读的进展记录：话题的进展、什么时候写一条、沉淀与退役、折叠与读回，两种模式的分工，从 V1 到 V2 的演进 |
+| [短期记忆：话题的进展及其维护](./short-term-memory-and-context-compaction.md) | 按话题接续当前工作，结合进展与未整理的交互恢复上下文，两种模式的送达与轮内进展 |
 | [话题命名的更新：话题漂移多少还算原话题](./topic-naming-and-drift.md) | 让话题的标题与摘要随进展更新，先要回答话题漂移到什么程度还算原话题 |
 
 ## 长期方向与概念（`long-term`）
@@ -42,7 +42,7 @@ last_reviewed: 2026-12-13
 | [第五代架构：Workspace 网络](./fifth-generation-architecture.md) | 第五代架构的核心理念及其检验问题 |
 | [AE2 与 HiveMemory 的架构同构性](./ae2-hivememory-architecture-analogy.md) | 以 AE2 的子网、Pattern 与合成 CPU 类比 HiveMemory 的架构方向 |
 | [生命力分数长期演进](./VitalityScoringLongTermEvolutionIdeas.md) | 生命力评分、衰减与复习时机怎样利用真实使用数据校准 |
-| [记忆核心：三层架构、同构代谢与工作态驱动](./memory-three-tier-architecture.md) | 短期、中期、长期的职责重定、冷热归档与长期层剥离、短→中→长同构代谢，以及工作态驱动的双向联动 |
+| [记忆核心：三层架构、同构代谢与工作态驱动](./memory-three-tier-architecture.md) | 按工作连续性、跨工作复用和跨周期延续划分三层，说明话题归属、活跃状态与记忆层次的区别 |
 | [记忆核心：记忆的维护与演化](./memory-maintenance.md) | 怎样复核已入库的知识，区分纠错、条件变化与冲突，保留判断的依据 |
 | [Gateway：在工作中发现记忆需求](./gateway-memory-demand-discovery.md) | 工作中出现新线索时，Gateway 能否帮助判断何时值得回查记忆、何时值得提示执行者 |
 | [Agent 轨迹与多 Agent TDA](./TDA_Agent_Research_Ideas.md) | 用拓扑数据分析解释 agent 轨迹的成功、成本与失败 |
