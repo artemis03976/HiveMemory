@@ -31,7 +31,7 @@ related_contracts:
 related_docs:
   - docs/workspace/README.md
   - docs/system/import-bus.md
-last_reviewed: 2026-12-11
+last_reviewed: 2026-12-15
 ---
 
 # 跨边界错误模型
@@ -58,7 +58,7 @@ HiveMemory 在产生失败的边界保留中立类型，在 HTTP、普通 MTP �
 
 ### 1.1 定义归属与类型粒度
 
-`core.errors` 提供 L0 的访问、资源、存储与模型错误（模型查找、提供商失败与上下文超窗）；`DomainError` 只携带稳定 `code` 和内部 `details`，不包含 HTTP status、MTP severity 或自动重试开关。会话与写入意图错误归 `workspace.contracts.errors`，Profile、Topic 与交互提交错误归 `patchouli.contracts.errors`。子系统只导入提供方公共契约；队列、codec、预算与私有控制异常保留在其机制或算法所有者处。
+`core.errors` 提供 L0 的访问、资源、存储与模型错误（模型查找、提供商失败与上下文超窗）；`DomainError` 只携带稳定 `code` 和内部 `details`，不包含 HTTP status、MTP severity 或自动重试开关。会话与写入意图错误归 `workspace.contracts.errors`，Profile、Topic 与交互提交错误归 `patchouli.contracts.errors`。存储层（L2）产生的领域冲突定义在 `core.errors`，因为存储层导入不了子系统的契约：中期库的 `MemoryAliasConflictError` 与话题时间线存储的 `TopicConflictError` 都在这里。子系统只导入提供方公共契约；队列、codec、预算与私有控制异常保留在其机制或算法所有者处。
 
 新增类型需要独立的处理分支、必需上下文、不变量或公共兼容义务。仅诊断原因不同、处理和上下文相同的失败使用受约束的 reason；已有业务终态直接构造响应，不为序列化再创建异常对象。容量不足、停止接纳、状态冲突，编码前拒绝与接纳后解码失败，以及写入拒绝与结果未知都有不同恢复语义，不能为减少类型而合并。
 
@@ -301,6 +301,7 @@ WRITE/UPDATE 登记后的派发错误携带 `pending_alias` 与 `intent_id`，�
 | `MemoryMergeAbortedError`（`workspace.memory.merge_aborted`） | Familiar 的合并路径 | 不经 HTTP 呈现；合并任务以 `merge_aborted.<details.reason>` 失败收尾，任务快照的公开 error 仍是固定说明 | 两条记忆的合并在读取、条件、版本或模型输出上不满足要求，两条记忆都保持不变，不回退为追加或覆盖；`details.reason` 区分 `memory_missing`（任一记忆缺失或对发起者不可见，保留记忆沿吸收关系改指之后也找不到）、`not_mergeable`（访问策略不同，或吸收自身）、`version_changed`（写回前保留记忆的编辑集重放不了，或被吸收记忆的内容版本已变）与 `model_output_invalid`（模型输出为空、无法解析，或编辑集带着错误重试一次后仍不能应用） |
 | `InvalidAgentProfileError`（`workspace.agent_profile.invalid`） | AgentProfileStore 的保存与读取 | 422（Agent 管理 HTTP 入口；`reason` 只公开 `invalid_agent_id`、`unknown_field`、`invalid_value`、`unreadable`） | Agent Profile 的标识或字段不合格：保存时拒绝写入；读取时列出跳过这个文件，按 `agent_id` 解析时转为 `ProfileResolutionError(invalid_config)`；`details.reason` 另有读取文件时的 `missing_frontmatter`、`invalid_frontmatter` |
 | `AgentProfileExistsError`（`workspace.agent_profile.exists`） | Profile 管理服务的新建 | 409 | 同名的 Profile 文件已经存在；`agent_id` 创建后不可改，新建不覆盖 |
+| `TopicConflictError`（`workspace.topic.conflict`） | 话题时间线存储的建立话题、更新元信息与追加交互 | 不经 HTTP 呈现；回放工具报告错误码与 `details` | 话题或交互已经以不同的内容保存过，已有记录不变：`details.reason` 区分 `initial_metadata_differs`（重复建立时初始请求得出的标题与摘要不同）、`metadata_changed`（调用方上次读到的标题与摘要已经不是当前值）与 `interaction_differs`（同一交互标识下内容不同，`details` 带首次所在的 `topic_id`） |
 | `MemoryDecodeError` | Memory codec 读取边界 | 5xx | payload 无法安全归一化为 schema `"2.1"`（缺 `schema_version`、未知版本、投影不一致等），fail closed |
 
 Memory 领域模型的 `validate_assignment` 使构造与就地赋值执行同一套约束；外部编辑入口把值相等判定为无变化时不产生版本（§3.2 语义见 Patchouli 生成文档）。
@@ -308,6 +309,8 @@ Memory 领域模型的 `validate_assignment` 使构造与就地赋值执行同�
 存储适配器仅将已知 SDK/连接故障转换为 `StorageOfflineError`（`storage.offline`）、`StorageReadError`（`storage.read_failed`）或 `StorageWriteError`（`storage.write_failed`），保留操作上下文与 cause。检索故障不返回空成功；写入故障不证明副作用未发生。局部模型、payload 解码与程序异常不冒充离线，取消原样传播。
 
 Profile 缺失为 `ResourceNotFoundError`；文件不合格或已停用时为 `ProfileResolutionError`，reason 仅为 `invalid_config` / `profile_disabled`（`AgentProfile.enabled` 为假），必须携带 `agent_alias`。CALL 在出口转为既有 MTP 类别（停用映射为目标不可用，第 4.4 节），CPU 分配按失败收尾，两者都不回退默认 Profile。`ProfileResolutionError` 是 Workspace 领域错误：chat 中 SSE `error` 事件的 `code` 与 `chat.run.failed` 的 `reason` 都是 `patchouli.profile.resolution_failed`，原因在事件的 `data.error_reason`，不按系统错误呈现。
+
+话题时间线存储（[MemoryLibrary](../patchouli/memory-library.md#16-话题时间线独立保存的交互原文)第 1.6 节）的其余失败沿用共享类型：目标话题不存在为 `ResourceNotFoundError`，目录已被另一个实例打开为 `ResourceUnavailableError`（`reason=busy`），首条建立记录的归属与打开时给出的 Workspace 不同为 `WorkspaceMismatchError`，读取范围超界或倒序为 `ValueError`。写入失败为 `StorageWriteError`，`details.stage` 为 `append`、`sync` 或 `index`，`record_may_be_written` 说明这条记录是否可能已经写成，调用方以原标识重试核对；打开或恢复时遇到坏记录为 `StorageReadError`（`stage=recover`、`reason=invalid_record`，`offset` 是它在原始记录中的位置）。它们都不经 HTTP 呈现。
 
 Topic 缺失使用 `ResourceNotFoundError`，忙碌使用 `TopicBusyError`，明确的容量/停止接纳使用 `TopicSettleAdmissionError`。任务进程的交互提交没有跨过成功边界时，进程以 `ActiveInteractionFinalizationError`（`patchouli.interaction.finalization_failed`）失败：`stage` 为 `interaction_admission` 时接纳被拒，`reason` 取 `capacity_rejected` / `queue_stopped`；为 `interaction_apply` 时接纳后没有应用成功，`reason` 为 `apply_failed`（异常类名放在诊断字段 `error_class`），不设时限的等待停在应用之前只会因队列停止，`reason` 为 `queue_stopped`。其他提交异常原样传播，不能据此声称没有副作用。交互没有应用成功时（含提交异常），会话仍保存这一轮，话题为空；进程按失败收口。这个错误是 `workspace.contracts.errors` 中的 Workspace 领域错误：`stage`、`reason` 与 `error_class` 在 `details` 中，`chat.run.failed` 的 `reason` 与 SSE `error` 事件的 `code` 都是 `patchouli.interaction.finalization_failed`，前端据此提示会话已保存这一轮、记忆没有提交成功。生成任务的明确拒绝仅覆盖接纳前 codec、lane、容量与停止错误；任意 TypeError/ValueError、重复任务或未知队列失败保留 UNKNOWN 与原句柄结算权。
 
