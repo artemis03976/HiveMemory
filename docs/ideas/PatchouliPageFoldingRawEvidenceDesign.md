@@ -13,6 +13,7 @@ related_current:
   - docs/patchouli/generation.md
   - docs/system/import-bus.md
 related_ideas:
+  - docs/ideas/topic-system.md
   - docs/ideas/short-term-memory-and-context-compaction.md
   - docs/ideas/long-running-agent-intra-turn-context-folding.md
   - docs/ideas/external-session-and-topic-projection.md
@@ -20,14 +21,14 @@ related_ideas:
 related_docs:
   - docs/archive/plans/v0.7.2-generation-material-and-raw-evidence.md
   - docs/archive/todo/generation-material-filtering-and-truncation.md
-last_reviewed: 2026-12-14
+last_reviewed: 2026-12-15
 ---
 
 # 原始资料保存：交互、话题归属与生成来源
 
 回查一段工作时，读者想知道当时发生了什么。核对某一版记忆时，读者还要知道生成那一版时有哪些材料，哪些片段被引用。前者需要随工作增长的历史，后者需要固定当时的范围。两者可以共用原文。
 
-当前能力以 [Workspace](../workspace/README.md)、[短期记忆](../architecture/short-term-memory.md)、[Artifacts 与来源追踪](../patchouli/artifacts.md)和[记忆生成](../patchouli/generation.md)为准。Alice compact 的算法与检查点见 [Agent Runtime](../alice/agent-runtime.md#31-会话上下文视图)与[会话资源](../workspace/sessions.md)；话题的折叠只在一次性生成沉淀时、在生成任务里压缩材料（[短期记忆](../architecture/short-term-memory.md#44-折叠)第 4.4 节），它的候选设计在[短期记忆 Idea](./short-term-memory-and-context-compaction.md)第 6.1 节。本文维护原始资料的保存、交接与来源生命周期。正文是已定的设计，候选设计标“候选”。
+当前能力以 [Workspace](../workspace/README.md)、[短期记忆](../architecture/short-term-memory.md)、[Artifacts 与来源追踪](../patchouli/artifacts.md)和[记忆生成](../patchouli/generation.md)为准。Alice 压缩算法与检查点见 [Agent Runtime](../alice/agent-runtime.md#31-会话上下文视图)与[会话资源](../workspace/sessions.md)。本文维护原始资料的保存、交接与来源生命周期。正文是已定的设计，候选设计标“候选”。
 
 ## 0. Topic 之后的原始证据保存与生成材料
 
@@ -40,7 +41,7 @@ last_reviewed: 2026-12-14
 - **R-1 不分片**：完整材料超出提取模型的窗口时，不按范围分片生成。话题本来就是用来聚合同一语义的片段，再按范围分片生成，相当于人为打散这一结构；按范围分片、再由后台异步 refinement 的做法同样不采用。单个超大轮次照常接收；一次性生成在沉淀时照常折叠，读各次折叠的摘要与最后一次折叠之后的原文，完整资料只做保存。
 - **R-2 交互原文的保全**。Patchouli 全量保存成功交给话题的每轮交互及其首次归属。进展与折叠是后来根据原文写成的记录，也要保留各自的覆盖范围。即使没有产出任何中期知识，工作历史仍可核对。
 
-现状中的一个缺口：一次性生成的材料在单轮上百次工具调用这类情况下仍可能超出提取模型的窗口，任务以 `model_context_window_exceeded` 失败，原文留在来源 InteractionArtifact 中但没有记忆引用它（[记忆生成](../patchouli/generation.md#8-当前限制)第 8 节）；这类材料怎样消费，随[长 Turn Idea](./long-running-agent-intra-turn-context-folding.md)的分段一起考虑，属于短期记忆 V2。
+一次性生成遇到单轮上百次工具调用时，输入仍可能超出提取模型的窗口，任务以 `model_context_window_exceeded` 失败，原文留在来源 InteractionArtifact 中但没有记忆引用它（[记忆生成](../patchouli/generation.md#8-当前限制)）。[轮内的事件边界](./long-running-agent-intra-turn-context-folding.md#23-turnsegment不可随意拆分的容量单元)可以帮助[生成取材](./short-term-memory-and-context-compaction.md#61-折叠)控制预算。是否提前写出短期进展是另一项判断。
 
 ## 1. 问题与范围
 
@@ -93,7 +94,7 @@ Patchouli 保管交付成功的原文与归属。会话删除、压缩或关闭�
 
 话题历史保留全部已接收的交互，模型按本次任务取材。一次性生成读取较早部分的折叠摘要与后续原文。折叠位置只对这种取材方式有用，它不能证明前面的内容已形成知识，也不能作为释放历史的依据。当前实现见[短期记忆的折叠](../architecture/short-term-memory.md#44-折叠)。
 
-Alice compact 和 Topic folding 可以复用 token 计算、分段与摘要校验等机制，但拥有独立覆盖范围、检查点和保留策略。Alice 已压缩的进度不能证明 Patchouli 已接收资料，Topic 已折叠也不能证明 Memory 已生成。详细设计由[短期记忆 Idea](./short-term-memory-and-context-compaction.md)维护。
+Alice 压缩执行视图与一次性生成折叠材料可以复用 token 计算、分段与摘要校验等机制。它们分别维护覆盖范围、检查点和保留策略。Alice 已压缩的进度不能证明 Patchouli 已接收资料，折叠也不能证明 Memory 已生成。见[会话压缩与进展的边界](./short-term-memory-and-context-compaction.md#82-两边的关系与不变量)。
 
 外部 harness 交付的 summary/checkpoint 应标明来源、覆盖范围与已知损失，作为辅助资料保存，不能冒充未提供的原始事件，也不能直接覆盖 Topic 的既有摘要。对于未知事件、多模态引用或无法形成完整 action 的片段，保存原事件与报告投影缺口优先于静默丢弃。
 
@@ -101,15 +102,15 @@ Alice compact 和 Topic folding 可以复用 token 计算、分段与摘要校�
 
 ### 5.1 已封口的交互与首次归属
 
-交互成功应用时，一并保存原文、首次话题归属和话题内顺序。这样既能沿话题还原经过，也能按轮次身份定位原文。另一项工作后来引用这一轮，最初的归属仍然可查。会话与话题的对应关系见[外部会话 Idea](./external-session-and-topic-projection.md)。
+交互成功应用时，一并保存原文、首次话题归属和话题内顺序。这样既能[沿话题还原经过](./topic-system.md#2-交互会话与话题)，也能按轮次身份定位原文。另一项工作后来引用这一轮，最初的归属仍然可查。外部会话怎样保留来源与顺序，见[外部会话 Idea](./external-session-and-topic-projection.md)。
 
 [提交队列](../patchouli/perception.md)的接纳发生在应用之前。成功追加后，短期工作视图才能包含这一轮。失败后重交可以重新判断话题，尚未成功的尝试不能留下重复原文或第二份归属。普通运行时事件只供观测。
 
-**候选方向**。若需要在话题尚未确定时就保全输入，需另行解决独立接收、失败重交与后续归属。尚未封口的轮内事件怎样接收、保持顺序和处理迟到，见[长 Turn Idea](./long-running-agent-intra-turn-context-folding.md)。
+**候选方向**。若需要在[话题尚未确定时先确认接收](./topic-system.md#23-一轮交互何时算收下)，需另行解决独立接收、失败重交与后续归属。尚未封口的轮内事件怎样接收、保持顺序和处理迟到，见[长 Turn Idea](./long-running-agent-intra-turn-context-folding.md)。
 
 ### 5.2 从 Topic 资料到 Artifact
 
-话题历史随交互、进展和折叠记录持续追加。进展是整理工作经过的目录，原始事件仍是核对原话的依据。每次生成的来源范围需要固定，后续追加不能改写旧范围。即使读者后来能看到更多历史，也不能据此推断当时的模型读过这些内容。
+话题历史随交互持续追加。[短期进展](./short-term-memory-and-context-compaction.md#3-话题的进展)和一次性生成的折叠各自记录覆盖的原文范围。每次生成的来源范围需要固定，后续追加不能改写旧范围。即使读者后来能看到更多历史，也不能据此推断当时的模型读过这些内容。
 
 按[版本的段引用](../patchouli/generation.md#22-段标签与记忆引用)核对原文时，用轮次标识与轮内事件序号定位，段标签只在当次生成材料中有效。原文范围、进展目录与折叠摘要需要分别说明。只拿到工具结果的短标识或指向临时附件的引用时，不能据此声称已经保全正文。
 
@@ -169,7 +170,7 @@ Memory 关联来源 Artifact，不把原始对话嵌入每条知识正文。一�
 
 ### 9.1 范围的划分
 
-本文维护原文保存、跨入口 provenance、生成与删除的生命周期。折叠的 token/block 联合预算、摘要增长与超大 block 等问题由[短期记忆 Idea](./short-term-memory-and-context-compaction.md)第 6.1 节维护；前台的跨入口上下文缺口由[长时间运行 Agent Idea](./long-running-agent-intra-turn-context-folding.md)第 14 节维护。Alice 的对话历史来自 Session；话题的折叠只服务一次性生成沉淀时的材料，Gateway 的分析、写进展记录、主动写入与馆长都不读折叠摘要。
+本文维护原文保存、跨入口来源、生成与删除的生命周期。[一次性生成取材](./short-term-memory-and-context-compaction.md#61-折叠)讨论材料块数和 token 预算、摘要增长与超长轮次。[长时间运行 Agent](./long-running-agent-intra-turn-context-folding.md#14-跨入口上下文的已知缺口与专项范围)讨论前台的跨入口上下文缺口。Alice 的对话历史来自 Session。Gateway 的分析、进展写作、主动写入与馆长都不读折叠摘要。
 
 ### 9.2 保留的资料链问题
 

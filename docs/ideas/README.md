@@ -3,7 +3,7 @@ title: Ideas
 status: current
 owner: project
 scope: unimplemented-design-rules-and-index
-last_reviewed: 2026-12-14
+last_reviewed: 2026-12-15
 ---
 
 # Ideas
@@ -27,7 +27,7 @@ last_reviewed: 2026-12-14
 | [记忆核心：类型体系](./memory-type-system.md) | 记忆类型的用途、划分与回放检验 |
 | [记忆核心：读取链路](./memory-read-side.md) | 读取与工作的双循环，怎样组合互补的记忆，并在新证据改变问题时重新查证 |
 | [查询长度与分数阈值](./query-length-and-score-thresholds.md) | agent 写的短查询稳不稳，固定的余弦阈值在不同长度的查询上是否还是同一个意思 |
-| [短期记忆：话题的进展及其维护](./short-term-memory-and-context-compaction.md) | 按话题接续当前工作，结合进展与未整理的交互恢复上下文，两种模式的送达与轮内进展 |
+| [短期记忆：话题的进展及其维护](./short-term-memory-and-context-compaction.md) | 怎样从进展和后续原文恢复当前状态，何时值得写一条，如何处理持续增长的目录和轮内进展 |
 | [话题命名的更新：话题漂移多少还算原话题](./topic-naming-and-drift.md) | 让话题的标题与摘要随进展更新，先要回答话题漂移到什么程度还算原话题 |
 
 ## 长期方向与概念（`long-term`）
@@ -37,6 +37,7 @@ last_reviewed: 2026-12-14
 | [孵化场、试验场与垃圾回收场：低成本地定型、验证与搁置想法](./experiment-field.md) | 项目的开发规范：孵化场定型模糊的想法，试验场在冻结的真实数据上验证机制并承载 v0.8 评测，垃圾回收场冷藏说不清的想法与失败的方案 |
 | [外部 Actor 的接入登记与运行时访问](./external-actor-registration-and-runtime-access.md) | 外部 harness 与 agent 的接入登记和运行时访问 |
 | [执行环境](./execution-environment.md) | 执行任务的 CPU 与执行环境 |
+| [话题系统：交错对话中的上下文连续性](./topic-system.md) | 跨会话组织和辨认持续增长的话题，区分近期关注与历史回查，比较直接查原文、沿话题展开和接入记忆后的效果 |
 | [外部会话消息的接收与 Topic 投影](./external-session-and-topic-projection.md) | 外部会话的输入、交接与话题投影 |
 | [任务进程表与任务请求唯一注册入口](./task-process-table-and-registration-entry.md) | 任务进程表、注册入口与四阶段骨架的演进 |
 | [第五代架构：Workspace 网络](./fifth-generation-architecture.md) | 第五代架构的核心理念及其检验问题 |

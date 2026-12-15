@@ -25,6 +25,7 @@ related_current:
   - docs/workspace/task-process.md
 related_docs:
   - docs/VISION.md
+  - docs/ideas/topic-system.md
   - docs/ideas/memory-three-tier-architecture.md
   - docs/ideas/memory-maintenance.md
   - docs/ideas/gateway-memory-demand-discovery.md
@@ -37,7 +38,7 @@ related_docs:
   - docs/research/grepmem-lossless-history-recall.md
   - docs/evaluation/memory-evaluation.md
   - docs/evaluation/merit-2026-12-11.md
-last_reviewed: 2026-12-14
+last_reviewed: 2026-12-15
 ---
 
 # 记忆核心：读取链路
@@ -198,9 +199,9 @@ $$
 
 ### 4.3 退役以后保留什么
 
-按[话题与短期记忆的分工](./short-term-memory-and-context-compaction.md#12-定位)，退役结束日常维护。话题可能因容量退出，也可能在活跃期间[逐渐转向](./topic-naming-and-drift.md)。读到最后一条进展时，需要同时核对之后还有哪些交互，不能把当时的未完成事项直接当成今天的任务。
+[退出话题池](./topic-system.md#51-切换停下和离池)会改变近期路由的候选范围。单凭离池时间无法判断最后一条进展写到了哪里，也无法断定工作已经结束。读者需要把[进展与此后的原文](./short-term-memory-and-context-compaction.md#31-进展条目与未整理的部分)对照起来，核对当时的未完成事项今天是否仍然有效。
 
-候选读法是沿原话题标识、工作对象、关键词或某版记忆的出处，找回正常退役话题的进展和原文。没有目录时也要能直接定位交互。回查不使话题重新入池。值得跨工作复用的排错经验仍按[类型体系](./memory-type-system.md#74-经历)判断是否写成中期记忆。
+候选读法是沿原话题标识、工作对象、关键词或某版记忆的出处，找回正常离池话题的原文和已有进展。没有目录时也能[直接检索原文或沿话题展开](./topic-system.md#62-命中一轮以后怎样展开)。回查不使话题重新入池。值得跨工作复用的排错经验仍按[类型体系](./memory-type-system.md#74-经历)判断是否写成中期记忆。
 
 [原文全量保存](./PatchouliPageFoldingRawEvidenceDesign.md#7-保留容量删除与失败)与允许主动使用是两种判断。用户丢弃的话题不再主动召回或重新提炼。候选做法是允许有权限的读者主动核对已有版本引用的证据，只展开获准的范围。旧资料缺失时明示缺口，摘要不能冒充原话。
 

@@ -11,21 +11,22 @@ related_current:
   - docs/alice/agent-runtime.md
   - docs/system/import-bus.md
 related_ideas:
+  - docs/ideas/topic-system.md
   - docs/ideas/short-term-memory-and-context-compaction.md
   - docs/ideas/PatchouliPageFoldingRawEvidenceDesign.md
   - docs/archive/ideas/pending-intent-migration.md
 related_todos:
   - docs/todo/conversation-compact-command.md
-last_reviewed: 2026-12-14
+last_reviewed: 2026-12-15
 ---
 
 # 长时间运行 Agent 的 Turn 内上下文折叠
 
-本文是面向生产级长时间运行 Agent 的候选设计，不描述当前行为，也不代表近期排期。当前短期话题、Agent runtime、Import Bus、Generation 和 Artifact 的真实行为分别以 front matter 中列出的当前文档为准。
+本文讨论一轮任务还没有结束时，怎样继续执行并提前交付已完成的部分。下面的流式接收与恢复机制是候选设计。当前行为见[任务进程](../workspace/task-process.md)、[Import Bus](../system/import-bus.md) 和[记忆生成](../patchouli/generation.md)。
 
-[短期记忆](./short-term-memory-and-context-compaction.md#15-演进v1两种模式的统一与-v2)按话题接续工作，V1 以封口的整轮为整理单位。V2 需要在一轮之内记下进展、按事件区间读回已经完成的部分。本文讨论为此需要的事件接收、分段、独立覆盖进度、超大事件和封口恢复。首次归属与来源的保存见[原始资料保存](./PatchouliPageFoldingRawEvidenceDesign.md)。
+[持续增长的话题](./topic-system.md#31-长会话长话题和长轮次)可以由许多已封口的短轮次组成。本文关心另一种情形，一轮本身很长，早期事件在整轮结束前就有使用价值。这里讨论事件接收、分段、独立覆盖进度、超大事件和封口恢复。[短期记忆 V2](./short-term-memory-and-context-compaction.md#32-一条进展可以写到轮内哪里候选)讨论拿到这些事件后，怎样写出可以核对的阶段进展。首次归属与来源的保存见[原始资料保存](./PatchouliPageFoldingRawEvidenceDesign.md)。
 
-**前台与后台分开**：前台对话与后台的记忆 Topic 管理是两项独立的工作。前台的上下文压缩归 CPU，用户以 `/compact` 触发（[会话 `/compact` 指令 Todo](../todo/conversation-compact-command.md)）；后台的 Topic 管理是写进展记录、沉淀与退役；折叠只在一次性生成沉淀时、在生成任务里压缩材料，不是话题的一种维护（[短期记忆](../architecture/short-term-memory.md#44-折叠)第 4.4 节）。本文分别讨论 CPU 的 turn 内执行视图与 Patchouli 的未结束交互资料视图，两边各自推进，不能串成前一级 compact 完成后再交给后一级 folding 的流水线。
+前台 CPU 维护执行视图和检查点，后台按实际交付维护未结束交互的资料。两边各自推进，CPU 压缩不确认后台已经接收。话题的成立、短期进展写作与生成取材也各有边界。[一次性生成的折叠](../architecture/short-term-memory.md#44-折叠)只在生成任务中压缩材料。手动压缩的入口另见[命令 Todo](../todo/conversation-compact-command.md)。
 
 **什么时候需要提前接收**。长 turn 迟迟没有结束，前台压缩或写入却需要更早看到事实，这时可以考虑[按需追平](../plans/memory-flow-write-path.md#23-时间线)。保持一轮 Interaction 的边界，把已经完成的事件交给 Patchouli 供取材。仅仅收到事件不触发提前沉淀（第 10.1 节）。
 
@@ -92,7 +93,7 @@ Context Epoch 表示两次运行时 compact 之间的上下文阶段。一次 tu
 
 ### 2.3 TurnSegment：不可随意拆分的容量单元
 
-TurnSegment 是 Turn 内可被工作集管理的最小语义片段。候选字段如下，名称仅用于探索：
+这里的 `TurnSegment` 是候选的轮内容量单元。[同名的原文引用区间](../../src/hivememory/engines/perception/segments.py)由已经取得的事件推导，只记录首末序号。要用它为[轮内进展](./short-term-memory-and-context-compaction.md#32-一条进展可以写到轮内哪里候选)选切点，还要验证未封口时的边界是否稳定、调用与结果是否齐全。以下字段只用于探索。
 
 ```text
 TurnSegment
@@ -195,7 +196,7 @@ CPU compact callback -> update CPU execution checkpoint independently
 
 ## 4. Turn 内的容量管理专项约束
 
-完整请求预算、摘要边界、保留后缀、校验与失败后保留有效检查点等通用机制见[短期记忆](./short-term-memory-and-context-compaction.md)。长 turn 还需要解决以下专项问题：
+会话压缩的预算和检查点见[Alice 的会话上下文视图](../alice/agent-runtime.md#31-会话上下文视图)，不同视图的覆盖约束见[短期记忆与会话压缩](./short-term-memory-and-context-compaction.md#82-两边的关系与不变量)。长 turn 还需要处理以下问题。
 
 - 只有已经闭合的稳定事件前缀适合折叠；未返回的工具调用和未结束的子 frame 不能因 token 水位任意拆散；
 - CPU 与 Patchouli 分别计算各自消费者的完整请求预算，不能共用一个“当前上下文 token 数”；
@@ -239,9 +240,9 @@ Generation 或审计可以按需沿来源引用分块读取；记忆生成时再
 | continuation summary | 当前计划、未完成步骤、工具状态、下一步动作 | Agent runtime |
 | memory working summary | 用户偏好、确认事实、关键决策、来源和可复用经验 | Patchouli / Generation |
 
-两份视图由各自消费者决定何时生成、何时接受和何时失效，不要求同步生成，也不共用一个拥有双摘要字段的检查点。具体策略见[短期记忆](./short-term-memory-and-context-compaction.md)。
+两份视图由各自消费者决定何时生成、何时接受和何时失效。各自的用途见[生成取材](./short-term-memory-and-context-compaction.md#6-材料折叠与按目录读取)与[前台压缩](./short-term-memory-and-context-compaction.md#8-会话压缩前台一侧)。
 
-话题的进展是另一份视图：它回答“进行到哪一步”，读者是不在场的前台（另一个会话被路由回来，或会话压缩之后），由进展记录（每一条指回原文）与还没有整理的原始交互记录组成；它与 continuation summary 各自生成、各自保存，见[短期记忆](./short-term-memory-and-context-compaction.md)第 3、7 节。
+[短期进展](./short-term-memory-and-context-compaction.md#3-话题的进展)回答工作进行到了哪里。读者把它和未整理的原文接起来恢复工作，与执行器的接力摘要分别生成和保存。能否在本轮结束前取得原文，取决于入口实际交付的范围。
 
 Alice 的 continuation summary 不进入 Topic、InteractionPayload 或 Patchouli 的记忆生成材料。外部 harness 另行交付的 summary 若在未来被评估为有价值的辅助输入，需要显式声明来源、覆盖范围和有损性质；它不能替代未收到的事件或原始证据，也不能作为 Patchouli 摘要失败时自动接受的事实来源。
 
@@ -354,7 +355,7 @@ summary 面向任务继续执行且有损，不能替代 raw evidence、来源�
 
 ### 10.5 无限拼接 previous summary
 
-summary 自身最终也会溢出，必须拥有独立预算、版本和再压缩策略，通用讨论见[短期记忆](./short-term-memory-and-context-compaction.md)。同样不能因两边都生成摘要，就合并它们的状态或接受条件。
+摘要也会增长，需要独立预算、版本和再压缩策略。即使两边采用相似的算法，仍要[分别维护覆盖范围与接受条件](./short-term-memory-and-context-compaction.md#83-可共享的技术)。
 
 ## 11. 候选验证工作
 
@@ -448,7 +449,7 @@ summary 自身最终也会溢出，必须拥有独立预算、版本和再压缩
 
 ## 14. 跨入口上下文的已知缺口与专项范围
 
-本节维护跨入口 managed-context、未结束 turn 和原子事件流的专项问题。一般性的 CPU compact 与一次性生成沉淀时的折叠，其边界与优化由[短期记忆](./short-term-memory-and-context-compaction.md)维护，Session → Topic 资料 → Artifact 的保存由[全链路原始证据 Idea](./PatchouliPageFoldingRawEvidenceDesign.md)维护；前台 compact 并不都属于长 turn。
+本节讨论跨入口 managed-context、未结束 turn 和原子事件流。[话题的长期接续](./topic-system.md#31-长会话长话题和长轮次)、[前台压缩与进展的关系](./short-term-memory-and-context-compaction.md#82-两边的关系与不变量)和[原始资料的保存](./PatchouliPageFoldingRawEvidenceDesign.md)各有独立的适用场景。
 
 ### 14.1 已知缺口
 
@@ -461,6 +462,6 @@ summary 自身最终也会溢出，必须拥有独立预算、版本和再压缩
 |:---|:---|
 | 长 turn 与运行中折叠 | segment/checkpoint 候选模型、事件顺序、覆盖关系、工具调用的原子边界、seal/cancel/failure 及恢复范围 |
 | Alice 与外部 harness | 自主管理上下文、外部摘要/checkpoint 的来源、混合来源 Topic，以及显式委托上下文管理的适用范围 |
-| 执行与记忆的边界 | 独立的接收、摘要覆盖与生成进度（第 2.4、6、7 节）；CPU compact 不改写 Topic 状态，不构成流式摄入确认；通用边界见短期记忆 Idea |
+| 执行与记忆的边界 | 接收、摘要覆盖与生成各自推进（第 2.4、6、7 节）。CPU compact 不改写话题状态，不构成流式接收确认。见[会话压缩与进展](./short-term-memory-and-context-compaction.md#82-两边的关系与不变量) |
 
 `InteractionPayload` 表示一次完成或明确封口的交互；本文的长 turn 分片与 checkpoint 是运行中的预算与覆盖机制，两者生命周期不同。证据与折叠覆盖关系应引用 `interaction_id`（任务进程中取 `process_id` 的值）与 `TurnEvent` 范围建立，不另建一套来源 ID。
