@@ -3,7 +3,7 @@ title: Plans
 status: current
 owner: project
 scope: plan-rules-and-navigation-by-maturity
-last_reviewed: 2026-12-14
+last_reviewed: 2026-12-15
 ---
 
 # Plans
@@ -20,6 +20,7 @@ last_reviewed: 2026-12-14
 
 ## 未成型（`draft`）
 
+- [话题系统：交互时间线的建立与回读](./topic-interaction-timeline.md)：按给定归属追加完整交互，重启后核对重交并按原范围读回
 - [话题系统与短期记忆的分离](./topic-short-term-separation.md)：话题独立管理交互与活跃池，原文与短期进展分文件保存，迁移旧日志
 - [话题历史的持续保存](./topic-history-preservation.md)：退役或丢弃后保留已有资料，重启后仍能识别重发并查回首次话题
 - [记忆生成的来源引用](./memory-generation-source-references.md)：按版本定位生成时的交互范围，核对实际引用的原话

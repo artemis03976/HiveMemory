@@ -139,7 +139,7 @@ InteractionPayload（演进现有模型）
 
 `InteractionPayload` 表达已经完成或明确封口的一次交互，是跨 Actor 的共同提交输入。它可以包含普通消息、助手回复、工具调用和工具结果，不等同于 Alice run，也不要求特定 prompt history；不引入独立 `segment_id` 或 Segment→Payload 的内容转换层。
 
-`interaction_id` 同时标识封口交互及其逻辑提交；同一次提交重试必须复用它。既有 envelope、公开结果与提交队列沿用同一值，不能各自产生新 ID；兼容参数与 payload 同时携带 ID 时须校验一致。`work_id` 仍是队列工作身份，外部 turn/event ID 和 execution reference 仍是来源关联，不与 interaction_id 互换。Session 顺序由可信 Session key 与交互 sequence 保证，不能继续简单使用 `topic:{topic_id}` 作为会话排序键；TurnEvent.sequence 只表达交互内部顺序。
+`interaction_id` 同时标识封口交互及其逻辑提交。重交、队列信封和公开结果沿用同一值。若兼容参数和正文都带有标识，须校验一致。`work_id` 仍是队列工作身份，外部轮次与事件标识、执行引用只用于关联来源。[会话内、话题内和轮内的顺序](./topic-system.md#24-每条时间线各自向前)也要分开。接入侧根据可信会话标识与来源顺序交付，`TurnEvent.sequence` 只排列同一轮的事件。来源确实提供的时间另作[原始资料](./PatchouliPageFoldingRawEvidenceDesign.md#54-导入轮次的原始时间候选)保存。
 
 开放段是 accumulator 的可变工作记录，公开提交的是封口后的不可变快照。`completion_state` 描述交互实际结束结果，`seal_reason` 描述为何封口，两者都不表示 Patchouli 已接纳。取消与失败也可有可保存内容，不因没有成功的最终回复而丢弃全部记录。一份交互不硬性要求恰好一条 user 和一条 assistant；可包含多条消息或不完整工具事件。可信 scope 仍由 access 与内部 envelope 承载，正文中的来源信息不能成为第二份授权身份。Alice 使用 `outcome=completed/cancelled/failed`，有输出即封口提交；外部输入的 `completion_state` 与 `seal_reason` 是候选，不是另一套现行结局字段。
 
@@ -179,7 +179,7 @@ TurnEvent 现有字段
 | LogicalBlock | 交互转换后的 Patchouli 内容投影 | 保存整个 Session 或代替原始来源 |
 | TopicData | Topic 内容事实、blocks、summary、bindings 的不可变快照 | 保存执行器 prompt history |
 
-一个 Session 可以跨多个 Topic；首版一次交互只应用一个 primary Topic，避免拆分一次工具动作并重复记忆生成。跨 Topic 拆分交互属于后续算法决定，不在本文范围。Topic 的资源归属是 Workspace；Session→Topic 只保存路由关联，不新增 Topic 的 Session owner。路由可以在同一 Workspace 内跨 Session 选择候选（第 0.1 节），不合并 Session 历史。
+一个 Session 可以跨多个 Topic，同一 Workspace 的多个 Session 也可以接续同一个 Topic。[一轮交互只归入一个话题](./topic-system.md#21-从分段到接续)，其他话题可以引用原话。Topic 归属 Workspace，保留来源会话的关联，不合并不同 Session 的历史。
 
 `LogicalBlock` 可以保存 `session_id`、`interaction_id` 和 source provenance 引用，但不复制整个 Session。Session 保留提交时的内容，Topic 的 TurnRecord 与 LogicalBlock 是记忆侧投影；Topic 折叠、摘要或淘汰不回写 Session 历史。既有 blocks、summary、bindings 和 TopicData 快照保持 Patchouli 领域语义；新增关联优先使用兼容字段或现有应用记录，不为此重写整个 Topic 存储模型。
 
@@ -214,7 +214,7 @@ InteractionSubmitResult / 应用结果查询投影（扩展既有结果语义）
   -> 通过结果查询观察实际 Topic 关联与应用状态
 ```
 
-Session 服务保证输入去重和开放段的本地顺序；Patchouli application 必须独立验证交互提交幂等与顺序，不能完全相信 adapter。重试复用唯一的 interaction_id，服务端绑定 Workspace、Session、来源及规范化载荷，同键不同内容报 conflict。同一 Session 的同一 sequence 不得以另一个 ID 重复提交不同快照。Session 序列化与 Topic mutation 串行是两种约束：同 Session 跨 Topic 仍按交互顺序路由，不同 Session 路由到同一 Topic 后由 Patchouli 的 Topic 占用与 lease 保证安全，不为此引入第二套通用队列拓扑。
+同一会话的交互即使切换话题，接入侧仍要按来源顺序交付。不同会话进入同一话题时，由话题成功追加的顺序确定各自位置。入口负责识别同一会话的重复或顺序缺口。Patchouli 仍需独立核对 Workspace、来源会话、交互身份、顺序和规范化后的内容。相同标识对应不同原文、同一来源位置出现两份不同快照，都要报告冲突。候选做法是沿用会话串行与话题占用机制分别保证各自的顺序，避免让某个会话的停顿阻塞无关话题。
 
 二者不使用跨领域大事务，而通过稳定 ID、路由关联、幂等和应用记录交接。accepted、routed、applied 是不同事实，即使共用一个结果结构也必须可区分。接纳时可能还没有最终 Topic，初始收据只报告 accepted；路由后可观察 topic_id，是否已应用仍须单独表达。已接纳且应用成功的重试必须定位同一结果，不能重新创建 Topic 或 block。结果已过保留窗口必须明确返回不可查询或已过期，不能据此认定从未提交再执行一次；幂等窗口与结果保留的协调待定（第 8 节）。
 
@@ -228,7 +228,9 @@ Session 服务保证输入去重和开放段的本地顺序；Patchouli applicat
 | Topic 路由关联 | Patchouli 路由/应用结果 | 对同一已应用交互稳定，不成为访问凭证；不新增独立状态机 |
 | Memory/写入意图的物化 | Patchouli 领域任务；属于后续消费 | 独立于 Session 关闭和普通交互结果 |
 
-同一结束信号重复到达返回已有封口或提交关联。未接纳时保留封口快照，响应丢失后用同一 ID 查询或受控重试。迟到消息或工具结果不能改写已封口的 InteractionPayload：首版显式拒绝或报告迟到，或由调用方以新的交互带来源引用补交；具体支持方式待定，不隐式 reopen 或重放整个交互。sequence 缺口、乱序和时间戳冲突需定义可接受窗口或拒绝策略，不承诺任意自动重排。
+**迟到的一整轮与已封口轮次的追加事件要分开处理。** 一个会话离线后按原顺序补交若干整轮，其他会话可能已经推进了同一话题。补交的各轮在话题末尾依次追加。若同一来源已知有缺口或逆序，交付前需核对来源顺序。入口如何报告缺口、等待或请求补交仍需确定。
+
+同一结束信号再次到达时沿用原来的封口结果。交付未获接纳时保留封口快照，回执丢失时用原交互标识查询或重交。若已经写成，只确认原来的归属和位置。迟到的消息或工具结果不能改写已封口的 `InteractionPayload`。候选做法是明确报告迟到，或由调用方以新的交互带来源引用补交。
 
 ### 4.2 Topic 引用词汇与责任
 
@@ -359,12 +361,12 @@ Topic 身份、路由关联和资料快照分别交接。主动意图不要求�
 - **预建话题把提交绑在准备上**：结算要补偿准备阶段新建的空话题，并为准备阶段检索到的记忆记录命中；Patchouli 为此要持有结算续行、对实际所在话题的核对与清理路由。
 - **交互提交曾有两个互不相通的入口**：Alice 一侧由 Patchouli 内部入队并等待，plugin 一侧的查重、等待与失败归类都在 Import Bus 里。
 - **写入在派发时需要话题**：WRITE/UPDATE 在执行期间派发给 Patchouli 生成，生成按话题取材料（话题的进展记录与最近几轮的原文；话题不存在时按空材料），并按话题登记主动写入生成的记忆；workspace 一侧的意图登记挂在这一轮上（`process_id`）。
-- **清理会误删**：Agent 先写入、CPU 随后没有输出时，按“是否接收过交互”判空的清理会把写入过的话题当空话题删除。
+- **清理会误删**。Agent 先写入、CPU 随后没有输出时，话题仍可能没有收到交互。仅凭时间线为空就回滚话题，会忽略已经发生的写入。
 
 ### 10.2 设计
 
 1. **话题按需建立**：不预建话题；第一次写入时建立，否则推迟到接受交互时建立。
-2. **不做补偿**：发生写入之后话题就不再为空，任何路径都不补偿或清理话题；建立后没有接收交互的话题停下超过沉淀阈值时直接退役，或在池满时退役。
+2. **轮内操作不代替交互提交**。主动写入可以使用[已经建立的空话题](./topic-system.md#23-一轮交互何时算收下)。交互没有交回时，调用方不回滚话题或已发生的写入。现有的空话题退役规则见[话题的建立](../architecture/short-term-memory.md#41-建立)。
 3. **检索命中在每次检索时记录**，不等到交互提交。
 4. **准备与提交拆成单独的能力层调用**，不与 Patchouli 强耦合。
 5. **提交逻辑只在一处**：交互提交队列收束提交接口、完整封装提交逻辑，入口不各自管理。
