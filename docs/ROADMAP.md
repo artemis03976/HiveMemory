@@ -57,7 +57,7 @@ last_reviewed: 2026-12-15
 
 [连接器跨文件补发](./system/import-bus.md#84-结束判定与游标)已按同一外部会话内的先后处理。多个会话进入同一话题时，回查以话题实际接收的顺序为准。
 
-**后续读取方向仍为 Candidate。** 前四项来自[切片 2 的两条读法](./ideas/memory-read-side.md#41-两条读法共用一份证据)，第五项延伸到[馆长修订](./plans/memory-flow-write-path.md#5-两条写入路径在哪里汇合)。下表只比较前台与馆长怎样使用材料。
+**后续读取方向仍为 Candidate。** 前四项来自[切片 2 的两条读法](./ideas/memory-read-side.md#41-两条读法共用一份证据)，第五项延伸到[馆长修订](./ideas/memory-write-side.md#62-馆长的阅读与修订范围)。下表只比较前台与馆长怎样使用材料。
 
 | 建议顺序 | 读者能独立完成什么 | 取舍与提取条件 |
 |:---|:---|:---|
@@ -67,7 +67,7 @@ last_reviewed: 2026-12-15
 | 4. 从工作反查结论 | 从旧讨论找到引用过它的版本，再核对现行结论 | 同一话题内生成的记忆未必引用过这段话。先按已有轮次和事件范围核对，查找代价过高时再考虑反向索引 |
 | 5. 馆长修订前核对旧依据 | 改写记忆前识别仍有效的旧条件，减少误改 | 先找到因遗漏旧条件而误改的样本，再看改善是否值得额外的读取成本。可以独立验证 |
 
-[主动写入的背景](./plans/memory-flow-write-path.md#7-阻塞问题)和[没有明确请求时的话题归属](./plans/topic-opened-by-explicit-request.md#5-阻塞问题)各有独立的设计问题，不阻塞话题历史保存和被动沉淀的设计。近期目标不包含长期记忆生成、Gateway 主动提示或通用索引。
+[主动写入的背景](./ideas/memory-write-side.md#5-主动写入的背景)和[没有明确请求时的话题归属](./plans/topic-opened-by-explicit-request.md#5-阻塞问题)各有独立的设计问题，不阻塞话题历史保存和被动沉淀的设计。近期目标不包含长期记忆生成、Gateway 主动提示或通用索引。
 
 ## 2. 发布历史
 
@@ -100,7 +100,7 @@ v0.8 围绕记忆核心展开。[短期记忆](./architecture/short-term-memory.
 - **目标是全自主地维护记忆库**：原型证明了能保留重要证据并反哺 agent，但质量与自主程度离目标还很远；维护固然重要，但写入从一开始就决定了维护的难度。
 - **两种交互形式都在范围内**：chatbot 式的交互天然像流水账，倾向于记住“用户说的”；agent 工作式的交互要记的是工作要点。两侧的信息同样重要。
 
-写入侧由生成核心延伸到被动生成与主动写入的衔接，剩余取舍见[写入链路计划](./plans/memory-flow-write-path.md)。读取侧的历史回查、材料选择与使用反馈见[读取链路 Idea](./ideas/memory-read-side.md)。近期优先考虑的工作见[第 1 节](#近期工作)。
+怎样发现待加工的材料、何时触发整理、怎样衔接主动写入与被动沉淀，见[写入链路 Idea](./ideas/memory-write-side.md)。读取侧的历史回查、材料选择与使用反馈见[读取链路 Idea](./ideas/memory-read-side.md)。近期优先考虑的工作见[第 1 节](#近期工作)。
 
 ### 3.1 v0.8.0 的版本目标
 
@@ -121,7 +121,7 @@ v0.8 围绕记忆核心展开。[短期记忆](./architecture/short-term-memory.
 
 ### 3.3 v0.8.0 未纳入的事项与验收
 
-- v0.8.0 发布时未纳入的设计见[历史收尾审计](./archive/plans/v0.8.0-release-closeout-audit.md)第 4 节。主动写入的材料与读取策略分别见[写入链路](./plans/memory-flow-write-path.md)和[读取链路](./ideas/memory-read-side.md)。
+- v0.8.0 发布时未纳入的设计见[历史收尾审计](./archive/plans/v0.8.0-release-closeout-audit.md)第 4 节。主动写入的材料与读取策略分别见[写入链路](./ideas/memory-write-side.md#5-主动写入的背景)和[读取链路](./ideas/memory-read-side.md)。
 - 验收方式仍是候选：单轮不交记忆税，长程看演化质量与人工介入（[记忆评测](./evaluation/memory-evaluation.md)第 2 节）；留存率与人工介入量没有在新机制上复测。
 
 ### 3.4 v0.8.1：短期记忆（已收尾）

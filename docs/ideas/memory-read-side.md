@@ -27,6 +27,7 @@ related_docs:
   - docs/VISION.md
   - docs/ideas/topic-system.md
   - docs/ideas/memory-three-tier-architecture.md
+  - docs/ideas/memory-write-side.md
   - docs/ideas/memory-maintenance.md
   - docs/ideas/gateway-memory-demand-discovery.md
   - docs/ideas/memory-core-evolution-slices.md
@@ -288,7 +289,7 @@ $$
 
 第 1.3 节里，“可以把预测问法单独用于查找”是读者结合生成原则和改写方法提出的假设。若后来做了对照，能记下的是试验条件、观察到的结果及其局限。若用户据此定下了做法，还可以记下决定和生效范围。每项新认识都应指向支持它的那次工作，不能倒写成原来两份材料的共同结论。
 
-这些结果随新的交互交给[写入链路](../patchouli/generation.md)判断是否值得沉淀。重复回查也可以提示维护者检查某条记忆是否少了适用条件、出处是否有误。一次阅读中的临时联想无需在库里永久建一条关系。
+这些结果随新的交互交给[写入链路](./memory-write-side.md#61-对照已有记忆)判断是否值得沉淀。重复回查也可以提示维护者检查某条记忆是否少了适用条件、出处是否有误。一次阅读中的临时联想无需在库里永久建一条关系。
 
 ## 7. 最值得验证的问题
 
