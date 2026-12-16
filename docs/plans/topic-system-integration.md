@@ -10,7 +10,6 @@ code_paths:
   - src/hivememory/config/patchouli.py
   - src/hivememory/memory_library/library.py
   - src/hivememory/memory_library/topics/
-  - src/hivememory/memory_library/short_term/topic_log.py
   - src/hivememory/patchouli/system.py
   - src/hivememory/patchouli/runtime/core.py
   - src/hivememory/patchouli/runtime/route_bindings.py
@@ -75,7 +74,7 @@ last_reviewed: 2026-12-16
 
 **让 Controller 和外部 harness 的真实交互写入同一套独立的话题时间线。** Patchouli 确认归属，按[首次确认](../ideas/topic-system.md#41-同一轮只确定一次归属)维护注意范围，收下封口原文，能够在进程重启后核对重发并按原范围回读。确认归属时允许话题为空，只有原文成功追加才取得位置。换出只改变候选集合。
 
-**开发实例先只接收交互，暂停新进展、被动沉淀和 Agent 的主动 WRITE / UPDATE。日常实例保持原版本，不升级、不迁移。** 在开发实例中，用户可以继续讨论、查阅已启用的中期库。Agent 请求保存新结论时会得到明确的不可用结果，结束这一轮时仍能交回包括该次请求在内的原始事件。验收还要关闭中期库，验证只靠话题系统也能完成同一轮接收。
+**开发实例先只接收交互，暂停新进展、被动沉淀和 Agent 的主动 WRITE / UPDATE。日常实例保持原版本，不升级、不迁移。** 在开发实例中，用户可以继续讨论、查阅已启用的中期库。Agent 请求保存新结论时会得到明确的不可用结果，结束这一轮时仍能交回包括该次请求在内的原始事件。验收还要关闭中期库，验证只靠话题系统也能完成同一轮接收。开发实例从空的话题库开始，旧话题日志的迁入另立计划。
 
 ## 2. 现有链路在哪里依赖记忆加工
 
@@ -98,6 +97,7 @@ last_reviewed: 2026-12-16
 - 由 Patchouli 管理一个专用于话题读写的串行工作线程。按 Workspace 打开一个 Store 并绑定一个运行时。打开、读取、确认、追加、恢复和关闭都在同一线程完成。一次确认或接收作为完整操作提交，不把查询、建题和刷新分派到不同线程。不给每个话题创建线程。
 - 空 Workspace 查询返回空，首次真实新开时才随首条建立记录建库。建库与运行时共用[按交互标识推导话题标识的规则](../../src/hivememory/patchouli/services/topic_runtime.py)，初始化后执行正常确认，只访问一次。初始化结果不明时先以原身份打开、核对已有记录。目录残缺或归属不符明确失败，不能覆盖原目录或用虚构话题引导启动。
 - 事件循环负责调度、授权交接和等待。工作线程不调用模型、不等待异步队列，不把工作 actor 或 scope 带入后台。等待者取消时传播取消，已开始的存储操作由所有者收尾。结果不明时按同一交互标识核对。日志只记标识、阶段和原因，不记原文或附件令牌。
+- 根目录下直接留有旧版本的话题日志（`.jsonl` 文件，含被拒绝后改名的）时，Patchouli 启动失败并报告这个目录，不按空库打开，也不读取、移动或改写这些文件。这样即使把本版本装到保留旧日志的数据根上，旧话题也不会被悄悄当作不存在。旧日志由单独的迁移转换（第 6 节）。
 
 ### 3.2 开发实例怎样装配
 
@@ -111,7 +111,7 @@ last_reviewed: 2026-12-16
 
 [运行时装配](../../src/hivememory/patchouli/runtime/core.py)把话题库与 Profile 的创建从中期存储初始化中分开。MemoryLibrary 不再强制构造短期库，只有中期启用时才装配其存储、检索与维护。[Profile 管理服务](../../src/hivememory/patchouli/application/agent_profile_management_service.py)直接从同一份 Profile 存储解析，移入[现有检索服务](../../src/hivememory/patchouli/services/retrieval.py)中的内置 Profile、禁用与缺失判断，去掉对检索使魔的依赖。命名复用已有 LLM 和超时配置，不构造折叠写作者。模型未配置时跳过命名。
 
-由组合根把同一个中期启用值传给 Patchouli 和任务进程。单次请求的 `enable_memory_retrieval` 只能进一步关闭预检索。关闭中期时，`storage_available` 对记忆返回不可用，仍能进入执行和封口。开启中期时，健康检查只检查已装配的存储，不调用旧短期健康探针。已有实例若启用了中期，沿用原有的就绪要求，不在本次引入故障时自动切换的机制。
+中期启用值只交给 Patchouli，任务进程从存储可用性得知记忆能否使用，不读取这个配置。[PREPARE](../../src/hivememory/workspace/process/runner.py) 先读存储可用性，再决定是否预检索：不可用时跳过预检索，提示词照现有方式说明记忆离线；可用时才按 Gateway 的检索计划与单次请求的 `enable_memory_retrieval` 预检索。现在预检索先于读取存储可用性，而且只把 `operation_not_allowed` 译为不检索，关闭中期后的拒绝会让整个进程失败。关闭中期时，`storage_available` 对记忆返回不可用，仍能进入执行和封口。开启中期时，健康检查只检查已装配的存储，不调用旧短期健康探针。已有实例若启用了中期，沿用原有的就绪要求，不在本次引入故障时自动切换的机制。
 
 [路由装配](../../src/hivememory/patchouli/runtime/route_bindings.py)按能力绑定实际服务。停用能力的公共调用由原应用边界报告不可用，不把缺少路由当作正常结果。就绪、预热与关闭只遍历已装配的组件。记忆存储可用性只用于记忆操作和提示词，不能用它拒绝交互。话题库在首次访问时核对完整性，故障只影响相应 Workspace。未启用的中期模型不阻塞 `/health/ready`，开启后发生的故障不自动切换配置。
 
@@ -119,7 +119,7 @@ last_reviewed: 2026-12-16
 
 一轮新对话中，Agent 请求 WRITE，收到不可用提示后继续工作并交回最终结果。这次请求没有取得保存承诺，也没有为新话题提前占位。若本轮已在 PREPARE 确认 A，拒绝写入不撤回 A。两种情况下，实际发生过的交互仍按第 4 节提交。
 
-- [线程提交与请求级提交](../../src/hivememory/workspace/capability/operations.py)共用 [actor API](../../src/hivememory/workspace/capability/actor/memory.py)。保留入口校验、线程存活检查和原有授权次序。WRITE 与 UPDATE 授权通过后立即抛出 `ResourceUnavailableError`，原因 `memory_generation_disabled`。检查早于 UPDATE 解析基础记忆、派发话题、意图登记、缓存失效和任务提交。未经授权仍返回原拒绝。Patchouli 的意图提交入口也不得接纳绕过该检查的请求。
+- [线程提交与请求级提交](../../src/hivememory/workspace/capability/operations.py)共用 [actor API](../../src/hivememory/workspace/capability/actor/memory.py)。保留入口校验、线程存活检查和原有授权次序。WRITE 与 UPDATE 授权通过后立即抛出 `ResourceUnavailableError`，原因 `memory_generation_disabled`。检查早于 UPDATE 解析基础记忆、派发话题、意图登记、缓存失效和任务提交。未经授权仍返回原拒绝。Patchouli 的意图提交入口也不得接纳绕过该检查的请求。停用不设开关，两处都在授权之后直接拒绝。其后的派发话题、意图登记、缓存失效与任务提交代码原样保留、不再可达，留给写入重新接入，在交付说明中列出。
 - [MCP](../../src/hivememory/mcp_server/server.py) 保留工具名及参数，返回 `isError` 和 `workspace.resource.unavailable`。[MTP](../../src/hivememory/agent_runtime/mtp/error_mapping.py) 返回 `ERROR / mtp.system.service_unavailable`。两端都说明本实例暂停生成，不返回 ACK、pending alias 或任务标识。工具说明与 Agent 提示同步，不能引导模型立即重试。失败的工具调用不改变 Import Bus 对整轮的确认。
 - [进展句柄](../../src/hivememory/workspace/resolution/memory.py)暂不可读。授权后先识别合法的 `topic:<id>`、条目与带轮次的 `topic:current`，不调用确定话题的回调。混读时在[逐项解析结果](../../src/hivememory/core/models/reference.py)中增加 `unavailable`，两个协议端按请求顺序提示相应项停用，普通记忆照常交付和记录引用。没有可交付项且含停用项时整次返回不可用。错误格式与缺少轮次信息沿用原规则。不因停用而披露话题是否存在，也不借此开放原文读取。
 - [管理与错误投影](../../src/hivememory/server/error_handlers.py)沿用 `503 / workspace.resource.unavailable`。为暂停生成、进展、关闭中期分别放行安全原因 `memory_generation_disabled`、`topic_progress_disabled`、`mid_term_disabled`，同步中英文说明。任务管理、手动沉淀并退役、丢弃及依赖沉淀的批量收尾明确不可用，不发布成功事件、不改动原文。普通换出照常进行。
@@ -142,10 +142,10 @@ last_reviewed: 2026-12-16
 | [外部 harness](../system/import-bus.md#43-交互标识与串行) | 沿用已有来源、认证结果和外部轮次推导，来源会话取 `external_conversation_id` | 正常在回流时首次确认。即使之前尝试调用已停用的工具，也按同一条回流路径处理 |
 
 - `TOPIC_OF_INTERACTION` 统一查询本轮待交付登记与已经写成的归属。读失败向上传播。查到话题不代表整轮已经写成，也不代表有权继续对它发起操作。
-- `PREPARE_TOPIC` 增加必填交互标识。外部交互先查本轮，未知才需要路由。Gateway 返回后，Patchouli 在确认时再次检查，调用 `TopicRuntime.determine`。两个调用方都做过路由也只接受第一次成功确认。已有目标仅因换出不失效，目标缺失或已结束时拒绝新接续，不自动改成新开。确认失败不改变池顺序。访问顺序只在首次确认时改变一次。
+- `PREPARE_TOPIC` 增加必填交互标识，Patchouli 以它调用 `TopicRuntime.determine`：本轮已有归属时沿用，否则按选择确认。已有目标仅因换出不失效，目标缺失时拒绝，不自动改成新开。确认失败不改变池顺序。访问顺序只在首次确认时改变一次。本期只有 Controller 在 PREPARE 调用它。外部 harness 在轮内确定话题的入口（写入、更新与读 `topic:current`）随第 3.3 节停用，没有调用方，root API 的这条分支只补传交互标识，不另设计新的语义。
 - 进程的线程表只缓存本轮派发结果，主线程与 CALL 子线程不能各自选题。Import Bus 移除 `_placements`，保留外部会话串行、身份推导和回执。已知归属的后续请求无须再次调用模型。新开标记取实际首次确认结果，不从重试时的建议推断，不为观测另存一份归属。
 - 上一轮的交互标识只作为[路由材料](../../src/hivememory/workspace/capability/root/passive_routing.py)。有标识时由服务端查询，仍按 Gateway 当前候选规则使用。连接器无需保存或回传上一轮话题。查到池外 A 不自动推荐、续接或换入它。
-- 只有明确不再提交且没有被队列接管的轮次才能解除临时登记。导入无输出时直接 `skipped`，不触发新确认。进程退出时等本轮已发起的确认结束。对已确认且明确没有输出或已放弃交付的轮次，由 system 经 root API 和 Patchouli 的 `RELEASE_TOPIC_ASSIGNMENT` 按交互标识解除临时登记。Patchouli 在同一 Workspace 内核对未接纳、未写成后幂等清除，不删除空话题、不撤销访问。单个等待者取消、断连、超时、子线程退出、接纳失败或普通换出均不算结束。外部没有可靠结束信号时保留到进程退出，不按池容量或超时猜测。
+- 临时登记只在原文写成时移除，不另设解除入口。导入无输出时直接 `skipped`，不触发新确认。进程退出时等本轮已发起的确认结束。Controller 在 PREPARE 确认后没有输出或放弃交付的轮次，登记留到进程重启：它的进程标识不会再被提交或查询，每条登记只是一对标识。外部轮次没有可靠的结束信号，同样保留到进程退出，不按池容量或超时猜测。登记不改变池顺序，也不阻止换出。
 
 ### 4.2 封口、排队与确认
 
@@ -153,29 +153,29 @@ last_reviewed: 2026-12-16
 
 [公共提交契约](../../src/hivememory/patchouli/contracts/public_routes.py)、本地绑定、[队列与 codec](../../src/hivememory/patchouli/control/interaction_submission.py)一起切换。提交只带一份不可变交互、已授权归属、路由选择与既有调度信息。执行者仍是 system，交互中的 Agent 是参与者。排序键使用已知的真实话题，尚未确定的新开沿用现有新开通道。交互队列沿用现有容量、并发、按键串行和停机排空策略，载荷编码版本随本次切换更新。队列只驻留在进程内，不迁移历史信封。先确认不预留位置。跨会话的先后以时间线实际追加为准。
 
-### 4.3 提交前与等待后怎样核对
+### 4.3 提交前怎样认出同一轮
 
-**话题运行时回答归属，提交队列回答在途状态，时间线回答原文是否写成。** 三种判断在 [Patchouli 提交服务](../../src/hivememory/patchouli/application/interaction_submission_service.py)内完成。公共路由与[返回契约](../../src/hivememory/patchouli/contracts/interaction_submission.py)同时调整，入口不直接访问存储。保留现有 `pending / succeeded / failed`，`unknown` 仅表示队列收据已过期。只确认过归属时仍属未交付，不能用 `succeeded` 表示。
+**时间线回答一轮是否写成，提交前只需决定要不要路由。** [Store 的追加](../../src/hivememory/memory_library/topics/store.py)按交互标识核对已经收下的一轮：内容相同返回原来的归属、位置与首次接收时间，不同报告冲突，不依赖调用方先查重。所以提交方不在入队前、等待后再核对原文，只在路由之前查清这一轮是否已有归属。
 
-- `INTERACTION_STATUS` 按交互标识查进度。整轮提交前带完整交互，标识必须相同，在调用 Gateway 前核对。若只查询归属，走 `TOPIC_OF_INTERACTION`，不能据此确认交付成功。
-- `INTERACTION_SUBMIT` 接收授权归属、完整交互、待确认的选择或已知归属，以及来源和等待时限。标识与参与者从交互取得，移除原有的重复参数和自动补标识。接纳前再次核对，不能沿用路由前一刻的判断。只有首次接纳且实际写成的一方可以报告首次写入。
-- `INTERACTION_WAIT` 等待已接纳的同一轮。等待返回后用同一份封口交互再核对时间线。保留原始等待期限，不因重新核对而无限延长。只有实际写成才向调用者交出成功的话题标识。
+[root 提交入口](../../src/hivememory/workspace/capability/root/interaction.py)在授权之后、取路由选择之前，先经 `TOPIC_OF_INTERACTION` 查本轮的归属（临时登记或时间线），查不到再经 `INTERACTION_STATUS` 查队列。入口不直接访问存储。[返回契约](../../src/hivememory/patchouli/contracts/interaction_submission.py)保留现有 `pending / succeeded / failed / unknown`。只确认过归属时仍属未交付，不能用 `succeeded` 表示。
 
-| 核对结果 | 处理 |
+| 提交前查到的情况 | 处理 |
 |---|---|
-| 时间线已经收下这一标识 | 按 `lookup` 和 `append` 同一规则核对完整交互。相同返回实际话题，导入为 `duplicate`。不再路由、接纳、刷新访问或重复通知。若先前写入结果不明，一并解除已落实的登记 |
-| 尚未写成，队列仍在处理 | 比较同一份封口输入，相同交互等原工作，超时保持 `pending`，导入仍为 `503 / apply_pending`。轮内已知归属可沿用，未知不抢先重新路由 |
-| 未写成，队列无记录、已失败或仅剩 `unknown` | 有临时归属就用原话题，否则才取路由选择。队列允许已终结且查明确未落盘的尝试重新入队，过期旁路收据不得继续冒充成功 |
-| 队列称成功却无法核实记录，或存储读取失败 | 报告存储不一致或暂不可用。导入返回 `503`，保留游标，不自动新开。不能把读取异常当成没有历史 |
-| 同一标识对应不同的封口交互 | 保留首次记录并报告 `TopicConflictError`。仅对已证实的输入冲突，外部导入返回 `422 / workspace.topic.conflict`，按[连接器现有拒绝规则](../../integrations/hivememory/connector/core/client.py)记录该轮并继续，不能当成成功重交 |
+| 本轮已有归属 | 带该话题提交，不再路由。时间线已经收下时，处理器核对完整交互：相同返回原话题，导入为 `duplicate`，不刷新访问、不重复命名；不同保留首次记录并报告 `TopicConflictError`，外部导入返回 `422 / workspace.topic.conflict`，按[连接器现有拒绝规则](../../integrations/hivememory/connector/core/client.py)记录该轮并继续 |
+| 归属未知，队列中仍在处理 | 等原工作结束，不路由，再按上一行提交。等待期限内仍未结束时保持 `pending`，导入为 `503 / apply_pending` |
+| 归属未知，队列却记着成功 | 处理器成功即已写成，两者矛盾说明存储不一致。报告 `topic_storage_unavailable`，导入返回 503、保留游标，不重新路由 |
+| 归属未知，队列无记录、已失败或只剩过期收据 | 取路由选择后提交。应用失败的轮次以同一标识重新入队 |
+| 查询归属时读取失败 | 原样报告暂不可用，导入返回 503。不把读取异常当成没有历史，不自动新开 |
 
-队列接纳锁内核对 Workspace 与完整交互的规范编码，不把路由建议、观测来源或排序键算入正文。两个请求都在入队前查到未知时，只有一个取得首次接纳，另一个跟随原收据并核对结果。在途输入不同且尚不能核实落盘时，先等原工作或返回待确认，不能提前向连接器报告永久冲突。已裁剪的工作项要连同旧收据一起处理。跨 Workspace 的队列命中仍拒绝，不返回对方的标识。队列锁不跨 Gateway 调用或等待应用。
+- `INTERACTION_SUBMIT` 接收授权归属、完整交互、路由选择或已知归属，以及来源和等待时限。标识与参与者从交互取得，移除原有的重复参数和自动补标识。
+- 队列按交互标识幂等接纳，接纳锁内只比较 Workspace 与交互的规范编码，不把路由选择、观测来源或排序键算入。同一标识已有工作时：正文相同就跟随原工作；原工作已经成功而正文不同，冲突已经证实；原工作仍在处理而正文不同，按仍在处理交回，不提前判冲突，原工作失败后新正文仍可提交；原工作已失败或只剩过期收据时重新入队，由处理器按时间线核对。跨 Workspace 的命中仍拒绝，不返回对方的标识。队列锁不跨 Gateway 调用或等待应用。
+- 同一标识的请求不会并发到达：Import Bus 按外部会话串行，Controller 的进程标识不重复。所以接纳时不再重新核对时间线；即使并发，Store 的核对仍保证只收一次，代价只是多一次路由。
 
-交互应用结果保留首次追加与重交的区别。队列的原等待者取得首次写成结果时，`previously_accepted=false`。重发或跟随原收据的调用核对成功后返回 `previously_accepted=true`。入队前的选择不决定这两个结果。队列记录在等待中被裁剪时仍要回查时间线，不能退回到只看收据的快速路径。
+交互应用结果保留首次追加与重交的区别。只有首次追加的原提交者得到 `previously_accepted=false`；跟随原工作，或处理器核对为重交的调用得到 `true`。入队前的选择不决定这两个结果。
 
 ### 4.4 应用、失败与取消
 
-处理器调用 `TopicRuntime.receive`，在同一串行操作中核实首次追加或重交，沿用实际话题、位置与首次接收时间。**原文同步落盘、索引事务提交并核对成功即为写成。** 仅首次追加启动命名。写入结果不明时，先按存储的恢复规则补索引，再核对原文。已确认的归属保留到写成，不用重新路由解决存储失败。移除为旧池腾位而重试 `TopicBusyError` 的分支，保留队列对明确瞬态故障的有限重试。
+处理器调用 `TopicRuntime.receive`，在同一串行操作中完成首次确认（这一轮还没有归属时）与追加，沿用实际话题、位置与首次接收时间。Store 的追加与 `receive` 要一并交回这次是首次追加还是重交，处理器据此给出回执，仅首次追加启动命名；现在两种情况返回同样的结果，无法区分。**原文同步落盘、索引事务提交并核对成功即为写成。** 写入结果不明时，先按存储的恢复规则补索引，再核对原文。已确认的归属保留到写成，不用重新路由解决存储失败。移除为旧池腾位而重试 `TopicBusyError` 的分支，保留队列对明确瞬态故障的有限重试。
 
 - **外部回流。** 首次成功返回 `accepted`，重交返回 `duplicate`，都带实际话题。[Import Bus](../../src/hivememory/system/services/import_bus/ingestor.py)保留拥塞、停止、路由不可用和等待超时的 503 语义。新增 `topic_storage_unavailable` 作为 `import_bus.unavailable` 的安全原因，覆盖存储不可读、无法确认是否写成和无法核实的成功收据，连接器保留游标。确认未写成且应用已失败时沿用 `500 / import_bus.apply_failed`。补齐冲突的 HTTP 投影，仅内容冲突用 422。队列执行中出现的冲突或存储故障也要保留分类，不能统一压成应用失败。
 - **Controller。** 沿用[任务进程](../workspace/task-process.md)的停止与封口边界。有部分输出的用户停止仍提交，无输出、进入 FINALIZE 前断连或系统丢弃的轮次不提交。进入 FINALIZE 后等已开始的提交结束。只有成功时会话写入实际话题。提交失败时会话仍保留本轮原文、话题为空，进程以提交失败收尾，不撤销已写成的记录。
@@ -207,37 +207,14 @@ last_reviewed: 2026-12-16
 
 - 沿用 `max_resident_topics`，默认 5，要求正数。满时只换出最久未访问的标识。提前确认后迟交的第 13 轮不重新换入 A。另一个会话第一次确认自己的一轮才改变访问顺序。空话题同样允许换出，停顿不触发退役。
 - **未交付的归属不落盘。** 已写成的归属由时间线恢复。重启后没有记录的轮次重新走正常确认，不能按空话题、会话或正文猜测归属。
-- 保留[重启后接续的体验](../architecture/short-term-memory.md#7-保存与重启)。每个 Workspace 只缓存按访问先后排列的至多 K 个近期话题标识，K 为池容量。缓存放在 `topics.db` 的独立表里，不存交互标识、在途登记或正文。升级索引版本后，时间线索引仍可完全从原文重建，缓存从空开始。确认后的缓存刷新不并入原文提交事务。打开时核对话题归属和可接续性，缓存缺失或不可读时从空池开始，不扫描历史猜测顺序。缓存失败只告警，不改变确认与收据。
+- 保留[重启后接续的体验](../architecture/short-term-memory.md#7-保存与重启)。每个 Workspace 只缓存按访问先后排列的至多 K 个近期话题标识，K 为池容量。缓存放在 `topics.db` 的独立表里，不存交互标识、在途登记或正文。索引从原文重建时（升级索引版本，或与原文不符时自动重建）缓存随之清空，池从空开始，原文不受影响。确认后的缓存刷新不并入原文提交事务。打开时核对话题归属和可接续性，缓存缺失或不可读时从空池开始，不扫描历史猜测顺序。缓存失败只告警，不改变确认与收据。
 - [系统停止](../../src/hivememory/system/system.py)先关闭外部接入并等待在途导入和任务进程收尾。Patchouli 停止接纳和新增命名，取消并等待在途命名，排空已接纳交互，再停交互队列。在话题线程关闭各 Store 并释放目录锁，最后退出线程。启动中途失败也要释放已取得的资源。日志只记录 Workspace、标识、阶段、耗时和安全原因。
 
-## 6. 在旧库副本上验证切换
+## 6. 存量资料
 
-### 6.1 哪些资料必须保住
+按 2026-12-16 核对，开发实例的话题目录中没有旧日志，日常实例的话题目录中有 5 个话题日志。旧版本在退役话题的最后一次沉淀完成后删除它的日志，留下的只有当时仍在目录中的话题。
 
-隔离实例使用独立配置、端口、数据目录、上游连接器状态和中期存储。禁止把日常实例或其活动目录作为开发迁移目标。空库直接进入新路径。旧格式只读核对[原日志](../../src/hivememory/memory_library/short_term/topic_log.py)，不调用会隔离或删除文件的 [ShortTermMemoryStore.load](../../src/hivememory/memory_library/short_term/store.py)。
-
-| 原有事实 | 转换与核对 |
-|---|---|
-| 话题、归属与命名 | 标识取原文件名，完整 Workspace 和建立时间取建立行，保留初始元信息与已写命名，不调模型。按旧恢复规则从可接续话题中取至多 K 项用于首次切换 |
-| 交互 | 依旧话题文件内顺序逐轮编号。按原值保留交互标识、参与者、事件和序号、结局、模型与实际附件。用旧行的 `at` 作为首次接收时间，来源开始与结束时间未知，不推测不同文件间的全局次序 |
-| 旧引用 | 保留 `turn_id`、`block_id` 与话题、位置、交互标识的对应。核对附件首次绑定和证据引用。原有 Artifact、版本及校验值不改写 |
-| 其他工作 | 旧日志作为只读备份保全进展、折叠、处理位置、生成与合并结果。已接纳的任务和意图按第 3.4 节核对。保全不等于恢复加工 |
-| 已经结束的话题 | 已知退役或丢弃的限制继续有效。重发可核对首次结果，不能重新接续、命名或加入候选。旧系统已物理删除的内容无法还原，不从快照推造交互或丢弃记录 |
-
-### 6.2 旧轮次的兼容边界
-
-[旧交互行](../../src/hivememory/memory_library/short_term/topic_log.py)缺少 `session_id`，也允许没有 `interaction_id`。在[记录编解码](../../src/hivememory/memory_library/topics/records.py)中保留既有版本的读写，增加仅由迁移器写出的旧记录表示。迁入的建立行带原有结束状态，迁入交互行带旧轮次和块标识、来源缺失标记。可重建索引投影这些事实，不能只写在 SQLite 里。
-
-- 迁入记录的来源会话未知时读为 `None`。独立保存的记录、普通追加、在线提交和回放输入仍校验非空会话，不接受迁入标记。迁移读回的旧轮次不得作为新的在线输入。
-- 原有真实交互标识继续使用。缺失时按独立的迁入命名空间、完整归属、话题标识和旧轮次标识确定性推导，注明无法与外部重发自动匹配。不得按正文、时间或文件顺序匹配外部请求。
-- 对能识别的旧轮重交，只免比迁入时明确缺失、原本无法核对的字段，其余逐项核对。提交服务与存储追加共用同一比对规则，不借重发补写旧资料。新轮仍严格核对全部字段。旧标识冲突、归属不明、引用无法对应或完整记录不可解码时，保留现场并报告文件、位置和原因。
-
-### 6.3 切换、中断与退路
-
-1. 停止旧写入，先备份。由[话题回放工具](../../src/hivememory_lab/replay/topics.py)增加离线迁移子命令，显式指定源副本和输出目录，默认只做预检。实际转换共用存储层的编解码与校验，线上代码不导入 Lab。服务启动不自动改写旧目录。命令与服务对同一根目录互斥，校验源、备份和暂存路径不重叠。清点旧目录根部的 `<topic_id>.jsonl`、工作文件、摘要与行数。已隔离的文件保持原样并报告，末尾无换行的半行不计入，原字节保留。
-2. 在同一文件系统的独立暂存目录按 Workspace 转换。走保留历史时间的迁移写入，不经实时接收、路由和命名。关闭、重新打开并强制重建一次索引，核对第 6.1 节各项和重交结果。原始文件、配置与非话题资料不能被转换过程改动。
-3. 只在逐库核对通过且源摘要未变后发布。旧目录保留为只读备份，完整新目录就位后原子写入迁移完成标记。若发现旧目录或未完成的切换记录，服务不能按空库启动。中断后依据备份、转换清单与完成标记继续核对或重做暂存，禁止把旧文件再次导入已发布的新库。
-4. 首笔新写入前可以恢复整套原备份。已经接收新原文后禁止直接回指旧库，先保住新旧资料再核对增量。磁盘不足、权限、目录冲突或归属无法核实都在开放入口前报告。同步核对备份和桌面清除数据的目录边界，不能将外部备份当作运行数据清理。
+本期开发实例从空的话题库开始，日常实例不运行这个版本，所以这次接入不转换任何旧日志，只守住第 3.1 节的边界：留有旧日志的根目录不会被当作空库打开。旧日志迁入时间线见[旧话题日志迁入话题时间线](./topic-log-migration.md)，在日常实例排期升级时实施，以日常话题目录的冻结副本为输入。
 
 ## 7. 同一个 PR 中怎样实施与验收
 
@@ -246,10 +223,10 @@ last_reviewed: 2026-12-16
 | 阶段 | 改动位置与内容 | 可以单独核对的结果 |
 |---|---|---|
 | 1. 暂停加工和写入 | Workspace actor API、System 装配、Patchouli 启停、MTP/MCP、错误投影和配置 | 授权顺序不变，合法写入明确被拒，两个启停周期都不消费旧工作。中期开关只影响独立的中期能力 |
-| 2. 话题库与迁移 | 记录编解码、索引、Store、话题运行时、旧日志转换和工作线程 | 空库首轮和旧库副本都能打开。中断可核对重入，删除派生索引后能重建全部原始事实 |
+| 2. 话题库与工作线程 | Store 区分首次追加与重交、索引中的话题池缓存、话题运行时、工作线程和旧日志检查 | 空库首轮能建库并确认归属，删除派生索引后能重建全部原始事实。根目录留有旧日志时拒绝启动 |
 | 3. 实际交付 | 交互与话题公共契约、本地绑定、Controller、Import Bus、root API、队列和处理器 | 两个入口共用真实运行时，已确认的交互在池外写成。重发、冲突、取消和排空覆盖到返回给提交方的结果 |
 | 4. 让下一轮接得上 | Gateway、话题查询、异步命名、管理接口、前端、连接器和 Lab | 新一轮只比较近期候选，不依赖进展。停用项明确提示，旧句柄不扩大权限，批量收尾不会误报 |
-| 5. 整体切换与收尾 | 清除旧在线接收、归属和池维护接线，保留迁移解码与必要的独立能力。检查测试、契约和帮助 | 真正关闭全部记忆加工，用两个入口完成第 1 节。核对正常关闭、异常重启与未升级实例的隔离 |
+| 5. 整体切换与收尾 | 清除旧在线接收、归属和池维护接线。旧短期存储的代码不再装配，留给迁移与短期重新接入，在交付说明中列出。检查测试、契约和帮助 | 真正关闭全部记忆加工，用两个入口完成第 1 节。核对正常关闭、异常重启与未升级实例的隔离 |
 
 每一阶段同时更新受影响的类型化路由、调用方和原有测试。移除只守护旧线上行为的断言，保留仍独立成立的队列、授权、生成算法和旧资料解码测试。不要让测试专用的旧接收链绕开新的真实入口。
 
@@ -259,36 +236,40 @@ last_reviewed: 2026-12-16
 
 | 验证入口 | 必须能观察到什么 |
 |---|---|
-| [启动与停止](../../tests/unit/patchouli/test_patchouli_system.py)、[Profile](../../tests/unit/patchouli/services/test_profile_resolution.py) | 中期关闭且没有向量服务时启动，Profile 与会话正常，模型就绪不等未装配模型。重复启停后意图、待生成工作、任务历史与备份摘要不变。开启中期时仍能检索、读取已有可见记忆，不能借关闭短期越权 |
+| [启动与停止](../../tests/unit/patchouli/test_patchouli_system.py)、[Profile](../../tests/unit/patchouli/services/test_profile_resolution.py) | 中期关闭且没有向量服务时启动，Profile 与会话正常，模型就绪不等未装配模型。重复启停后意图、待生成工作、任务历史及有关拒绝文件的字节不变。根目录留有旧话题日志时启动失败，日志字节不变。开启中期时仍能检索、读取已有可见记忆，不能借关闭短期越权 |
 | [MCP](../../tests/integration/system/test_mcp_memory_access.py)、[MTP WRITE](../../tests/integration/mtp/test_write_chain.py) 与 [UPDATE](../../tests/integration/mtp/test_update_chain.py) | 同一操作分别用有权和无权身份请求，得到停用与原权限错误。授权后更新不可读目标不泄露其存在。无新意图、ACK、缓存失效、话题或 LRU 访问。被拒后继续对话，回流仍首次写成。混读普通记忆和进展时逐项可辨 |
-| [话题运行时](../../tests/unit/patchouli/services/test_topic_runtime.py)、[Controller](../../tests/integration/workspace/test_process_intents.py) 与[导入](../../tests/integration/system/test_import_bus_submission.py) | 空库首次确认只建一个话题。先确认 A 再换出，第 13 轮仍写到 A，池为 B～F。纯回流首次确认才刷新池。跨会话按实际接收排序。无输出、停止、断连分别遵守提交和释放规则，主子线程共用归属 |
-| [提交队列](../../tests/unit/patchouli/control/test_interaction_submission.py)、[重试](../../tests/integration/patchouli/test_workspace_interaction_retry.py)与[错误映射](../../tests/unit/server/test_error_handlers.py) | 相同标识并发只追加一次。分别在等待超时、只剩收据、收据过期、写入结果不明以及重启后重交，原样返回原话题，改正文返回冲突。只改路由建议不冲突。不可核实返回可重试错误，越权不泄露话题。关闭期间已接纳的轮次能查回 |
-| [旧日志](../../tests/unit/memory_library/short_term/test_topic_log.py)与[真实存储](../../tests/integration/memory_library/topics/test_store.py) | 验证旧轮缺来源、重复标识、残尾、跨 Workspace、切换中断与重建。逐轮核对原文、附件、旧引用和处置，新轮不能借迁移规则免比。重建丢失缓存不丢原文，连续两次启动不重复转换 |
+| [话题运行时](../../tests/unit/patchouli/services/test_topic_runtime.py)、[Controller](../../tests/integration/workspace/test_process_intents.py) 与[导入](../../tests/integration/system/test_import_bus_submission.py) | 空库首次确认只建一个话题。先确认 A 再换出，第 13 轮仍写到 A，池为 B～F。纯回流首次确认才刷新池。跨会话按实际接收排序。无输出、停止、断连分别遵守提交规则与临时登记的保留规则，主子线程共用归属 |
+| [提交队列](../../tests/unit/patchouli/control/test_interaction_submission.py)、[重试](../../tests/integration/patchouli/test_workspace_interaction_retry.py)与[错误映射](../../tests/unit/server/test_error_handlers.py) | 等待超时、收据过期、写入结果不明以及重启后重交都不再路由，原样返回原话题。改了正文时，已写成的返回冲突，仍在处理的返回待确认，原工作失败后新正文可以提交。只改路由建议不冲突。队列记着成功而时间线查不到时返回可重试错误，越权不泄露话题。关闭期间已接纳的轮次能查回 |
+| [真实存储](../../tests/integration/memory_library/topics/test_store.py) | 首次追加与重交可以区分。删除派生索引后重建，原文、归属、位置与首次接收时间不变，话题池缓存随重建清空 |
 | [话题列表](../../tests/unit/server/routers/test_topics.py)、[前端](../../frontend/tests/topic-pool.test.mjs)与[批量收尾](../../tests/unit/hivememory_lab/test_instance.py) | 管理页正确呈现空话题与停用状态，不把不可用数据当成零或已沉淀。命名失败仍可接收，过期结果不覆盖新元信息。历史增加到两千个话题时，正常路由只读取池内候选和有界节选，不装入全部正文 |
+
+以上都从空库开始，覆盖不到真实交错会话中的下一轮路由、换出与命名。候选验收：实施后把 Lab 中冻结的交互转录经 Import Bus 回放进开发实例，观察这三项。这次回放是实验，运行前另写设计报告，经 owner 批准；结果不作为本计划的通过条件。
 
 ### 7.3 风险与范围
 
 最直接的变化是开发实例无法再替用户保存新的 Agent 写入意图。启用中期检索也不恢复写入，必须在工具、前端和使用说明中明确。日常实例、连接器安装和已有数据不随本次开发切换。开发与日常实例不能共享导入游标，否则一端可能把另一端尚未收到的交互标记为已交付。
 
-同步存储使用单线程，慢盘可能拖延其他 Workspace 的话题操作。用受控阻塞验证事件循环仍能服务无关请求，等模型和等待者超时都不占用读写线程。迁移需预留备份和暂存空间。旧系统没有记录的来源和已经删除的原文不能承诺恢复。
+合并以后，主线在中期生成重新接入之前不能为日常实例打包，否则日常实例也会失去 Agent 写入与被动沉淀。这期间日常实例需要修复时，从本计划合并之前的主线提交拉分支打包。
 
-本次不做池外搜索与复活、话题拆分、轮内事件流、原文全文检索、任意历史会话导入、坏轮次隔离或物理擦除。不设计进展存储、中期生成取材、加工待办、任务恢复与 Artifact 改造。原文写成只确认交互接收。
+同步存储使用单线程，慢盘可能拖延其他 Workspace 的话题操作。用受控阻塞验证事件循环仍能服务无关请求，等模型和等待者超时都不占用读写线程。
+
+本次不做旧话题日志的迁入（另立计划）、解除临时登记的入口、池外搜索与复活、话题拆分、轮内事件流、原文全文检索、任意历史会话导入、坏轮次隔离或物理擦除。不设计进展存储、中期生成取材、加工待办、任务恢复与 Artifact 改造。原文写成只确认交互接收。
 
 ### 7.4 实施后的检查与文档收尾
 
 按[测试设计规范](../governance/testing/test-design-standards.md#4-测试归属去重与演进)复用既有测试入口。先运行受影响目录，再执行以下检查。隔离实例的装配与路由验证不能依赖真实 LLM。需要真实向量服务的检查单列运行环境与结果，不能用关闭中期时的成功替代。
 
 ```powershell
-python -m pytest -q tests/unit tests/integration -m "not real_infra and not live_llm and not slow and not e2e"
+python -m pytest -q tests/unit tests/integration -n auto -m "not real_infra and not live_llm and not slow and not e2e" --cov=hivememory --cov-fail-under=85
 uv run --no-sync mypy --warn-unused-ignores src scripts/typecheck_bus_routes.py
 ruff check .
 black --check .
 npm --prefix frontend run lint
 npm --prefix frontend test
 npm --prefix frontend run build
-npm --prefix integrations/hivememory/node test
+npm --prefix integrations/hivememory test
 python scripts/status_map.py check
 git diff --check
 ```
 
-实现、迁移、验收和审查完成后，按[文档晋升门禁](../DOCUMENTATION.md#27-开发分支设计稿晋升门禁)更新 `updates`。核对 README、PROJECT 和 AGENTS 中的实际链路。公共契约记录授权、停用、确认与冲突，机制文档说明独立话题、配置、启动和存量资料，帮助文档列出开发实例的限制与隔离要求。按[收尾规则](./README.md#离开本目录)处理计划、索引与依赖，再用实测结果复核[近期工作](../ROADMAP.md#近期工作)。
+实现、验收和审查完成后，按[文档晋升门禁](../DOCUMENTATION.md#27-开发分支设计稿晋升门禁)更新 `updates`。核对 README、PROJECT 和 AGENTS 中的实际链路。公共契约记录授权、停用、确认与冲突，机制文档说明独立话题、配置、启动和存量资料，帮助文档列出开发实例的限制与隔离要求。按[收尾规则](./README.md#离开本目录)处理计划、索引与依赖，再用实测结果复核[近期工作](../ROADMAP.md#近期工作)。

@@ -21,6 +21,7 @@ last_reviewed: 2026-12-16
 ## 未成型（`draft`）
 
 - [短期记忆的重新接入](./topic-short-term-separation.md) | 从独立时间线接续进展，话题换出后仍能补写并按条目回读原文
+- [旧话题日志迁入话题时间线](./topic-log-migration.md)：日常实例升级时转换旧话题日志，旧话题能接续，旧轮次重发能核对首次结果
 - [话题历史的持续保存](./topic-history-preservation.md)：退役或丢弃后保留已有资料，重启后仍能识别重发并查回首次话题
 - [记忆生成的来源引用](./memory-generation-source-references.md)：按版本定位生成时的交互范围，核对实际引用的原话
 - [生成任务的材料引用与按需装配](./memory-generation-task-material.md)：接纳时固定取材范围，执行时按引用装配生成材料
