@@ -5,7 +5,8 @@
 - 建立即是合法的空话题，读取得到零轮；重复建立核对初始元信息，一致时返回当前的话题，不重置建立
   时间、标题与摘要，不同时报告冲突；
 - 追加不隐式建立话题，目标话题不存在时什么都不写；
-- 位置在各话题内从 1 起按成功追加的顺序确定，时钟相同或回拨不影响位置；
+- 位置在各话题内从 1 起按成功追加的顺序确定，时钟相同或回拨不影响位置；只取归属的查询回答首次
+  收下的话题，没有收下时为空；
 - 重交按交互标识核对：内容一致时返回首次的归属、位置与接收时间，即使这次指定了另一个话题；补上
   原先未知的来源时间或模型也报告冲突，首次的记录保留；标识不同的两轮即使原话相同也分别保留；
 - 元信息成组更新：当前值已等于新值时直接成功、不再写；上次读到的值过期时报告冲突；
@@ -97,6 +98,7 @@ class TestAppend:
 
         assert store.get_topic("Z") is None
         assert store.lookup("I1") is None
+        assert store.topic_of_interaction("I1") is None
         assert _records_size(tmp_path) == size
 
     def test_positions_follow_successful_appends_per_topic_whatever_the_clock(self, store, clock):
@@ -114,6 +116,12 @@ class TestAppend:
         ]
         assert [p.interaction.interaction_id for p in store.read("X")] == ["I1", "I3"]
         assert store.get_topic("X").last_received_at == 90.0
+        assert [store.topic_of_interaction(i) for i in ("I1", "I2", "I3", "I4")] == [
+            "X",
+            "Y",
+            "X",
+            None,
+        ]
 
     def test_redelivery_returns_the_first_placement_even_to_another_topic(self, store, clock):
         store.create_topic("Y", "")
@@ -123,6 +131,7 @@ class TestAppend:
         placed = store.append("Y", make_interaction("I1"))
 
         assert (placed.topic_id, placed.position, placed.received_at) == ("X", 1, 100.0)
+        assert store.topic_of_interaction("I1") == "X"
         assert store.get_topic("X").interaction_count == 1
         assert store.get_topic("Y").interaction_count == 0
 

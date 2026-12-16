@@ -13,7 +13,8 @@
 - 索引与原文不符时停止使用这份索引，重建之后再读；
 - 进度行完好而话题行或交互行缺失、多出时（提交被撕开），打开时重建索引，之后的建立、追加与重交不让
   原始记录自相矛盾；
-- 正常重开、追加、重交与范围读取从原始文件取用的字节量不随无关的历史增长。
+- 正常重开、追加、重交与范围读取从原始文件取用的字节量不随无关的历史增长；只取归属的查询，无论
+  命中与否，都不读原始文件；恢复不了时它报告读取失败，不回答“没有收下”。
 """
 
 from __future__ import annotations
@@ -193,10 +194,13 @@ def test_sync_failure_is_not_confirmed_and_the_record_is_indexed_after_recovery(
 
     assert error.value.details == {"stage": "sync", "record_may_be_written": True}
     assert (directory / RECORDS_FILE).read_bytes().count(b'"interaction_id":"I5"') == 1
-    # 同步仍然失败时，恢复不启用补出的记录，下一次读写照样先恢复。
+    # 同步仍然失败时，恢复不启用补出的记录，下一次读写照样先恢复；只取归属的查询报告读取失败，
+    # 不把可能已经写成的一轮当作没有收下。
     with pytest.raises(StorageReadError) as recovery:
         store.append("X", _rich_interaction("I5", "丙"))
     assert recovery.value.details == {"stage": "recover"}
+    with pytest.raises(StorageReadError):
+        store.topic_of_interaction("I5")
     with closing(TopicIndex.open(directory / INDEX_FILE)) as index:
         assert index.progress.indexed_offset == indexed
 
@@ -205,6 +209,7 @@ def test_sync_failure_is_not_confirmed_and_the_record_is_indexed_after_recovery(
     placed = store.append("X", _rich_interaction("I5", "丙"))
 
     assert (placed.position, placed.received_at) == (4, 500.0)
+    assert store.topic_of_interaction("I5") == "X"
     assert (directory / RECORDS_FILE).read_bytes().count(b'"interaction_id":"I5"') == 1
     assert store.indexed_bytes == (directory / RECORDS_FILE).stat().st_size
     store.close()
@@ -463,6 +468,8 @@ def test_bytes_read_do_not_grow_with_unrelated_history(tmp_path, monkeypatch):
         for name, operation in [
             ("redeliver", lambda: store.append("X", _rich_interaction("I2", "甲"))),
             ("range", lambda: store.read("X", 2, 3)),
+            ("attribution", lambda: store.topic_of_interaction("I2")),
+            ("unknown", lambda: store.topic_of_interaction("never-delivered")),
             ("append", lambda: store.append("X", make_interaction("I4"))),
         ]:
             reads.reset()
@@ -476,6 +483,7 @@ def test_bytes_read_do_not_grow_with_unrelated_history(tmp_path, monkeypatch):
 
     assert on_large["redeliver"] == on_small["redeliver"]
     assert on_large["range"] == on_small["range"]
+    assert on_large["attribution"] == on_large["unknown"] == (0, 0)
     assert on_large["reopen"][0] == 0
     assert on_large["reopen"][1] <= first_line + 4096
     assert on_large["append"][0] == 0
