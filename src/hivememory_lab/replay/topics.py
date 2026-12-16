@@ -17,10 +17,17 @@
 - ``lookup``：按交互标识输出它所在的话题、位置与首次接收时间，不输出正文；没有收下时报告未找到。
 - ``read``：输出话题中首末位置（``--first``、``--last``，可以省略）之间的完整记录，包括交互正文。
 - ``rebuild``：从原始记录重建索引，输出话题数、交互数与已索引的字节数。
+- ``runtime``：在一次运行中把输入文件逐行交给一个话题运行时（``TopicRuntime``，池容量由
+  ``--capacity`` 给出），观察同一轮的归属与话题池。每行是一条操作：``determine`` 以 ``interaction_id``、
+  ``target``（已有话题标识或 ``NEW_TOPIC``）与可选的 ``initial_request`` 确认归属；``query`` 只查
+  ``interaction_id`` 的归属；``receive`` 交付一轮完整的 ``interaction``，首次确认时带 ``target``。
+  每条成功的操作输出一行：行号、操作、交互标识、话题标识（未知时为 ``null``）与操作之后的话题池，
+  ``receive`` 另带位置与首次接收时间。输入不能指定时间线位置、接收时间或池顺序。
 
 输出每行一个 JSON 对象。失败时在 stderr 写明原因并以非零状态退出；回放在出错的一行停止，报告行号、
-能取得的标识与原因，此前已经确认的轮次保留。诊断信息不含交互正文与附件令牌。修正输入后从头重交即可：
-已经收下的轮次按原标识核对，不另设回放进度。
+能取得的标识与原因，此前已经确认的轮次保留。诊断信息不含交互正文、初始请求与附件令牌。修正输入后从头
+重交即可：已经收下的轮次按原标识核对，不另设回放进度。``runtime`` 的归属登记与话题池只在这一次运行内，
+重新运行时从空池开始，已经收下的轮次仍由时间线回答。
 """
 
 from __future__ import annotations
@@ -37,9 +44,16 @@ from pydantic import ValidationError
 from hivememory.core.errors import DomainError
 from hivememory.core.models import Interaction, Topic, TopicInteraction, WorkspaceIdentity
 from hivememory.memory_library.topics import TopicOverview, TopicStore
+from hivememory.patchouli.services.topic_runtime import TopicRuntime
 
 # 回放输入的一行恰好含这两个键：归属由维护者给定，位置与接收时间由时间线确定。
 REPLAY_LINE_KEYS = {"topic_id", "interaction"}
+# ``runtime`` 每种操作必需与可选的键；归属、位置、接收时间与池顺序都由运行时与时间线确定。
+RUNTIME_OPERATION_KEYS: dict[str, tuple[frozenset[str], frozenset[str]]] = {
+    "determine": (frozenset({"op", "interaction_id", "target"}), frozenset({"initial_request"})),
+    "query": (frozenset({"op", "interaction_id"}), frozenset()),
+    "receive": (frozenset({"op", "interaction"}), frozenset({"target"})),
+}
 
 
 def _emit(row: dict[str, Any]) -> None:
@@ -158,6 +172,64 @@ def read(store: TopicStore, args: argparse.Namespace) -> None:
         _emit(placed.model_dump(mode="json"))
 
 
+def runtime(store: TopicStore, args: argparse.Namespace) -> None:
+    """逐行交给同一个话题运行时，每条操作输出一行；出错的一行停止，报告行号、能取得的标识与原因。"""
+    topics = TopicRuntime(store, capacity=args.capacity)
+    with args.input.open("rb") as file:
+        for number, raw in enumerate(file, start=1):
+            ids: dict[str, str] = {}
+            try:
+                body = json.loads(raw)
+                ids = _operation_ids(body)
+                row = _run_operation(topics, body)
+            except (DomainError, ValueError) as exc:
+                labels = "".join(f" {key}={value}" for key, value in ids.items())
+                _fail(f"line {number}{labels}: {_reason(exc)}")
+            _emit({"line": number, **row, "pool": list(topics.recent_topic_ids())})
+
+
+def _run_operation(topics: TopicRuntime, body: Any) -> dict[str, Any]:
+    """校验一条操作的键与取值类型，交给运行时执行，返回这条操作的结果。"""
+    op = body.get("op") if isinstance(body, dict) else None
+    if not isinstance(op, str) or op not in RUNTIME_OPERATION_KEYS:
+        raise ValueError(f"op must be one of {sorted(RUNTIME_OPERATION_KEYS)}")
+    required, optional = RUNTIME_OPERATION_KEYS[op]
+    if not required <= set(body) <= required | optional:
+        raise ValueError(f"{op} takes {sorted(required)} and optionally {sorted(optional)}")
+    for key in ("interaction_id", "target", "initial_request"):
+        if key in body and not isinstance(body[key], str):
+            raise ValueError(f"{key} must be a string")
+    if op == "determine":
+        interaction_id = body["interaction_id"]
+        determined = topics.determine(
+            interaction_id, body["target"], body.get("initial_request", "")
+        )
+        return {"op": op, "interaction_id": interaction_id, "topic_id": determined}
+    if op == "query":
+        interaction_id = body["interaction_id"]
+        known = topics.topic_of_interaction(interaction_id)
+        return {"op": op, "interaction_id": interaction_id, "topic_id": known}
+    interaction = Interaction.model_validate(body["interaction"])
+    return {"op": op, **_placement_row(topics.receive(interaction, body.get("target")))}
+
+
+def _operation_ids(body: Any) -> dict[str, str]:
+    """一条操作中能取得的操作名、交互标识与目标，用于报告出错的一行；不取初始请求与正文。"""
+    ids: dict[str, str] = {}
+    if not isinstance(body, dict):
+        return ids
+    if isinstance(body.get("op"), str):
+        ids["op"] = body["op"]
+    interaction = body.get("interaction")
+    if isinstance(body.get("interaction_id"), str):
+        ids["interaction_id"] = body["interaction_id"]
+    elif isinstance(interaction, dict) and isinstance(interaction.get("interaction_id"), str):
+        ids["interaction_id"] = interaction["interaction_id"]
+    if isinstance(body.get("target"), str):
+        ids["target"] = body["target"]
+    return ids
+
+
 def rebuild(store: TopicStore, args: argparse.Namespace) -> None:
     overviews = store.list_topics()
     _emit(
@@ -178,6 +250,7 @@ COMMANDS: dict[str, Callable[[TopicStore, argparse.Namespace], None]] = {
     "lookup": lookup,
     "read": read,
     "rebuild": rebuild,
+    "runtime": runtime,
 }
 
 
@@ -219,6 +292,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--last", type=int, help="末位置；省略时到末轮为止")
 
     commands.add_parser("rebuild", help="从原始记录重建索引")
+
+    p = commands.add_parser("runtime", help="在一次运行中按文件顺序确认、查询与交付，观察话题池")
+    p.add_argument("--capacity", type=int, required=True, help="话题池的容量，正整数")
+    p.add_argument("input", type=Path, help="每行一条 determine、query 或 receive 操作的 jsonl")
     return parser
 
 

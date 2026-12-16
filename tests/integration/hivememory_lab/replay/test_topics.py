@@ -6,7 +6,10 @@
 - 回放逐轮输出实际话题、位置与接收时间；命名结果晚于后续交互到达，重复建立仍读到它；
 - 重交指定另一个话题仍返回首次的归属与接收时间；只补上结束时间的重交报告冲突，读回仍为未知；
 - 来源时间更早的补交排在末尾；固定范围重读得到同样的完整记录；
-- 回放在出错的一行停止，报告行号与标识，不输出正文与附件令牌；修正后整批重交，已确认的轮次不变。
+- 回放在出错的一行停止，报告行号与标识，不输出正文与附件令牌；修正后整批重交，已确认的轮次不变；
+- 运行时回放中，同样的交互因首次确认归属的时机不同而得到不同的话题池：轮内已确认的一轮在话题换出后
+  交回原话题而不换回它，轮末才首次确认的一轮在写回时把话题换入；重交沿用首次的位置与接收时间；
+- 运行时回放在出错的一行停止，此前的结果仍可回读，诊断不含正文与初始请求，输入不能指定池顺序。
 """
 
 from __future__ import annotations
@@ -224,3 +227,130 @@ def test_replay_input_cannot_assign_position_or_receipt_time(tmp_path, capsys, l
 
     assert "exactly topic_id and interaction" in error
     assert _run(capsys, directory, "read", "X") == []
+
+
+def _operations(path: Path, rows: list[dict[str, Any]]) -> Path:
+    path.write_text(
+        "".join(json.dumps(row, ensure_ascii=False) + "\n" for row in rows), encoding="utf-8"
+    )
+    return path
+
+
+def _timeline_with_six_empty_topics(capsys: pytest.CaptureFixture[str], directory: Path) -> None:
+    _run(capsys, directory, "create", "A", "--init")
+    for topic_id in "BCDEF":
+        _run(capsys, directory, "create", topic_id)
+
+
+def test_runtime_shows_when_a_turn_is_first_determined(tmp_path, capsys):
+    """同一轮在轮内确认与在轮末首次确认，原文与写回时刻相同，话题池不同。"""
+    evaluation = make_interaction("I", "重跑两组评测", "两组均已通过", session_id="s1")
+    receive = {"op": "receive", "target": "A", "interaction": evaluation.model_dump(mode="json")}
+    others = [
+        {"op": "determine", "interaction_id": f"I{topic_id}", "target": topic_id}
+        for topic_id in "BCDEF"
+    ]
+    query = {"op": "query", "interaction_id": "I"}
+    early_rows = [
+        {"op": "determine", "interaction_id": "I", "target": "A"},
+        *others,
+        query,
+        receive,
+        query,
+        receive,
+        {"op": "determine", "interaction_id": "I2", "target": "A"},
+    ]
+    late_rows = [*others, query, receive, query, receive]
+    outputs = {}
+    for name, rows in [("early", early_rows), ("late", late_rows)]:
+        directory = tmp_path / name
+        _timeline_with_six_empty_topics(capsys, directory)
+        outputs[name] = _run(
+            capsys,
+            directory,
+            *("runtime", "--capacity", "5", str(_operations(tmp_path / f"{name}.jsonl", rows))),
+        )
+    early, late = outputs["early"], outputs["late"]
+    others_pool = ["B", "C", "D", "E", "F"]
+
+    assert early[5]["pool"] == late[4]["pool"] == others_pool
+    assert (early[6]["topic_id"], early[6]["pool"]) == ("A", others_pool)
+    assert (late[5]["topic_id"], late[5]["pool"]) == (None, others_pool)
+    for written, pool in [(early[7], others_pool), (late[6], ["C", "D", "E", "F", "A"])]:
+        assert (written["op"], written["topic_id"], written["position"]) == ("receive", "A", 1)
+        assert written["pool"] == pool
+    for first, query_after, redelivered in [early[7:10], late[6:9]]:
+        assert query_after["topic_id"] == "A"
+        assert (redelivered["position"], redelivered["received_at"]) == (1, first["received_at"])
+        assert redelivered["pool"] == first["pool"]
+    assert (early[10]["topic_id"], early[10]["pool"]) == ("A", ["C", "D", "E", "F", "A"])
+    assert early[10]["line"] == len(early_rows)
+
+    for name in ("early", "late"):
+        directory = tmp_path / name
+        [stored] = _run(capsys, directory, "read", "A")
+        assert Interaction.model_validate(stored["interaction"]) == evaluation
+        assert [t["interaction_count"] for t in _run(capsys, directory, "list")] == [
+            1,
+            0,
+            0,
+            0,
+            0,
+            0,
+        ]
+
+
+@pytest.mark.parametrize(
+    ("bad", "reason"),
+    [
+        ({"op": ["determine"], "interaction_id": "I3", "target": "A"}, "op must be one of"),
+        ({"op": "determine", "interaction_id": "I3", "target": "A", "pool": ["A"]}, "takes"),
+        (
+            {"op": "determine", "interaction_id": "I3", "target": "A", "initial_request": ["机密"]},
+            "initial_request must be a string",
+        ),
+        (
+            {
+                "op": "determine",
+                "interaction_id": "I3",
+                "target": "Z",
+                "initial_request": "机密请求",
+            },
+            "workspace.resource.not_found",
+        ),
+        (
+            {
+                "op": "receive",
+                "target": "A",
+                "interaction": {
+                    **make_interaction("I3").model_dump(mode="json"),
+                    "turn_events": [
+                        {"kind": "user_message", "sequence": -1, "content": "机密正文"}
+                    ],
+                },
+            },
+            "strictly increasing",
+        ),
+    ],
+    ids=["unknown-op", "pool-order", "non-string-field", "missing-target", "invalid-interaction"],
+)
+def test_runtime_stops_at_the_bad_operation(tmp_path, capsys, bad, reason):
+    directory = tmp_path / "timeline"
+    _timeline_with_six_empty_topics(capsys, directory)
+    good = [
+        {"op": "determine", "interaction_id": "I1", "target": "B"},
+        {
+            "op": "receive",
+            "interaction": make_interaction("I2").model_dump(mode="json"),
+            "target": "A",
+        },
+    ]
+    path = _operations(tmp_path / "ops.jsonl", [*good, bad, good[0]])
+
+    confirmed, error = _fail(capsys, directory, "runtime", "--capacity", "5", str(path))
+
+    assert [row["line"] for row in confirmed] == [1, 2]
+    assert error.startswith("line 3 ") and "interaction_id=I3" in error.splitlines()[0]
+    assert reason in error
+    assert "机密" not in error
+    assert _run(capsys, directory, "lookup", "I2")[0]["topic_id"] == "A"

@@ -28,13 +28,13 @@ related_current:
   - docs/contracts/mcp.md
 related_ideas:
   - docs/ideas/topic-system.md
+  - docs/ideas/memory-write-side.md
   - docs/ideas/memory-three-tier-architecture.md
   - docs/ideas/memory-read-side.md
   - docs/ideas/long-running-agent-intra-turn-context-folding.md
   - docs/ideas/external-session-and-topic-projection.md
   - docs/ideas/PatchouliPageFoldingRawEvidenceDesign.md
 related_docs:
-  - docs/plans/memory-flow-write-path.md
   - docs/research/agent-context-compaction-research.md
 related_todos:
   - docs/todo/conversation-compact-command.md
@@ -130,7 +130,7 @@ last_reviewed: 2026-12-15
 
 ### 4.1 时间与材料量
 
-工作暂停时写一条进展，下一次接手就有了起点。持续产生交互的话题可能永远等不到停顿，因此还要看自上一条以来积了多少材料。[现有触发方式](../architecture/short-term-memory.md#43-写进展记录)给出了比较起点。写进展与[沉淀](../architecture/short-term-memory.md#45-沉淀)各自计算等待时间和新增材料量。即使观察到同一次停顿，也可以只写进展。
+工作暂停时写一条进展，下一次接手就有了起点。持续产生交互的话题可能永远等不到停顿，因此还要看自上一条以来积了多少材料。[现有触发方式](../architecture/short-term-memory.md#43-写进展记录)给出了比较起点。即使话题已经换出，短期记忆也需要知道哪些交互尚未整理。怎样独立找到这些话题、按停顿或积量发起加工，见[写入链路](./memory-write-side.md#2-脏数据追踪怎样发现候选)。
 
 量只反映输入规模。十万 token 的重复日志可能没有改变判断，一句“先别上生产”却足以改变下一步。进度判定要同时考察能否及时反映这些变化，以及为此增加了多少次写作。
 
@@ -183,7 +183,7 @@ last_reviewed: 2026-12-15
 | 按剩余窗口限制展开量，或处理完一页就从对话中移出 | 早期页中的条件是否仍能与后来的材料对照，引用能否核对 |
 | 混合输入，已沉淀的部分给目录，尚未沉淀的部分直接给原文 | 可让新增原文至少有一次进入生成输入的机会，但首条消息会变长。按量沉淀有最后一轮的额外开销，无法单独保证装得下 |
 
-混合输入用的是沉淀位置，现有目录和未整理原文的分界用的是进展位置。假设进展写到第八轮、沉淀只到第六轮，混合输入会把第七、八轮也直接交给馆长。给前台恢复工作时，仍从第八轮进展之后补读。馆长是否应当等待相应进展写成，是生成取材的另一项取舍。
+混合输入用的是沉淀位置，现有目录和未整理原文的分界用的是进展位置。假设进展写到第八轮、沉淀只到第六轮，混合输入会把第七、八轮也直接交给馆长。给前台恢复工作时，仍从第八轮进展之后补读。[先等对应进展写成](./memory-write-side.md#32-达到条件之后怎样交接)保证交接时有这批材料的目录。馆长实际展开哪几轮原文仍可独立选择。
 
 ## 7. 什么时候用：推送与拉取
 

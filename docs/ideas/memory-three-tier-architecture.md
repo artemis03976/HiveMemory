@@ -19,7 +19,7 @@ related_current:
   - docs/patchouli/lifecycle.md
 related_docs:
   - docs/VISION.md
-  - docs/plans/memory-flow-write-path.md
+  - docs/ideas/memory-write-side.md
   - docs/ideas/topic-system.md
   - docs/ideas/memory-maintenance.md
   - docs/evaluation/memory-evaluation.md
@@ -170,7 +170,7 @@ flowchart TB
 
 | 层次流转 | 活跃工作单位 | 触发沉淀（双维同构） | 向上产出 | 原地退场（留作证据与底库） |
 | :--- | :--- | :--- | :--- | :--- |
-| **短期 → 中期** | 同一话题下的工作材料 | 停下或积量达标，正常离池时可检查尚未沉淀的部分 | 中期知识原子与修订 | 工作结束后保留已有进展，原文和归属由话题系统保存 |
+| **短期 → 中期** | 同一话题下的工作材料 | 有新增材料，且[停顿或积量达标](./memory-write-side.md#3-时空双维触发)。换入换出不触发沉淀 | 中期知识原子与修订 | 工作结束后保留已有进展，原文和归属由话题系统保存 |
 | **中期 → 长期** | 一组相关的中期记忆 | **时间变冷**（阶段结束/长期未用）**或 跨语境高频达标** | 长期基石与 Pattern（跨周期成立） | 休眠中期 → **深层档案**（退出热索引，可唤醒，并作长期来源） |
 
 两条必须守住的结构约束：
@@ -212,7 +212,7 @@ flowchart TB
 - **[记忆核心：v0.8.2 之后的候选演进切片](./memory-core-evolution-slices.md)**：承接本文理念，将落地路径拆分为可独立验证的候选切片与升级为 Plan 的门槛。
 - **[读取链路](./memory-read-side.md)** 说明如何按工作的需要选择、展开和核实材料，怎样在短期与中期之间双向回查，以及如何观察使用效果。
 - **[记忆的维护与演化](./memory-maintenance.md)** 讨论如何复核既有知识，判断哪些结论需要纠正、哪些只在特定条件下成立。
-- **[写入链路](../plans/memory-flow-write-path.md)**：承担短期 → 中期两条写入路径汇合与馆长角色的具体设计。
+- [写入链路](./memory-write-side.md)讨论怎样发现待处理的材料、按范围交接短期进展，以及主动写入与被动沉淀怎样汇合。
 - [话题系统](./topic-system.md)讨论怎样独立接收、接续和查阅交互。[短期记忆](./short-term-memory-and-context-compaction.md)讨论何时整理进展、怎样在有限预算内恢复工作状态。
 - **[记忆核心：类型体系](./memory-type-system.md)** 与 **[记忆置信度](./memory-confidence.md)**：承担记忆认识论地位与可信信号的具体表达。
 - **[生命力分数长期演进](./VitalityScoringLongTermEvolutionIdeas.md)** 讨论使用与衰减怎样影响生命力。知识的跨层沉淀与存储的冷热变化见本文第 3、4 节。

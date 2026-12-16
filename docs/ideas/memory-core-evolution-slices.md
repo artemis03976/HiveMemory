@@ -12,7 +12,7 @@ related_current:
 related_docs:
   - docs/ideas/memory-three-tier-architecture.md
   - docs/ideas/memory-read-side.md
-  - docs/plans/memory-flow-write-path.md
+  - docs/ideas/memory-write-side.md
   - docs/ideas/memory-maintenance.md
   - docs/evaluation/memory-evaluation.md
   - docs/evaluation/halumem-2026-12-09.md
@@ -25,7 +25,7 @@ related_docs:
   - docs/governance/baselines/librarian-cost-and-model-usage-observation-2026-12-09.md
   - docs/todo/query-understanding-prefix-cache.md
   - docs/todo/update-base-version-and-base-changed-hint.md
-last_reviewed: 2026-12-14
+last_reviewed: 2026-12-15
 ---
 
 # 记忆核心：v0.8.2 之后的候选演进切片
@@ -52,7 +52,7 @@ last_reviewed: 2026-12-14
 | 切片 0 | 补齐馆长（编辑集版）的 HaluMem 复测、MERIT 评测与日常花费基线（已完成） | 无（仅基于现状运行） | [HaluMem 复测](../evaluation/halumem-2026-12-09.md)、[MERIT 评测](../evaluation/merit-2026-12-11.md)、[馆长花费基线](../governance/baselines/librarian-cost-and-model-usage-observation-2026-12-09.md) |
 | 切片 1 | 引入 SQLite 记录系统底座，Qdrant 退化为可重建热索引，冷热归档状态化（已实施） | 无 | 当前设计见 [MemoryLibrary 与存储层](../patchouli/memory-library.md#12-中期记录系统与派生索引)（`storage-form` 已关闭） |
 | 切片 2 | 话题退役后找回进展，在记忆版本与历史交互之间双向回查 | 切片 1 | [读取链路](./memory-read-side.md#4-切片-2-如何接通短期与中期候选)、[原始资料保存](./PatchouliPageFoldingRawEvidenceDesign.md) |
-| 切片 3 | 补齐馆长生产缺口并评估替代 `one_shot`，对齐主动写入与被动结算 | 切片 0 | 解开 [写入链路计划](../plans/memory-flow-write-path.md) 的 `path-meet` |
+| 切片 3 | 比较馆长与一次性生成处理重复、补充和修正的效果 | 切片 0 | [主动写入的背景](./memory-write-side.md#5-主动写入的背景)、[两条写入路径的汇合](./memory-write-side.md#6-两条写入路径在哪里汇合) |
 | 切片 4 | 让维护能区分选读、采纳与纠错，利用修订、删除与取代记录 | 切片 1、3 | [置信度](./memory-confidence.md)、[记忆的维护与演化](./memory-maintenance.md)、[读取反馈](./memory-read-side.md#6-怎样从读取中学习候选) |
 | 切片 5 | 验证结合当前工作选择和交付记忆是否改善行动 | 生产检索的对照数据，按需使用切片 2 的来源或切片 4 的反馈 | [读取链路](./memory-read-side.md#5-从线索到交付候选) |
 | 切片 6 | 从相关中期记忆提炼长期原则，验证工作态驱动在 controller / Alice 中的作用 | 切片 4、5 及长程数据 | [三层架构 Idea](./memory-three-tier-architecture.md) |
@@ -85,15 +85,15 @@ last_reviewed: 2026-12-14
 
 验证时分开检查[原始资料是否保全](./PatchouliPageFoldingRawEvidenceDesign.md#7-保留容量删除与失败)与[读者能否找到并使用](./memory-read-side.md#43-退役以后保留什么)。分别记录旧资料缺失、来源不可见和缺少查找入口的情况。主动丢弃的工作不进入自动回忆。
 
-### 切片 3：馆长转正与写入主线收口
+### 切片 3：主动写入与被动沉淀的衔接
 
-- **解决什么问题**：消除新旧两套写入主线长期并行带来的心智与维护负担，收敛主动写入（Mode B）与被动结算的职责分工。
-- **范围（候选）**：
-  - 补齐馆长已知缺口（单 Workspace 并发馆长串行锁、可见性隔离策略、按需读取已有记忆的引用段）；
-  - 若切片 0 基线通过，推动馆长成为默认沉淀方式，并明确 `one_shot` 与折叠机制的退场或保留边界；
-  - 对照独立修订与必须一起生效的修改，分别评估[提交前的语义核验与多条结果的提交范围](../plans/memory-flow-write-path.md#35-一次结算中哪些改动应当一起提交候选)。
-  - 重新收口 [写入链路计划](../plans/memory-flow-write-path.md) 的 `path-meet`：在馆长作为终态收尾者的前提下，确定主动写入的背景来源（同步点 vs 保持轻量 + 来源链接）以及是否退出脆弱的 dense top-1 查重合并。
-- 根据切片 0 的质量与花费证据判断馆长能否成为默认。涉及写入材料或沉淀方式的计划成型前，分别由 owner 决定 `path-meet` 的取舍与 `one_shot` 的去留。
+主动写入可能缺少当轮证据。后续多次沉淀时，怎样保住当事人的用意，又能用新结果修订已经过时的结论？以下候选问题可以分别验证。
+
+- 改变[主动写入可用的背景](./memory-write-side.md#5-主动写入的背景)，比较当轮材料、既有进展和来源链接分别能补上哪些条件。
+- 固定每批原文与进展，比较一次性生成后的查重合并与[馆长读后修订](./memory-write-side.md#62-馆长的阅读与修订范围)。分别检查可见范围、旧版证据缺失与并发修改怎样影响结果。
+- 对照独立修订与相互依赖的修改，分别评估[提交前的语义核验与多条结果的提交范围](./memory-write-side.md#63-哪些改动需要一起提交)。
+
+结合切片 0 的质量与花费基线，再判断馆长是否适合作为默认方式，以及 `one_shot`、折叠和查重合并各自还有哪些用途。
 
 ### 切片 4：最小反馈闭环与质量信号落地
 
@@ -135,6 +135,6 @@ last_reviewed: 2026-12-14
 
 ## 4. 可能改变设计取舍的证据
 
-- 若切片 0 显示馆长在编辑集后的更新幻觉率仍高、或日常花费难以接受，应先针对瓶颈调整（例如优先补轻量索引帮馆长找准旧记忆，或优化馆长对话页预算），暂缓切片 3 转正。
+- 若馆长在修订时仍频繁写入缺少依据的内容，或日常花费难以接受，切片 3 需要区分旧记忆没有找准、原文没有读到和模型过度引申，再判断改变检索方式、阅读预算或生成方式各自的收益。
 - 若工作背景与现有来源已足以找回所需材料，切片 5 可只验证交付时机与阅读成本。仅当读者仍难以缩小查找范围时，再比较主题目录的收益。
 - 若 [轻量化 Idea](./lightweight-footprint.md) 中的检索评测表明嵌入式存储配合 FTS5 与轻量向量足以支撑个人规模，切片 1 的记录系统可顺势评估是否进一步简化本地向量引擎依赖。

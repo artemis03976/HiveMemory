@@ -3,7 +3,7 @@ title: Archived Plans
 status: current
 owner: project
 scope: completed-or-superseded-plans
-last_reviewed: 2026-12-12
+last_reviewed: 2026-12-15
 ---
 
 # Archived Plans
@@ -14,6 +14,8 @@ last_reviewed: 2026-12-12
 
 ## v0.8.2 之后（版本未定）
 
+- 话题系统：交互归属管理与话题池：同一轮只确认一次归属，新话题的标识由交互标识推出，话题池只按每轮首次确认刷新，已确认的一轮换出后仍交回原话题；开发者用的回放工具在一次运行中比较两种确认时机：2026-12-15，PR #287；删除前提交的最后一版在该 PR 的提交 `3b418b3e`（成型版本，实施前的修订与实施记录见收尾提交说明）；[Patchouli](../../patchouli/README.md#34-话题时间线上的交互归属与话题池)、[回查话题时间线](../../help/topic-timeline-replay.md#3-运行时回放)
+- 记忆核心：写入链路（2026-12-15）退回[写入链路 Idea](../../ideas/memory-write-side.md)，删除前最后一版在 `9f6360f2`。
 - 话题系统：交互时间线的建立与回读：话题可以先于第一轮交互建立，按给定归属追加封口交互，原始记录是唯一事实、SQLite 索引可以重建，开发者用的回放工具在隔离目录中回查：2026-12-15，PR #286；删除前最后一版在该 PR 的提交 `b8cd9df2`，主线上的成型版本在 `e1112630`；[MemoryLibrary 与存储层](../../patchouli/memory-library.md#16-话题时间线独立保存的交互原文)、[回查话题时间线](../../help/topic-timeline-replay.md)
 - 记忆核心：中期库的形状、索引与维护（拆分），2026-12-12。存储见 PR #280，候选设计分入[读取链路](../../ideas/memory-read-side.md)、写入链路和[记忆的维护与演化](../../ideas/memory-maintenance.md)。删除前最后一版 `827ff6d4`，主线拆分前版本 `341c9269`。
 - 记忆核心：SQLite 记录系统底座与派生热索引：SQLite 成为中期记忆的唯一记录系统，Qdrant 退为按当前状态对账、可随时重建的派生索引，归档与复活改为状态切换，合并单事务提交，显式删除留下记录：2026-12-11，PR #280；计划与实施在同一个 PR 中，计划正文在该 PR 的提交 `e2da62ba`；[MemoryLibrary 与存储层](../../patchouli/memory-library.md#12-中期记录系统与派生索引)、[记忆生命周期](../../patchouli/lifecycle.md#5-archive-与-revive)
@@ -48,7 +50,7 @@ last_reviewed: 2026-12-12
 ## v0.8.0
 
 - [v0.8.0 版本收尾审计](./v0.8.0-release-closeout-audit.md)：2026-11-21，PR #238；[PROJECT](../../PROJECT.md)
-- 写入时的更新：馆长修订、主动 UPDATE 与合并改用编辑集：2026-11-21，PR #236；删除前最后版本在 `dbc1e8ab`；[记忆生成](../../patchouli/generation.md#34-编辑集修订已有记忆的共同形式)、[写入链路](../../plans/memory-flow-write-path.md#21-对照已有记忆判断与修订的形态)
+- 写入时的更新：馆长修订、主动 UPDATE 与合并改用编辑集：2026-11-21，PR #236；删除前最后版本在 `dbc1e8ab`；[记忆生成](../../patchouli/generation.md#34-编辑集修订已有记忆的共同形式)、[写入链路](../../ideas/memory-write-side.md#61-对照已有记忆)
 - 试验场第一版：在 HaluMem 上评测一次性生成与馆长：2026-11-20，PR #234；删除前最后版本在 `8ba22fc3`；[在 HaluMem 上评测记忆生成](../../help/halumem-evaluation.md)、[HaluMem 第一次评测](../../evaluation/halumem-2026-11-21.md)
 - 馆长 agent：话题结算可选馆长，先看本话题的写入与库中相关记忆再写：2026-11-19，PR #231；删除前最后版本在 `96e7a701`；[记忆生成](../../patchouli/generation.md#31-mode-a被动观察--archive)、[System 配置](../../system/configuration.md)
 - 生成的记忆指向交互轮次：事件记下模型响应，记忆引用到段：2026-11-18，PR #228；删除前最后版本在 `84d95b22`；[记忆生成](../../patchouli/generation.md#22-段标签与记忆引用)、[感知与短期话题](../../patchouli/perception.md#2-结构化摄入)

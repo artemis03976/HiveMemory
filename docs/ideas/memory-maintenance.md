@@ -16,13 +16,13 @@ related_current:
   - docs/patchouli/memory-library.md
   - docs/patchouli/lifecycle.md
 related_docs:
-  - docs/plans/memory-flow-write-path.md
+  - docs/ideas/memory-write-side.md
   - docs/ideas/memory-read-side.md
   - docs/ideas/memory-confidence.md
   - docs/ideas/VitalityScoringLongTermEvolutionIdeas.md
   - docs/ideas/memory-three-tier-architecture.md
   - docs/research/memory-core-external-references.md
-last_reviewed: 2026-12-12
+last_reviewed: 2026-12-15
 ---
 
 # 记忆核心：记忆的维护与演化
@@ -48,7 +48,7 @@ last_reviewed: 2026-12-12
 
 | 工作 | 从什么出发 | 要回答的问题 |
 |:---|:---|:---|
-| [写入](../plans/memory-flow-write-path.md#21-对照已有记忆判断与修订的形态) | 一次主动写入或待沉淀的新材料 | 这份材料足以新建或修订哪条记忆？ |
+| [写入](./memory-write-side.md#61-对照已有记忆) | 一次主动写入或待沉淀的新材料 | 这份材料足以新建或修订哪条记忆？ |
 | [读取](./memory-read-side.md#12-读取与工作的双循环) | 执行者眼前的目标和新观测 | 这一步该依据什么，是否还要继续查证？ |
 | 维护 | 库中已有的结论、来源与使用中暴露的问题 | 哪些结论需要复核，查清之后是否要改变后来的人读到的内容？ |
 
@@ -76,7 +76,7 @@ last_reviewed: 2026-12-12
 
 最简单的做法是把适用条件和依据写清楚，沿现有版本记录追溯。如果读者从甲、乙任一端出发都需要查到这项判断，或经常只纠正判断而不改两条正文，再比较将它单独保存的收益。应能查清哪项约定取代了哪一项、涉及哪一版、谁依据什么作出判断、何时生效、适用于何处。两条记忆的标识本身解释不了这些问题。
 
-例如，后来发现乙只在故障演练期间生效，应能纠正这项判断，又能解释此前为何那样处理。若正文和判断必须同时改变才能成立，就要考虑[哪些改动应当一起提交](../plans/memory-flow-write-path.md#35-一次结算中哪些改动应当一起提交候选)。具体保存形式取决于谁负责作出、复核和使用判断，不预设图结构或关联表。
+例如，后来发现乙只在故障演练期间生效，应能纠正这项判断，又能解释此前为何那样处理。若正文和判断必须同时改变才能成立，就要考虑[哪些改动应当一起提交](./memory-write-side.md#63-哪些改动需要一起提交)。具体保存形式取决于谁负责作出、复核和使用判断，不预设图结构或关联表。
 
 ### 3.4 让改动可以核实
 
