@@ -40,7 +40,7 @@ last_reviewed: 2026-12-15
 
 **[话题时间线](./patchouli/memory-library.md#16-话题时间线独立保存的交互原文)已在隔离目录中独立验证。** 给定话题归属，没有记忆加工时也能追加完整交互，重启后认出重交，写入中断、补入新材料或重建索引之后仍按原范围读回（[回查话题时间线](./help/topic-timeline-replay.md)）。
 
-**话题系统的第二步是[交互归属管理与话题池](./plans/topic-assignment-and-pool.md)（草稿）。** 先验证运行时能否为同一轮只确认一次归属。即使话题在长任务期间被换出，结果仍要交回原话题，写回也不改变前台的注意范围。
+**话题系统的第二步是[交互归属管理与话题池](./plans/topic-assignment-and-pool.md)（已成型）。** 用同一组交错任务分别回放轮内确认和轮末首次确认。已确认的长任务即使中途换出，仍能交回原话题，写回不重复刷新访问。先在隔离环境验证，再评估线上接入。
 
 线上仍由[短期存储](../src/hivememory/memory_library/short_term/store.py)保存交互，追加一轮要一并重建包含进展、折叠和沉淀位置的 `TopicData`。在线接入、存量迁移、端到端查重与 [`PerceptionFamiliar`](../src/hivememory/patchouli/services/perception.py) 的改造留给下面第 1 项。
 
