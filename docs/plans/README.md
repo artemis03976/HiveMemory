@@ -16,7 +16,7 @@ last_reviewed: 2026-12-15
 
 ## 已成型（`planned`）
 
-- [话题系统：交互归属管理与话题池](./topic-assignment-and-pool.md)：同一轮只确认一次归属，换出后仍能交回原话题，写回不重复刷新访问
+当前没有。
 
 ## 未成型（`draft`）
 

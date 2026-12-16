@@ -40,9 +40,9 @@ last_reviewed: 2026-12-15
 
 **[话题时间线](./patchouli/memory-library.md#16-话题时间线独立保存的交互原文)已在隔离目录中独立验证。** 给定话题归属，没有记忆加工时也能追加完整交互，重启后认出重交，写入中断、补入新材料或重建索引之后仍按原范围读回（[回查话题时间线](./help/topic-timeline-replay.md)）。
 
-**话题系统的第二步是[交互归属管理与话题池](./plans/topic-assignment-and-pool.md)（已成型）。** 用同一组交错任务分别回放轮内确认和轮末首次确认。已确认的长任务即使中途换出，仍能交回原话题，写回不重复刷新访问。先在隔离环境验证，再评估线上接入。
+**[交互归属与话题池](./patchouli/README.md#34-话题时间线上的交互归属与话题池)也已在隔离目录中独立验证。** 同一组交错任务分别回放轮内确认与轮末首次确认：已确认的一轮即使中途换出，仍交回原话题，写回不刷新话题池，首次确认的时机决定话题何时换入（[运行时回放](./help/topic-timeline-replay.md#3-运行时回放)）。
 
-线上仍由[短期存储](../src/hivememory/memory_library/short_term/store.py)保存交互，追加一轮要一并重建包含进展、折叠和沉淀位置的 `TopicData`。在线接入、存量迁移、端到端查重与 [`PerceptionFamiliar`](../src/hivememory/patchouli/services/perception.py) 的改造留给下面第 1 项。
+线上仍由[短期存储](../src/hivememory/memory_library/short_term/store.py)保存交互，追加一轮要一并重建包含进展、折叠和沉淀位置的 `TopicData`；写入派发、交互提交与 Import Bus 仍由短期存储与驻留工作集确定话题。在线接入、存量迁移、端到端查重与 [`PerceptionFamiliar`](../src/hivememory/patchouli/services/perception.py) 的改造留给下面第 1 项。接入话题运行时还要回答三件隔离验证没有覆盖的事：重启之后话题池与轮内已确认的归属从哪里来，入口何时能确认一轮不会再交付，以及同步的时间线读写怎样不阻塞事件循环。
 
 **后续目标是让一次工作在多次沉淀和话题退役后仍有据可查。** 日常实例的回查发现，多次沉淀反复保存同一批原文，进展目录却可能在退役后消失。有时中期已经拿到了交互，短期进展还没写完。以下六项保留为草稿，尚未绑定版本。
 

@@ -144,7 +144,7 @@ Profile 是全局的，不属于任何 Workspace，也没有可见性：agent �
 
 ### 1.6 话题时间线：独立保存的交互原文
 
-话题时间线存储与短期存储并列，但不由书库装配：线上的感知、检索与维护都不使用它，目前只有开发者用的回放工具在隔离目录中打开它（[回查话题时间线](../help/topic-timeline-replay.md)）。它回答两件事：一轮交互归入了哪个话题、排在第几轮，以及当时收下的原话是什么。即使从未写过进展、从未生成过记忆，也能按话题和位置读回，并在重启、写入中断或索引损坏之后得到相同的结果。
+话题时间线存储与短期存储并列，但不由书库装配：线上的感知、检索与维护都不使用它，目前只有开发者用的回放工具在隔离目录中打开它（[回查话题时间线](../help/topic-timeline-replay.md)），其中的运行时回放经 Patchouli 的[话题运行时](./README.md#34-话题时间线上的交互归属与话题池)确认交互归属。它回答两件事：一轮交互归入了哪个话题、排在第几轮，以及当时收下的原话是什么。即使从未写过进展、从未生成过记忆，也能按话题和位置读回，并在重启、写入中断或索引损坏之后得到相同的结果。
 
 **为什么单独保存**。短期存储把交互与进展、折叠、沉淀位置记在同一条话题日志里，追加一轮也要组装包含这些状态的完整读取值。要单独核对某一轮的归属与原话，需要一份只记话题、交互与它们的顺序，可以独立打开、独立重建的存储。
 
@@ -176,6 +176,8 @@ Profile 是全局的，不属于任何 Workspace，也没有可见性：agent �
 补读与重建共用同一套核对：每个话题只建立一次，交互与元信息只指向已经建立的话题，建立记录都属于本 Workspace，交互标识不重复，各话题的位置从 1 连续递增。文件中的重复行是错误，不当作调用方的重交忽略。补入的记录先同步落盘才启用。只有文件末尾没有换行的残行可以清除，而且要在它之前的记录全部通过核对之后；已有完整换行的坏记录报告它在文件中的位置，保留原文，停止恢复。
 
 读取时核对索引指向的原文：记录种类、交互标识、话题、位置与首次接收时间都要与索引一致，范围内的位置不能缺。不符时停止使用这份索引，从原始记录重建之后再读一次。
+
+**只取归属与完整回读**。按交互标识反查一轮有两种读法。完整回读按索引读出原文中的那一行，核对之后交回话题、位置、首次接收时间与原话。只问这一轮归入了哪个话题时，只读索引中的交互行，不读原文：无论命中与否，从原始文件读取的字节都是零，一轮再长也一样。它与写入时判断“是否已经写过”信任同一份通过打开核对的索引，能区分“没有收下”与读取失败（索引需要恢复而恢复失败时报告读取失败）；但它不核对原文，不能证明重交的内容与收下的一轮相同，那由追加时的完整比较负责。例如上面的 I₃，只取归属得到 X；要知道它排在第 2 轮、原话是什么，用完整回读。
 
 **必须守住的规则**。
 
@@ -312,6 +314,7 @@ Runtime 经书库的装配函数构造唯一的书库。Engine、Familiar 和应
 | 同步与对账失败的日志原因码 | `vector_index_sync_failed`、`vector_index_reconcile_failed`、`legacy_point_rewrite_failed` |
 | 话题时间线的话题、交互与时间线位置 | `Topic`、`TopicInteraction`（`core/models/topic.py`）；`Interaction`，事件的共同规则 `validate_event_order`（`core/models/interaction.py`） |
 | 话题时间线存储 | `TopicStore`、`TopicOverview`（`memory_library/topics/store.py`）；目录中的 `records.jsonl`、`topics.db` 与独占访问用的 `store.lock` |
+| 只取归属与完整回读 | `TopicStore.topic_of_interaction`（只读索引）、`TopicStore.lookup`（核对原文） |
 | 原始记录 | `encode_record`、`decode_record`、`RecordFile`、`TopicMetadataUpdate`（`topics/records.py`）；`format_version` 为 1，`kind` 为 `created`、`interaction`、`metadata` |
 | 索引 | `TopicIndex`（`topics/index.py`）；表 `topics`、`interactions` 与 `progress`（`first_record_sha256`、`indexed_offset`、`tail_sha256`、`topic_count`、`interaction_count`），格式版本在 `user_version` |
 | 话题时间线的错误 | `TopicConflictError`（`initial_metadata_differs`、`metadata_changed`、`interaction_differs`）、`ResourceUnavailableError`（`reason=busy`）、`WorkspaceMismatchError`、`StorageWriteError`（`stage` 为 `append`、`sync` 或 `index`，`record_may_be_written`）、`StorageReadError`（`stage=recover`、`reason=invalid_record`、`offset`） |
@@ -325,5 +328,5 @@ Runtime 经书库的装配函数构造唯一的书库。Engine、Familiar 和应
 - [向量索引](../../tests/unit/memory_library/mid_term/test_qdrant_vector_index.py)（投影与哈希）
 - [存量迁移](../../tests/unit/memory_library/mid_term/test_migration.py)
 - [真实 Qdrant 下的索引写入与检索](../../tests/integration/patchouli/test_qdrant_real_infra_local_mutation.py)（`real_infra`）
-- [话题时间线存储](../../tests/unit/memory_library/topics/test_store.py)（重交与冲突、位置、元信息更新、读取范围、独占访问）
+- [话题时间线存储](../../tests/unit/memory_library/topics/test_store.py)（重交与冲突、位置、只取归属、元信息更新、读取范围、独占访问）
 - [话题时间线的恢复与重建](../../tests/integration/memory_library/topics/test_store.py)（同步失败、补读尾部、重建、残行与坏行、被撕开的索引、读取的字节量）
