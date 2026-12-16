@@ -3,7 +3,7 @@ title: Plans
 status: current
 owner: project
 scope: plan-rules-and-navigation-by-maturity
-last_reviewed: 2026-12-15
+last_reviewed: 2026-12-16
 ---
 
 # Plans
@@ -20,7 +20,8 @@ last_reviewed: 2026-12-15
 
 ## 未成型（`draft`）
 
-- [话题系统的线上接入与短期记忆分离](./topic-short-term-separation.md) | 接入真实交互并迁移旧日志，话题换出后仍能写进展和沉淀
+- [话题系统的独立接入](./topic-system-integration.md) | 关闭记忆加工时，Controller 和外部 harness 仍能确认归属、交回原文并在重启后核对重发
+- [短期记忆的重新接入](./topic-short-term-separation.md) | 从独立时间线接续进展，话题换出后仍能补写并按条目回读原文
 - [话题历史的持续保存](./topic-history-preservation.md)：退役或丢弃后保留已有资料，重启后仍能识别重发并查回首次话题
 - [记忆生成的来源引用](./memory-generation-source-references.md)：按版本定位生成时的交互范围，核对实际引用的原话
 - [生成任务的材料引用与按需装配](./memory-generation-task-material.md)：接纳时固定取材范围，执行时按引用装配生成材料
