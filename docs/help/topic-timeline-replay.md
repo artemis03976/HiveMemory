@@ -7,11 +7,11 @@ code_paths:
   - scripts/replay/topics.py
   - src/hivememory_lab/replay/topics.py
   - src/hivememory/memory_library/topics/
-  - src/hivememory/patchouli/services/topic_runtime.py
+  - src/hivememory/patchouli/topics/state.py
 related_docs:
   - docs/patchouli/memory-library.md
   - docs/patchouli/README.md
-last_reviewed: 2026-12-16
+last_reviewed: 2026-12-17
 ---
 
 # 回查话题时间线
@@ -111,7 +111,7 @@ python scripts/replay/topics.py --dir $timeline --owner u1 --workspace w1 rebuil
 
 ## 3. 运行时回放
 
-`replay` 由维护者给定每一轮的话题。`runtime` 换一种问法：只给出路由选择，由 Patchouli 的话题运行时确认每一轮属于哪个话题，同时观察近期的话题池怎样变化（机制见 [Patchouli](../patchouli/README.md#34-话题时间线上的交互归属与话题池)第 3.4 节）。一次命令打开目录、构造一个运行时，按文件顺序处理全部操作：
+`replay` 由维护者给定每一轮的话题。`runtime` 换一种问法：只给出路由选择，由 Patchouli 话题系统的话题状态确认每一轮属于哪个话题（与线上用同一套确认、查询与接收），同时观察近期的话题池怎样变化（机制见 [Patchouli](../patchouli/README.md#34-话题时间线上的交互归属与话题池)第 3.4 节）。一次命令打开目录、为它构造一份话题状态，按文件顺序处理全部操作：
 
 ```powershell
 python scripts/replay/topics.py --dir $timeline --owner u1 --workspace w1 runtime --capacity 5 ops.jsonl
@@ -188,11 +188,11 @@ foreach ($group in "group1", "group2") {
 
 ## 5. 与线上实例的关系
 
-回放目录与线上实例的话题互不可见：线上实例的话题系统用同样格式的时间线，保存在自己数据根的话题目录中，回放目录不在其中；回放写下的话题不会出现在线上的话题池中，也不会生成记忆。`runtime` 用的是与线上相同的话题运行时，但在命令自己的线程上同步执行，不经过线上的话题线程，也不为新话题命名。工具不解析各个 harness 的原始会话记录，输入需要事先整理成上面的格式；把会话记录导入试验实例、经过真实话题路由的做法见[把历史会话记录导入试验实例的话题](./history-import.md)。
+回放目录与线上实例的话题互不可见：线上实例的话题系统用同样格式的时间线，保存在自己数据根的话题目录中，回放目录不在其中；回放写下的话题不会出现在线上的话题池中，也不会生成记忆。`runtime` 用的是与线上相同的话题状态，但在命令自己的线程上同步执行，不经过线上的话题运行时与话题线程，也不为新话题命名。工具不解析各个 harness 的原始会话记录，输入需要事先整理成上面的格式；把会话记录导入试验实例、经过真实话题路由的做法见[把历史会话记录导入试验实例的话题](./history-import.md)。
 
 ## 6. 参考
 
 - 入口：`scripts/replay/topics.py`；实现：`src/hivememory_lab/replay/topics.py`
 - 话题时间线存储：`src/hivememory/memory_library/topics/`
-- 话题运行时：`TopicRuntime`（`src/hivememory/patchouli/services/topic_runtime.py`）
+- 话题状态：`TopicState`（`src/hivememory/patchouli/topics/state.py`）
 - 测试：[回放工具](../../tests/integration/hivememory_lab/replay/test_topics.py)

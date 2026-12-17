@@ -12,7 +12,7 @@ related_contracts:
   - docs/contracts/subsystem-contracts.md
 related_docs:
   - docs/workspace/README.md
-last_reviewed: 2026-12-16
+last_reviewed: 2026-12-17
 ---
 
 # MemoryLibrary 与存储层
@@ -145,7 +145,7 @@ Profile 是全局的，不属于任何 Workspace，也没有可见性：agent �
 
 ### 1.6 话题时间线：独立保存的交互原文
 
-话题时间线存储不由书库装配：Patchouli 运行时的话题线程按 Workspace 打开它，任务进程与 Import Bus 交回的每一轮都写进这里，交互归属的确认、话题池与命名见[话题系统](./README.md#34-话题时间线上的交互归属与话题池)。开发者用的回放工具也在隔离目录中打开它（[回查话题时间线](../help/topic-timeline-replay.md)）。它回答两件事：一轮交互归入了哪个话题、排在第几轮，以及当时收下的原话是什么。即使从未写过进展、从未生成过记忆，也能按话题和位置读回，并在重启、写入中断或索引损坏之后得到相同的结果。
+话题时间线存储不由书库装配：Patchouli 的话题运行时在它的话题线程上按 Workspace 打开它（其他使魔与控制面只经局部总线请求话题能力，不直接打开话题库），任务进程与 Import Bus 交回的每一轮都写进这里，交互归属的确认、话题池与命名见[话题系统](./README.md#34-话题时间线上的交互归属与话题池)。开发者用的回放工具也在隔离目录中打开它（[回查话题时间线](../help/topic-timeline-replay.md)）。它回答两件事：一轮交互归入了哪个话题、排在第几轮，以及当时收下的原话是什么。即使从未写过进展、从未生成过记忆，也能按话题和位置读回，并在重启、写入中断或索引损坏之后得到相同的结果。
 
 **为什么单独保存**。短期存储把交互与进展、折叠、沉淀位置记在同一条话题日志里，追加一轮也要组装包含这些状态的完整读取值。要单独核对某一轮的归属与原话，需要一份只记话题、交互与它们的顺序，可以独立打开、独立重建的存储。
 
@@ -273,7 +273,7 @@ Qdrant 的 SDK 与连接错误在实际 I/O 处转换为中立的离线、读取
 
 - `storage`：Qdrant 地址、集合名、部署与启动参数；向量维度由嵌入模型决定；
 - `record_store.db_path`：记录系统的数据库文件，默认 `.hivememory/memory.db`，相对路径按工作目录（数据根）解析；
-- `perception.topic_dir`：话题时间线的根目录，每个 Workspace 一个子目录，默认 `.hivememory/topics`，相对路径按工作目录（数据根）解析；不由书库使用，由 Patchouli 的话题线程打开；`perception.max_resident_topics`：每个 Workspace 话题池的容量，默认 5；
+- `perception.topic_dir`：话题时间线的根目录，每个 Workspace 一个子目录，默认 `.hivememory/topics`，相对路径按工作目录（数据根）解析；不由书库使用，由 Patchouli 话题运行时的话题线程打开；`perception.max_resident_topics`：每个 Workspace 话题池的容量，默认 5；
 - `lifecycle.archiver.archive_dir`：旧版本冷归档的目录，只在一次性迁移时读取；`compression` 已没有读取方，为让既有配置继续合法而保留；
 - `artifacts`：artifact 根目录、摘要内联长度和各 builder 开关；**memory 版本记录组件关闭时内容 create/update 会失败**（Runtime 装配处输出启动诊断，既有读取与 lifecycle 更新不受影响）；
 - `agent_profiles.root_dir`：Agent Profile 文件的根目录，默认 `.hivememory/agent_profiles`，相对路径按工作目录（数据根）解析。
@@ -313,7 +313,7 @@ Runtime 经书库的装配函数构造唯一的书库。Engine、Familiar 和应
 | 索引重建中的检索错误 | `StorageOfflineError`，`details.reason=vector_index_rebuilding` |
 | 同步与对账失败的日志原因码 | `vector_index_sync_failed`、`vector_index_reconcile_failed`、`legacy_point_rewrite_failed` |
 | 话题时间线的话题、交互与时间线位置 | `Topic`、`TopicInteraction`（`core/models/topic.py`）；`Interaction`，事件的共同规则 `validate_event_order`（`core/models/interaction.py`） |
-| 话题时间线存储 | `TopicStore`、`TopicOverview`（含 `named`）（`memory_library/topics/store.py`）；目录中的 `records.jsonl`、`topics.db` 与独占访问用的 `store.lock`；目录名由 `workspace_directory_name`（`patchouli/services/topic_thread.py`）取完整归属的 SHA-256 前 32 个十六进制字符 |
+| 话题时间线存储 | `TopicStore`、`TopicOverview`（含 `named`）（`memory_library/topics/store.py`）；目录中的 `records.jsonl`、`topics.db` 与独占访问用的 `store.lock`；目录名由 `workspace_directory_name`（`patchouli/topics/runtime.py`）取完整归属的 SHA-256 前 32 个十六进制字符 |
 | 追加的结果与近期话题表 | `TopicStore.append` 返回（时间线位置，是否新增）；`TopicStore.recent_topic_ids`、`save_recent_topic_ids` |
 | 只取归属与完整回读 | `TopicStore.topic_of_interaction`（只读索引）、`TopicStore.lookup`（核对原文） |
 | 原始记录 | `encode_record`、`decode_record`、`RecordFile`、`TopicMetadataUpdate`（`topics/records.py`）；`format_version` 为 1，`kind` 为 `created`、`interaction`、`metadata` |
