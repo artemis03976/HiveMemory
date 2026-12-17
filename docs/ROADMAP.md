@@ -42,9 +42,9 @@ last_reviewed: 2026-12-16
 
 **[交互归属与话题池](./patchouli/README.md#34-话题时间线上的交互归属与话题池)也已在隔离目录中独立验证。** 同一组交错任务分别回放轮内确认与轮末首次确认：已确认的一轮即使中途换出，仍交回原话题，写回不刷新话题池，首次确认的时机决定话题何时换入（[运行时回放](./help/topic-timeline-replay.md#3-运行时回放)）。
 
-**第三步[话题系统的独立接入](./plans/topic-system-integration.md)已成型，尚未开始实施。** 线上仍由[短期存储](../src/hivememory/memory_library/short_term/store.py)保存交互。实施时在隔离开发实例暂停新进展、被动沉淀和 Agent 主动 WRITE / UPDATE，保全已接纳的任务与意图。开发实例从空的话题库开始，日常实例保持原版本，不升级、不迁移。合并以后，主线在中期生成重新接入之前不能为日常实例打包。
+**第三步[话题系统的独立接入](./plans/topic-system-integration.md)正在实施。** 线上仍由[短期存储](../src/hivememory/memory_library/short_term/store.py)保存交互。实施在 `dev/memory-redesign` 上进行，只要求话题接收链路能实际运行和验证，记忆加工与中期记忆在开发分支上断开装配。开发实例从空的话题库开始，日常实例保持原版本，不升级、不迁移，照常从 main 打包。
 
-验收时让 Controller 和外部 harness 经真实入口接入话题池与时间线，核对换出后迟交的第 13 轮、重启后的重发和下一轮路由。中期库启用时保留已有记忆的检索与读取，关闭时也要能接收原文。停用请求的结果见[开发实例的写入边界](./plans/topic-system-integration.md#33-暂停写入时调用方能看到什么)。
+验收时让 Controller 和外部 harness 经真实入口接入话题池与时间线，核对换出后迟交的第 13 轮、重启后的重发和下一轮路由。中期记忆的开关与记忆加工的暂停留作草稿[记忆层的开关与记忆加工的暂停](./plans/memory-layer-switch-and-processing-pause.md)，等各层的边界清楚后再定。
 
 **随后处理[短期记忆的重新接入](./plans/topic-short-term-separation.md)（草稿）。** 在中期生成关闭时，验证已换出的话题仍能从第 8 轮进展接着整理第 9～13 轮，离线后能补齐，按条目能回查依据。[普通换出后已有句柄的读取范围](./plans/topic-short-term-separation.md#阻塞问题)在恢复进展读取时决定，不阻塞话题接收。
 

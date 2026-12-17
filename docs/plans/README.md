@@ -12,15 +12,16 @@ last_reviewed: 2026-12-16
 
 ## 实施中（`active`）
 
-当前没有。
+- [话题系统的独立接入](./topic-system-integration.md) | Controller 和外部 harness 的交互直接写进话题时间线，确认归属、交回原文并在重启后核对重发
 
 ## 已成型（`planned`）
 
-- [话题系统的独立接入](./topic-system-integration.md) | 开发实例暂停记忆生成，Controller 和外部 harness 仍能确认归属、交回原文并在重启后核对重发
+当前没有。
 
 ## 未成型（`draft`）
 
 - [短期记忆的重新接入](./topic-short-term-separation.md) | 从独立时间线接续进展，话题换出后仍能补写并按条目回读原文
+- [记忆层的开关与记忆加工的暂停](./memory-layer-switch-and-processing-pause.md)：关闭一层记忆或暂停记忆加工时，交互照常接收，调用方的行为有统一的定义
 - [旧话题日志迁入话题时间线](./topic-log-migration.md)：日常实例升级时转换旧话题日志，旧话题能接续，旧轮次重发能核对首次结果
 - [话题历史的持续保存](./topic-history-preservation.md)：退役或丢弃后保留已有资料，重启后仍能识别重发并查回首次话题
 - [记忆生成的来源引用](./memory-generation-source-references.md)：按版本定位生成时的交互范围，核对实际引用的原话
