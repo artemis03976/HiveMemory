@@ -2,7 +2,7 @@
 
 驱动真实组件协作：
     TopicManagementService / InteractionSubmissionService → 本地总线（生产局部路由表）→
-    TopicFamiliar → TopicThread → 各 Workspace 的话题运行时与话题库（临时目录）
+    TopicFamiliar → TopicRuntime → 各 Workspace 的话题状态与话题库（临时目录）
 
 测试验证话题的全局身份、Workspace 归属校验、为一轮确认话题（确认已有话题、建立新话题）的
 可观察结果，以及读取选中话题不改变话题池。

@@ -4,9 +4,11 @@
 开始一次命名（同一话题已有一次在做时不再开始），不等它写完：
 
 1. 在话题线程上读话题当前的元信息与最初至多三轮原文；话题已经命名过（写过元信息更新）就结束。
-2. 在话题线程之外调用模型写出标题与摘要，模型调用不占用话题线程。
+2. 在话题线程之外调用模型写出标题与摘要，模型调用不占用话题线程，也不占交接名额。
 3. 回到话题线程，以第 1 步读到的标题与摘要为前提成组写入：期间元信息已被改动时这次结果作废，不覆盖
    新值；输出与原值完全相同时不写，话题仍算没有命名。
+
+第 1、3 步经话题运行时内部的交接执行：运行时关闭时先拒绝外部操作，命名的读写直到命名停止都照常接纳。
 
 命名不刷新话题的访问时间，不启动进展写作，换出也不取消它。没有配置模型时不命名；模型失败或作废时
 话题保持原样，后续新增的一轮会再次开始。命名的开始、写成与失败各发一个 ``topic.named`` 事件，事件
@@ -30,7 +32,7 @@ from hivememory.infrastructure.llm.base import ModelUsageTally, tally_model_usag
 if TYPE_CHECKING:
     from hivememory.core.models import TurnEvent, WorkspaceIdentity
     from hivememory.engines.perception.topic_writer import TopicWriter
-    from hivememory.patchouli.services.topic_thread import TopicThread
+    from hivememory.patchouli.topics.runtime import TopicRuntime
     from hivememory.patchouli.topics.state import TopicState
 
 logger = logging.getLogger(__name__)
@@ -39,16 +41,19 @@ _FAILURE_REASON = "topic_naming_failed"
 
 
 class TopicNaming:
-    """为还没命名的话题开始命名，并持有在途的命名直到关闭；规则见模块说明。"""
+    """为还没命名的话题开始命名，并持有在途的命名直到关闭；规则见模块说明。
+
+    由话题运行时建立并关闭，读写经 ``runtime`` 的内部交接执行。
+    """
 
     def __init__(
         self,
         *,
-        topic_thread: TopicThread,
+        runtime: TopicRuntime,
         topic_writer: TopicWriter | None,
         runtime_events: RuntimeEventPublisher | None = None,
     ) -> None:
-        self._thread = topic_thread
+        self._runtime = runtime
         self._writer = topic_writer
         self._events = (runtime_events or RuntimeEventPublisher(NullRuntimeEventSink())).scoped(
             subsystem="patchouli", component="topic_naming"
@@ -69,7 +74,7 @@ class TopicNaming:
         task.add_done_callback(lambda _done: self._running.pop(key, None))
 
     async def close(self) -> None:
-        """不再开始新的命名，取消在途的并等它们结束；系统停止时在关闭话题线程之前调用。"""
+        """不再开始新的命名，取消在途的并等它们结束；话题运行时关闭时在关闭各话题库之前调用。"""
         self._closed = True
         running = list(self._running.values())
         for task in running:
@@ -81,7 +86,7 @@ class TopicNaming:
         writer = self._writer
         assert writer is not None
         try:
-            material = await self._thread.run(
+            material = await self._runtime.run_internal(
                 workspace, lambda state: _naming_material(state, topic_id)
             )
         except Exception as error:
@@ -102,7 +107,7 @@ class TopicNaming:
         try:
             with tally_model_usage(model_usage):
                 title, summary = await writer.write_name(turns)
-            written = await self._thread.run(
+            written = await self._runtime.run_internal(
                 workspace,
                 lambda state: _write_name(
                     state, topic_id, seen_title, seen_summary, title, summary

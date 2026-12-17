@@ -73,9 +73,8 @@ from hivememory.patchouli.runtime.bridge import PatchouliBridge, PatchouliPublic
 from hivememory.patchouli.runtime.bus import PatchouliBus
 from hivememory.patchouli.services.agent_profiles import resolve_agent_profile
 from hivememory.patchouli.services.retrieval import RetrievalFamiliar
-from hivememory.patchouli.services.topic_naming import TopicNaming
-from hivememory.patchouli.services.topic_thread import TopicThread
 from hivememory.patchouli.services.topics import TopicFamiliar
+from hivememory.patchouli.topics.runtime import TopicRuntime
 from hivememory.workspace.capability.actor.memory import ActorMemoryService
 from hivememory.workspace.capability.root.agent_profiles import RootAgentProfileService
 from hivememory.workspace.capability.root.memory import RootMemoryService
@@ -247,10 +246,9 @@ async def wired(tmp_path):
         PatchouliLocalRoutes.TOPIC_RECORD_GENERATED_MEMORIES, AsyncMock(return_value=None)
     )
 
-    topic_thread = TopicThread(tmp_path / "topics", pool_capacity=4)
-    topic_naming = TopicNaming(topic_thread=topic_thread, topic_writer=None)
-    topic_familiar = TopicFamiliar(topic_thread=topic_thread, naming=topic_naming)
-    await topic_thread.start()
+    topic_runtime = TopicRuntime(tmp_path / "topics", pool_capacity=4)
+    topic_familiar = TopicFamiliar(runtime=topic_runtime)
+    await topic_runtime.start()
     local_bus.register(
         PatchouliLocalRoutes.TOPIC_RECEIVE_INTERACTION, topic_familiar.receive_interaction
     )
@@ -316,9 +314,7 @@ async def wired(tmp_path):
             root_tasks=root_tasks,
         )
     finally:
-        await topic_familiar.close()
-        await topic_naming.close()
-        await topic_thread.close()
+        await topic_runtime.close()
         await controller.stop()
         runtime.close()
         access.gateway.close()
