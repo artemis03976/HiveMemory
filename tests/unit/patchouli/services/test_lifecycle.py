@@ -67,9 +67,7 @@ class TestLifecycleFamiliar:
             stack.index.fail_with = None
             familiar = self._make_familiar(
                 lifecycle=lifecycle,
-                memory_lib=MemoryLibrary(
-                    short_term=Mock(), mid_term=stack.store, agent_profiles=Mock()
-                ),
+                memory_lib=MemoryLibrary(mid_term=stack.store, agent_profiles=Mock()),
             )
 
             await familiar.run_gardening_once()

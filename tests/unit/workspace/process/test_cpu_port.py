@@ -26,6 +26,7 @@ from hivememory.core.models import (
     PayloadLayer,
     WorkspaceIdentity,
 )
+from hivememory.core.models.interaction import turn_reply_text
 from hivememory.core.models.model_definition import ModelSelection
 from hivememory.core.protocol.gateway import GatewayDecisionOutcome
 from hivememory.gateway.contracts import GatewayPublicRoutes
@@ -258,7 +259,9 @@ async def test_no_actor_operations_still_executes_cpu_and_submits() -> None:
 
     assert done["status"] == "completed"
     assert done["final_text"] == "无操作权限也完成"
-    assert [call["payload"].reply_text for call in stub.submissions] == ["无操作权限也完成"]
+    assert [turn_reply_text(call["interaction"].turn_events) for call in stub.submissions] == [
+        "无操作权限也完成"
+    ]
     assert cpu.finished is True
 
 

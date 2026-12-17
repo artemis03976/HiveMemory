@@ -19,11 +19,9 @@ from hivememory.engines.artifacts import ArtifactEngine
 from hivememory.memory_library import (
     ArtifactStore,
     MemoryLibrary,
-    ShortTermMemoryStore,
 )
 from hivememory.memory_library.agent_profiles import AgentProfileStore
 from hivememory.memory_library.artifacts.filesystem import FilesystemArtifactStorageAdapter
-from hivememory.memory_library.short_term.jsonl_storage import JsonlShortTermStorage
 from hivememory.patchouli.application.memory_management_service import MemoryManagementService
 from hivememory.patchouli.contracts.local_routes import PatchouliLocalRoutes
 from hivememory.patchouli.contracts.memory_management import MemoryEdit
@@ -56,7 +54,6 @@ async def edit_route(tmp_path):
         )
         library = MemoryLibrary(
             agent_profiles=AgentProfileStore(tmp_path / "agent_profiles"),
-            short_term=ShortTermMemoryStore(JsonlShortTermStorage(tmp_path / "topics")),
             mid_term=mid_term,
             artifact_store=artifact_store,
         )

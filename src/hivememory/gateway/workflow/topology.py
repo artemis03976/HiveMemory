@@ -172,14 +172,14 @@ def build_gateway_workflow(
                 timeout_ms=topic_router_config.timeout_ms,
                 fallback=_continue_previous_topic,
             ),
-            GatewayWorkflowStep(
-                step_id="routed_topic_preparation",
-                select_input=_select_routed_topic_input,
-                invoke=invoke_routed_topic,
-                project=lambda output: {"routed_topic_data": output},
-                timeout_ms=context_config.routed_topic_timeout_ms,
-                fallback=lambda _selected, _error: {"routed_topic_data": None},
-            ),
+        ),
+        routed_topic_step=GatewayWorkflowStep(
+            step_id="routed_topic_preparation",
+            select_input=_select_routed_topic_input,
+            invoke=invoke_routed_topic,
+            project=lambda output: {"routed_topic_data": output},
+            timeout_ms=context_config.routed_topic_timeout_ms,
+            fallback=lambda _selected, _error: {"routed_topic_data": None},
         ),
         simple_chat_defaults_step=GatewayWorkflowStep(
             step_id="simple_chat_defaults",

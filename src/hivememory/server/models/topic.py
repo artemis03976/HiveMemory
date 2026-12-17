@@ -81,28 +81,41 @@ class TopicTurnExcerptResponse(BaseModel):
 
 
 class ActiveTopicResponse(BaseModel):
-    """活跃 Topic 的 HTTP 表示。"""
+    """活跃 Topic 的 HTTP 表示。
+
+    累计 token、未沉淀标志、进展记录与未整理轮次来自记忆加工；没有记忆加工提供它们时为 ``null``，
+    表示此刻不可用，不表示零条或已经处理完。
+    """
 
     topic_id: str
     topic_title: str
     topic_summary: str = ""
     last_turn: TopicLastTurnResponse | None = None
     block_count: int = Field(default=0, description="话题收到的交互轮数")
-    total_tokens: int = Field(default=0, description="话题全部交互的 token 估算之和")
+    total_tokens: int | None = Field(
+        default=None, description="话题全部交互的 token 估算之和；不可用时为 null"
+    )
     model_used: str = Field(
         default="",
         description="最近 run 使用的模型展示名，空字符串表示尚未运行",
     )
     last_update: float = Field(description="话题最近一次写入的 Unix 时间戳（秒）")
-    has_unsettled_interactions: bool = Field(
-        description="话题是否有还没有沉淀为长期记忆的交互；没有时话题停下也不会再触发沉淀"
+    has_unsettled_interactions: bool | None = Field(
+        description=(
+            "话题是否有还没有沉淀为长期记忆的交互；没有时话题停下也不会再触发沉淀；不可用时为 null"
+        )
     )
-    progress_record: list[TopicProgressEntryResponse] = Field(
-        description="话题的进展记录，按写下的顺序；还没有写过一条时为空"
+    progress_record: list[TopicProgressEntryResponse] | None = Field(
+        description="话题的进展记录，按写下的顺序；还没有写过一条时为空列表，不可用时为 null"
     )
-    unrecorded_turn_count: int = Field(description="进展记录还没有覆盖到的交互轮数")
-    unrecorded_turns: list[TopicTurnExcerptResponse] = Field(
-        description="还没有整理的交互中最近至多 3 轮的节选，按轮次先后；用户消息与回复各截到 200 个字符"
+    unrecorded_turn_count: int | None = Field(
+        description="进展记录还没有覆盖到的交互轮数；不可用时为 null"
+    )
+    unrecorded_turns: list[TopicTurnExcerptResponse] | None = Field(
+        description=(
+            "还没有整理的交互中最近至多 3 轮的节选，按轮次先后；用户消息与回复各截到 200 个字符；"
+            "不可用时为 null"
+        )
     )
 
     @classmethod
@@ -119,11 +132,19 @@ class ActiveTopicResponse(BaseModel):
             model_used=snapshot.model_used,
             last_update=snapshot.last_update,
             has_unsettled_interactions=snapshot.has_unsettled_interactions,
-            progress_record=TopicProgressEntryResponse.from_record(snapshot.progress_record),
+            progress_record=(
+                None
+                if snapshot.progress_record is None
+                else TopicProgressEntryResponse.from_record(snapshot.progress_record)
+            ),
             unrecorded_turn_count=snapshot.unrecorded_turn_count,
-            unrecorded_turns=[
-                TopicTurnExcerptResponse.from_domain(turn) for turn in snapshot.unrecorded_turns
-            ],
+            unrecorded_turns=(
+                None
+                if snapshot.unrecorded_turns is None
+                else [
+                    TopicTurnExcerptResponse.from_domain(turn) for turn in snapshot.unrecorded_turns
+                ]
+            ),
         )
 
 

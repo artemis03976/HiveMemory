@@ -44,10 +44,7 @@ from hivememory.gateway.contracts import GatewayPublicRoutes
 from hivememory.i18n import Language
 from hivememory.mcp_server import create_mcp_server
 from hivememory.patchouli.contracts import PatchouliRoutes
-from hivememory.patchouli.contracts.interaction_submission import (
-    InteractionStatus,
-    InteractionSubmitResult,
-)
+from hivememory.patchouli.contracts.interaction_submission import InteractionSubmitResult
 from hivememory.system.access import (
     LOCAL_ADAPTER,
     SYSTEM_PRINCIPAL_ID,
@@ -97,7 +94,8 @@ class _Patchouli:
 
     话题池中只有 ``topic-1``（属于 u1 的默认 Workspace，进展记录有一条）。
 
-    话题准备把新话题建立为 ``topic-prepared``；提交的交互立即以请求的话题应用。
+    话题准备把新话题建立为 ``topic-prepared`` 并记下这一轮的归属；提交的交互立即写进提交的目标，
+    归属查询答出确认过或写成的话题。
     """
 
     def __init__(self, bus: GlobalSystemBus) -> None:
@@ -117,6 +115,7 @@ class _Patchouli:
         self.citations: list[object] = []
         self.applied_topics: dict[str, str] = {}
         self.prepared_topics: list[str] = []
+        self.placements: dict[str, str] = {}
         self.admission = install_intent_admission(bus)
         bus.register(PatchouliRoutes.MEMORY_RETRIEVE, self._retrieve)
         bus.register(PatchouliRoutes.MEMORY_RETRIEVE_BY_ALIASES, self._retrieve_by_aliases)
@@ -125,7 +124,7 @@ class _Patchouli:
         bus.register(PatchouliRoutes.TOPIC_GET_DATA, self._get_topic)
         bus.register(PatchouliRoutes.PREPARE_TOPIC, self._prepare_topic)
         bus.register(PatchouliRoutes.INTERACTION_SUBMIT, self._submit_interaction)
-        bus.register(PatchouliRoutes.INTERACTION_STATUS, self._interaction_status)
+        bus.register(PatchouliRoutes.TOPIC_OF_INTERACTION, self._topic_of_interaction)
 
     async def settle(self, pending_alias: str, intent_id: str, memory: MemoryAtom) -> None:
         """生成完成：保存正式记忆并发布结算事件。"""
@@ -162,24 +161,24 @@ class _Patchouli:
             return None
         return topic
 
-    async def _prepare_topic(self, *, target_topic_id, **kwargs):
+    async def _prepare_topic(self, *, interaction_id, target_topic_id, **kwargs):
         topic_id = "topic-prepared" if target_topic_id == "NEW_TOPIC" else target_topic_id
         self.prepared_topics.append(topic_id)
+        self.placements[interaction_id] = topic_id
         return topic_id
 
-    async def _submit_interaction(self, *, interaction_id, requested_topic_id, **kwargs):
-        self.applied_topics[interaction_id] = requested_topic_id
+    async def _submit_interaction(self, *, interaction, target_topic_id, **kwargs):
+        self.applied_topics[interaction.interaction_id] = target_topic_id
+        self.placements.setdefault(interaction.interaction_id, target_topic_id)
         return InteractionSubmitResult(
-            interaction_id=interaction_id, state="succeeded", topic_id=requested_topic_id
+            interaction_id=interaction.interaction_id,
+            topic_id=target_topic_id,
+            appended=True,
+            new_topic=False,
         )
 
-    async def _interaction_status(self, *, interaction_id, **kwargs):
-        topic_id = self.applied_topics.get(interaction_id)
-        if topic_id is None:
-            return None
-        return InteractionStatus(
-            interaction_id=interaction_id, state="succeeded", topic_id=topic_id
-        )
+    async def _topic_of_interaction(self, *, interaction_id, **kwargs):
+        return self.placements.get(interaction_id)
 
 
 class _Gateway:

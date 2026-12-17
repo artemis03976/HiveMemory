@@ -43,6 +43,7 @@ _HTTP_ERROR_TEXT_ZH = {
     "workspace.session.closed": "会话服务已关闭",
     "workspace.resource.not_found": "资源不存在或不可访问",
     "workspace.resource.unavailable": "服务当前不可用，请稍后重试",
+    "workspace.topic.conflict": "同一轮交互已经以不同的内容收下，首次收下的记录保留，这次没有写入",
     "memory.field.invalid": "记忆字段不符合要求，请检查输入",
     "workspace.agent_profile.invalid": "Agent 的标识或字段不符合要求，请检查输入",
     "workspace.agent_profile.exists": "同名的 Agent 已经存在，请更换标识",
@@ -60,7 +61,7 @@ _HTTP_ERROR_TEXT_ZH = {
     "patchouli.topic.busy": "话题正在处理，请稍后重试",
     "patchouli.topic.settle_rejected": "沉淀材料暂未被生成队列接纳，话题内容已保留，可重试",
     "import_bus.unavailable": "导入暂时无法完成，请保留该轮并稍后重发",
-    "import_bus.apply_failed": "导入的轮次在应用时失败，重发时会重新路由并再次提交",
+    "import_bus.apply_failed": "导入的轮次没有写成，失败与环境无关，重发不会改变结果",
     "workspace.asset.not_found": "附件不存在或已失效",
     "workspace.asset.expired": "附件已失效，请重新上传",
     "workspace.asset.not_ready": "附件尚未就绪",
@@ -153,6 +154,10 @@ _HTTP_ERROR_TEXT_EN = {
     "workspace.session.closed": "The session service is closed",
     "workspace.resource.not_found": "The resource does not exist or is not accessible",
     "workspace.resource.unavailable": "The service is unavailable right now; try again later",
+    "workspace.topic.conflict": (
+        "This turn was already received with different content; the first record is kept and "
+        "nothing was written this time"
+    ),
     "memory.field.invalid": "The memory fields are invalid; check the input",
     "workspace.agent_profile.invalid": "The agent id or fields are invalid; check the input",
     "workspace.agent_profile.exists": "An agent with this id already exists; choose another id",
@@ -178,7 +183,8 @@ _HTTP_ERROR_TEXT_EN = {
     ),
     "import_bus.unavailable": "The import cannot complete right now; keep the turn and resend later",
     "import_bus.apply_failed": (
-        "The imported turn failed while being applied; resending routes and submits it again"
+        "The imported turn was not written for a reason unrelated to the environment; resending "
+        "does not change that"
     ),
     "workspace.asset.not_found": "The attachment does not exist or has expired",
     "workspace.asset.expired": "The attachment has expired; upload it again",

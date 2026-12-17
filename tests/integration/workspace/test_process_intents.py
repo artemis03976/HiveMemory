@@ -199,7 +199,7 @@ async def test_process_terminal_status_preserves_dispatched_intents(make_chain, 
     ((intent, scope),) = chain.admission.submissions
     assert (intent.topic_id, scope.actor_identity) == ("topic-new", ACTOR)
     assert [
-        (submission["requested_topic_id"], submission["payload"].outcome)
+        (submission["target_topic_id"], submission["interaction"].outcome)
         for submission in chain.patchouli.submissions
     ] == [("topic-new", status)]
     current = chain.runtime.intents.get(submitted[0].pending_alias, workspace)
@@ -281,7 +281,7 @@ async def test_searches_reads_runs_and_calls_do_not_determine_the_topic(make_cha
     # 预检索与 SEARCH 都到达了检索路由，操作确实执行过。
     assert len(chain.patchouli.retrievals) == 2
     assert chain.patchouli.prepared_topics == []
-    assert [s["requested_topic_id"] for s in chain.patchouli.submissions] == ["NEW_TOPIC"]
+    assert [s["target_topic_id"] for s in chain.patchouli.submissions] == ["NEW_TOPIC"]
 
 
 @pytest.mark.asyncio

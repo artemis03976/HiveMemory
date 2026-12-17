@@ -574,7 +574,7 @@ def process_chain():
     async def profile(*_args, **_kwargs):
         return OMNI_DOLL_PROFILE
 
-    async def submit(*, identity_scope, interaction_id, requested_topic_id, **_kwargs):
+    async def submit(*, identity_scope, interaction, target_topic_id, **_kwargs):
         assert chain.cpu.finished
         assert identity_scope.actor_identity == _SYSTEM
         assert identity_scope.workspace_identity == access.default_workspace
@@ -583,9 +583,12 @@ def process_chain():
                 await chain.cpu.operation_entry.execute(
                     ResolveReferencesRequest(("missing",)), thread=handle
                 )
-        chain.submitted.append(interaction_id)
+        chain.submitted.append(interaction.interaction_id)
         return InteractionSubmitResult(
-            interaction_id=interaction_id, state="succeeded", topic_id=requested_topic_id
+            interaction_id=interaction.interaction_id,
+            topic_id=target_topic_id,
+            appended=True,
+            new_topic=False,
         )
 
     PatchouliTurnStub().install(bus)

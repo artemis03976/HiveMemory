@@ -84,11 +84,11 @@ async def import_turn(
     Agent，只在本次调用内使用；认证前不组装 ``IdentityScope``。导入本身由
     Import Bus 服务以系统的 root 工作 actor 执行。
 
-    确认表示交互已经应用。状态码区分是否可重试：校验失败、principal 或
+    确认表示交互已经写进话题时间线。状态码区分是否可重试：校验失败、principal 或
     Agent 缺失、Agent 为 ``system``、请求体过大、凭据无效与准入失败不可
-    重试；认证网关关闭、Gateway 暂不可用、提交队列拥塞与等待应用超时返回
-    503，连接器保留该轮稍后重发；应用失败返回 500，连接器有限次重发，重发时
-    重新路由并再次提交。
+    重试；认证网关关闭、Gateway 暂不可用、话题线程满额、话题存储故障与等待到期
+    返回 503，连接器保留该轮稍后重发；同一轮的内容与已收下的不同返回 422，连接器
+    记下拒绝后继续；与环境无关的失败返回 500，连接器有限次重发后放弃这一轮。
     """
     principal_id = resolve_principal_claim(x_principal_id)
     claims = resolve_request_identity_claims(selection, require_agent=True, agent_id=body.agent_id)

@@ -17,18 +17,21 @@ if TYPE_CHECKING:
     from hivememory.core.models import (
         ActorIdentity,
         AgentProfile,
+        Interaction,
         LogicalBlock,
         MemoryAccessPolicy,
         MemoryAtom,
         MemoryType,
         TopicData,
         TopicFold,
+        TopicRecentInteractions,
         TopicSnapshot,
         WorkspaceIdentity,
     )
     from hivememory.core.models.pending import PendingAtomMaterializeTask
     from hivememory.engines.perception.models import TopicSettleMaterial
     from hivememory.engines.retrieval.models import RetrievalQuery
+    from hivememory.patchouli.contracts.interaction_submission import InteractionSubmitResult
     from hivememory.patchouli.contracts.memory_management import MemoryListPage
     from hivememory.patchouli.contracts.memory_tasks import (
         MemoryGenerationAdmission,
@@ -243,21 +246,43 @@ class PatchouliLocalRoutes:
         """Profile 解析的唯一实现：内置 Profile、按 agent_id 读取文件与三种失败原因。"""
         raise NotImplementedError  # 仅声明签名，不执行此函数。
 
+    @route("topic.receive_interaction")
+    async def TOPIC_RECEIVE_INTERACTION(
+        interaction: Interaction,
+        target_topic_id: str | None,
+        *,
+        belong_to: WorkspaceIdentity,
+    ) -> InteractionSubmitResult:
+        """把一轮交互交给话题，返回实际所在的话题与这次是否新增。
+
+        这一轮已有归属时沿用，否则按 ``target_topic_id`` 首次确认；时间线按交互标识追加或核对重交。
+        调用方停止等待不撤回已经交出的接收。
+        """
+        raise NotImplementedError  # 仅声明签名，不执行此函数。
+
     @route("topic.prepare")
     async def TOPIC_PREPARE(
+        interaction_id: str,
         target_topic_id: str,
         user_message: str,
         belong_to: WorkspaceIdentity,
     ) -> str:
-        """确保目标短期话题存在（建新话题时池满，先让最久没用的话题退役），返回真实 topic_id。
+        """为一轮确认话题，返回真实 topic_id；这一轮已有归属时沿用，不再按选择确认。
 
-        ``user_message`` 是这一轮的用户消息，建新话题时作为它的摘要。
+        ``user_message`` 是这一轮的用户消息，建新话题时作为它的初始请求。
         """
         raise NotImplementedError  # 仅声明签名，不执行此函数。
 
     @route("topic.get")
     async def TOPIC_GET(topic_id: str, *, belong_to: WorkspaceIdentity) -> TopicData | None:
         """读取短期话题上下文（纯读，无访问追踪副作用）。"""
+        raise NotImplementedError  # 仅声明签名，不执行此函数。
+
+    @route("topic.get_recent_interactions")
+    async def TOPIC_GET_RECENT_INTERACTIONS(
+        topic_id: str, *, belong_to: WorkspaceIdentity, recent_limit: int
+    ) -> TopicRecentInteractions | None:
+        """读取话题元信息与最近至多 ``recent_limit`` 轮交互（纯读，不改变话题池）。"""
         raise NotImplementedError  # 仅声明签名，不执行此函数。
 
     @route("topic.get_generated_memories")
@@ -271,7 +296,7 @@ class PatchouliLocalRoutes:
     async def TOPIC_OF_INTERACTION(
         interaction_id: str, *, belong_to: WorkspaceIdentity
     ) -> str | None:
-        """收下这一轮交互的话题标识；只认日志还在的话题，找不到时为空值。"""
+        """这一轮已经确认或已经写成的话题标识；找不到时为空值。"""
         raise NotImplementedError  # 仅声明签名，不执行此函数。
 
     @route("topic.record_generated_memories")
@@ -313,7 +338,7 @@ class PatchouliLocalRoutes:
     async def TOPIC_LIST_ACTIVE(
         *, belong_to: WorkspaceIdentity, include_empty: bool = False, sort_by_recency: bool = True
     ) -> tuple[TopicSnapshot, ...]:
-        """列出指定用户的话题快照（短期检索入口）。"""
+        """列出话题池中的话题快照。"""
         raise NotImplementedError  # 仅声明签名，不执行此函数。
 
     @route("topic.settle_and_retire")
@@ -379,8 +404,10 @@ class PatchouliLocalRoutes:
         MEMORY_TASK_WAIT_MANY,
         MEMORY_TASK_WAIT_ALL,
         GET_AGENT_PROFILE,
+        TOPIC_RECEIVE_INTERACTION,
         TOPIC_PREPARE,
         TOPIC_GET,
+        TOPIC_GET_RECENT_INTERACTIONS,
         TOPIC_GET_GENERATED_MEMORIES,
         TOPIC_OF_INTERACTION,
         TOPIC_RECORD_GENERATED_MEMORIES,

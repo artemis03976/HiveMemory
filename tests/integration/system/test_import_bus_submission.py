@@ -1,12 +1,14 @@
-"""Import Bus、真实交互队列与感知存储之间的身份拆分、查重、新话题标题与生成材料回归。
+"""Import Bus、Patchouli 话题服务与话题时间线之间的身份拆分、查重与新话题标题回归。
 
 真实协作：统一认证网关与操作授权者、``ImportBusService``、编排器与 root 交互
-提交 API、Patchouli 的公开提交服务、内存提交队列与 ``PerceptionFamiliar``；
+提交 API、Patchouli 的交互提交服务与话题管理服务，经本地总线连到的话题使魔、话题线程与话题库；
 Gateway 的分析在本次协作边界之外，以确定性的决定代替。
 
 导入由系统执行：Import Bus 服务以系统自身的 principal 认证 system 并 root
 授权；交互的发起者是参与导入的 Agent，归属是目标 Workspace。
 """
+
+from contextlib import AsyncExitStack
 
 import pytest
 
@@ -15,56 +17,41 @@ from hivememory.config.app import HiveMemoryConfig
 from hivememory.core.access import CallerPrincipal
 from hivememory.core.constants import SYSTEM_AGENT_ID
 from hivememory.core.errors import AdmissionDeniedError, OperationDeniedError
-from hivememory.core.models import ActorIdentity
+from hivememory.core.models import ActorIdentity, final_assistant_message
 from hivememory.core.protocol.gateway import (
     GatewayDecision,
     GatewayDecisionOutcome,
     IntentType,
     RetrievalPlan,
 )
-from hivememory.engines.perception.memory_perception_engine import MemoryPerceptionEngine
 from hivememory.gateway.contracts import GatewayPublicRoutes
-from hivememory.memory_library.short_term.jsonl_storage import JsonlShortTermStorage
-from hivememory.memory_library.short_term.store import ShortTermMemoryStore
-from hivememory.patchouli.application import InteractionSubmissionService
 from hivememory.patchouli.contracts import PatchouliRoutes
-from hivememory.patchouli.control.interaction_submission import InteractionSubmissionQueue
-from hivememory.patchouli.runtime.bus import PatchouliBus
-from hivememory.patchouli.services.topic_working_set import TopicWorkingSet
-from hivememory.prompts.transcript.generation import GenerationTranscriptBuilder
 from hivememory.system.access import LOCAL_ADAPTER, SYSTEM_PRINCIPAL_ID
 from hivememory.system.application.import_bus_service import ImportBusService
 from hivememory.system.services.import_bus import ImportBusIngestor, ImportedTurn
 from hivememory.workspace.capability.root.interaction import RootInteractionService
 from hivememory.workspace.capability.root.topic import RootTopicService
-from tests.helpers.topics import make_topic_services
+from tests.helpers.topics import open_topic_services
 from tests.helpers.workspace import (
     make_access_composition,
     make_actor_access_record,
+    make_identity_scope,
     make_workspace_identity,
 )
 
 
 @pytest.mark.asyncio
-async def test_imported_turn_applies_once_in_target_workspace_as_a_new_topic(tmp_path):
-    """空白名单的 Agent 导入一轮：真实感知只应用一次，保留归属与发起者；新话题以这一轮的
-    用户消息作摘要。"""
+async def test_imported_turn_is_written_once_in_target_workspace_as_a_new_topic(tmp_path):
+    """空白名单的 Agent 导入一轮：话题时间线只收下一次，保留归属与参与者；新话题以这一轮的
+    用户消息作摘要，事件原样保存。"""
     config = HiveMemoryConfig()
-    config.patchouli.perception.engine.fold_token_threshold = 999999
-    store = ShortTermMemoryStore(JsonlShortTermStorage(tmp_path / "topics"))
-    perception = make_topic_services(
-        engine=MemoryPerceptionEngine(config=config.patchouli.perception.engine),
-        store=store,
-        working_set=TopicWorkingSet(),
-        bus=PatchouliBus(),
-        config=config.patchouli.perception,
-    ).perception
-    queue = InteractionSubmissionQueue(perception.receive_interaction)
-    submissions = InteractionSubmissionService(interaction_queue=queue)
+    stack = AsyncExitStack()
+    services = await stack.enter_async_context(open_topic_services(tmp_path / "topics"))
+    topics, submissions = services.topics, services.submissions
     bus = GlobalSystemBus()
     bus.register(PatchouliRoutes.INTERACTION_SUBMIT, submissions.submit_interaction)
-    bus.register(PatchouliRoutes.INTERACTION_STATUS, submissions.interaction_status)
-    bus.register(PatchouliRoutes.INTERACTION_WAIT, submissions.wait_interaction)
+    bus.register(PatchouliRoutes.TOPIC_OF_INTERACTION, topics.topic_of_interaction)
+    bus.register(PatchouliRoutes.PREPARE_TOPIC, topics.prepare_topic)
 
     async def gateway(**kwargs):
         return GatewayDecisionOutcome(
@@ -130,30 +117,38 @@ async def test_imported_turn_applies_once_in_target_workspace_as_a_new_topic(tmp
         actor = await composition.authenticate(agent_id="claude_code")
         return await service.import_turn(turn, actor=actor, target_workspace=workspace)
 
+    scope = make_identity_scope(user_id="u1")
     try:
-        await queue.start()
         first = await import_once()
-        await queue.drain_all()
         resent = await import_once()
-        await queue.drain_all()
+        [snapshot] = await topics.list_active_topics(identity_scope=scope)
+        data = await topics.get_topic_data(
+            identity_scope=scope, topic_id=first.topic_id, recent_limit=10
+        )
     finally:
-        await queue.stop()
+        await stack.aclose()
 
     assert (first.status, resent.status) == ("accepted", "duplicate")
-    [topic] = store.list_by_workspace(workspace)
-    assert (topic.topic_title, topic.topic_summary) == ("新建话题", "测试挂了")
-    [block] = topic.interactions
-    # 交互由 system 提交，记下的发起者仍是参与导入的 Agent。
-    assert block.turn.identity == ActorIdentity(user_id="u1", agent_id="claude_code")
-    assert block.user_message == "测试挂了"
-    assert block.reply_text == "已修复断言"
-    # 经 MCP 的读取与 Alice 的 READ 同形：生成视图列出所读的 alias，不渲染取回的记忆。
-    generation = GenerationTranscriptBuilder()
-    transcript = generation.build_transcript(generation.build_context([block]))
-    assert "READ: fact_a, fact_b" in transcript
-    assert "已有记忆正文" not in transcript
-    # 子 Agent 交回的消息随这一轮进入生成材料，不混入回复正文。
-    assert "[Subagent]: 子 Agent 的报告：断言比较的是旧字段" in transcript
+    assert snapshot.topic_id == first.topic_id
+    assert (snapshot.topic_title, snapshot.topic_summary) == ("新建话题", "测试挂了")
+    [placed] = data.interactions
+    interaction = placed.interaction
+    # 交互由 system 提交，记下的参与者仍是参与导入的 Agent，来源会话是外部会话。
+    assert interaction.identity == ActorIdentity(user_id="u1", agent_id="claude_code")
+    assert interaction.session_id == "session-1"
+    assert interaction.turn_events[0].content == "测试挂了"
+    # 子 Agent 交回的消息留在这一轮的事件里，不混入回复正文。
+    assert final_assistant_message(interaction.turn_events) == "已修复断言"
+    assert [event.kind for event in interaction.turn_events] == [
+        "user_message",
+        "tool_call",
+        "tool_call",
+        "subagent_message",
+        "assistant_message",
+    ]
+    # 经 MCP 的读取与 Alice 的 READ 同形：所读的 alias 随调用保存。
+    read_call = interaction.turn_events[2]
+    assert (read_call.verb, read_call.targets) == ("READ", ("fact_a", "fact_b"))
 
 
 @pytest.mark.asyncio

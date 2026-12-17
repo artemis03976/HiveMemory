@@ -126,10 +126,10 @@ _ROUTED_CASES = [
             ("participant", ActorIdentity(user_id="u1", agent_id="test_agent")),
             ("payload", make_interaction_payload()),
             ("interaction_id", "import_1"),
+            ("session_id", "session-1"),
             ("origin", "import_bus"),
             ("topic", "topic-1"),
         ),
-        prior_routes=(PatchouliRoutes.INTERACTION_STATUS,),
     ),
     _Case(
         "topic",
@@ -169,7 +169,7 @@ _CASES = [*_ROUTED_CASES, _UPLOAD_CASE]
 class _OwnerBoundary:
     """资源 owner 与 Gateway 的外部替身；记录收到的请求并提供管理服务所需的领域结果。
 
-    进度查询回答“未接纳”，提交交互因此继续提交；话题准备确认 ``topic-1``。
+    话题准备确认 ``topic-1``。
     """
 
     def __init__(self, bus: GlobalSystemBus) -> None:
@@ -184,8 +184,6 @@ class _OwnerBoundary:
         async def handle(*args, **kwargs):
             scope = kwargs.get("identity_scope")
             self.accepted.append((route, scope))
-            if route == PatchouliRoutes.INTERACTION_STATUS:
-                return None
             if route == PatchouliRoutes.PREPARE_TOPIC:
                 return "topic-1"
             if route in {
@@ -346,6 +344,7 @@ _PASSIVE_ROUTING_CASES = [
             ("participant", ActorIdentity(user_id="u1", agent_id="test_agent")),
             ("payload", make_interaction_payload()),
             ("interaction_id", "import_1"),
+            ("session_id", "session-1"),
             ("origin", "import_bus"),
             ("topic", _PASSIVE_TURN),
         ),

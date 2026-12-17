@@ -34,6 +34,7 @@ from hivememory.core.errors import (
     StorageOfflineError,
     StorageReadError,
     StorageWriteError,
+    TopicConflictError,
     WorkspaceMismatchError,
 )
 from hivememory.i18n.http_errors import get_http_error_text
@@ -134,6 +135,7 @@ _DOMAIN_ERRORS: dict[type[Exception], tuple[int, str]] = {
     ResourceNotFoundError: (404, "workspace.resource.not_found"),
     ResourceNotVisibleError: (404, "workspace.resource.not_found"),
     ResourceUnavailableError: (503, "workspace.resource.unavailable"),
+    TopicConflictError: (422, "workspace.topic.conflict"),
     InvalidMemoryFieldError: (422, "memory.field.invalid"),
     InvalidAgentProfileError: (422, "workspace.agent_profile.invalid"),
     AgentProfileExistsError: (409, "workspace.agent_profile.exists"),
@@ -192,6 +194,7 @@ _REASON_ALLOWLIST: dict[type[Exception], frozenset[str]] = {
     ),
     WorkspaceMismatchError: frozenset({"target_workspace_not_resident", "target_owner_mismatch"}),
     ResourceUnavailableError: frozenset({"lifecycle_unavailable"}),
+    TopicConflictError: frozenset({"interaction_differs"}),
     MemoryAliasConflictError: frozenset(
         {"alias_occupied", "alias_reserved", "alias_candidates_exhausted"}
     ),
@@ -200,7 +203,13 @@ _REASON_ALLOWLIST: dict[type[Exception], frozenset[str]] = {
     ),
     AssetOperationConflictError: frozenset({"store_closed"}),
     ImportBusUnavailableError: frozenset(
-        {"gateway_unavailable", "queue_unavailable", "apply_pending", "shutting_down"}
+        {
+            "gateway_unavailable",
+            "capacity_rejected",
+            "topic_storage_unavailable",
+            "apply_pending",
+            "shutting_down",
+        }
     ),
 }
 

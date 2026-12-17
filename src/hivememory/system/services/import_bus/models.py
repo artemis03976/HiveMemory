@@ -227,9 +227,8 @@ ImportTurnStatus = Literal["accepted", "duplicate", "skipped"]
 class ImportTurnResult:
     """一次导入的结果：接纳、重复或因没有输出而跳过。
 
-    ``topic_id`` 原样取自交互提交的结局：这一轮已经应用时是它实际所在的话题，不论是这次
-    提交的还是此前已接纳的；跳过的轮次没有提交，此前接纳的结局超出提交队列的保留窗口时
-    也查不到，两者都为空。
+    ``topic_id`` 原样取自交互提交的结果：这一轮实际所在的话题，不论是这次写成的还是此前已经
+    收下的；跳过的轮次没有提交，为空。
     """
 
     status: ImportTurnStatus

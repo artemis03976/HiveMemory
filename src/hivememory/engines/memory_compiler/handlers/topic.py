@@ -48,7 +48,7 @@ def _render_index(topic: TopicData, language: str | None) -> str:
         lines.append(
             _text("index_unrecorded", language).format(count=snapshot.unrecorded_turn_count)
         )
-        for turn in snapshot.unrecorded_turns:
+        for turn in snapshot.unrecorded_turns or ():
             lines.append(
                 _text("index_unrecorded_turn", language).format(
                     turn_number=turn.turn_number, user=turn.user, assistant=turn.assistant

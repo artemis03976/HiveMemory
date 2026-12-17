@@ -30,6 +30,7 @@ from hivememory.core.errors import (
     StorageOfflineError,
     StorageReadError,
     StorageWriteError,
+    TopicConflictError,
     WorkspaceMismatchError,
 )
 from hivememory.i18n import Language, set_language
@@ -70,6 +71,7 @@ from hivememory.workspace.contracts.errors import (
         (ResourceNotFoundError, 404, "workspace.resource.not_found"),
         (ResourceNotVisibleError, 404, "workspace.resource.not_found"),
         (ResourceUnavailableError, 503, "workspace.resource.unavailable"),
+        (TopicConflictError, 422, "workspace.topic.conflict"),
         (InvalidMemoryFieldError, 422, "memory.field.invalid"),
         (MemoryAliasConflictError, 409, "workspace.memory.alias_conflict"),
         (
@@ -142,7 +144,12 @@ def test_domain_errors_keep_http_categories_without_diagnostics(error_type, stat
         ),
         (AssetOperationConflictError(details={"reason": "store_closed"}), 503, "store_closed"),
         (ImportBusUnavailableError(reason="gateway_unavailable"), 503, "gateway_unavailable"),
-        (ImportBusUnavailableError(reason="queue_unavailable"), 503, "queue_unavailable"),
+        (ImportBusUnavailableError(reason="capacity_rejected"), 503, "capacity_rejected"),
+        (
+            ImportBusUnavailableError(reason="topic_storage_unavailable"),
+            503,
+            "topic_storage_unavailable",
+        ),
         (ImportBusUnavailableError(reason="shutting_down"), 503, "shutting_down"),
         (OperationDeniedError(details={"reason": "actor_not_admitted"}), 403, "actor_not_admitted"),
         (
@@ -156,6 +163,8 @@ def test_domain_errors_keep_http_categories_without_diagnostics(error_type, stat
             "target_owner_mismatch",
         ),
         (OperationDeniedError(details={"reason": "secret-token"}), 403, None),
+        (TopicConflictError(details={"reason": "interaction_differs"}), 422, "interaction_differs"),
+        (TopicConflictError(details={"reason": "metadata_changed"}), 422, None),
     ],
 )
 def test_only_declared_reasons_cross_http_boundary(error, status, reason):

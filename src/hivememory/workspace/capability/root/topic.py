@@ -1,13 +1,12 @@
 """root Topic API：话题列表、沉淀并退役、删除，以及为一轮确定话题；每次调用在入口 root 授权一次。
 
 确定话题服务于写入派发：任务进程按 Gateway 的决定确认已有话题，或在第一次写入时建立新话题；
-外部 harness 的一轮没有任务进程，在方法内以 PASSIVE_MEMORY 路由。
+外部 harness 的一轮没有任务进程，在方法内先查这一轮已有的归属，未知时才以 PASSIVE_MEMORY 路由。
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from typing import TYPE_CHECKING, overload
+from typing import TYPE_CHECKING
 
 from hivememory.patchouli.contracts import PatchouliRoutes
 from hivememory.patchouli.contracts.topic_management import (
@@ -25,16 +24,6 @@ if TYPE_CHECKING:
     from hivememory.core.models import TopicSnapshot, WorkspaceIdentity
     from hivememory.core.protocol.gateway import GatewayDecision
     from hivememory.workspace.authorization import WorkspaceOperationAuthorizer
-
-_NEW_TOPIC = "NEW_TOPIC"
-
-
-@dataclass(frozen=True)
-class DeterminedTopic:
-    """为一轮确定的话题：真实话题标识，以及它是否为这一轮新建。"""
-
-    topic_id: str
-    is_new: bool
 
 
 class RootTopicService:
@@ -94,27 +83,6 @@ class RootTopicService:
             topic_id=topic_id,
         )
 
-    @overload
-    async def determine_topic(
-        self,
-        *,
-        target_workspace: WorkspaceIdentity,
-        interaction_id: str,
-        topic_source: GatewayDecision,
-        user_message: str,
-        actor: WorkingActor,
-    ) -> DeterminedTopic: ...
-
-    @overload
-    async def determine_topic(
-        self,
-        *,
-        target_workspace: WorkspaceIdentity,
-        interaction_id: str,
-        topic_source: PassiveTurnRouting,
-        actor: WorkingActor,
-    ) -> DeterminedTopic | None: ...
-
     async def determine_topic(
         self,
         *,
@@ -123,29 +91,23 @@ class RootTopicService:
         topic_source: GatewayDecision | PassiveTurnRouting,
         actor: WorkingActor,
         user_message: str = "",
-    ) -> DeterminedTopic | None:
-        """以 root 授权为一轮确认或建立话题，返回真实话题；不检索。
+    ) -> str:
+        """以 root 授权为一轮确认或建立话题，返回真实话题标识；不检索。
 
-        外部交互（``PassiveTurnRouting``）先查这一轮的进度：已应用的返回它实际所在的话题；
-        仍在应用的返回 ``None``，这时重新路由会让写入与这一轮落在不同的话题；否则以
-        PASSIVE_MEMORY 路由。
-
-        已有话题确认存在并刷新驻留；``NEW_TOPIC`` 时建立（池满时先退役最久没用的话题），
-        以这一轮的用户消息作摘要：外部交互取它的 ``message``，按 Gateway 的决定时由调用方
-        以 ``user_message`` 给出。Gateway 与话题准备的异常原样传出。
+        这一轮已有归属时沿用，不再按选择确认。外部交互（``PassiveTurnRouting``）先查这一轮的
+        归属，已知时直接返回，未知时才以 PASSIVE_MEMORY 路由；按 Gateway 的决定时由调用方以
+        ``user_message`` 给出这一轮的用户消息，作为新话题的初始请求。Gateway 与话题确认的异常
+        原样传出。
         """
         scope = self._authorizer.authorize_root(actor, target_workspace)
         if isinstance(topic_source, PassiveTurnRouting):
-            status = await self._global_bus.request(
-                PatchouliRoutes.INTERACTION_STATUS,
+            known = await self._global_bus.request(
+                PatchouliRoutes.TOPIC_OF_INTERACTION,
                 identity_scope=scope,
                 interaction_id=interaction_id,
             )
-            # 只有已应用的轮次带实际所在的话题。
-            if status is not None and status.topic_id is not None:
-                return DeterminedTopic(topic_id=status.topic_id, is_new=False)
-            if status is not None and status.state == "pending":
-                return None
+            if known is not None:
+                return known
             decision = await route_passive_turn(
                 self._global_bus,
                 scope,
@@ -155,14 +117,13 @@ class RootTopicService:
             user_message = topic_source.message
         else:
             decision = topic_source
-        is_new = decision.target_topic_id == _NEW_TOPIC
-        topic_id = await self._global_bus.request(
+        return await self._global_bus.request(
             PatchouliRoutes.PREPARE_TOPIC,
             identity_scope=scope,
+            interaction_id=interaction_id,
             target_topic_id=decision.target_topic_id,
             user_message=user_message,
         )
-        return DeterminedTopic(topic_id=topic_id, is_new=is_new)
 
 
-__all__ = ["DeterminedTopic", "RootTopicService"]
+__all__ = ["RootTopicService"]

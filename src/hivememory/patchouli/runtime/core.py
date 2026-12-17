@@ -3,11 +3,16 @@
 
 定位：记忆域 Runtime 宿主 与 State Manager (状态管理器)
 职责：
-    - 管理 Perception/Retrieval/Generation/Lifecycle 使魔与生成协调器
+    - 装配话题系统（话题线程、话题命名与话题使魔）与 Agent Profile 存储
+    - 管理 Retrieval/Generation/Lifecycle 使魔与生成协调器
     - 基础设施初始化（存储、Reranker），持有组合根注入的 Librarian LLM
-    - 引擎构建（Perception、Generation、Lifecycle、Retrieval）
+    - 引擎构建（Generation、Lifecycle、Retrieval）
     - 持有 Patchouli local bus 与内部能力路由
     - 提供模型预热与空闲卸载、health、shutdown drain 等运行时能力
+
+记忆系统重设计期间，构造时只装配话题系统与 Agent Profile 存储，不调用中期记忆与记忆生成的装配
+（``_init_infrastructure``、``_build_engines``、``_register_services``）：存储、模型、书库、使魔与
+生成任务控制都不创建，相应的内部路由没有挂载。
 
 架构定位：
     PatchouliRuntime 是记忆域的能力运行环境宿主，
@@ -20,9 +25,7 @@
     │  PatchouliSystem (The Facility)         │
     │                                         │
     │  PatchouliRuntime                       │
-    │      ├── PerceptionFamiliar             │
-    │      ├── TopicLifecycle                 │
-    │      ├── TopicMaintenance               │
+    │      ├── TopicFamiliar                  │
     │      ├── RetrievalFamiliar              │
     │      ├── GenerationFamiliar             │
     │      ├── GenerationCoordinator          │
@@ -47,7 +50,7 @@ from hivememory.components.work_queue import (
 from hivememory.config.patchouli import LLMSummaryWriterConfig, PatchouliConfig
 from hivememory.config.shared import SharedConfig
 from hivememory.infrastructure.model_service import ModelLoadState
-from hivememory.patchouli.contracts.local_routes import PatchouliLocalRoutes
+from hivememory.memory_library.agent_profiles import AgentProfileStore
 from hivememory.patchouli.control.memory_change_publisher import MemoryChangePublisher
 from hivememory.patchouli.control.memory_generation.saved_work import (
     RestoredWorkReport,
@@ -55,7 +58,6 @@ from hivememory.patchouli.control.memory_generation.saved_work import (
 )
 from hivememory.patchouli.control.pending_atom_settler import PendingAtomSettler
 from hivememory.patchouli.runtime.bus import PatchouliBus
-from hivememory.patchouli.runtime.models import RestoredTopicPoolReport
 from hivememory.patchouli.runtime.route_bindings import build_patchouli_route_bindings
 from hivememory.patchouli.runtime.shutdown_drain import (
     restore_completed_severity,
@@ -65,26 +67,21 @@ from hivememory.patchouli.runtime.shutdown_drain import (
     summarize_restore_result,
     summarize_shutdown_drain_failure,
     summarize_shutdown_drain_result,
-    summarize_topic_pool_restore,
-    topic_pool_restore_completed_severity,
-    topic_pool_restore_completed_status,
 )
+from hivememory.patchouli.services.topic_naming import TopicNaming
+from hivememory.patchouli.services.topic_thread import TopicThread
+from hivememory.patchouli.services.topics import TopicFamiliar
 
 if TYPE_CHECKING:
-    from hivememory.core.models import TopicData
     from hivememory.infrastructure.llm.base import BaseLLMService, LLMRequestParams
     from hivememory.infrastructure.model_service import SingletonModelService
     from hivememory.infrastructure.rerank import FastEmbedRerankerService
     from hivememory.memory_library import MemoryLibrary
-    from hivememory.memory_library.short_term.topic_log import TopicRetiredRecord
     from hivememory.patchouli.control.memory_generation import MemoryGenerationCoordinator
     from hivememory.patchouli.service import PatchouliService
     from hivememory.patchouli.services.lifecycle import LifecycleFamiliar
     from hivememory.patchouli.services.memory_generation import MemoryGenerationFamiliar
-    from hivememory.patchouli.services.perception import PerceptionFamiliar
     from hivememory.patchouli.services.retrieval import RetrievalFamiliar
-    from hivememory.patchouli.services.topic_lifecycle import TopicLifecycle
-    from hivememory.patchouli.services.topic_maintenance import TopicMaintenance
 
 logger = logging.getLogger(__name__)
 
@@ -92,9 +89,6 @@ logger = logging.getLogger(__name__)
 class _PatchouliServices(TypedDict, total=False):
     """``_register_services`` 装配的内部服务；按键取值即得对应类型。"""
 
-    perception: PerceptionFamiliar
-    topic_lifecycle: TopicLifecycle
-    topic_maintenance: TopicMaintenance
     retrieval: RetrievalFamiliar
     generation: MemoryGenerationFamiliar
     generation_coordinator: MemoryGenerationCoordinator
@@ -105,11 +99,11 @@ class PatchouliRuntime:
     """
     帕秋莉运行时 (Patchouli Runtime) - v4.0
 
-    记忆域运行时装配根，管理感知、检索、生成、生命周期等内部服务。
+    记忆域运行时装配根，管理话题、检索、生成、生命周期等内部服务。
 
     职责:
         - 基础设施初始化 (storage, embedding, reranker)；LLM 由组合根注入
-        - 引擎构建 (perception, generation, lifecycle, retrieval)
+        - 引擎构建 (generation, lifecycle, retrieval)
         - 服务注册与持有
         - 持有 Patchouli local bus 与内部能力路由
         - 承担 shutdown drain 运行时行为
@@ -140,7 +134,7 @@ class PatchouliRuntime:
         self._shared_config = shared_config
         self._runtime_events = runtime_events or RuntimeEventPublisher(NullRuntimeEventSink())
         # Librarian LLM：共享服务与组件请求参数由组合根注入；缺少任一项时
-        # 记忆抽取以 No-Op 运行，沉淀不折叠，话题也不写进展记录、不命名。
+        # 记忆抽取以 No-Op 运行，沉淀不折叠，话题也不命名。
         self._llm_service = llm_service
         self._llm_params = llm_params
         # 进程级唯一 WorkspaceAssetStore 的只读 reader：供记忆生成
@@ -148,20 +142,31 @@ class PatchouliRuntime:
         self._workspace_asset_reader = workspace_asset_reader
         self._local_bus = PatchouliBus()
         self._pending_atom_settler = PendingAtomSettler(self._local_bus)
-        self._local_routes_registered = False
+        self._local_routes: list[str] = []
         self._shutdown_drain_started = False
-        # 读回话题池时已经退役、最后一次沉淀没有完成的话题，等生成队列启动后重新发起。
-        self._retired_topics_to_resettle: list[tuple[TopicData, TopicRetiredRecord]] = []
 
-        # 1. 初始化基础设施
-        self._init_infrastructure()
-
-        # 2. 构建引擎
-        self._engines: dict[str, Any] = self._build_engines()
-
-        # 3. 注册微服务
+        # 记忆系统重设计期间不装配中期记忆与记忆生成：基础设施初始化、引擎构建与微服务注册都不
+        # 调用，存储、模型、书库、使魔与生成任务控制都不创建。
+        self._engines: dict[str, Any] = {}
         self._services: _PatchouliServices = {}
-        self._register_services()
+
+        self.agent_profiles = AgentProfileStore(Path(patchouli_config.agent_profiles.root_dir))
+
+        # 话题系统：全部 Workspace 的话题读写交给同一个话题线程，话题使魔经本地路由提供话题用例。
+        self.topic_thread = TopicThread(
+            self.topic_dir,
+            pool_capacity=self._patchouli_config.perception.max_resident_topics,
+        )
+        self.topic_naming = TopicNaming(
+            topic_thread=self.topic_thread,
+            topic_writer=self._build_topic_writer(),
+            runtime_events=self._runtime_events,
+        )
+        self.topics = TopicFamiliar(
+            topic_thread=self.topic_thread,
+            naming=self.topic_naming,
+            runtime_events=self._runtime_events,
+        )
 
         logger.info("PatchouliRuntime 帕秋莉运行时初始化完成")
 
@@ -171,27 +176,24 @@ class PatchouliRuntime:
 
     @property
     def local_routes_registered(self) -> bool:
-        return self._local_routes_registered
+        return bool(self._local_routes)
 
     @property
     def pending_atom_settler(self) -> PendingAtomSettler:
         return self._pending_atom_settler
 
     def mount_local_routes(self, service: PatchouliService) -> None:
-        if self._local_routes_registered:
+        if self._local_routes:
             return
 
         for route, handler in build_patchouli_route_bindings(self, service):
             self._local_bus.register(route, handler)
-        self._local_routes_registered = True
+            self._local_routes.append(route)
 
     def unmount_local_routes(self) -> None:
-        if not self._local_routes_registered:
-            return
-
-        for route in PatchouliLocalRoutes.ALL:
+        for route in self._local_routes:
             self._local_bus.unregister(route)
-        self._local_routes_registered = False
+        self._local_routes = []
 
     def list_local_routes(self) -> list[str]:
         return self._local_bus.list_routes()
@@ -334,60 +336,8 @@ class PatchouliRuntime:
 
     @property
     def topic_dir(self) -> Path:
-        """短期话题日志所在的目录；相对路径按工作目录（数据根）解析。"""
+        """话题时间线的根目录；相对路径按工作目录（数据根）解析。"""
         return Path(self._patchouli_config.perception.topic_dir)
-
-    async def restore_topic_pool(self) -> RestoredTopicPoolReport:
-        """重放话题日志，读回话题池；在挂载公开路由与接收交互之前调用。
-
-        没有退役的话题回到存储与驻留；已经退役、最后一次沉淀没有完成的话题留待
-        :meth:`resettle_retired_topics` 在生成队列启动之后重新发起。
-        """
-        observer = RuntimeOperationObserver(
-            self._runtime_events,
-            subsystem="patchouli",
-            component="patchouli_runtime",
-            operation_key="patchouli.restore_topic_pool",
-            operation_name="restore_topic_pool",
-            operation_kind="startup",
-        )
-
-        async def restore() -> RestoredTopicPoolReport:
-            loaded = self.memory_library.short_term.load()
-            self.topic_lifecycle.restore_topics(loaded.topics)
-            self._retired_topics_to_resettle = loaded.retired
-            return RestoredTopicPoolReport(
-                restored=len(loaded.topics),
-                retired=len(loaded.retired),
-                rejected=len(loaded.rejected_files),
-            )
-
-        report: RestoredTopicPoolReport = await observer.observe(
-            restore,
-            summarize=summarize_topic_pool_restore,
-            completed_status=topic_pool_restore_completed_status,
-            completed_severity=topic_pool_restore_completed_severity,
-        )
-        if report.restored or report.retired or report.rejected:
-            logger.info(
-                "已从日志读回话题池: restored=%d, retired=%d, rejected=%d",
-                report.restored,
-                report.retired,
-                report.rejected,
-            )
-        return report
-
-    async def resettle_retired_topics(self) -> None:
-        """重新发起读回时已退役、最后一次沉淀没有完成的话题的沉淀；在生成队列启动之后调用。"""
-        retired, self._retired_topics_to_resettle = self._retired_topics_to_resettle, []
-        if not retired:
-            return
-        resubmitted = await self.topic_lifecycle.resettle_retired_topics(retired)
-        logger.info(
-            "已重新发起退役话题的最后一次沉淀: retired=%d, resubmitted=%d",
-            len(retired),
-            resubmitted,
-        )
 
     @property
     def record_store_path(self) -> Path:
@@ -496,7 +446,6 @@ class PatchouliRuntime:
             )
 
         return build_memory_library(
-            topic_dir=self.topic_dir,
             record_store_path=self.record_store_path,
             legacy_archive_dir=self.legacy_archive_dir,
             agent_profiles_dir=Path(self._patchouli_config.agent_profiles.root_dir),
@@ -511,12 +460,10 @@ class PatchouliRuntime:
         """
         构建所有引擎，返回字典统一管理
 
-        包含：perception, generation, lifecycle, retrieval, artifact
+        包含：generation, lifecycle, retrieval, artifact
         """
-        # 生成引擎先装配：它决定沉淀是否按目录读取、一次性沉淀是否折叠，感知引擎据此装配折叠。
         return {
             "generation": self._build_generation_engine(),
-            "perception": self._build_perception_engine(),
             "lifecycle": self._build_lifecycle_engine(),
             "retrieval": self._build_retrieval_engine(),
             "artifact": self._build_artifact_engine(),
@@ -542,22 +489,8 @@ class PatchouliRuntime:
 
         return RetrievalEngine(retriever=retriever, reranker=reranker, config=config)
 
-    def _build_perception_engine(self):
-        """[私有构建器] 组装 Perception 引擎
-
-        Engine 不持有 Store / Queue 等运行时状态；编排依赖（话题的写作者、WorkingSet、Store）由
-        PerceptionFamiliar 持有。一次性沉淀要折叠时，它持有折叠摘要的写作者，提供完整的折叠。
-        """
-        from hivememory.engines.perception import MemoryPerceptionEngine
-
-        return MemoryPerceptionEngine(
-            config=self._patchouli_config.perception.engine,
-            transcript_config=self._patchouli_config.generation.transcript,
-            fold_summary_writer=self._build_settlement_fold_summary_writer(),
-        )
-
     def _build_topic_writer(self):
-        """[私有构建器] 写进展记录与命名的话题写作者；折叠摘要不用模型、或没有配置模型时为 None。
+        """[私有构建器] 给话题命名的话题写作者；折叠摘要不用模型、或没有配置模型时为 None。
 
         与用模型写的折叠摘要用同一个模型与时限。
         """
@@ -574,22 +507,6 @@ class PatchouliRuntime:
             self._llm_service,
             self._llm_params,
             timeout_seconds=summary_writer.summary_timeout_seconds,
-            transcript_config=self._patchouli_config.generation.transcript,
-        )
-
-    def _build_settlement_fold_summary_writer(self):
-        """[私有构建器] 一次性沉淀折叠时写摘要的写作者；馆长沉淀或提取器关闭时为 None，不折叠。
-
-        写法沿用感知配置中的 ``summary_writer``。
-        """
-        from hivememory.engines.perception import create_fold_summary_writer
-
-        if not self._settlement_folds:
-            return None
-        return create_fold_summary_writer(
-            self._patchouli_config.perception.engine.summary_writer,
-            self._llm_service,
-            self._llm_params,
             transcript_config=self._patchouli_config.generation.transcript,
         )
 
@@ -713,8 +630,7 @@ class PatchouliRuntime:
         """
         注册微服务到运行时
 
-        当前注册：perception、topic_lifecycle、topic_maintenance、retrieval、generation、
-        generation_coordinator、lifecycle。
+        当前注册：retrieval、generation、generation_coordinator、lifecycle。
         MemoryGenerationTaskController 通过 local bus 请求生成执行，不再注入馆长本体。
         """
         from hivememory.patchouli.control.memory_generation import (
@@ -724,11 +640,7 @@ class PatchouliRuntime:
         )
         from hivememory.patchouli.services.lifecycle import LifecycleFamiliar
         from hivememory.patchouli.services.memory_generation import MemoryGenerationFamiliar
-        from hivememory.patchouli.services.perception import PerceptionFamiliar
         from hivememory.patchouli.services.retrieval import RetrievalFamiliar
-        from hivememory.patchouli.services.topic_lifecycle import TopicLifecycle
-        from hivememory.patchouli.services.topic_maintenance import TopicMaintenance
-        from hivememory.patchouli.services.topic_working_set import TopicWorkingSet
 
         self._services["retrieval"] = RetrievalFamiliar(
             engine=self._engines["retrieval"],
@@ -773,54 +685,10 @@ class PatchouliRuntime:
             ),
         )
 
-        # 感知、话题的生命周期与话题的维护共用同一份话题存储与驻留记录。
-        perception_config = self._patchouli_config.perception
-        topic_store = self.memory_library.short_term
-        working_set = TopicWorkingSet(max_resident=perception_config.max_resident_topics)
-        topic_lifecycle = TopicLifecycle(
-            store=topic_store,
-            working_set=working_set,
-            bus=self._local_bus,
-            config=perception_config,
-            runtime_events=self._runtime_events,
-        )
-        topic_maintenance = TopicMaintenance(
-            topic_writer=self._build_topic_writer(),
-            store=topic_store,
-            working_set=working_set,
-            config=perception_config,
-            runtime_events=self._runtime_events,
-        )
-        self._services["topic_lifecycle"] = topic_lifecycle
-        self._services["topic_maintenance"] = topic_maintenance
-        self._services["perception"] = PerceptionFamiliar(
-            engine=self._engines["perception"],
-            store=topic_store,
-            working_set=working_set,
-            lifecycle=topic_lifecycle,
-            maintenance=topic_maintenance,
-            runtime_events=self._runtime_events,
-        )
-
         self._services["lifecycle"] = LifecycleFamiliar(
             lifecycle_engine=self._engines["lifecycle"],
             memory_library=self.memory_library,
         )
-
-    @property
-    def perception_familiar(self) -> PerceptionFamiliar:
-        """访问感知使魔服务。"""
-        return self._services["perception"]
-
-    @property
-    def topic_lifecycle(self) -> TopicLifecycle:
-        """访问话题的生命周期：沉淀、退役、腾位置、删除与启动读回。"""
-        return self._services["topic_lifecycle"]
-
-    @property
-    def topic_maintenance(self) -> TopicMaintenance:
-        """访问话题的维护：写进展记录与命名。"""
-        return self._services["topic_maintenance"]
 
     @property
     def retrieval_familiar(self) -> RetrievalFamiliar:

@@ -60,6 +60,7 @@ class GatewayRuntime:
         if context_provider is None:
             context_provider = GlobalBusGatewayContextProvider(
                 global_bus=global_bus,
+                routed_topic_turn_limit=config.user_query_analysis.context_block_limit,
                 include_empty_topics=config.context_preparation.include_empty_topics,
             )
         if topic_router is None:

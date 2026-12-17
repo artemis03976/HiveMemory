@@ -3,18 +3,15 @@
 from __future__ import annotations
 
 import asyncio
-import time
 
 import pytest
 
 from hivememory.config.gateway import UserQueryAnalysisConfig
 from hivememory.core.errors import ModelProviderError
 from hivememory.core.models import (
-    ActorIdentity,
-    LogicalBlock,
-    TopicData,
-    TopicFold,
-    TopicProgressEntry,
+    Topic,
+    TopicInteraction,
+    TopicRecentInteractions,
     TurnEvent,
 )
 from hivememory.core.protocol.gateway import IntentType
@@ -23,51 +20,44 @@ from hivememory.engines.gateway.query_understanding import (
     QueryUnderstandingError,
 )
 from tests.helpers.llm import DEFAULT_LLM_PARAMS, ScriptedLLMService
-from tests.helpers.sessions import make_logical_block
+from tests.helpers.sessions import make_interaction
 from tests.helpers.workspace import make_identity_scope
 
 
-def _progress_entry(text: str, *covered: LogicalBlock, covered_until: int) -> TopicProgressEntry:
-    last = covered[-1].turn
-    return TopicProgressEntry(
-        text=text,
-        from_turn_id=covered[0].turn.turn_id,
-        to_turn_id=last.turn_id,
-        to_event_seq=last.turn_events[-1].sequence,
-        covered_until=covered_until,
-        written_at=time.time(),
+def _routed_topic(*interactions) -> TopicRecentInteractions:
+    """选中话题的背景：话题元信息与按位置递增的几轮交互。"""
+    return TopicRecentInteractions(
+        topic=Topic(
+            topic_id="topic-1",
+            workspace_identity=make_identity_scope(user_id="u1").workspace_identity,
+            created_at=1.0,
+            topic_title="Docker 部署",
+            topic_summary="排查 Docker 部署问题",
+        ),
+        interactions=tuple(
+            TopicInteraction(
+                topic_id="topic-1",
+                position=position,
+                received_at=float(position),
+                interaction=interaction,
+            )
+            for position, interaction in enumerate(interactions, 1)
+        ),
     )
 
 
-def _build_topic_data() -> TopicData:
-    """一个折叠过、写过两条进展记录的话题：只有最近一轮没有折叠，它的回复有两条助手正文。"""
-    now = time.time()
-    identity = ActorIdentity(agent_id="omni_doll", user_id="u1")
-    folded = make_logical_block("容器启动就退出", "看一下日志", identity=identity)
-    latest = make_logical_block(
-        turn_events=[
-            TurnEvent(kind="user_message", sequence=0, content="那个报错怎么修？"),
-            TurnEvent(kind="assistant_message", sequence=1, content="先查一下日志"),
-            TurnEvent(kind="assistant_message", sequence=2, content="可以增加内存限制"),
-        ],
-        identity=identity,
-    )
-    return TopicData(
-        topic_id="topic-1",
-        workspace_identity=make_identity_scope(user_id="u1").workspace_identity,
-        topic_title="Docker 部署",
-        topic_summary="排查 Docker 部署问题",
-        interactions=(folded, latest),
-        folds=(
-            TopicFold(
-                folded_block_ids=(folded.block_id,), summary="已定位到内存溢出", folded_at=now
-            ),
+def _build_topic_data() -> TopicRecentInteractions:
+    """读到两轮的话题：最近一轮的回复有两条助手正文。"""
+    return _routed_topic(
+        make_interaction("i-1", "容器启动就退出", "看一下日志"),
+        make_interaction(
+            "i-2",
+            turn_events=[
+                TurnEvent(kind="user_message", sequence=0, content="那个报错怎么修？"),
+                TurnEvent(kind="assistant_message", sequence=1, content="先查一下日志"),
+                TurnEvent(kind="assistant_message", sequence=2, content="可以增加内存限制"),
+            ],
         ),
-        progress_record=(
-            _progress_entry("定位到容器内存溢出", folded, covered_until=1),
-            _progress_entry("决定把内存限制提高到 2G", latest, covered_until=2),
-        ),
-        last_update=now,
     )
 
 
@@ -101,10 +91,10 @@ async def test_analyze_parses_shared_result_and_renders_context() -> None:
 
 
 @pytest.mark.asyncio
-async def test_topic_context_has_the_latest_progress_entry_and_no_fold_summary() -> None:
-    """话题背景是 <routed_topic> 中的话题元素：标识与标题在属性里，子元素依次是话题摘要、最近
-    一条进展记录与交互记录最近几轮，正文都按 context_text_limit 从开头截断，回复只取最后一条
-    助手消息，截掉了内容的地方写上截断提示；折叠摘要与更早的进展记录不在其中。"""
+async def test_topic_context_clips_summary_and_latest_turns() -> None:
+    """话题背景是 <routed_topic> 中的话题元素：标识与标题在属性里，子元素依次是话题摘要与最近几轮，
+    正文都按 context_text_limit 从开头截断，回复只取最后一条助手消息，截掉了内容的地方写上截断
+    提示；没有进展记录。"""
     llm = ScriptedLLMService('{"intent_type":"RAG","rewritten_query":"重写结果"}')
     engine = QueryUnderstandingEngine(
         config=UserQueryAnalysisConfig(context_block_limit=1, context_text_limit=6),
@@ -119,7 +109,6 @@ async def test_topic_context_has_the_latest_progress_entry_and_no_fold_summary()
         "<routed_topic>\n"
         '<topic id="topic-1" title="Docker 部署">\n'
         "<summary>排查 Docker 部署问题</summary>\n"
-        "<latest_progress>决定把内存限(已截断)</latest_progress>\n"
         "<recent_turns>\n"
         '<turn n="1">\n'
         "<user>那个报错怎么(已截断)</user>\n<assistant>可以增加内存(已截断)</assistant>\n"
@@ -128,21 +117,23 @@ async def test_topic_context_has_the_latest_progress_entry_and_no_fold_summary()
         "</topic>\n"
         "</routed_topic>"
     ) in system_prompt
-    assert "已定位到内存溢出" not in system_prompt
-    assert "定位到容器内存溢出" not in system_prompt
 
 
 @pytest.mark.asyncio
-async def test_recent_turns_come_from_the_interaction_record_including_folded_ones() -> None:
-    """最近几轮取自交互记录：话题折叠过时，被折叠的那一轮仍在其中，按先后排在最新一轮之前。"""
+async def test_recent_turns_are_the_last_turns_of_the_timeline_in_order() -> None:
+    """最近几轮取时间线末尾 context_block_limit 轮，按位置先后编号；更早的轮次不在其中。"""
     llm = ScriptedLLMService('{"intent_type":"RAG","rewritten_query":"重写结果"}')
     engine = QueryUnderstandingEngine(
         config=UserQueryAnalysisConfig(context_block_limit=2),
         llm_service=llm,
         llm_params=DEFAULT_LLM_PARAMS,
     )
+    topic = _routed_topic(
+        make_interaction("i-0", "最早的一轮", "最早的回复"),
+        *(placed.interaction for placed in _build_topic_data().interactions),
+    )
 
-    await engine.analyze("那个报错怎么修？", topic_data=_build_topic_data())
+    await engine.analyze("那个报错怎么修？", topic_data=topic)
 
     system_prompt = llm.calls[-1].messages[0]["content"]
     assert (
@@ -152,6 +143,29 @@ async def test_recent_turns_come_from_the_interaction_record_including_folded_on
         "</turn>\n"
         "</recent_turns>"
     ) in system_prompt
+    assert "最早的一轮" not in system_prompt
+
+
+@pytest.mark.asyncio
+async def test_turn_without_user_message_renders_an_empty_user() -> None:
+    """由后台唤醒等事件引发、没有用户消息的一轮，用户消息为空，回复照常取最后一条助手消息。"""
+    llm = ScriptedLLMService('{"intent_type":"RAG","rewritten_query":"重写结果"}')
+    engine = QueryUnderstandingEngine(
+        config=UserQueryAnalysisConfig(context_block_limit=1),
+        llm_service=llm,
+        llm_params=DEFAULT_LLM_PARAMS,
+    )
+    wake = make_interaction(
+        "i-wake",
+        turn_events=[TurnEvent(kind="assistant_message", sequence=0, content="后台任务完成")],
+    )
+
+    await engine.analyze("查询", topic_data=_routed_topic(wake))
+
+    system_prompt = llm.calls[-1].messages[0]["content"]
+    assert '<turn n="1">\n<user></user>\n<assistant>后台任务完成</assistant>\n</turn>' in (
+        system_prompt
+    )
 
 
 @pytest.mark.asyncio
@@ -217,20 +231,7 @@ async def test_analyze_respects_configurable_context_limits() -> None:
         llm_params=DEFAULT_LLM_PARAMS,
     )
 
-    now = time.time()
-    topic_data = TopicData(
-        topic_id="topic-1",
-        workspace_identity=make_identity_scope(user_id="u1").workspace_identity,
-        topic_title="三餐推荐",
-        interactions=(
-            make_logical_block(
-                "上一轮用户输入的很长内容",
-                "",
-                identity=ActorIdentity(agent_id="omni_doll", user_id="u1"),
-            ),
-        ),
-        last_update=now,
-    )
+    topic_data = _routed_topic(make_interaction("i-1", "上一轮用户输入的很长内容"))
 
     await engine.analyze("查询", topic_data=topic_data)
 

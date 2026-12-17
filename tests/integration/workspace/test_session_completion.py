@@ -14,6 +14,7 @@ from hivememory.core.constants import SYSTEM_AGENT_ID
 from hivememory.core.models import OMNI_DOLL_PROFILE, ActorIdentity
 from hivememory.core.models.interaction import TurnEvent
 from hivememory.core.protocol.gateway import GatewayDecisionOutcome
+from hivememory.core.protocol.models import InteractionPayload
 from hivememory.gateway.contracts import GatewayPublicRoutes
 from hivememory.patchouli.contracts import PatchouliRoutes
 from hivememory.patchouli.contracts.interaction_submission import InteractionSubmitResult
@@ -70,12 +71,23 @@ async def completion_chain(
     async def profile(*_args, **_kwargs):
         return OMNI_DOLL_PROFILE
 
-    async def submit(*, payload, interaction_id, requested_topic_id, **_kwargs):
+    async def submit(*, interaction, target_topic_id, **_kwargs):
         probe.entered.set()
         await probe.release.wait()
-        probe.submitted.append(payload)
+        # 记下封口交给提交的这一轮，与会话写入的载荷逐项比较。
+        probe.submitted.append(
+            InteractionPayload(
+                outcome=interaction.outcome,
+                turn_events=list(interaction.turn_events),
+                model_used=interaction.model_used,
+                used_attachments=list(interaction.used_attachments),
+            )
+        )
         return InteractionSubmitResult(
-            interaction_id=interaction_id, state="succeeded", topic_id=requested_topic_id
+            interaction_id=interaction.interaction_id,
+            topic_id=target_topic_id,
+            appended=True,
+            new_topic=False,
         )
 
     async def prefetch_models() -> None:

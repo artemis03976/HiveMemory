@@ -22,9 +22,7 @@ async def listing(tmp_path):
         local_bus = PatchouliBus()
         familiar = RetrievalFamiliar(
             engine=object(),  # 列表不经检索引擎
-            memory_library=MemoryLibrary(
-                short_term=object(), mid_term=stack.store, agent_profiles=object()
-            ),
+            memory_library=MemoryLibrary(mid_term=stack.store, agent_profiles=object()),
         )
         local_bus.register(PatchouliLocalRoutes.MEMORY_LIST, familiar.list_memories)
         yield stack.store, MemoryManagementService(bus=local_bus)

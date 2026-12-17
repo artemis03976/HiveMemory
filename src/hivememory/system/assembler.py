@@ -557,8 +557,8 @@ class SystemAssembler:
         )
         root_topic = processes.root_topic
         # Import Bus 只认证系统自身：提交交互与为在途轮次确定话题都经 root API，
-        # 查重、路由与等待应用在 root 方法内完成，由它在方法入口授权；编排器
-        # 不持有 Patchouli 的提交队列。最近轮数沿用 Gateway 配置。
+        # 查询归属、路由与等待写成在 root 方法内完成，由它在方法入口授权。
+        # 最近轮数沿用 Gateway 配置。
         import_bus = ImportBusService(
             ingestor=ImportBusIngestor(
                 interactions=root_interaction,

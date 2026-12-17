@@ -14,6 +14,7 @@ from fastapi.testclient import TestClient
 
 from hivememory.core.access import CallerPrincipal
 from hivememory.core.constants import SYSTEM_AGENT_ID
+from hivememory.core.errors import TopicConflictError
 from hivememory.core.models import ActorIdentity
 from hivememory.server import deps
 from hivememory.server.error_handlers import install_error_handlers
@@ -271,9 +272,11 @@ def test_closed_authentication_gateway_returns_retryable_unavailable():
     assert ingestor.calls == []
 
 
-@pytest.mark.parametrize("reason", ["queue_unavailable", "apply_pending"])
+@pytest.mark.parametrize(
+    "reason", ["capacity_rejected", "topic_storage_unavailable", "apply_pending"]
+)
 def test_retryable_unavailability_returns_503_with_its_reason(reason):
-    """提交队列拥塞与等待应用超时经稳定原因码返回 503，连接器据此保留该轮重发。"""
+    """话题线程满载、话题存储故障与等待写成到期经稳定原因码返回 503，连接器据此保留该轮重发。"""
     client, _ = _client(_RecordingIngestor(ImportBusUnavailableError(reason=reason)))
 
     response = client.post("/api/v1/import/turns", json=_body())
@@ -284,10 +287,24 @@ def test_retryable_unavailability_returns_503_with_its_reason(reason):
 
 
 def test_apply_failure_returns_500_with_stable_error_code():
-    """应用失败返回 500 与稳定错误码：连接器有限次重发，重发时重新路由并再次提交。"""
+    """与环境无关的失败返回 500 与稳定错误码：重发不会改变结果，连接器有限次重发后放弃。"""
     client, _ = _client(_RecordingIngestor(ImportBusApplyFailedError()))
 
     response = client.post("/api/v1/import/turns", json=_body())
 
     assert response.status_code == 500
     assert response.json()["error"] == "import_bus.apply_failed"
+
+
+def test_conflicting_resend_returns_422_with_its_reason():
+    """同一交互标识对应不同的内容返回 422，连接器记下拒绝后继续，不重发。"""
+    error = TopicConflictError(details={"reason": "interaction_differs"})
+    client, _ = _client(_RecordingIngestor(error))
+
+    response = client.post("/api/v1/import/turns", json=_body())
+
+    assert response.status_code == 422
+    assert (response.json()["error"], response.json()["reason"]) == (
+        "workspace.topic.conflict",
+        "interaction_differs",
+    )

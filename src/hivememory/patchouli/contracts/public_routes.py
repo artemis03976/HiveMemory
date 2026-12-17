@@ -15,18 +15,17 @@ if TYPE_CHECKING:
     from uuid import UUID
 
     from hivememory.core.models import (
-        ActorIdentity,
         AgentProfile,
         IdentityScope,
+        Interaction,
         MemoryAtom,
         StoredAgentProfile,
-        TopicData,
+        TopicRecentInteractions,
         TopicSnapshot,
     )
-    from hivememory.core.protocol.models import InteractionPayload, RetrievalRequest
+    from hivememory.core.protocol.models import RetrievalRequest
     from hivememory.patchouli.contracts.interaction_submission import (
         InteractionOrigin,
-        InteractionStatus,
         InteractionSubmitResult,
     )
     from hivememory.patchouli.contracts.memory_intent import (
@@ -146,22 +145,24 @@ class PatchouliRoutes:
     async def TOPIC_LIST_ACTIVE(
         *, identity_scope: IdentityScope, include_empty: bool = False
     ) -> tuple[TopicSnapshot, ...]:
-        """列出目标 Workspace 的活跃话题快照。"""
+        """列出目标 Workspace 话题池中的话题快照，最近访问的在前；只读每个话题至多最后一轮。"""
         raise NotImplementedError  # 仅声明签名，不执行此函数。
 
     @route("patchouli.public.topic.get_data")
-    async def TOPIC_GET_DATA(*, identity_scope: IdentityScope, topic_id: str) -> TopicData | None:
-        """无副作用读取调用方可见的完整话题数据。"""
+    async def TOPIC_GET_DATA(
+        *, identity_scope: IdentityScope, topic_id: str, recent_limit: int
+    ) -> TopicRecentInteractions | None:
+        """无副作用读取选中话题的元信息与最近至多 ``recent_limit`` 轮交互；话题不在时为空值。"""
         raise NotImplementedError  # 仅声明签名，不执行此函数。
 
     @route("patchouli.public.topic.of_interaction")
     async def TOPIC_OF_INTERACTION(
         *, identity_scope: IdentityScope, interaction_id: str
     ) -> str | None:
-        """收下这一轮交互的话题标识；只认目标 Workspace 中日志还在的话题，找不到时为空值。
+        """这一轮已经确认或已经写成的话题标识；归属未知时为空值。
 
-        话题日志记着每一轮的交互标识，进程重启之后同样查得到。外部会话的下一轮据此续接上一轮
-        所在的话题。
+        时间线记着每一轮的交互标识，进程重启之后同样查得到；只确认过、还没写成的归属只在进程内。
+        查到话题不代表整轮已经写成。纯查询：不路由、不建题、不算访问。
         """
         raise NotImplementedError  # 仅声明签名，不执行此函数。
 
@@ -197,40 +198,18 @@ class PatchouliRoutes:
     async def INTERACTION_SUBMIT(
         *,
         identity_scope: IdentityScope,
-        participant: ActorIdentity,
-        payload: InteractionPayload,
-        requested_topic_id: str = "NEW_TOPIC",
-        interaction_id: str | None = None,
-        origin: InteractionOrigin = "workspace_port",
+        interaction: Interaction,
+        target_topic_id: str | None,
+        origin: InteractionOrigin,
         timeout_seconds: float | None = None,
     ) -> InteractionSubmitResult:
-        """提交一份已发生的交互载荷并等待它应用，返回结局；队列按 interaction_id 幂等接纳。
+        """把一轮封口交互交给话题线程并等待它写成，返回实际所在的话题与这次是否新增。
 
-        ``identity_scope`` 只提供归属，``participant`` 是交互中的 Agent，记为
-        交互的发起者。目标为 ``NEW_TOPIC`` 时话题在应用时建立，这一轮的用户消息
-        作为它的摘要。时限为空时等到终态，到时限仍未应用完成时结局为
-        ``pending``；队列容量已满或已停止以 ``InteractionAdmissionUnavailableError``
-        拒绝，可用同一标识重试。
-        """
-        raise NotImplementedError  # 仅声明签名，不执行此函数。
-
-    @route("patchouli.public.interaction.status")
-    async def INTERACTION_STATUS(
-        *, identity_scope: IdentityScope, interaction_id: str
-    ) -> InteractionStatus | None:
-        """查询交互在提交队列中的进度；未被接纳时返回 ``None``。
-
-        同名交互属于其他 Workspace 时报冲突；成功时给出实际所在的话题。
-        """
-        raise NotImplementedError  # 仅声明签名，不执行此函数。
-
-    @route("patchouli.public.interaction.wait")
-    async def INTERACTION_WAIT(
-        *, identity_scope: IdentityScope, interaction_id: str, timeout_seconds: float | None
-    ) -> InteractionStatus | None:
-        """等待已接纳的交互应用到终态或时限，返回此时的进度；未被接纳时返回 ``None``。
-
-        超时时进度仍为 ``pending``，时限为空时等到终态；归属校验与状态查询相同。
+        ``identity_scope`` 只提供归属，参与者与交互标识取自交互本身。这一轮已有归属时沿用，否则按
+        ``target_topic_id``（已有话题或 ``NEW_TOPIC``）首次确认。时间线按交互标识核对：原样重交
+        返回原结果，内容不同报告 ``TopicConflictError``。没有交给话题线程时以
+        ``InteractionAdmissionUnavailableError`` 拒绝，交出后等待到期或存储没能确认写成时以
+        ``InteractionApplyUnavailableError`` 交回，都可用同一标识与同一交互重发。
         """
         raise NotImplementedError  # 仅声明签名，不执行此函数。
 
@@ -245,13 +224,14 @@ class PatchouliRoutes:
     async def PREPARE_TOPIC(
         *,
         identity_scope: IdentityScope,
+        interaction_id: str,
         target_topic_id: str,
         user_message: str,
     ) -> str:
-        """确认或建立一轮的目标话题（建新话题时池满，先让最久没用的话题退役），返回真实话题标识。
+        """为一轮确认话题，返回真实话题标识；这一轮已有归属时沿用，不再按选择确认。
 
-        已有话题确认存在并刷新驻留；``NEW_TOPIC`` 时建立话题，``user_message`` 是这一轮的
-        用户消息，作为新话题的摘要。
+        已有话题必须存在，换出不影响确认；``NEW_TOPIC`` 时建立由交互标识推出的话题，
+        ``user_message`` 作为它的初始请求。只有首次确认算一次话题池访问。
         """
         raise NotImplementedError  # 仅声明签名，不执行此函数。
 
@@ -329,8 +309,6 @@ class PatchouliRoutes:
         GET_AGENT_PROFILE,
         MEMORY_READ,
         INTERACTION_SUBMIT,
-        INTERACTION_STATUS,
-        INTERACTION_WAIT,
         MEMORY_INTENT_SUBMIT,
         PREPARE_TOPIC,
         SETTLE_AND_RETIRE_TOPIC,

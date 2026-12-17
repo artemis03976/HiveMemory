@@ -40,12 +40,15 @@ class GatewayWorkflow:
         *,
         entry_step: GatewayWorkflowStep[Any, Any],
         decision_prefix: tuple[GatewayWorkflowStep[Any, Any], ...],
+        routed_topic_step: GatewayWorkflowStep[Any, Any],
         simple_chat_defaults_step: GatewayWorkflowStep[Any, Any],
         user_query_analysis_step: GatewayWorkflowStep[Any, Any],
         runtime_events: RuntimeEventPublisher | None = None,
     ) -> None:
         self._entry_step = entry_step
         self._decision_prefix = decision_prefix
+        # 选中话题的背景只供查询分析，只在查询分析之前读取。
+        self._routed_topic_step = routed_topic_step
         self._simple_chat_defaults_step = simple_chat_defaults_step
         self._user_query_analysis_step = user_query_analysis_step
         self._runtime_events = (
@@ -135,6 +138,18 @@ class GatewayWorkflow:
             use_defaults = ingress_mode == GatewayIngressMode.PASSIVE_MEMORY or (
                 state.l1_result is not None and state.l1_result.intent == GatewayIntent.CHAT
             )
+            if not use_defaults:
+                # 选中话题的背景只供查询分析；以默认值收口时没有读者，不读。
+                current_step_id = self._routed_topic_step.step_id
+                deadline_reached = await self._run_step(
+                    state,
+                    self._routed_topic_step,
+                    step_records,
+                    deadline=deadline,
+                )
+                if deadline_reached:
+                    deadline = 0.0
+                completed_steps += 1
             analysis_step = (
                 self._simple_chat_defaults_step if use_defaults else self._user_query_analysis_step
             )

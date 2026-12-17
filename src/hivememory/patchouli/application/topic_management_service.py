@@ -4,7 +4,7 @@ from typing import TYPE_CHECKING
 
 from hivememory.core.models import (
     IdentityScope,
-    TopicData,
+    TopicRecentInteractions,
     TopicSnapshot,
     require_identity_scope,
 )
@@ -52,15 +52,20 @@ class TopicManagementService:
         *,
         identity_scope: IdentityScope,
         topic_id: str,
-    ) -> TopicData | None:
-        """无副作用读取调用方可见的完整话题数据。"""
+        recent_limit: int,
+    ) -> TopicRecentInteractions | None:
+        """无副作用读取调用方可见的话题元信息与最近至多 ``recent_limit`` 轮交互。"""
         scope = require_identity_scope(identity_scope)
         topic_data = await self._bus.request(
-            PatchouliLocalRoutes.TOPIC_GET,
+            PatchouliLocalRoutes.TOPIC_GET_RECENT_INTERACTIONS,
             topic_id,
             belong_to=scope.workspace_identity,
+            recent_limit=recent_limit,
         )
-        if topic_data is not None and topic_data.workspace_identity != scope.workspace_identity:
+        if (
+            topic_data is not None
+            and topic_data.topic.workspace_identity != scope.workspace_identity
+        ):
             # 控制面同样隐藏越域资源，不能把下游异常结果升级为可见性泄漏。
             return None
         return topic_data
@@ -111,18 +116,20 @@ class TopicManagementService:
         self,
         *,
         identity_scope: IdentityScope,
+        interaction_id: str,
         target_topic_id: str,
         user_message: str,
     ) -> str:
-        """确认或建立目标话题（建新话题时池满，先让最久没用的话题退役），返回真实话题标识。
+        """为一轮确认或建立话题，返回真实话题标识；这一轮已有归属时沿用，不再按选择确认。
 
-        ``target_topic_id`` 为已有话题时确认它存在并刷新驻留；为 ``NEW_TOPIC``
-        时建立新话题，``user_message`` 是这一轮的用户消息，作为新话题的摘要。
+        ``target_topic_id`` 为已有话题时确认它存在，换出不影响确认；为 ``NEW_TOPIC``
+        时建立新话题，``user_message`` 是这一轮的用户消息，作为新话题的初始请求。
         归属取 scope 的 Workspace。
         """
         scope = require_identity_scope(identity_scope)
         return await self._bus.request(
             PatchouliLocalRoutes.TOPIC_PREPARE,
+            interaction_id,
             target_topic_id,
             user_message,
             scope.workspace_identity,

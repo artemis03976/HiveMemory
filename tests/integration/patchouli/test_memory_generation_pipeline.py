@@ -348,7 +348,6 @@ async def memory_library(tmp_path):
     async with open_mid_term(tmp_path) as stack:
         yield MemoryLibrary(
             agent_profiles=AgentProfileStore(tmp_path / "agent_profiles"),
-            short_term=ShortTermMemoryStore(JsonlShortTermStorage(tmp_path / "library-topics")),
             mid_term=stack.store,
         )
 
@@ -1136,7 +1135,6 @@ async def test_active_update_of_a_value_in_the_title_is_found_by_the_new_title(
     )
     memory_library = MemoryLibrary(
         agent_profiles=AgentProfileStore(tmp_path / "agent_profiles"),
-        short_term=ShortTermMemoryStore(JsonlShortTermStorage(tmp_path / "library-topics")),
         mid_term=stack.store,
     )
     existing = _memory_atom()

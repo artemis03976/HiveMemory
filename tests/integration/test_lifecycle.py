@@ -25,9 +25,8 @@ from hivememory.engines.lifecycle.garbage_collector import PeriodicGarbageCollec
 from hivememory.engines.lifecycle.models import EventType, MemoryEvent
 from hivememory.engines.lifecycle.reinforcement import DynamicReinforcementEngine
 from hivememory.engines.lifecycle.vitality import VitalityCalculator
-from hivememory.memory_library import MemoryLibrary, ShortTermMemoryStore
+from hivememory.memory_library import MemoryLibrary
 from hivememory.memory_library.agent_profiles import AgentProfileStore
-from hivememory.memory_library.short_term.jsonl_storage import JsonlShortTermStorage
 from tests.helpers.memory import make_memory_metadata
 from tests.helpers.memory_store import open_mid_term
 from tests.helpers.workspace import make_identity_scope
@@ -78,7 +77,6 @@ async def lifecycle_stack(tmp_path):
         mid_term.patch_payload = recording_patch  # type: ignore[method-assign]
         memory_library = MemoryLibrary(
             agent_profiles=AgentProfileStore(tmp_path / "agent_profiles"),
-            short_term=ShortTermMemoryStore(JsonlShortTermStorage(tmp_path / "topics")),
             mid_term=mid_term,
         )
 

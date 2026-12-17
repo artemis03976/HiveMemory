@@ -1,166 +1,112 @@
-"""Patchouli 交互提交 application API（公开路由 ``patchouli.public.interaction.*``）。
+"""Patchouli 交互提交 application API（公开路由 ``patchouli.public.interaction.submit``）。
 
-公开的独立交互提交入口：封装 ``InteractionSubmissionQueue`` 的接纳、等待应用、
-结局归类与进度查询。队列继续是 Patchouli 的内部协作者——任务进程与 Import Bus
-都经 root API 调用本 API，不直接持有 queue；单条事件接收、队列接纳、交互应用
-与 Memory 物化是不同事实。
+一轮已经封口的交互经本地路由交给话题：这一轮已有归属就沿用，否则按调用方给出的目标首次确认，再由
+时间线按交互标识追加或核对重交。提交方直接等待这一次接收的结果，Patchouli 不另存提交进度，也不自动
+重试：时间线本身记着这一轮是否已经收下，重发以同一交互标识核对即可。
 
-交互提交是系统级操作，不属于 actor 操作：本层只接收授权点以 root 授权
-组装的 ``IdentityScope`` 作为归属，交互的发起者取自显式的参与者。
+交互提交是系统级操作，不属于 actor 操作：本层只接收授权点以 root 授权组装的 ``IdentityScope`` 作为
+归属，只访问这个 Workspace 的话题；交互的参与者在交互本身之中。
 """
 
 from __future__ import annotations
 
-from uuid import uuid4
+import asyncio
+import logging
+from typing import TYPE_CHECKING
 
-from hivememory.components.work_queue import (
-    TERMINAL_WORK_STATES,
-    WorkQueueCapacityError,
-    WorkQueueStoppedError,
-    WorkState,
+from hivememory.core.errors import ResourceUnavailableError, StorageReadError, StorageWriteError
+from hivememory.core.models import IdentityScope, Interaction, require_identity_scope
+from hivememory.patchouli.contracts.errors import (
+    InteractionAdmissionUnavailableError,
+    InteractionApplyUnavailableError,
 )
-from hivememory.core.errors import WorkspaceMismatchError
-from hivememory.core.models import ActorIdentity, IdentityScope, require_identity_scope
-from hivememory.core.protocol.models import InteractionPayload
-from hivememory.patchouli.contracts.errors import InteractionAdmissionUnavailableError
 from hivememory.patchouli.contracts.interaction_submission import (
     InteractionOrigin,
-    InteractionProgress,
-    InteractionStatus,
     InteractionSubmitResult,
 )
-from hivememory.patchouli.control.interaction_submission import (
-    InteractionSubmission,
-    InteractionSubmissionQueue,
-    topic_ordering_key,
-)
+from hivememory.patchouli.contracts.local_routes import PatchouliLocalRoutes
 
-_NEW_TOPIC = "NEW_TOPIC"
+if TYPE_CHECKING:
+    from hivememory.patchouli.runtime.bus import PatchouliBus
+
+logger = logging.getLogger(__name__)
 
 
 class InteractionSubmissionService:
-    """经 Patchouli 交互队列的公开提交、等待与进度查询 API。"""
+    """经本地路由把一轮交互交给话题，并等待它写成。"""
 
-    def __init__(self, *, interaction_queue: InteractionSubmissionQueue) -> None:
-        self._queue = interaction_queue
+    def __init__(self, *, bus: PatchouliBus) -> None:
+        self._bus = bus
 
     async def submit_interaction(
         self,
         *,
         identity_scope: IdentityScope,
-        participant: ActorIdentity,
-        payload: InteractionPayload,
-        requested_topic_id: str = _NEW_TOPIC,
-        interaction_id: str | None = None,
-        origin: InteractionOrigin = "workspace_port",
+        interaction: Interaction,
+        target_topic_id: str | None,
+        origin: InteractionOrigin,
         timeout_seconds: float | None = None,
     ) -> InteractionSubmitResult:
-        """提交一份已发生的交互载荷并等待它应用，返回结局。
+        """交出一轮交互并等待它写成，返回实际所在的话题与这次是否新增。
 
-        ``identity_scope`` 由调用方的授权点组装后传入，只提供归属；
-        ``participant`` 是交互中的 Agent，记为发起者。队列按 interaction_id
-        幂等接纳：同一交互仍在应用或已应用时不重复入队，只等待已有的工作项；
-        应用失败后允许以同一标识换载荷重新提交。
+        ``target_topic_id`` 是这一轮还没有归属时的首次确认目标：已有话题的标识或 ``NEW_TOPIC``；
+        这一轮已有归属时沿用它，两次请求即使给了不同目标，也以先确认的归属为准。
+        ``timeout_seconds`` 从交给话题线程时起算，为空时等到结束。
 
-        ``timeout_seconds`` 为空时等到终态，上限由队列自身的应用时限与重试
-        决定；到时限仍未应用完成时结局为 ``pending``，调用方可用同一标识稍后
-        重发。接纳失败、应用失败与超时只在这里归类：容量已满或队列已停止
-        表示这次提交没有被接管，以 ``InteractionAdmissionUnavailableError``
-        拒绝；应用失败与超时以结局交回。
+        - 没有交给话题线程（未完成的操作已达上限，或正在停止接收）时以
+          ``InteractionAdmissionUnavailableError`` 拒绝；
+        - 等待到期，或话题存储读写失败、结果不明时以 ``InteractionApplyUnavailableError`` 交回，
+          交出的操作照常执行到底；
+        - 同一标识对应不同的交互时 ``TopicConflictError``、目标话题不存在时
+          ``ResourceNotFoundError`` 原样传出。
+
+        都可以用同一交互标识与同一交互重发。``origin`` 只用于观测。
         """
         scope = require_identity_scope(identity_scope)
-        if payload is None:
-            raise ValueError("submit_interaction 需要 payload 载荷")
-
-        # 默认 interaction_id 必须每次唯一（uuid 派生）；需要重试语义的
-        # 调用方显式提供稳定 interaction_id，由队列按其幂等去重。
-        resolved_interaction_id = interaction_id or f"interaction_{uuid4().hex[:12]}"
-        submission = InteractionSubmission(
-            belong_to=scope.workspace_identity,
-            from_actor=participant,
-            interaction_id=resolved_interaction_id,
-            payload=payload,
-            requested_topic_id=requested_topic_id,
-            ordering_key=topic_ordering_key(requested_topic_id),
-            origin=origin,
-            correlation={},
-        )
         try:
-            receipt = await self._queue.submit(submission)
-        except WorkQueueCapacityError as error:
-            raise InteractionAdmissionUnavailableError(reason="capacity_rejected") from error
-        except WorkQueueStoppedError as error:
-            raise InteractionAdmissionUnavailableError(reason="queue_stopped") from error
+            result = await asyncio.wait_for(
+                self._bus.request(
+                    PatchouliLocalRoutes.TOPIC_RECEIVE_INTERACTION,
+                    interaction,
+                    target_topic_id,
+                    belong_to=scope.workspace_identity,
+                ),
+                timeout_seconds,
+            )
+        except ResourceUnavailableError as error:
+            if error.details.get("resource") == "topic_thread":
+                raise InteractionAdmissionUnavailableError(
+                    reason=error.details["reason"]
+                ) from error
+            raise self._storage_unavailable(interaction, origin, error) from error
+        except TimeoutError as error:
+            raise InteractionApplyUnavailableError(reason="wait_timeout") from error
+        except (StorageReadError, StorageWriteError, OSError) as error:
+            raise self._storage_unavailable(interaction, origin, error) from error
 
-        outcome = await self._queue.wait(receipt, timeout=timeout_seconds)
-        if outcome is None:
-            # 刚接纳的交互的旁路索引只在终态后才可能被裁剪，查不到属于队列缺陷。
-            raise RuntimeError(f"已接纳的交互在提交队列中查不到: {resolved_interaction_id}")
-        state = _progress(outcome.state)
-        return InteractionSubmitResult(
-            interaction_id=resolved_interaction_id,
-            state=state,
-            topic_id=outcome.topic_id,
-            error_class=outcome.error_class if state == "failed" else None,
-            new_topic=requested_topic_id == _NEW_TOPIC,
+        logger.debug(
+            "交互已交给话题: interaction_id=%s, topic_id=%s, appended=%s, origin=%s",
+            result.interaction_id,
+            result.topic_id,
+            result.appended,
+            origin,
         )
+        return result
 
-    async def interaction_status(
-        self, *, identity_scope: IdentityScope, interaction_id: str
-    ) -> InteractionStatus | None:
-        """回答该交互在提交队列中的进度，供提交前查重、续接上一轮所在的话题。
-
-        归属是硬边界：同名交互已由另一个 Workspace 提交时以
-        ``WorkspaceMismatchError`` 拒绝，不把其他 Workspace 的接纳当作重复。
-        查询只覆盖队列的保留窗口，窗口外的终态记录视为未接纳。
-        """
-        scope = require_identity_scope(identity_scope)
-        view = await self._queue.lookup(interaction_id)
-        if view is None:
-            return None
-        if view.belong_to != scope.workspace_identity:
-            raise WorkspaceMismatchError(details={"interaction_id": interaction_id})
-        return InteractionStatus(
-            interaction_id=interaction_id,
-            state=_progress(view.state),
-            topic_id=view.topic_id,
+    @staticmethod
+    def _storage_unavailable(
+        interaction: Interaction, origin: InteractionOrigin, error: Exception
+    ) -> InteractionApplyUnavailableError:
+        logger.warning(
+            "话题存储没能确认这一轮写成: reason=topic_storage_unavailable, interaction_id=%s, "
+            "origin=%s, error_class=%s",
+            interaction.interaction_id,
+            origin,
+            type(error).__name__,
         )
-
-    async def wait_interaction(
-        self,
-        *,
-        identity_scope: IdentityScope,
-        interaction_id: str,
-        timeout_seconds: float | None,
-    ) -> InteractionStatus | None:
-        """等待已接纳的交互应用到终态或时限，返回此时的进度；未被接纳时返回 ``None``。
-
-        供提交前查重时遇到仍在应用的交互：成功时进度带实际所在的话题，超时
-        时仍为 ``pending``，队列停止时返回停止那一刻的进度；时限为空时等到
-        终态。归属校验与 ``interaction_status`` 相同，先于等待完成。
-        """
-        status = await self.interaction_status(
-            identity_scope=identity_scope, interaction_id=interaction_id
-        )
-        if status is None or status.state != "pending":
-            return status
-        await self._queue.wait(interaction_id, timeout=timeout_seconds)
-        return await self.interaction_status(
-            identity_scope=identity_scope, interaction_id=interaction_id
+        return InteractionApplyUnavailableError(
+            reason="storage_unavailable", error_class=type(error).__name__
         )
 
 
-def _progress(state: WorkState | None) -> InteractionProgress:
-    """把通用工作状态归为提交方关心的四种进度。"""
-    if state is None:
-        return "unknown"
-    if state is WorkState.SUCCEEDED:
-        return "succeeded"
-    if state in TERMINAL_WORK_STATES:
-        return "failed"
-    return "pending"
-
-
-__all__ = [
-    "InteractionSubmissionService",
-]
+__all__ = ["InteractionSubmissionService"]

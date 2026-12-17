@@ -6,7 +6,7 @@ from typing import Protocol
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from hivememory.core.models import ActorIdentity, TopicData
+from hivememory.core.models import ActorIdentity, TopicRecentInteractions
 from hivememory.core.protocol.gateway import (
     GatewaySessionTurn,
     IntentType,
@@ -22,7 +22,7 @@ class UserQueryAnalysisContext(BaseModel):
     identity: ActorIdentity
     candidate_topics: CandidateTopics
     topic_id: str
-    routed_topic_data: TopicData | None = None
+    routed_topic_data: TopicRecentInteractions | None = None
     session_turns: tuple[GatewaySessionTurn, ...] = ()
 
     model_config = ConfigDict(frozen=True, arbitrary_types_allowed=True)

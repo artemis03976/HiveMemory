@@ -285,6 +285,9 @@ git diff --check
 各阶段进度：
 
 - 阶段 1（话题库与话题线程）：已实现、已验证，等待 owner 验收。在只含本阶段改动的工作树上，本阶段的定向测试 125 项通过，后端全量 3829 项通过，ruff、black 与 mypy 无报错。
+- 阶段 2（两个入口交给话题系统）与阶段 3（断开中期记忆与预检索）：已实现、已验证。两段共用运行时装配、局部路由、Patchouli 启停与任务进程的同一批文件，按 owner 的要求合为一次提交。后端全量 3802 项通过、9 项失败，ruff、black 与 `git diff --check` 无报错，mypy 报 2 处；前端 lint、98 项测试与构建、连接器 79 项测试与状态图检查通过。
+  - 失败的 9 项都断言预检索：`test_gateway_chat_flow.py` 中预检索按检索计划交付、系统阶段以 root 授权执行、检索授权失败使进程失败、预检索中的停止 4 项，`test_cpu_allocation.py` 的预检索编入轮次上下文，`test_cpu_port.py` 的 CPU 自报终态 2 项，`test_process_intents.py` 的检索次数，`test_published_registration_chain.py` 的完整链路。
+  - mypy 的 2 处在工作区读话题句柄处，见上文。
 
 实施中按代码落定、计划没有写到名字的部分：
 

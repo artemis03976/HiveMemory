@@ -1,13 +1,11 @@
-"""生成的来源 Artifact：topic binding 投影、附件 promotion 与交互原文快照的单元测试。
+"""生成的来源 Artifact：附件 promotion 与交互原文快照的单元测试。
 
-- handler 把 payload.used_attachments 一次性投影为 bound refs；
 - promotion 只在 Memory CREATE/UPDATE 后发生，沿 binding.asset_ref
   acquire，写入冻结映射的 DocumentArtifact 并释放 lease；
 - ref 失效 / Store 关闭 / 写入失败按 best-effort 降级，不回滚本轮结果；
 - 交互原文快照没有材料、没有 Artifact 引擎或构建失败时没有产出，生成照常进行。
 """
 
-import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -28,9 +26,6 @@ from hivememory.core.models.workspace_asset import WorkspaceAssetRef
 from hivememory.engines.artifacts.engine import ArtifactEngine
 from hivememory.engines.artifacts.memory import MemoryCreationBundle
 from hivememory.engines.generation.models import GenerationAction
-from hivememory.patchouli.control.interaction_submission import (
-    InteractionSubmissionHandler,
-)
 from hivememory.patchouli.control.memory_generation.models import (
     InteractionArtifactInput,
     MemoryGenerationSource,
@@ -39,7 +34,7 @@ from hivememory.patchouli.services.memory_generation import MemoryGenerationFami
 from hivememory.patchouli.services.source_artifacts import SourceArtifactRecorder
 from hivememory.workspace.assets.store import InMemoryWorkspaceAssetStore
 from tests.helpers.memory import make_memory_metadata
-from tests.helpers.sessions import make_interaction_payload, make_logical_block
+from tests.helpers.sessions import make_logical_block
 from tests.helpers.workspace import make_identity_scope, make_workspace_identity
 
 
@@ -238,44 +233,6 @@ def _familiar(
         memory_library=SimpleNamespace(mid_term=_StubMidTerm()),
         artifact_engine=_StubArtifactEngine(document_builder),
         asset_reader=store,
-    )
-
-
-# ---------------------------------------------------------------------------
-# handler 投影
-# ---------------------------------------------------------------------------
-
-
-def test_handler_projects_used_attachments_into_binding_coordinates() -> None:
-    """捕获 handler 丢失投影、重复投影或把 selected 当作 used。"""
-    captured: dict = {}
-
-    async def apply_interaction(payload, *, asset_refs=(), **_kwargs):
-        captured["asset_refs"] = asset_refs
-        return "topic-1"
-
-    handler = InteractionSubmissionHandler(apply_interaction)
-    payload = make_interaction_payload(
-        "带附件",
-        used_attachments=[
-            WorkspaceAssetRef(asset_id="asset-1", token="ref-1"),
-            WorkspaceAssetRef(asset_id="asset-2", token="ref-2"),
-        ],
-    )
-    submission = SimpleNamespace(
-        payload=payload,
-        belong_to=make_identity_scope(user_id="u1", agent_id="a1").workspace_identity,
-        from_actor=make_identity_scope(user_id="u1", agent_id="a1").actor_identity,
-        requested_topic_id="topic-1",
-        interaction_id="interaction-1",
-    )
-
-    asyncio.run(handler.execute(submission, context=None))
-
-    refs = captured["asset_refs"]
-    assert refs == (
-        WorkspaceAssetRef(asset_id="asset-1", token="ref-1"),
-        WorkspaceAssetRef(asset_id="asset-2", token="ref-2"),
     )
 
 

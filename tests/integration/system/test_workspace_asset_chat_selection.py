@@ -155,10 +155,10 @@ async def test_uploaded_ready_asset_can_be_selected_by_task_process() -> None:
     )
     events = await collect_events(service, process)
 
-    # 用户选择只作为 compiler input：实际使用顺序由编译产物冻结，经封口 payload 交给提交。
+    # 用户选择只作为 compiler input：实际使用顺序由编译产物冻结，经封口的交互交给提交。
     assert done_data(events)["status"] == "completed"
     (submission,) = patchouli.submissions
-    assert list(submission["payload"].used_attachments) == [
+    assert list(submission["interaction"].used_attachments) == [
         second.handle.asset_ref,
         first.handle.asset_ref,
     ]

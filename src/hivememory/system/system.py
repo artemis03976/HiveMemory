@@ -237,7 +237,7 @@ class HiveMemorySystem:
             scheduler_stopped = self._scheduler_stopped
             completed_steps.append("scheduler.stop")
             # 认证网关已关闭，新的导入请求以 503 拒绝；这里只等待在途导入，
-            # 已接纳的交互由 Patchouli 停止时排空提交队列。
+            # 已交给话题线程的交互由 Patchouli 停止时等它们写完。
             import_bus_shutdown = await self._import_bus_service.shutdown()
             completed_steps.append("import_bus.shutdown")
             await self._process_service.shutdown()

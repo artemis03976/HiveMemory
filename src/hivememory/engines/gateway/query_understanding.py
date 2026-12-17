@@ -10,7 +10,7 @@ from hivememory.config.gateway import UserQueryAnalysisConfig
 from hivememory.core.errors import ModelProviderError
 from hivememory.core.models import (
     TURN_TEXT_MAX_CHARS,
-    TopicData,
+    TopicRecentInteractions,
     final_assistant_message,
     truncate_text,
 )
@@ -52,7 +52,7 @@ class QueryUnderstandingEngine:
         self,
         message: str,
         *,
-        topic_data: TopicData | None = None,
+        topic_data: TopicRecentInteractions | None = None,
         session_turns: tuple[GatewaySessionTurn, ...] = (),
     ) -> QueryUnderstandingResult:
         """完成一次共享查询分析，不执行检索、写入或话题选择。"""
@@ -86,39 +86,37 @@ class QueryUnderstandingEngine:
             raise QueryUnderstandingError("Query Understanding 返回无效 JSON") from exc
         return self._validate_result(payload)
 
-    def _render_topic_context(self, topic_data: TopicData | None) -> str:
-        """话题背景渲染为 ``<topic>`` 元素，写法与话题路由的候选话题相同：最近一条进展记录与
-        交互记录最近几轮的正文按同一上限从开头截，最近几轮在 ``<recent_turns>`` 中按先后编号。
+    def _render_topic_context(self, topic: TopicRecentInteractions | None) -> str:
+        """话题背景渲染为 ``<topic>`` 元素，写法与话题路由的候选话题相同：话题时间线上最近几轮的正文
+        按同一上限从开头截，在 ``<recent_turns>`` 中按先后编号。
 
-        每一轮的回复只取最后一条助手消息。
+        每一轮的回复只取最后一条助手消息；没有用户消息的一轮（例如后台唤醒）用户消息为空。
         """
-        if topic_data is None:
+        if topic is None:
             return ""
         text_limit = self._config.context_text_limit
-        latest_progress = (
-            truncate_text(topic_data.progress_record[-1].text, text_limit)
-            if topic_data.progress_record
-            else None
-        )
-        blocks = topic_data.recent_blocks(self._config.context_block_limit)
+        recent = topic.interactions[-self._config.context_block_limit :]
         turns = None
-        if blocks:
-            elements = [
-                f'<turn n="{index}">\n'
-                + render_turn_body(
-                    truncate_text(block.user_message, text_limit),
-                    truncate_text(final_assistant_message(block.turn_events), text_limit),
+        if recent and self._config.context_block_limit > 0:
+            elements = []
+            for index, placed in enumerate(recent, 1):
+                events = placed.interaction.turn_events
+                user = next((event.content for event in events if event.kind == "user_message"), "")
+                elements.append(
+                    f'<turn n="{index}">\n'
+                    + render_turn_body(
+                        truncate_text(user, text_limit),
+                        truncate_text(final_assistant_message(events), text_limit),
+                    )
+                    + "\n</turn>"
                 )
-                + "\n</turn>"
-                for index, block in enumerate(blocks, 1)
-            ]
             turns = "<recent_turns>\n" + "\n".join(elements) + "\n</recent_turns>"
         return render_topic_element(
             "topic",
-            topic_id=topic_data.topic_id,
-            title=topic_data.topic_title,
-            summary=topic_data.topic_summary,
-            latest_progress=latest_progress,
+            topic_id=topic.topic.topic_id,
+            title=topic.topic.topic_title,
+            summary=topic.topic.topic_summary,
+            latest_progress=None,
             turns=turns,
         )
 

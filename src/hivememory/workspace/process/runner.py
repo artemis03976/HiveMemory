@@ -29,7 +29,13 @@ from hivememory.components.trace_context import (
     reset_trace_context,
     set_trace_context,
 )
-from hivememory.core.errors import OperationDeniedError, ThreadEndedError, WorkspaceDomainError
+from hivememory.core.errors import (
+    OperationDeniedError,
+    ResourceNotFoundError,
+    ThreadEndedError,
+    TopicConflictError,
+    WorkspaceDomainError,
+)
 from hivememory.core.models import (
     IdentityScope,
     MemoryAtom,
@@ -45,7 +51,10 @@ from hivememory.core.protocol.models import ConversationTurn, InteractionPayload
 from hivememory.core.protocol.sealing import seal_interaction
 from hivememory.gateway.contracts import GatewayPublicRoutes
 from hivememory.patchouli.contracts import PatchouliRoutes
-from hivememory.patchouli.contracts.errors import InteractionAdmissionUnavailableError
+from hivememory.patchouli.contracts.errors import (
+    InteractionAdmissionUnavailableError,
+    InteractionApplyUnavailableError,
+)
 from hivememory.patchouli.contracts.interaction_submission import InteractionSubmitResult
 from hivememory.workspace.authorization import WorkspaceOperationAuthorizer
 from hivememory.workspace.capability.root.interaction import RootInteractionService
@@ -329,12 +338,13 @@ class TaskProcessRunner:
         process: TaskProcess,
         decision: GatewayDecision,
     ) -> tuple[ExecutionThread, tuple[MemoryAtom, ...], CPUInputManifest]:
-        """PREPARE：解析 Profile、派生主线程、预检索、确认已有话题、读取存储健康、列出可用 agent 与 CPU 分配。
+        """PREPARE：解析 Profile、派生主线程、确认已有话题、读取存储健康、列出可用 agent 与 CPU 分配。
 
         Profile 解析与附件租借是用户的选择，由 CPUAllocator 在副作用前以系统的
-        root 工作 actor 授权。主线程在 Profile 解析之后派生，预检索与已有话题的
-        确认都以它提交：停止被接受后主线程随之结束，两者都以 ``ThreadEndedError``
-        被拒绝，在此按 PREPARE 阶段的取消收口。Gateway 指向新话题时这里不建立
+        root 工作 actor 授权。主线程在 Profile 解析之后派生，已有话题的确认以它
+        提交：停止被接受后主线程随之结束，确认以 ``ThreadEndedError`` 被拒绝，在此
+        按 PREPARE 阶段的取消收口。记忆系统重设计期间预检索断开，不调用
+        :meth:`_pre_retrieve`，CPU 分配不带预检索的记忆。Gateway 指向新话题时这里不建立
         话题，话题在第一次写入或交互应用时才建立。阶段内其余时刻收到的停止
         在进入 Actor 之前统一检查。
         """
@@ -350,8 +360,8 @@ class TaskProcessRunner:
             target_workspace=request.target_workspace,
         )
         thread = self._threads.derive_main(process, agent_profile)
+        memories: tuple[MemoryAtom, ...] = ()
         try:
-            memories = await self._pre_retrieve(process, decision, thread)
             if decision.target_topic_id != _NEW_TOPIC:
                 # 已有话题：确认它存在并刷新驻留，派发话题从 Actor 开始即可用。
                 await self._threads.dispatch_topic(thread.handle)
@@ -521,14 +531,14 @@ class TaskProcessRunner:
         process: TaskProcess,
         payload: InteractionPayload,
     ) -> str | None:
-        """提交任务：经 root API 提交交互并等待应用，再写入会话。
+        """提交任务：经 root API 提交交互并等待它写成，再写入会话。
 
         先等正在进行的话题确定结束：有派发话题时提交到它，否则提交 Gateway 的
-        新话题决定，话题在交互应用时建立。交互提交是系统级操作，以系统的
-        root 工作 actor 执行；本轮的执行 Agent 作为参与者显式传递，记为交互的
-        发起者。会话原文与记忆提交相互独立：提交成败都写入会话，话题取交互
-        实际所在的话题，没有应用成功时为空；没有应用成功时随后以
-        ``ActiveInteractionFinalizationError`` 失败，进程按失败收口。
+        新话题决定，话题在写入时建立。交互提交是系统级操作，以系统的 root 工作
+        actor 执行；本轮的执行 Agent 作为参与者写进交互。会话原文与交互提交相互
+        独立：提交成败都写入会话，话题取交互实际所在的话题，没有写成时为空；没有
+        写成时随后以 ``ActiveInteractionFinalizationError`` 失败，进程按失败收口，
+        失败阶段区分没有交给话题线程与交出后没能确认写成。提交不设等待时限。
         """
         record = process.record
         request = process.request
@@ -545,6 +555,7 @@ class TaskProcessRunner:
                 participant=record.actor.actor,
                 payload=payload,
                 interaction_id=record.process_id,
+                session_id=request.session_id,
                 origin="active_chat",
                 topic=topic,
                 actor=record.system_actor,
@@ -553,29 +564,32 @@ class TaskProcessRunner:
             raise ActiveInteractionFinalizationError(
                 interaction_id=record.process_id,
                 stage="interaction_admission",
-                reason=error.details.get("reason", "admission_unavailable"),
+                reason=error.details["reason"],
+            ) from error
+        except InteractionApplyUnavailableError as error:
+            raise ActiveInteractionFinalizationError(
+                interaction_id=record.process_id,
+                stage="interaction_apply",
+                reason=error.details["reason"],
+                error_class=error.details.get("error_class"),
+            ) from error
+        except (TopicConflictError, ResourceNotFoundError) as error:
+            raise ActiveInteractionFinalizationError(
+                interaction_id=record.process_id,
+                stage="interaction_apply",
+                reason="apply_failed",
+                error_class=type(error).__name__,
             ) from error
         finally:
-            applied_topic_id = (
-                result.topic_id if result is not None and result.state == "succeeded" else None
-            )
             self._sessions.append(
                 request.target_workspace,
                 request.session_id,
                 process_id=record.process_id,
                 agent_id=record.labels.agent_id,
                 payload=payload,
-                topic_id=applied_topic_id,
+                topic_id=None if result is None else result.topic_id,
             )
-        if result.state != "succeeded":
-            # 不设时限的等待只会因队列停止而停在应用之前。
-            raise ActiveInteractionFinalizationError(
-                interaction_id=record.process_id,
-                stage="interaction_apply",
-                reason="queue_stopped" if result.state == "pending" else "apply_failed",
-                error_class=result.error_class,
-            )
-        if working_set.dispatch_topic_id is None and result.topic_id is not None:
+        if working_set.dispatch_topic_id is None:
             record.events.bind_topic(result.topic_id)
         return result.topic_id
 

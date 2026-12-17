@@ -41,13 +41,33 @@ class TopicBusyError(DomainError):
 
 
 class InteractionAdmissionUnavailableError(DomainError):
-    """交互提交暂未被摄入队列接纳：容量已满或队列已停止。
+    """交互没有交给话题线程：未完成的话题操作已达上限，或 Patchouli 正在停止接收。
 
-    属于可重试的拥塞：队列没有接管这次提交，调用方以同一 interaction_id
-    稍后重发即可，不会形成重复交互。
+    属于可重试的拒绝：这一轮没有被接管，调用方以同一 interaction_id 稍后重发即可，不会形成
+    重复交互。
     """
 
     code = "patchouli.interaction.admission_unavailable"
 
-    def __init__(self, *, reason: Literal["capacity_rejected", "queue_stopped"]) -> None:
+    def __init__(self, *, reason: Literal["capacity_rejected", "shutting_down"]) -> None:
         super().__init__(details={"reason": reason})
+
+
+class InteractionApplyUnavailableError(DomainError):
+    """交互已经交给话题线程，但这次调用没能确认它写成。
+
+    ``reason`` 为 ``wait_timeout`` 表示等待到期，交出的操作仍会执行到底；为
+    ``storage_unavailable`` 表示话题存储读写失败或结果不明，``error_class`` 是存储异常的类名。
+    两种都与这一轮的内容无关，调用方以同一 interaction_id 与同一交互重发，由时间线核对是否已经
+    收下。
+    """
+
+    code = "patchouli.interaction.apply_unavailable"
+
+    def __init__(
+        self,
+        *,
+        reason: Literal["wait_timeout", "storage_unavailable"],
+        error_class: str | None = None,
+    ) -> None:
+        super().__init__(details={"reason": reason, "error_class": error_class})
