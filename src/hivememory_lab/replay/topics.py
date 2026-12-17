@@ -138,7 +138,7 @@ def replay(store: TopicStore, args: argparse.Namespace) -> None:
                     raise ValueError("each line holds exactly topic_id and interaction")
                 if not isinstance(body["topic_id"], str):
                     raise ValueError("topic_id must be a string")
-                placed = store.append(
+                placed, _appended = store.append(
                     body["topic_id"], Interaction.model_validate(body["interaction"])
                 )
             except (DomainError, ValueError) as exc:
@@ -201,16 +201,16 @@ def _run_operation(topics: TopicRuntime, body: Any) -> dict[str, Any]:
             raise ValueError(f"{key} must be a string")
     if op == "determine":
         interaction_id = body["interaction_id"]
-        determined = topics.determine(
+        topic_id, _created = topics.determine(
             interaction_id, body["target"], body.get("initial_request", "")
         )
-        return {"op": op, "interaction_id": interaction_id, "topic_id": determined}
+        return {"op": op, "interaction_id": interaction_id, "topic_id": topic_id}
     if op == "query":
         interaction_id = body["interaction_id"]
         known = topics.topic_of_interaction(interaction_id)
         return {"op": op, "interaction_id": interaction_id, "topic_id": known}
     interaction = Interaction.model_validate(body["interaction"])
-    return {"op": op, **_placement_row(topics.receive(interaction, body.get("target")))}
+    return {"op": op, **_placement_row(topics.receive(interaction, body.get("target")).placed)}
 
 
 def _operation_ids(body: Any) -> dict[str, str]:

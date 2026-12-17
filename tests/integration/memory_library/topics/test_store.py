@@ -206,9 +206,10 @@ def test_sync_failure_is_not_confirmed_and_the_record_is_indexed_after_recovery(
 
     monkeypatch.setattr(RecordFile, "sync", sync)
     clock.now = 600.0
-    placed = store.append("X", _rich_interaction("I5", "丙"))
+    placed, appended = store.append("X", _rich_interaction("I5", "丙"))
 
-    assert (placed.position, placed.received_at) == (4, 500.0)
+    # 同步失败之前整行已经写下，恢复之后它算已经收下，重交不再新增。
+    assert (placed.position, placed.received_at, appended) == (4, 500.0, False)
     assert store.topic_of_interaction("I5") == "X"
     assert (directory / RECORDS_FILE).read_bytes().count(b'"interaction_id":"I5"') == 1
     assert store.indexed_bytes == (directory / RECORDS_FILE).stat().st_size
@@ -239,8 +240,8 @@ def test_interruption_before_the_index_commit_is_caught_up_from_the_tail(
 
     assert reads.scanned == size - indexed
     clock.now = 600.0
-    placed = store.append("X", _rich_interaction("I5", "丙"))
-    assert (placed.position, placed.received_at) == (4, 500.0)
+    placed, appended = store.append("X", _rich_interaction("I5", "丙"))
+    assert (placed.position, placed.received_at, appended) == (4, 500.0, False)
     assert (directory / RECORDS_FILE).stat().st_size == size
     store.close()
 
@@ -324,7 +325,7 @@ def test_partial_last_line_is_cleared(directory, clock):
     with TopicStore.open(directory, _WORKSPACE, clock=clock) as store:
         assert _snapshot(store) == before
         assert (directory / RECORDS_FILE).read_bytes() == records
-        assert store.append("X", _rich_interaction("I5", "丙")).position == 4
+        assert store.append("X", _rich_interaction("I5", "丙"))[0].position == 4
 
 
 _BROKEN = b'{"format_version":1,"kind":"broken"}\n'
@@ -432,7 +433,7 @@ def test_index_rows_torn_from_the_progress_are_rebuilt_before_writing(
         store.create_topic("Y", "")
         store.append("X", _rich_interaction("I4", "甲"))
         assert (directory / RECORDS_FILE).read_bytes() == records
-        placed = store.append("X", _rich_interaction("I9", "甲"))
+        placed, _ = store.append("X", _rich_interaction("I9", "甲"))
 
     assert placed.position == len(x_turns) + 1
     with TopicStore.open(directory, _WORKSPACE, rebuild_index=True) as store:
