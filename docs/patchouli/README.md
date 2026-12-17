@@ -22,16 +22,16 @@ related_contracts:
   - docs/architecture/boundaries.md
 related_docs:
   - docs/workspace/README.md
-last_reviewed: 2026-12-15
+last_reviewed: 2026-12-16
 ---
 
 # Patchouli
 
 Patchouli 是 HiveMemory 的记忆与知识子系统。若说 Gateway 决定一条输入应当如何进入系统，Alice 决定一次 Agent run 如何执行，那么 Patchouli 回答的就是另一组更缓慢、也更需要保持连续性的问题：哪些交互应形成长期资产，一条记忆如何被检索和使用，它在被修订、强化、衰减与归档时由谁维护真相。
 
-Patchouli 在公共边界接收授权点组装的 `IdentityScope`，随即拆为资源归属 `belong_to: WorkspaceIdentity` 与发起者 `from_actor: ActorIdentity`。交互提交（`INTERACTION_SUBMIT`，任务进程与 Import Bus 都经 root API 调用）由系统以 root 授权调用，scope 的 actor 是 `system`，因此只取 scope 的归属；发起者取自显式的参与者参数，是交互中的 Agent（[身份与授权](../workspace/identity-and-authorization.md#4-操作授权)）。内部领域服务、存储和后台任务分别携带需要的身份字段，不继续传递或重组 scope；Topic、Memory、Artifact 的 Workspace 归属最终由各自的 Store 校验，Memory 读取再检查资源自身的 actor policy。来源与贡献者只表达 provenance，不参与授权。
+Patchouli 在公共边界接收授权点组装的 `IdentityScope`，随即拆为资源归属 `belong_to: WorkspaceIdentity` 与发起者 `from_actor: ActorIdentity`。交互提交（`INTERACTION_SUBMIT`，任务进程与 Import Bus 都经 root API 调用）由系统以 root 授权调用，scope 的 actor 是 `system`，因此只取 scope 的归属；发起者是交互中的 Agent，由 root API 写进交互本身（[身份与授权](../workspace/identity-and-authorization.md#4-操作授权)）。内部领域服务、存储和后台任务分别携带需要的身份字段，不继续传递或重组 scope；Topic、Memory、Artifact 的 Workspace 归属最终由各自的 Store 校验，Memory 读取再检查资源自身的 actor policy。来源与贡献者只表达 provenance，不参与授权。
 
-Patchouli 不拥有 `WorkspaceAssetStore`；它只在成功 Interaction 后接收 `TopicAssetBinding` 这类真实使用事实，并在需要时把不透明的 asset ref 作为领域输入继续交接。Workspace 身份、资源复合键和 AssetStore 生命周期见[Workspace](../workspace/README.md)，Store 的归属接口见 [WorkspaceAsset](../workspace/assets.md#3-身份与归属)，本文只描述 Patchouli 自己的领域责任。
+Patchouli 不拥有 `WorkspaceAssetStore`；它只随一轮交互收下实际交付的附件引用，话题时间线原样保存这些引用、不延长它们的有效期，并在需要时把不透明的 asset ref 作为领域输入继续交接。Workspace 身份、资源复合键和 AssetStore 生命周期见[Workspace](../workspace/README.md)，Store 的归属接口见 [WorkspaceAsset](../workspace/assets.md#3-身份与归属)，本文只描述 Patchouli 自己的领域责任。
 
 项目借用“帕秋莉大图书馆”的形象，不是为了把所有记忆逻辑集中进一个万能馆长，而是为了强调知识所有权必须稳定。检索使魔可以找书，感知层可以整理尚未成册的交互，生成链可以提出新书或修订稿，生命周期能力可以决定何时让记忆休眠；但所有会改变长期记忆事实的路径，最终都必须回到 Patchouli 自己的存储、任务和版本边界内完成。
 
@@ -41,8 +41,8 @@ Patchouli 不拥有 `WorkspaceAssetStore`；它只在成功 Interaction 后接�
 
 Patchouli 当前拥有：
 
+- 话题系统：话题时间线上的交互归属、话题池与话题命名，任务进程与 Import Bus 交回的每一轮都经它写进话题时间线（第 3.4 节）；
 - 活跃话题的驻留工作集（WorkingSet）与短期内容存储；
-- 话题时间线上的交互归属与话题池（话题运行时，目前只由回放工具使用，见第 3.4 节）；
 - `MemoryAtom` 的中期持久化（SQLite 记录系统为唯一真相，Qdrant 向量索引从它派生）、检索、创建、更新和删除；
 - 中期记忆在活跃与休眠之间的 archive/revive 状态转移；
 - Interaction、Document、Memory Creation 与 Memory Version artifacts；
@@ -50,6 +50,8 @@ Patchouli 当前拥有：
 - 后台记忆生成任务及其运行时终态；
 - Agent Profile 文件（AgentProfileStore 属于 MemoryLibrary，但 Profile 不是记忆，见[MemoryLibrary](./memory-library.md#15-agent-profile人偶图纸)第 1.5 节）；
 - Patchouli 内部 local routes，以及向 `GlobalSystemBus` 暴露的公开记忆能力。
+
+开发线上的版本只装配其中的话题系统与 Agent Profile，其余能力保留代码、不装配（第 4.3 节）。
 
 这里的“拥有”不是指每个模型都必须定义在 `patchouli/` 目录下。`TurnRecord`、`MemoryAtom`、`PendingAtomSettlement` 等跨模块模型位于 `core`，底层算法仍位于 `engines`；所有权指的是谁决定这些对象如何进入长期状态、谁负责持久化与演化，以及发生冲突时由谁维护权威事实。
 
@@ -99,9 +101,9 @@ PatchouliSystem
 ```text
 GatewayDecision（任务进程持有）
   -> workspace 任务进程 PREPARE
-       -> 预检索：主线程经操作入口 -> actor API（memory.search）-> patchouli.public.memory.retrieve
+       -> 预检索（开发线上的版本不调用，第 4.3 节）：主线程经操作入口 -> actor API（memory.search）-> patchouli.public.memory.retrieve
             -> actor API -> patchouli.public.memory.record_retrieval_hits（交付的记忆，尽力而为）
-       -> Gateway 指向已有话题：root API 确定话题 -> patchouli.public.topic.prepare（确认存在、刷新驻留）
+       -> Gateway 指向已有话题：root API 确定话题 -> patchouli.public.topic.prepare（为这一轮首次确认归属）
        -> root API -> patchouli.public.storage.available
        -> CPU 分配（编译检索结果与附件，组装输入清单）
   -> Alice（CPU 端口）
@@ -109,43 +111,38 @@ GatewayDecision（任务进程持有）
             -> 取得派发话题（新话题且本轮还没有时：root API -> patchouli.public.topic.prepare 建立话题）
             -> memory_intent.submit -> generation tasks
   -> workspace 任务进程：封口交互记录（InteractionPayload：MTP trace、实际使用的附件）
-       -> root API 提交交互 -> patchouli.public.interaction.submit（提交并等待应用）
-            -> InteractionSubmissionQueue -> PerceptionFamiliar.receive_interaction
+       -> root API 提交交互 -> patchouli.public.interaction.submit（交给话题并等待写成）
+            -> TopicFamiliar.receive_interaction -> 话题线程 -> 话题时间线追加或核对重交
 ```
 
-Patchouli 不参与任务进程的编排：它分别提供检索、话题准备、存储健康、检索命中与交互提交几项公开能力，由任务进程经操作入口或 root API 按顺序调用（[任务进程](../workspace/task-process.md)）；不解析 Profile、不编译记忆、不接触附件，也不运行 Alice。话题按需建立：Gateway 指向已有话题时在 PREPARE 确认，指向新话题时在本轮第一次写入时以这一轮请求的消息建立，没有写入则提交 `NEW_TOPIC`、在交互应用时建立，新话题在收到交互之后由感知命名；建立后没有接收交互的话题不补偿，话题停下超过沉淀阈值或池满时按没有材料的话题退役（[短期记忆](../architecture/short-term-memory.md#41-建立)）。交互提交等待本轮结构化事实成功摄入话题，结局由 root API 交回任务进程，applied 是 Chat 完成的硬成功边界。检索命中由 actor API 在每次检索时记录（含预检索），只做单批去重，不自动 retry，失败不影响检索结果，也不依赖本轮的结局（[记忆检索](./retrieval.md#7-访问与生命力副作用)）。
+Patchouli 不参与任务进程的编排：它分别提供检索、话题准备、存储健康、检索命中与交互提交几项公开能力，由任务进程经操作入口或 root API 按顺序调用（[任务进程](../workspace/task-process.md)）；不解析 Profile、不编译记忆、不接触附件，也不运行 Alice。话题按需建立：Gateway 指向已有话题时在 PREPARE 确认，指向新话题时在本轮第一次写入时以这一轮请求的消息建立，没有写入则提交 `NEW_TOPIC`、在话题收下这一轮时建立；新话题在首轮写成之后异步命名（第 3.4 节）。建立后没有收到交互的话题不补偿、不删除，只随话题池的换出离开近期候选。交互提交等待这一轮写进话题时间线，结果由 root API 交回任务进程；写成是 Chat 完成的硬成功边界。检索命中由 actor API 在每次检索时记录（含预检索），只做单批去重，不自动 retry，失败不影响检索结果，也不依赖本轮的结局（[记忆检索](./retrieval.md#7-访问与生命力副作用)）。
 
-Patchouli 的公开路由不保存跨调用的 scope 或身份。任务进程的每次 root 调用在 root API 的方法入口以系统的 root 工作 actor 授权；预检索由执行者经 actor API 以 `memory.search` 授权，没有该操作时不检索。交互提交另收参与者（本轮的执行 Agent），记为交互的发起者。进入提交队列后的交互记录独立携带归属与本轮发起者，调用方取消等待不会撤回已接纳的交互，也不会让它重新依赖调用方的授权。
+Patchouli 的公开路由不保存跨调用的 scope 或身份。任务进程的每次 root 调用在 root API 的方法入口以系统的 root 工作 actor 授权；预检索由执行者经 actor API 以 `memory.search` 授权，没有该操作时不检索。本轮的执行 Agent 由 root API 写进交互，记为交互的发起者。交给话题线程之后，这一轮只携带归属与交互本身：调用方取消等待不会撤回已经交出的写入，也不会让它重新依赖调用方的授权。
 
-`WRITE` / `UPDATE` 的 ACK 表示 workspace 已登记意图且生成队列已接纳。Alice 经绑定了线程句柄的提交函数发出操作请求，actor API 在操作内经 `memory_intent.submit` 实时派发；这是主动生成的唯一生产入口。背景是话题的进展记录加交互记录中最近 N 轮的原文（`patchouli.generation.active_recent_blocks`，默认 5），不含当前轮，不读折叠摘要；后续执行失败、取消或进程关闭都不撤回写入。Patchouli 完成生成、去重、artifact 挂载和中期存储写入后，才通过 settlement 通知 workspace registry 投影 canonical alias/UUID 或 discard/failure/cancel 终态。canonical 读取缓存由中期 Store 的独立变更事件失效，结算通知不回填原子；详情见[MemoryLibrary](./memory-library.md)与[PendingAtom](../alice/pending-atom.md)。
+`WRITE` / `UPDATE` 的 ACK 表示 workspace 已登记意图且生成队列已接纳。Alice 经绑定了线程句柄的提交函数发出操作请求，actor API 在操作内经 `memory_intent.submit` 实时派发；这是主动生成的唯一生产入口。背景是话题的进展记录加交互记录中最近 N 轮的原文（`patchouli.generation.active_recent_blocks`，默认 5），不含当前轮，不读折叠摘要；后续执行失败、取消或进程关闭都不撤回写入。Patchouli 完成生成、去重、artifact 挂载和中期存储写入后，才通过 settlement 通知 workspace registry 投影 canonical alias/UUID 或 discard/failure/cancel 终态。canonical 读取缓存由中期 Store 的独立变更事件失效，结算通知不回填原子；详情见[MemoryLibrary](./memory-library.md)与[PendingAtom](../alice/pending-atom.md)。开发线上的版本不装配记忆生成，存储可用性固定回答不可用，Agent 的提示词因此带着离线提示（第 4.3 节）。
 
 ### 3.2 Import Bus 与话题的沉淀
 
-Import Bus 是 System 的用例，把外部 harness 已经结束的一轮交互导入记忆网络；按外部会话串行、封口与可重试错误由它负责，查重、Gateway 路由与等待应用在它调用的 root API 方法内完成。它以与任务进程共用的封口函数把整轮记录封口为结构化 `InteractionPayload`，经 root API 交给 Patchouli 的公开路由，不持有提交队列：
+Import Bus 是 System 的用例，把外部 harness 已经结束的一轮交互导入记忆网络；按外部会话串行、封口与可重试错误由它负责，查询归属、Gateway 路由与等待写成在它调用的 root API 方法内完成。它以与任务进程共用的封口函数把整轮记录封口为结构化 `InteractionPayload`，经 root API 交给 Patchouli 的公开路由：
 
-- `patchouli.public.interaction.status` 回答该交互在提交队列中的进度（`pending`、`succeeded` 附实际所在的话题、`failed`、`unknown`，未接纳时为空），root API 据此查重；
-- `patchouli.public.topic.of_interaction` 回答一轮交互被哪个话题收下（只认日志还在的话题，找不到时为空），root API 据此取上一轮所在的话题，供外部会话的下一轮续接；
-- `patchouli.public.interaction.submit` 以来源 `import_bus` 提交并等待应用到终态或 `import_bus.apply_wait_seconds`，Gateway 判定新建话题时以这一轮的用户消息建立话题，Import Bus 只在应用成功后才确认这一轮；
-- `patchouli.public.interaction.wait` 等待已接纳、仍在应用的交互，重发时 root API 以它继续等待上一次提交；
+- `patchouli.public.topic.of_interaction` 回答一轮交互的归属：已经确认、尚未写成的登记，或时间线已经收下的交互，都不知道时为空；它不路由、不建立话题、也不算访问。root API 先以它查这一轮是否已有归属，只在未知时请 Gateway 路由；路由时也以它查上一轮所在的话题，作为续接的材料；
+- `patchouli.public.interaction.submit` 以来源 `import_bus` 交出这一轮并等待写成，至多等 `import_bus.apply_wait_seconds`（从交给话题线程时起算）。这一轮还没有归属时按给出的目标首次确认，目标为 `NEW_TOPIC` 时以这一轮的用户消息建立话题；返回实际所在的话题、这次是否新增（原样重交时为否）与这次是否建立了话题，Import Bus 只在写成之后才确认这一轮；
 - `patchouli.public.topic.prepare` 为外部 harness 写入时的一轮确认或建立话题。
 
-交互进入 Patchouli 后，Perception 才负责将它变为 `TurnRecord` / `LogicalBlock`，加入目标话题，并按触发写进展记录、命名、沉淀或退役；折叠只在一次性生成沉淀时、在生成任务里进行（[短期记忆](../architecture/short-term-memory.md#44-折叠)第 4.4 节）。
+交互进入 Patchouli 后直接写进话题时间线，不经感知，也不写短期存储：
 
 ```text
 System Import Bus
   -> root API 提交交互 -> patchouli.public.interaction.submit
-  -> InteractionSubmissionQueue
-  -> PerceptionFamiliar.receive_interaction
-       -> MemoryPerceptionEngine.build_block（纯算法）
-       -> TopicWorkingSet lease + ShortTermMemoryStore
-  -> 话题扫描中的沉淀（停下或积够，话题留在池中） | 池满腾位置 | 手动沉淀并退役（退役前沉淀）——共用 _settle_topic
-  -> TopicSettleMaterial
-  -> background Generation task
+  -> InteractionSubmissionService（取出归属，交出并等待写成）
+  -> TopicFamiliar.receive_interaction
+  -> 话题线程：这一轮已有归属就沿用，否则按目标首次确认；时间线按交互标识追加或核对重交
+  -> 实际新增一轮、话题还没命名过时，开始异步命名
 ```
 
-Patchouli 不为 Import Bus 运行 Alice，也不重新分析 Gateway。完整入口语义见 [Import Bus](../system/import-bus.md)，提交队列与交互的接收见[感知](./perception.md)，话题的维护见[短期记忆](../architecture/short-term-memory.md)。
+Patchouli 不为 Import Bus 运行 Alice，也不重新分析 Gateway。完整入口语义见 [Import Bus](../system/import-bus.md)，交互的接收见第 3.4 节，原文的保存见[话题时间线](./memory-library.md#16-话题时间线独立保存的交互原文)。
 
-话题的沉淀统一由所属 Workspace 的保留 `system` actor 发起（`user_id` 为 owner、`team_id=None`），不论是话题停下后、池满腾位置、手动还是重启后重新发起的，都不继承最后访问者或触发者的读取权限。参与交互的 Agent 保留在 turn identity 与贡献者集合中；生成查重因此只消费本 Workspace 的 PUBLIC 记忆，主动 WRITE/UPDATE 则保留提交 actor 的可见性。
+话题的沉淀（开发线上的版本不装配，第 4.3 节）统一由所属 Workspace 的保留 `system` actor 发起（`user_id` 为 owner、`team_id=None`），不论是话题停下后、池满腾位置、手动还是重启后重新发起的，都不继承最后访问者或触发者的读取权限。参与交互的 Agent 保留在 turn identity 与贡献者集合中；生成查重因此只消费本 Workspace 的 PUBLIC 记忆，主动 WRITE/UPDATE 则保留提交 actor 的可见性。
 
 ### 3.3 检索与上下文编译
 
@@ -163,15 +160,13 @@ RetrievalRequest
 
 ### 3.4 话题时间线上的交互归属与话题池
 
-[话题时间线](./memory-library.md#16-话题时间线独立保存的交互原文)要在给定话题之后才收下一轮交互，而一轮还在进行时，几个调用方往往已经需要同一个答案。比如一轮评测中，主线程先保存实验条件，子线程随后补写测量结果，最后才交付整轮，三次都要知道这一轮属于哪个话题；路由选话题时，也只能在有限的几个近期话题之间比较。话题运行时在一个 Workspace 的话题时间线上回答这两件事：一轮交互属于哪个话题，以及近期在留意哪些话题。
-
-它目前只由开发者用的回放工具在隔离目录中使用（[回查话题时间线](../help/topic-timeline-replay.md#3-运行时回放)）。线上的写入派发、交互提交与 Import Bus 仍由短期存储与驻留工作集确定话题，两边互不可见。
+[话题时间线](./memory-library.md#16-话题时间线独立保存的交互原文)要在给定话题之后才收下一轮交互，而一轮还在进行时，几个调用方往往已经需要同一个答案。比如一轮评测中，主线程先保存实验条件，子线程随后补写测量结果，最后才交付整轮，三次都要知道这一轮属于哪个话题；路由选话题时，也只能在有限的几个近期话题之间比较。话题系统回答这两件事：一轮交互属于哪个话题，以及近期在留意哪些话题。任务进程与 Import Bus 交回的每一轮都经它写进时间线（第 3.1、3.2 节），不经感知，也不写短期存储。
 
 **基本概念**。
 
-- **交互归属**：一轮交互所在的话题。入口认出的交互标识就是这一轮的身份：任务进程以进程标识作交互标识，主线程与子线程共用；Import Bus 由外部身份推导。运行时不签发标识，也不按会话、正文或时间猜测两次请求是否同一轮。
-- **确认归属**：调用方给出路由选择，即已有话题的标识或 `NEW_TOPIC`，运行时确认这个话题在本库中，或者建立它。一轮只确认一次，之后的请求即使给出别的选择或要求新开，也沿用第一次的结果。确认不占用时间线位置；整轮成功追加，话题才算收下这一轮。
-- **话题池**：近期的注意范围，只记话题标识与访问先后，容量固定。每轮首次成功确认归属，算对那个话题的一次访问。
+- **交互归属**：一轮交互所在的话题。入口认出的交互标识就是这一轮的身份：任务进程以进程标识作交互标识，主线程与子线程共用；Import Bus 由外部身份推导。话题系统不签发标识，也不按会话、正文或时间猜测两次请求是否同一轮。
+- **确认归属**：调用方给出路由选择，即已有话题的标识或 `NEW_TOPIC`，话题系统确认这个话题在本 Workspace 的话题库中，或者建立它。一轮只确认一次，之后的请求即使给出别的选择或要求新开，也沿用第一次的结果。确认不占用时间线位置；整轮成功追加，话题才算收下这一轮。已经确认、尚未写成的这一对标识称为**待交付登记**。
+- **话题池**：近期的注意范围，只记话题标识与访问先后，容量固定，每个 Workspace 各一个。每轮首次成功确认归属，算对那个话题的一次访问。Gateway 只在池中的话题之间选择续接的话题，管理页的话题列表也只列池中的话题。
 
 **一个例子**。池的容量是 5。会话甲的一轮评测在 10:00 确认属于 A；随后会话乙先后推进 B～F，各确认一轮，A 被换出，池中是 B～F。12:00 甲交回结果：这一轮照样追加到 A，成为 A 的第 1 轮，池中仍是 B～F，因为写回不算访问，不会为了收下原文把 B 挤出去。之后用户在甲发起新的一轮，确认继续 A，A 才换回，池变为 C、D、E、F、A。
 
@@ -179,24 +174,56 @@ RetrievalRequest
 
 **规则**。
 
-- 回答归属时，先查已经确认、尚未写成的轮次，再查时间线已经收下的交互。查询本身不路由、不建立话题、不算访问。时间线已经收下的一轮再次到达，例如重启之后重交，只按原来的结果回答，也不算访问。
+- 回答归属时，先查待交付登记，再查时间线已经收下的交互。查询本身不路由、不建立话题、不算访问。时间线已经收下的一轮再次到达，例如重启之后重交，只按原来的结果回答，也不算访问。
 - 确认已有话题时，池内、池外与空话题一样处理；话题不存在就报告缺失，不自动新开。选择 `NEW_TOPIC` 时，新话题的标识由交互标识确定性地推出：同一轮重试新开总是得到同一个话题，上一次建立的结果不明时，已经写成就沿用，没有写成就重新建立，不会多建一个。新建的空话题从确认起就占一个池位置。
+- 一个 Workspace 还没有建立过话题时没有自己的话题库：查询按空回答，确认已有话题报告缺失，第一次新开时才随首条建立记录建库。
 - 话题池按最近最少使用替换：首次确认时，已在池中的移到末尾，池外的追加到末尾，超出容量时移出最前的一个。换出只缩小近期候选的范围，不删除话题，不影响已经确认的归属，也不等待、触发或取消记忆加工。
-- 整轮交付总是交给已经确认的话题。轮内已经确认过时可以不给选择，给了也不改变归属。是否已经收下由时间线按交互标识完整核对：内容相同时返回首次的位置与接收时间，内容不同时报告冲突。成功追加之后，这一轮的归属改由时间线回答。
+- 整轮交付总是交给已经确认的话题。轮内已经确认过时可以不给选择，给了也不改变归属；还没有确认过时按这次给出的目标首次确认，新话题以这一轮的第一条用户消息作初始请求。是否已经收下由时间线按交互标识完整核对：内容相同时返回首次的位置与接收时间，并说明这次没有新增；内容不同时报告冲突。成功追加之后，这一轮的归属改由时间线回答，待交付登记随之移除。
 
-**失败**。确认失败时不登记归属、不改池，可以重试。追加失败或结果不明时保留已经确认的归属，以同一份交互重交，由时间线核对是否已经写成。读取失败照常报告，不当作归属未知，也不因此新开话题。
+**谁来执行**。时间线的读写是同步的文件与 SQLite 操作：追加要同步落盘，首次打开一个 Workspace 的话题库可能要从原文重建索引，放在事件循环上会拖住其他请求与流式输出；SQLite 连接又只能在打开它的线程上使用。因此 Patchouli 为全部 Workspace 只开一个**话题线程**，话题的每一次读写都作为一个完整操作交给它依次执行：
 
-**访问边界**。一个运行时绑定一个已经按完整 Workspace 打开的话题时间线，并和它一样只在打开它的线程上同步使用，同一轮的多次请求因此总是依次进入。同一轮的几个请求同时路由、因而多调一次模型，发生在调用运行时之前，由调用方处理。操作没有切换 Workspace 的参数，交互中的参与者与来源会话不选择话题库，也不授予访问权。
+- 应用服务（交互提交与话题管理）只经本地总线调用话题使魔，话题使魔把操作交给话题线程，并解释结果：实际建立了话题时发布建题事件，一轮实际新增时开始命名。
+- 每个 Workspace 第一次被访问时，在话题线程上打开自己的话题库，并绑定一个话题运行时，由它持有这个 Workspace 的待交付登记与话题池。之后这个 Workspace 的读取、确认、追加、恢复与关闭都在话题线程上进行。
+- 一次确认或接收整个交给线程：查询归属、建立话题、追加与刷新话题池之间不让出线程，同一轮的多次请求因此总是依次进入，不另加锁。跨会话的轮次按实际追加的先后排定位置，提前确认不占位置。
+
+代价是一次慢的磁盘操作会推迟其他 Workspace 的话题请求；模型调用与等待外部响应都不占用话题线程。
+
+**交接与等待**。已交给话题线程、还没结束的操作（等待执行的与执行中的）至多 256 个，查询、确认、接收与命名的读写共用这些名额。交接时名额已满，或话题线程正在关闭，立即拒绝，不另设等待名单；这时这一轮还没有交出，可以原样重发。交出的操作一定执行到底：调用方等待到期或被取消，只结束自己的等待，已经交出、甚至还没开始执行的操作照常完成，结束时才归还名额。接收与确认在话题使魔中另起任务执行，调用方离开之后，建题事件与命名判断仍随写成发生。例如外部会话交回新话题的首轮，导入请求等到超时：这一轮已经交给话题线程，照常写成，话题发布建题事件并开始命名；连接器以原标识重发时，时间线核对出原样重交，不再触发命名。
+
+**命名**。新话题建立时标题是“新建话题”，摘要是初始请求的节选。一轮实际新增到还没命名过的话题之后，Patchouli 开始一次命名，调用方不等它完成：
+
+1. 在话题线程上读出话题当前的标题、摘要与最初至多三轮原文；话题已经命名过就结束。是否命名过看话题是否写过元信息更新，不按标题的字面值判断。
+2. 在话题线程之外调用模型写出标题与摘要。
+3. 回到话题线程，以第 1 步读到的标题与摘要为前提成组写入。期间元信息已被改动时这次结果作废，不覆盖新值；模型输出与原值完全相同时不写，话题仍算没有命名。
+
+同一话题同时只有一次命名。原样重交、确认与回读都不触发命名，命名也不算访问，话题换出不取消它。没有可用的模型时不命名：只有折叠摘要的写法配置为 `llm`、组合根又注入了 LLM 时才有。模型失败或结果作废时话题保持原样，之后新增的一轮会再试。
+
+**重启**。待交付登记只在内存中，进程退出即丢失；已经写成的归属由时间线回答，重启后没有记录的轮次重新走正常确认。话题池每次访问之后写进话题库的近期话题表，打开话题库时读回，只留仍然存在的话题，至多池容量个。读不回时从空池开始，写不进只告警、保持内存中的顺序，两者都不改变这次确认的结果。索引从原始记录重建时近期话题表随之清空，池从空开始，原文不受影响。
+
+**启动与关闭**。Patchouli 启动时先开启话题线程，在线程上检查话题根目录：根目录下直接留有旧版本按话题保存的日志（`.jsonl` 文件）时启动失败并报告这个目录，不把它当作空库打开，也不读取、移动或改写这些文件，免得旧话题被悄悄当作不存在。各 Workspace 的话题库在第一次访问时才打开，启动不遍历话题历史。
+
+关闭时，系统已经先让任务进程与外部导入收尾，Patchouli 再依次：
+
+1. 等调用方已经离开的接收与确认结束，它们的建题事件与命名判断随之完成；
+2. 不再开始新的命名，取消在途的命名并等它们结束。还在等模型的命名就此放弃；已经交给话题线程的写回照常执行到底；
+3. 话题线程拒绝新的交接，等全部已交出的操作结束（包括调用方已经离开的），再在线程上逐库关闭话题库、释放目录锁，最后退出线程。磁盘慢时关闭也等它们写完。
+
+**失败**。确认失败时不登记归属、不改池，可以重试。追加失败或结果不明时保留待交付登记，以同一份交互重交，由时间线核对是否已经写成。读取失败照常报告，不当作归属未知，也不因此新开话题。调用方看到的错误分两类：还没交给话题线程（名额已满或正在关闭）与交出之后没能确认写成（等待到期或话题存储故障），前者可以确定这一轮没有交出，后者不能据此断定原文没有写入；各入口怎样投影见[跨边界错误模型](../contracts/error-model.md)。
+
+**访问边界**。话题线程按调用方给出的完整 Workspace 身份找到对应的话题库；操作没有切换 Workspace 的参数，交互中的参与者与来源会话不选择话题库，也不授予访问权。授权在 Workspace 的 root API 入口完成，交给话题线程的只有归属与操作所需的业务数据，不包括工作 actor 或 `IdentityScope`。
+
+开发者用的回放工具在隔离目录中直接为一份话题库构造话题运行时（[回查话题时间线](../help/topic-timeline-replay.md#3-运行时回放)），不经话题线程，也不命名。
 
 **限制**。
 
-- 已确认、尚未写成的归属与话题池都只在内存中，进程退出即丢失；运行时启动时两者为空，不按历史或最后接收时间推测池的顺序。
-- 始终没有交付的一轮，它的登记一直保留到运行结束，没有超时、容量驱逐或解除。
-- 话题时间线的读写是同步的文件操作，会阻塞调用线程。
+- 始终没有交付的一轮，它的待交付登记一直保留到进程退出，没有超时、容量驱逐或解除。
+- 全部 Workspace 共用一个话题线程，不同话题库之间不并行；等待到期无法缩短一次磁盘同步，正常关闭也要等它结束。
+- 原文写成与建题事件、命名之间没有跨重启的交付承诺：进程崩溃时在途的命名不恢复；写成之后才报告失败的一轮，重交得到原样重交，不再触发命名，要等这个话题新增下一轮时再试。
+- 一个 Workspace 首次建库中途失败时，本进程内的重试会因目录已经存在而再次失败；重启之后按已有目录打开，首条建立记录没有写完的目录无法打开，这个 Workspace 的话题要由维护者处理。
 
 ## 4. 运行、维护与关闭
 
-`PatchouliSystem.start()` 先确保 Qdrant 可用，再挂载 local routes、公开 bridge 和维护任务。模型预热是独立能力：服务启动后在各模型的推理线程中依次加载一次，尽早暴露模型文件或配置错误；一个模型预热失败只记录日志，不跳过其他模型，也不阻止子系统启动，失败的模型在下一次使用时重新加载。
+`PatchouliSystem.start()` 先开启话题线程（根目录留有旧版本的话题日志时启动失败，第 3.4 节），再挂载 local routes 与公开 bridge。开发线上的版本不装配中期记忆：启动时不等 Qdrant、不开馆、不注册维护任务，也不在后台对账向量索引，本节其余关于推理模型的规则都不运行（第 4.3 节）。模型预热是独立能力：服务启动后在各模型的推理线程中依次加载一次，尽早暴露模型文件或配置错误；一个模型预热失败只记录日志，不跳过其他模型，也不阻止子系统启动，失败的模型在下一次使用时重新加载。
 
 嵌入模型与重排模型各持有一个推理线程（`InferenceWorker`），模型的加载、推理与卸载都在其中执行：同一模型的调用按提交顺序逐个进行，并行推理不会叠加激活内存；推理期间事件循环继续调度其他请求与后台队列。调用方被取消时取消照常传播，尚未开始的推理不再执行，已经开始的推理在线程中跑完后结果被丢弃。onnxruntime 创建推理会话时持有 GIL，模型加载期间事件循环仍会停顿；空闲卸载之后的每次重新加载都会出现一次这样的停顿（实测见第 7 节）。
 
@@ -217,21 +244,48 @@ RetrievalRequest
 
 ### 4.2 维护任务与关闭
 
-Patchouli 向全局调度器注册三个维护任务：
+Patchouli 保留两个中期记忆维护任务的注册，开发线上的版本启动时不注册它们（第 4.3 节）：
 
-- `perception_scan`：话题扫描，逐个检查没有被占用的驻留话题，先看写进展记录、再看沉淀，两者用同一条规则：自己的位置之后有交互，并且话题停下够久或这些交互积够了。写进展记录看 `patchouli.perception.progress_record_after_seconds` 与 `progress_record_after_tokens`，开始写一条（作为话题的维护，扫描不等它写完）；沉淀看 `settle_after_seconds` 与 `settle_after_tokens`（比写进展记录的大，两者看同一个访问时间），交给生成队列；从没接收过交互的空话题只在停下够久时退役。返回这一轮开始写进展记录、被沉淀或退役的话题 ID（[短期记忆](../architecture/short-term-memory.md#3-基本概念)第 3 节）；
 - `memory_gardening`：刷新生命力并归档低生命力中期记忆，返回归档数与耗时；
 - `model_idle_unload`：卸载空闲超过各自时限的 `idle_unload` 模型（第 4.1 节），返回本次卸载的模型名。
 
-返回空列表的周期没有做事，调度器不为它发事件（[运行时机制](../components/runtime-and-bus.md#22-运行结果与事件)第 2.2 节）。
+返回空列表的周期没有做事，调度器不为它发事件（[运行时机制](../components/runtime-and-bus.md#22-运行结果与事件)第 2.2 节）。调度器只拥有时钟、非重入与停止语义，Lifecycle 与模型服务仍拥有各自的业务规则。话题没有周期扫描：话题时间线只接收交互，进展写作、沉淀与退役都不装配。
 
-调度器只拥有时钟、非重入与停止语义，Perception、Lifecycle 与模型服务仍拥有各自的业务规则。关闭时 Patchouli 先停止生成队列取新工作，再把队列中未执行的写入、更新与合并保存到磁盘，不等待模型调用：还没开始写入的在跑任务被取消、一并保存，已开始写入的写完再结束；未执行的沉淀不保存，以关闭为原因取消。话题随时写进各自的日志，关闭时不沉淀、不退役，也不保存话题池。下次启动时先重放话题日志读回话题池，再在生成队列启动之后重新发起退役话题没有完成的最后一次沉淀，并读回、重新接纳保存的工作（[记忆生成](./generation.md#62-提交阶段关闭时保存与启动时继续)、[短期记忆](../architecture/short-term-memory.md#7-保存与重启)）。生成 lane 停止后取消尚未结束的模型预取，并释放两个模型的推理线程（等待在途推理与已经开始的加载结束，后续使用会重新创建；模型保持当时的驻留状态），随后才卸载 bridge 与 local routes。
+关闭时，系统已经先让任务进程与外部导入收尾。Patchouli 依次等调用方已经离开的话题接收与确认结束、取消在途的命名、关闭话题线程（等已交出的操作写完，再关闭各话题库），随后卸载 bridge 与 local routes，顺序与理由见第 3.4 节。话题随时写进时间线，关闭时不需要保存什么：话题池在每次访问时已经写进近期话题表。
+
+记忆生成在关闭时保存未执行的工作、在启动时读回继续（[记忆生成](./generation.md#62-提交阶段关闭时保存与启动时继续)），已结束任务的快照写进任务历史。开发线上的版本不装配生成队列，这些都不运行：上次保存的工作与任务历史文件不读回，也不改写，原样留在磁盘上。
+
+### 4.3 开发线上装配的能力
+
+开发线上的版本指 `dev/memory-redesign` 分支上的版本，它只让交互接收这一条链路运行：任务进程与 Import Bus 交回的每一轮都写进话题时间线，其余记忆能力的代码保留在原处，但构造运行时时不调用它们的装配，也不为它们提供开关或降级。
+
+装配并运行的：
+
+- **话题系统**（第 3.4 节）：话题线程、话题命名与话题使魔，以及五条话题局部路由：接收一轮交互、为一轮确认话题、查询交互归属、列出话题池中的话题、读取选中话题的最近几轮交互。
+- **Agent Profile**：Profile 存储由运行时直接持有，Profile 的管理照常；解析直接读 Profile 存储，不经检索使魔（[记忆检索](./retrieval.md#24-agent-profile-解析)）。
+- **存储可用性**：固定回答不可用。任务进程据此在提示词中加入离线提示，Agent 不再发出依赖记忆存储的操作。
+
+保留代码、不装配的：
+
+- **中期记忆**：记录系统、Qdrant 向量索引、嵌入与重排模型，检索、生成与生命周期使魔；开馆与闭馆、向量索引的对账、两个维护任务，以及模型的预热、预取、驻留与卸载。
+- **记忆生成**：生成协调、任务控制，关闭时保存的工作与任务历史（第 4.2 节）。
+- **短期记忆**：短期存储、驻留工作集与感知，以及话题的生命周期与维护（进展写作、沉淀、退役与话题扫描）。
+
+任务进程的 PREPARE 也不调用预检索，交给 Agent 的输入不带检索到的记忆（[任务进程](../workspace/task-process.md)）。
+
+这些能力的局部路由没有挂载，绑定保留在代码中。调用方经公开路由使用它们时，请求以“局部路由未注册”失败，HTTP 入口返回 `500 server.internal_error`，不返回空结果：记忆的检索、读取与管理，生成任务的管理，话题的手动沉淀与删除，模型的预热与就绪查询都是这样。服务启动后在后台发起的模型预热因此失败，只记录日志；chat 任务进程在 Gateway 之前请求的模型预取每轮失败一次，记一条告警，不影响这一轮。
+
+三项操作的表现与此不同：
+
+- **写入**：先为这一轮确定派发话题（可能因此建立新话题并刷新话题池），再登记写入意图，然后交给记忆生成。生成的接纳路由不存在，结果按不明处理，间隔 0.5、1、2 秒重试三次后以 `workspace.memory.intent.dispatch_unknown` 失败；登记的待定别名留在登记中，直到保留期结束。
+- **更新**：先读取要更新的记忆，读取失败即结束，不确定话题，也不登记意图。
+- **读取话题句柄**（`topic:<id>` 与 `topic:current`）：工作区仍按旧的签名请求选中话题的数据，缺少最近轮数的参数，请求在 Patchouli 的公开路由上失败。
 
 ## 5. 当前设计文档
 
-- [MemoryLibrary 与存储层](./memory-library.md)：短期、中期、长期和 artifact store 的所有权与状态转移，以及不由书库装配、独立保存交互原文的话题时间线；
+- [MemoryLibrary 与存储层](./memory-library.md)：中期存储、artifact store 与 Agent Profile 的所有权与状态转移，以及不由书库装配、独立保存交互原文的话题时间线；
 - [Artifacts 与来源追踪](./artifacts.md)：原始交互、外源文档、创建记录和版本快照；
-- [感知](./perception.md)：交互的结构化摄入、提交队列的幂等与切段；话题的进展、生命周期、折叠与读出见[短期记忆](../architecture/short-term-memory.md)；
+- [感知](./perception.md)：短期话题对交互的结构化摄入与切段；话题的进展、生命周期、折叠与读出见[短期记忆](../architecture/short-term-memory.md)，两者开发线上的版本都不装配（第 4.3 节）；
 - [记忆生成](./generation.md)：三种生成模式、控制面/数据面、去重、任务和 PendingAtom settlement；
 - [记忆检索](./retrieval.md)：身份过滤、Dense/Sparse 召回、融合、重排和访问副作用；
 - [记忆生命周期](./lifecycle.md)：生命力、强化事件、gardening、archive 与 revive；
@@ -246,15 +300,25 @@ Patchouli 向全局调度器注册三个维护任务：
 | 子系统容器与启停 | `src/hivememory/patchouli/system.py` |
 | 引用、检索命中与存储健康门面 | `src/hivememory/patchouli/service.py` |
 | 公开 route/event 桥接 | `src/hivememory/patchouli/runtime/bridge.py` |
-| 内部装配与 local routes | `src/hivememory/patchouli/runtime/core.py`、`route_bindings.py` |
+| 内部装配与 local routes | `src/hivememory/patchouli/runtime/core.py`、`route_bindings.py`（`build_patchouli_route_bindings` 为当前挂载的路由，`build_memory_route_bindings` 为保留、不挂载的中期与生成路由） |
 | 公开管理、交互提交与话题准备用例 | `src/hivememory/patchouli/application/` |
 | 内部业务服务 | `src/hivememory/patchouli/services/`、`control/` |
-| 话题时间线上的交互归属与话题池 | `TopicRuntime`（`src/hivememory/patchouli/services/topic_runtime.py`）；测试见 [`test_topic_runtime.py`](../../tests/unit/patchouli/services/test_topic_runtime.py) |
+| 话题使魔（局部路由的实现、建题事件与开始命名） | `TopicFamiliar`（`src/hivememory/patchouli/services/topics.py`）；测试见 [`test_topics.py`](../../tests/unit/patchouli/services/test_topics.py) |
+| 话题线程、按 Workspace 打开话题库 | `TopicThread`、`WorkspaceTopics`、`DEFAULT_OPERATION_LIMIT`（256）、`workspace_directory_name`（`src/hivememory/patchouli/services/topic_thread.py`）；测试见 [`test_topic_thread.py`](../../tests/unit/patchouli/services/test_topic_thread.py) |
+| 交互归属、待交付登记与话题池 | `TopicRuntime`、`ReceivedInteraction`、`NEW_TOPIC`、`new_topic_id`（`src/hivememory/patchouli/services/topic_runtime.py`）；测试见 [`test_topic_runtime.py`](../../tests/unit/patchouli/services/test_topic_runtime.py) |
+| 话题命名 | `TopicNaming`（`src/hivememory/patchouli/services/topic_naming.py`），模型调用在 `TopicWriter.write_name`（`engines/perception/topic_writer.py`，`NAMING_TURN_LIMIT` 为 3）；测试见 [`test_topic_naming.py`](../../tests/unit/patchouli/services/test_topic_naming.py) |
+| 话题的事件与错误 | `topic.created`（`data.created_by` 为 `prepare` 或 `interaction`）、`topic.named`（`started`、`completed`、`failed`，失败原因 `topic_naming_failed`）；话题线程拒绝交接为 `ResourceUnavailableError`（`resource=topic_thread`，`reason` 为 `capacity_rejected` 或 `shutting_down`），交互提交把它转为 `InteractionAdmissionUnavailableError`，把等待到期与存储故障转为 `InteractionApplyUnavailableError`（`wait_timeout`、`storage_unavailable`）；旧日志拒绝启动为 `StorageReadError`（`stage=open`，`reason=legacy_topic_logs`） |
+| 话题系统的日志原因码 | `topic_pool_save_failed`、`topic_pool_restore_failed`（近期话题表写不进、读不回）、`topic_naming_failed`、`legacy_topic_logs`；交互提交没能确认写成时 `topic_storage_unavailable` |
+| 话题池容量与话题根目录 | `patchouli.perception.max_resident_topics`（默认 5）、`patchouli.perception.topic_dir`（默认 `.hivememory/topics`）；命名的模型取 `patchouli.perception.engine.summary_writer`（`type: llm` 时） |
+| Patchouli 启停与话题系统的整体验证 | [`test_patchouli_system.py`](../../tests/unit/patchouli/test_patchouli_system.py) |
+| Agent Profile 解析 | `resolve_agent_profile`（`src/hivememory/patchouli/services/agent_profiles.py`） |
 | 存储协调 | `src/hivememory/memory_library/` |
 | 推理模型服务与驻留 | `src/hivememory/infrastructure/model_service.py`、`inference_worker.py`、`embedding/`、`rerank/` |
 | 领域算法 | `src/hivememory/engines/{perception,generation,retrieval,lifecycle,artifacts,memory_compiler}/` |
 
 ## 7. 当前限制与设计张力
+
+话题系统的限制见第 3.4 节。开发线上的版本只装配话题系统与 Agent Profile（第 4.3 节），下列关于记忆生成、短期话题、中期存储与推理模型的限制属于保留下来、不装配的代码：
 
 - 记忆生成任务和终态 registry 都是进程内状态，只保留最近 100 个终态任务；正常关闭时未执行的工作保存到磁盘、下次启动后继续，已结束任务的快照写进任务历史、下次启动读回，崩溃或强制结束时都丢失，不是持久化 Job Queue；
 - 短期话题是每个话题一条只追加的日志，随时落盘、启动时重放，扛住进程崩溃；日志不 fsync，断电可能丢失最后几行；沉淀进度在生成完成时才记下，崩溃或关闭时没有完成的沉淀在重启后重新沉淀，复述已写下记忆的草稿交给查重；

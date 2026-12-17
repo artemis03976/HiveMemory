@@ -12,13 +12,14 @@ code_paths:
   - src/hivememory/patchouli/service.py
   - src/hivememory/core/models/agent.py
   - src/hivememory/memory_library/agent_profiles.py
+  - src/hivememory/patchouli/services/agent_profiles.py
 related_contracts:
   - docs/contracts/subsystem-contracts.md
   - docs/contracts/mtp.md
   - docs/architecture/boundaries.md
 related_docs:
   - docs/workspace/README.md
-last_reviewed: 2026-12-11
+last_reviewed: 2026-12-16
 ---
 
 # 记忆检索
@@ -28,6 +29,8 @@ Retrieval 的职责是从当前可检索书库中找出候选记忆，而不是�
 每个公共 `RetrievalRequest` 必须携带授权点组装的 `IdentityScope`。Patchouli 在公共应用服务边界把它转换为内部 `RetrievalQuery`，独立保存 `belong_to: WorkspaceIdentity` 与 `from_actor: ActorIdentity`；Familiar、Engine、Retriever 和 MemoryLibrary 不再传递 scope。读取先限定请求 Workspace 的资源归属，再应用记忆自身的 actor read policy；身份坐标与资源寻址以[Workspace](../workspace/README.md)为准。
 
 这个分离修正了旧设计中的一个根本混淆：检索器应该优化“找什么、排多高”，编译器应该决定“给谁看、展示多少、用何种语言”。若 Retrieval 同时持有 renderer，任何 prompt 变化都会污染排序接口，其他消费者也只能重复实现一套记忆格式。
+
+开发线上的版本不装配中期记忆（[Patchouli](./README.md)）：检索使魔、检索引擎与中期存储都不构造，下文描述的是保留下来、不装配的检索。经公开路由发起的检索、精确读取与记忆列表都以局部路由未注册失败，不返回空结果；任务进程也不做预检索。Agent Profile 的解析不依赖检索，照常可用（第 2.4 节）。
 
 ## 1. 当前链路
 
@@ -47,15 +50,13 @@ RetrievalRequest
   -> caller-owned MemoryCompiler
 ```
 
-`RetrievalEngine` 是很薄的执行层：编排召回与重排两个阶段，在重排之后做唯一一次截取，并统计 latency/count。业务过滤、话题读取、Agent Profile 读取和生命周期副作用由 RetrievalFamiliar 承担。
+`RetrievalEngine` 是很薄的执行层：编排召回与重排两个阶段，在重排之后做唯一一次截取，并统计 latency/count。业务过滤与生命周期副作用由 RetrievalFamiliar 承担。
 
 ## 2. 读取面
 
-### 2.1 短期话题读取
+### 2.1 话题读取
 
-RetrievalFamiliar 通过 MemoryLibrary.short_term 返回不可变 `TopicData` 和 `TopicSnapshot`。Gateway 使用按最近访问降序、默认排除空话题的 snapshot 进行路由；前端可以请求包含空话题的完整池。
-
-读取话题是纯读操作（无 touch 语义）：访问追踪与 LRU 顺序由感知（`PerceptionFamiliar` 与 `TopicLifecycle`）编排的 `TopicWorkingSet` 维护，Store 快照不承载访问时间。手动沉淀并退役必须指定话题，Patchouli 不保存“最近活跃话题”。
+话题不经检索读取。Gateway 路由用的话题池快照、管理页的话题列表与选中话题的最近几轮交互，都由话题系统经话题线程从话题时间线读出（[Patchouli](./README.md#34-话题时间线上的交互归属与话题池)）。这些读取不算对话题的访问，不改变话题池的顺序。
 
 ### 2.2 中期记忆读取
 
@@ -67,7 +68,7 @@ RetrievalFamiliar 通过 MemoryLibrary.short_term 返回不可变 `TopicData` �
 
 ### 2.4 Agent Profile 解析
 
-`RetrievalFamiliar.get_agent_profile` 是 Profile 解析的唯一实现，读取 AgentProfileStore 中的文件（[MemoryLibrary](./memory-library.md#15-agent-profile人偶图纸)第 1.5 节），任务进程加载执行者的图纸与 CALL 解析被调用方都经它。只有未指定 Profile 时才使用内置 `OMNI_DOLL_PROFILE`；`default` / `omni_doll` 是对该内置 Profile 的直接选择，每次交出独立副本。其余 `agent_id` 读取同名的 Profile 文件：没有文件时为 `ResourceNotFoundError`；文件不合格时为 `ProfileResolutionError(reason="invalid_config")`；`enabled` 为假时为 `ProfileResolutionError(reason="profile_disabled")`。三种失败都不降级为内置 Profile。每次解析都直接读文件，改动在下一次解析时生效。
+`resolve_agent_profile` 是 Profile 解析的唯一实现，读取 AgentProfileStore 中的文件（[MemoryLibrary](./memory-library.md#15-agent-profile人偶图纸)第 1.5 节），任务进程加载执行者的图纸与 CALL 解析被调用方都经它（局部路由 `GET_AGENT_PROFILE`）。它只依赖 Profile 存储，不经检索使魔，中期记忆没有装配时照常工作。只有未指定 Profile 时才使用内置 `OMNI_DOLL_PROFILE`；`default` / `omni_doll` 是对该内置 Profile 的直接选择，每次交出独立副本。其余 `agent_id` 读取同名的 Profile 文件：没有文件时为 `ResourceNotFoundError`；文件不合格时为 `ProfileResolutionError(reason="invalid_config")`；`enabled` 为假时为 `ProfileResolutionError(reason="profile_disabled")`。三种失败都不降级为内置 Profile。每次解析都直接读文件，改动在下一次解析时生效。
 
 Profile 是全局的，没有可见性，解析路由不接收 `IdentityScope`：调用方在解析之前已经完成授权（任务进程以 root 授权，CALL 以 `agent.call`）。以停用的 Agent 发起对话时，任务进程在 PREPARE 开始解析 Profile 时失败；CALL 到停用的子 Agent 时，调用方得到“目标不可用”（[错误模型](../contracts/error-model.md#45-memory-输入校验与存储错误)）。停用只决定图纸能否用于执行，不是操作权限，权限仍只由 Workspace 访问登记表达；Agent Profile 列表照常返回停用的 Profile，管理页据此显示与切换。拒绝放在唯一的解析实现中，任务进程与 CALL 两条加载路径因此得到同一个判定。
 

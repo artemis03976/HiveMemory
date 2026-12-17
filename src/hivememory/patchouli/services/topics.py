@@ -18,10 +18,13 @@ from hivememory.components.events.bus import NullRuntimeEventSink
 from hivememory.components.events.publisher import RuntimeEventPublisher
 from hivememory.core.contracts.runtime_events import RuntimeEventType
 from hivememory.core.models import (
+    Interaction,
+    TopicInteraction,
     TopicLastTurn,
     TopicRecentInteractions,
     TopicSnapshot,
     TopicTurnExcerpt,
+    WorkspaceIdentity,
     final_assistant_message,
     topic_excerpt,
     turn_reply_text,
@@ -29,7 +32,6 @@ from hivememory.core.models import (
 from hivememory.patchouli.contracts.interaction_submission import InteractionSubmitResult
 
 if TYPE_CHECKING:
-    from hivememory.core.models import Interaction, TopicInteraction, WorkspaceIdentity
     from hivememory.patchouli.services.topic_naming import TopicNaming
     from hivememory.patchouli.services.topic_thread import TopicThread, WorkspaceTopics
 

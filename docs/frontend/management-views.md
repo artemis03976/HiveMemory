@@ -21,7 +21,7 @@ code_paths:
 related_contracts:
   - docs/contracts/routes-and-events.md
   - docs/contracts/mtp.md
-last_reviewed: 2026-12-03
+last_reviewed: 2026-12-16
 ---
 
 # 前端管理页面
@@ -35,6 +35,8 @@ last_reviewed: 2026-12-03
 ### 1.1 长期记忆
 
 长期记忆加载时逐页调用 `GET /api/v1/memories?limit=100`，跟随响应的 `next_cursor` 取完整个记忆库。后端按存储顺序翻页，顺序与写入时间无关，只取一页会得到与时间无关的子集，所以必须取全后由浏览器排序。页头的总数取自响应的 `total`。
+
+开发线上的 Patchouli 不装配中期记忆：长期记忆的读取、检索、创建、编辑、删除与反馈调用时都由后端报错，页面按读取或操作失败显示（第 1.4 节），不显示为空的记忆库（[Patchouli](../patchouli/README.md)）。
 
 搜索分两种模式：
 
@@ -68,19 +70,19 @@ last_reviewed: 2026-12-03
 
 ### 1.2 短期话题池
 
-短期话题是 Patchouli 中还没有退役的话题：对话与导入中相关的几轮聚成一个话题暂存。话题停下一段时间后，新的内容沉淀为长期记忆，话题仍留在池中；池满或手动结算（沉淀并退役）时，话题沉淀之后退役、离开话题池；话题随时落盘，后端关闭或崩溃之后，下次启动时话题池照旧。话题的建立、命名、写进展记录、沉淀与退役都由 Patchouli 负责（[短期记忆](../architecture/short-term-memory.md#4-话题的一生)）；话题池只读取快照、发起手动结算与丢弃，并把自动沉淀的规则写给人看，不自行推断话题的生命周期。
+短期话题是 Patchouli 中还没有退役的话题：对话与导入中相关的几轮聚成一个话题暂存。话题停下一段时间后，新的内容沉淀为长期记忆，话题仍留在池中；池满或手动结算（沉淀并退役）时，话题沉淀之后退役、离开话题池；话题随时落盘，后端关闭或崩溃之后，下次启动时话题池照旧。话题的建立、命名、写进展记录、沉淀与退役都由 Patchouli 负责（[短期记忆](../architecture/short-term-memory.md#4-话题的一生)）；话题池只读取快照、发起手动结算与丢弃，并把自动沉淀的规则写给人看，不自行推断话题的生命周期。开发线上的 Patchouli 只装配话题系统：对话与导入的每一轮写进话题时间线，话题池列出最近确认过的话题，写进展记录、沉淀与退役都不装配，结算与丢弃调用时报错（[Patchouli](../patchouli/README.md)）。
 
-**读取**：进入记忆图书馆与点工具栏的刷新时，以 `GET /api/v1/topics` 经 root API 读取当前 Workspace 的驻留话题，其他时候不自动刷新。每个话题带标题、话题摘要（`topic_summary`）、最近一轮的用户消息与回复（`last_turn`）、片段数、tokens、所用模型、最近一次写入的时间、是否有还没沉淀的交互（`has_unsettled_interactions`），以及话题的进展：进展记录（`progress_record`，每一条的正文、覆盖到第几轮与覆盖的轮数、写下的时间）、还没有整理的轮数（`unrecorded_turn_count`）与其中最近至多 3 轮的节选（`unrecorded_turns`，轮次号、用户消息与回复，后端各截到 200 个字符）。还没有命名的话题，标题是“新建话题”、话题摘要是它的第一条用户消息，第一轮交互应用之后由 Patchouli 换成命名写下的（[短期记忆](../architecture/short-term-memory.md)第 4.7 节）。读取失败时显示原因，连接类的原因由页面顶部的连接状态条说明。
+**读取**：进入记忆图书馆与点工具栏的刷新时，以 `GET /api/v1/topics` 经 root API 读取当前 Workspace 的驻留话题，其他时候不自动刷新。每个话题带标题、话题摘要（`topic_summary`）、最近一轮的用户消息与回复（`last_turn`）、片段数、tokens、所用模型、最近一次写入的时间、是否有还没沉淀的交互（`has_unsettled_interactions`），以及话题的进展：进展记录（`progress_record`，每一条的正文、覆盖到第几轮与覆盖的轮数、写下的时间）、还没有整理的轮数（`unrecorded_turn_count`）与其中最近至多 3 轮的节选（`unrecorded_turns`，轮次号、用户消息与回复，后端各截到 200 个字符）。还没有命名的话题，标题是“新建话题”、话题摘要是它的第一条用户消息，第一轮交互写成之后由 Patchouli 异步命名、换成命名写下的。tokens、是否有还没沉淀的交互、进展记录与还没有整理的轮次来自记忆加工，记忆加工不提供时后端返回 `null`，表示此刻不可用，不是零、没有进展或已经沉淀；开发线上的版本不装配记忆加工，这几项总是 `null`。读取失败时显示原因，连接类的原因由页面顶部的连接状态条说明。
 
 **规则**：容量、话题停下多久后沉淀与话题停下多久后写进展记录经 `GET /api/v1/config` 从主配置读取，分别是 `patchouli.perception.max_resident_topics`、`patchouli.perception.settle_after_seconds`、`patchouli.perception.progress_record_after_seconds`。任一项读不到时，页面只显示话题本身，工具栏、自动沉淀与进展记录的说明都不写具体数值。
 
 **布局**：
 
 - **工具栏**：标签旁显示驻留数与容量（容量不超过 10 时画成格子），写明自动沉淀的规则（“话题停下 N 分钟时，新内容会沉淀为长期记忆，话题仍留在池中；池满需要腾出位置时，最久没用的话题先沉淀再退出”），另有刷新按钮。
-- **列表**：每个话题一行，写标题（没有时为“未命名话题”）、最近一条进展记录（没有时用话题摘要）、片段数、tokens 与最近写入的相对时间；写过进展记录的话题以樱花色标出条数（“N 条进展”）；有还没沉淀的交互、预计十分钟内自动沉淀的话题以警示色标出。
-- **详情**：选中的话题（默认第一个）的标题、可复制的话题 ID、片段数、tokens 与模型。正文依次是“在聊什么”（话题摘要）、“话题的进展”与“最近一轮”（用户消息与回复），没有空格的长串也会换行。侧栏是上下文用量（话题收到的全部交互按 token 估算的量，不对比折叠阈值：折叠只在一次性生成沉淀时进行，不是话题的维护，也不让这个数变小，[折叠](../architecture/short-term-memory.md#44-折叠)）、自动沉淀的估算与基本信息。
-- **话题的进展**：进展记录按写下的顺序逐条列出，每一条写覆盖的轮次（“第 a–b 轮”，只有一轮时“第 n 轮”）、覆盖的轮数、写下的时间与正文，沿一条时间线排列，最新的一条以樱花色标出；标题旁写条数与已整理的轮数（“N 条进展记录 · 已整理 a / b 轮”）。其后是还没有整理的轮数（“还有 N 轮没有整理”），点开列出最近至多 3 轮的节选（轮次号、用户消息与回复各两行），更早的只写出轮数（“只列出最近 3 轮，更早的 M 轮没有展开”），切换话题时收起；全部整理之后改为“全部 N 轮都已整理”。还没有写过一条时说明话题停下多久后写下第一条（“话题停下 N 分钟后写下第一条”），在那之前话题的进展就是还没有整理的轮次。从没接收过交互的话题不显示这一节。进展记录由后端在话题停下够久时写下（[短期记忆](../architecture/short-term-memory.md#43-写进展记录)第 4.3 节），页面只读取，不发起写一条。
-- **自动沉淀的估算**：只对有还没沉淀的交互的话题，以最近一次写入加 `settle_after_seconds` 估算剩余分钟（“约 N 分钟后沉淀”），每分钟刷新；已经沉淀、没有新内容的话题不显示估算。后端以话题最近一次被确认或写入的时间（访问时间）计时并由话题扫描沉淀，实际沉淀可能稍晚，话题再次写入后重新计时（[话题停下多久](../architecture/short-term-memory.md#3-基本概念)）。
+- **列表**：每个话题一行，写标题（没有时为“未命名话题”）、最近一条进展记录（没有或不可用时用话题摘要）、片段数、tokens（可用时）与最近写入的相对时间；写过进展记录的话题以樱花色标出条数（“N 条进展”）；有还没沉淀的交互、预计十分钟内自动沉淀的话题以警示色标出。
+- **详情**：选中的话题（默认第一个）的标题、可复制的话题 ID、片段数、tokens（可用时）与模型。正文依次是“在聊什么”（话题摘要）、“话题的进展”与“最近一轮”（用户消息与回复），没有空格的长串也会换行。侧栏是上下文用量（话题收到的全部交互按 token 估算的量，不对比折叠阈值：折叠只在一次性生成沉淀时进行，不是话题的维护，也不让这个数变小，[折叠](../architecture/short-term-memory.md#44-折叠)；tokens 不可用时不显示）、自动沉淀的估算与基本信息。
+- **话题的进展**：进展记录按写下的顺序逐条列出，每一条写覆盖的轮次（“第 a–b 轮”，只有一轮时“第 n 轮”）、覆盖的轮数、写下的时间与正文，沿一条时间线排列，最新的一条以樱花色标出；标题旁写条数与已整理的轮数（“N 条进展记录 · 已整理 a / b 轮”）。其后是还没有整理的轮数（“还有 N 轮没有整理”），点开列出最近至多 3 轮的节选（轮次号、用户消息与回复各两行），更早的只写出轮数（“只列出最近 3 轮，更早的 M 轮没有展开”），切换话题时收起；全部整理之后改为“全部 N 轮都已整理”。还没有写过一条时说明话题停下多久后写下第一条（“话题停下 N 分钟后写下第一条”），在那之前话题的进展就是还没有整理的轮次。从没接收过交互的话题，以及进展不可用的话题，不显示这一节，不把不可用写成还没有进展。进展记录由后端在话题停下够久时写下（[短期记忆](../architecture/short-term-memory.md#43-写进展记录)第 4.3 节），页面只读取，不发起写一条。
+- **自动沉淀的估算**：只对有还没沉淀的交互的话题，以最近一次写入加 `settle_after_seconds` 估算剩余分钟（“约 N 分钟后沉淀”），每分钟刷新；已经沉淀、没有新内容，或这一项不可用的话题不显示估算。后端以话题最近一次被确认或写入的时间（访问时间）计时并由话题扫描沉淀，实际沉淀可能稍晚，话题再次写入后重新计时（[话题停下多久](../architecture/short-term-memory.md#3-基本概念)）。
 - **窄窗口**：宽度在 1280px 以下时列表由 400px 收窄到 300px，信息卡排到正文之后、与正文一起滚动。
 - **空池**：说明话题从哪里来、何时沉淀、何时离开，并给出“去对话”。
 
@@ -88,7 +90,7 @@ last_reviewed: 2026-12-03
 
 - **结算为长期记忆**：`POST /api/v1/topics/{id}/settle`，即 Patchouli 的手动结算：有还没沉淀的交互时冻结话题的全部材料交给记忆生成，被接纳后话题退役；没有时直接退役（[退役](../architecture/short-term-memory.md#46-退役与删除)）。成功提示写明有还没沉淀的内容时，生成进度在对话页右栏的“记忆任务”中查看。
 - **丢弃**：二次确认写明话题中的片段会被删除、无法恢复，其中还没有沉淀的内容不会再提炼为长期记忆，已经沉淀的内容照常生成记忆，对话中已经写入的记忆也不受影响；确认后 `DELETE /api/v1/topics/{id}`，只删除、不沉淀，已经被生成队列接纳的沉淀不撤回（[短期记忆](../architecture/short-term-memory.md#46-退役与删除)第 4.6 节）。
-- 结算与丢弃都先从列表中移除，失败时放回并以 toast 提示原因。
+- 结算与丢弃都先从列表中移除，失败时放回并以 toast 提示原因；开发线上的版本不装配沉淀与删除，两者总是失败并放回。
 - **在对话中引用**：把这个话题设为对话状态中的指定话题（chat store 的 `designatedTopic`）并切到对话页，输入框上方出现这个话题的 `#` 引用，下一轮请求带上它的 `topic_id`（[Chat 视图](./chat-view.md)）。
 - **从对话页跳入**：对话页消息底部的话题仍在池中时可以点击，记忆图书馆切到短期话题池并选中它。
 
@@ -195,6 +197,7 @@ Model 页面通过 `/api/v1/models` 管理本机的生效文件 `configs/models.
 - API key 与接入凭据不在列表响应中返回明文，不把密钥写进受版本控制的配置或模型文件；
 - 配置保存与配置生效是两个阶段，只有被重新装配或动态读取的组件才能宣称即时生效；页面的生效标记只取后端给出的 `immediate_fields` 与 `pending_restart`；
 - 短期话题的结算与丢弃只经 root API 的手动用例，话题池显示的自动沉淀时间只是估算，不代表后端的沉淀计划；
+- 后端标为不可用（`null`）的数据不显示为零、没有进展或已经沉淀；
 - 设计稿中的 Pin、Memory Library 的 Archive、统计或状态切换，只有后端契约和失败语义同时落地后才可进入当前能力表；Topic 生命周期使用 `settle`，不在此处复用 `archive`。
 
 ## 5. 代码与测试入口
@@ -202,7 +205,7 @@ Model 页面通过 `/api/v1/models` 管理本机的生效文件 `configs/models.
 | 页面 | 前端入口 | 后端验证 |
 |:---|:---|:---|
 | Memory Library | `hooks/useMemories.ts`、`components/memory/`、`stores/memory/viewStore.ts`、`services/memoryApi.ts`；翻页取全由 `frontend/tests/memory-api.test.mjs`（`node --test`）验证，统一的时间格式由 `date-time.test.mjs` 验证；可见范围的候选合并与取值互换由 `memory-visibility.test.mjs` 验证 | `tests/unit/server/routers/test_memories.py`（含可见范围的透传与 TEAM 的拒绝）；可见范围的创建与修改由 `tests/unit/patchouli/services/test_external_edit_validation.py` 验证，经真实路由改策略后其他 Agent 读不到由 `tests/integration/patchouli/test_memory_management_edit_route.py` 验证；翻页、类型排除与计数经真实 Qdrant 内存模式的 `tests/integration/patchouli/test_memory_management_listing.py` |
-| 短期话题池 | `components/memory/TopicPool.tsx`、`stores/topic/topicStore.ts`、`services/topicApi.ts`、`utils/topicPool.ts`；自动沉淀的估算、tokens 的显示、进展记录的轮次换算与话题的进展的几种状态由 `frontend/tests/topic-pool.test.mjs` 验证 | `tests/unit/server/routers/test_topics.py` |
+| 短期话题池 | `components/memory/TopicPool.tsx`、`stores/topic/topicStore.ts`、`services/topicApi.ts`、`utils/topicPool.ts`；自动沉淀的估算、tokens 的显示、进展记录的轮次换算、话题的进展的几种状态，以及来自记忆加工的几项不可用时的显示由 `frontend/tests/topic-pool.test.mjs` 验证 | `tests/unit/server/routers/test_topics.py` |
 | Agent Management | `hooks/useAgents.ts`、`useAgentManagement.ts`、`components/agent/`、`services/agentApi.ts` | `tests/unit/server/routers/test_agents.py`（新建、修改、删除与列出，`agent_id` 不可改）；Profile 文件的读写与校验由 `tests/unit/memory_library/test_agent_profiles.py` 验证，停用的 Profile 由 `tests/unit/patchouli/services/test_profile_resolution.py` 验证 |
 | Settings | `hooks/useSettings.ts`、`components/settings/TieredSettings.tsx`、`constants/settingsSchema.ts`、`services/configApi.ts`；debug 模式的模拟配置为每个字段给出与控件相符的值，由 `frontend/tests/settings-mock-config.test.mjs` 验证 | `test_config.py`，其中校验字段表中的每条路径都存在于主配置 |
 | Provider Registry | `ProviderSettings.tsx`、`providerRegistryApi.ts` | `test_providers_router.py`、`test_provider_registry.py` |

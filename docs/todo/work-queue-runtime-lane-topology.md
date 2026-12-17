@@ -6,7 +6,7 @@ scope: work-queue-runtime-lane-composition
 related_docs:
   - docs/components/runtime-and-bus.md
   - docs/archive/plans/v0.6.1-local-work-queue-runtime.md
-last_reviewed: 2026-12-07
+last_reviewed: 2026-12-16
 ---
 
 # Work Queue Runtime 多 lane 拓扑技术债
@@ -15,8 +15,8 @@ last_reviewed: 2026-12-07
 
 该问题暂缓，不进入当前 Work Queue 实施顺序，也不是持久化 WorkStore（单机 SQLite 是优先候选）的前置条件。
 
-生产装配目前为“一套业务队列一套 Runtime/Store”：`InteractionSubmissionQueue` 与
-`MemoryGenerationQueue` 各自只注册一条 lane，并分别管理启动、drain 与停止。通用
+使用 Work Queue Runtime 的业务队列只有 `MemoryGenerationQueue`（交互提交不经队列）：它自己一套
+Runtime/Store，只注册一条 lane，自行管理启动、drain 与停止。通用
 `WorkQueueRuntime` 仍通过 lane binding registry 支持多 lane，`WorkQueueSupervisor` 也按 lane
 维护 dispatcher 与运行状态。两者当前功能正常，没有已知正确性故障。
 
@@ -54,5 +54,5 @@ Runtime 内部能力，还是由更外层的多个单 lane Runtime 组合负责�
 - 用实际触发需求选择并记录拓扑，而不是只根据当前实例数量做推断；
 - Runtime、Supervisor、Store 与业务 queue 的所有权和生命周期一致；
 - 公共 API 与测试只保留被选拓扑真实需要的 lane 能力；
-- Interaction Submission 与 Memory Generation 仍能独立 backpressure、retry、cancel、drain 和 shutdown；
+- Memory Generation 仍能 backpressure、retry、cancel、drain 和 shutdown；
 - 更新运行时机制文档（[运行时机制](../components/runtime-and-bus.md)）及相关运行时契约，不同时混入 SQLite schema 或业务迁移修改。

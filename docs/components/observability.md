@@ -13,7 +13,8 @@ code_paths:
   - src/hivememory/system/system.py
   - src/hivememory/system/services/import_bus/events.py
   - src/hivememory/workspace/capability/operation_events.py
-  - src/hivememory/patchouli/services/perception.py
+  - src/hivememory/patchouli/services/topics.py
+  - src/hivememory/patchouli/services/topic_naming.py
   - src/hivememory/mcp_server/server.py
 related_contracts:
   - docs/contracts/routes-and-events.md
@@ -21,7 +22,7 @@ related_contracts:
 related_docs:
   - docs/workspace/README.md
   - docs/components/runtime-and-bus.md
-last_reviewed: 2026-12-03
+last_reviewed: 2026-12-16
 ---
 
 # 运行时事件与可观测性
@@ -57,7 +58,7 @@ HiveMemory 的观测设计解决的是“如何知道一次运行发生了什么
 运行时事件按"一次运行"归组展示，一条事件按下列规则归组，先匹配的规则生效：
 
 1. `memory.task.*` 与 `work.*` 按 `task_id` 归组（Work Queue 的 `task_id` 是 work id）：它们是队列中的任务，有自己的起止：`work.*` 的执行事件在 worker 中发出、trace 为 `system`，`memory.task.*` 沿用提交者的 trace，按 trace 归组会把一个任务拆开或并进提交它的运行。
-2. 其余 `trace_id` 不是 `system` 的事件按 `trace_id` 归组。设置 trace 的运行有三种：chat 任务进程（`task-` 前缀）、一轮导入（`import-`）与一次 MCP 工具调用（`mcp-`）。运行内的 Gateway、Alice、actor 操作与新建话题的事件都从 contextvars 继承所在运行的 trace，不必各自携带运行标识。
+2. 其余 `trace_id` 不是 `system` 的事件按 `trace_id` 归组。设置 trace 的运行有三种：chat 任务进程（`task-` 前缀）、一轮导入（`import-`）与一次 MCP 工具调用（`mcp-`）。运行内的 Gateway、Alice、actor 操作与新建话题、命名话题的事件都从 contextvars 继承所在运行的 trace，不必各自携带运行标识。
 3. 剩下的事件各自是单条运行：`maintenance.task.*`、`system.*`、`subsystem.operation.*`，以及话题停下后的沉淀等不在任何运行内发生的 `topic.*`。
 
 不同运行之间经 `topic_id` 互相链接：导入或对话写入话题，话题沉淀或退役引起生成任务。生成任务与维护任务不设置 trace。前端的[全局运行页](../frontend/run-view.md)按这些规则把事件展示为运行列表与时间线。同一个 trace 也出现在日志格式中（[System 配置](../system/configuration.md)），一次运行的日志与事件可以互相对应。
@@ -83,7 +84,7 @@ SystemAssembler 创建唯一 root `RuntimeEventPublisher`，为每个生产方�
 | Alice（`AgentRunEventEmitter`） | `agent.run.*`、`agent.context.*` |
 | chat 任务进程（`TaskProcessEventEmitter`，进程创建时绑定 process、trace、workspace 与 agent，确定话题后再绑定 topic） | `chat.run.*` |
 | 操作入口（`ActorOperationEventEmitter`） | `actor.operation` |
-| Patchouli 感知层 | `topic.*` |
+| Patchouli 话题系统（话题使魔与命名） | `topic.created`、`topic.named` |
 | 生成任务 controller（`MemoryTaskEventEmitter`） | `memory.task.*` |
 | Work Queue（`WorkQueueEventEmitter`） | `work.*` |
 | Import Bus（`ImportBusEventEmitter`） | `import.turn.*` |
@@ -108,13 +109,15 @@ observer 不捕获后吞掉原异常，不执行重试，也不决定事务是�
 
 ## 4. 生命周期、Scheduler 与 Import Bus 事件
 
-System start/stop 发布 `system.starting/ready/start_failed/shutting_down/stopped/stop_failed`，事件 data 包含步骤列表、已完成步骤、失败步骤和耗时。Scheduler 只为做了事的周期发布 `maintenance.task.completed`，回调抛出异常时发布 `maintenance.task.failed` 并记录带堆栈的日志；空转与被跳过的周期不发事件（[运行时机制](./runtime-and-bus.md#22-运行结果与事件)第 2.2 节）。生命周期整理不自行捕获失败。Import Bus 以 `ImportBusEventEmitter` 投影一次导入的结局：`import.turn.accepted`（交互应用完成后发出，带实际所在的话题与是否新建）、`import.turn.duplicate`、`import.turn.skipped`（没有输出）与 `import.turn.deferred`（可重试失败或应用失败，原因码为 `gateway_unavailable`、`queue_unavailable`、`apply_pending` 或 `apply_failed`）；事件只携带来源、外部会话与轮次标识、`interaction_id`、事件数量与结构化标签，`task_type` 为 `background`。System 停止时的 `system.stopped` 以 `import_bus_shutdown` 报告 Import Bus 等待的在途请求数。submission 的 queued/running/retry/succeeded/failed 统一使用 Work Queue Runtime 的 `WORK_*` 事件。
+System start/stop 发布 `system.starting/ready/start_failed/shutting_down/stopped/stop_failed`，事件 data 包含步骤列表、已完成步骤、失败步骤和耗时。Scheduler 只为做了事的周期发布 `maintenance.task.completed`，回调抛出异常时发布 `maintenance.task.failed` 并记录带堆栈的日志；空转与被跳过的周期不发事件（[运行时机制](./runtime-and-bus.md#22-运行结果与事件)第 2.2 节）。生命周期整理不自行捕获失败。Import Bus 以 `ImportBusEventEmitter` 投影一次导入的结局：`import.turn.accepted`（交互写进话题时间线之后发出，带实际所在的话题与这次是否新建了话题）、`import.turn.duplicate`、`import.turn.skipped`（没有输出）与 `import.turn.deferred`（可重试失败或应用失败，原因码为 `gateway_unavailable`、`capacity_rejected`、`topic_storage_unavailable`、`apply_pending`、`shutting_down` 或 `apply_failed`）；事件只携带来源、外部会话与轮次标识、`interaction_id`、事件数量与结构化标签，`task_type` 为 `background`。System 停止时的 `system.stopped` 以 `import_bus_shutdown` 报告 Import Bus 等待的在途请求数。交互提交不经 Work Queue，不发 `work.*` 事件。
 
 一轮导入在 `import-` trace 中进行，MCP 的每次工具调用在 `mcp-` trace 中进行（`span_name` 为工具名），结束时以 token 复原。导入时的 Gateway 被动路由、MCP 写入时为这一轮确定话题引起的路由，以及交互提交与新建话题的事件都因此归入所在的那一次运行（第 1.1 节）。
 
 操作入口对它分派的每一次 actor 操作在结束时发一个 `actor.operation`：预检索、MTP 的检索、读取、RUN、写入、更新与 CALL，以及 MCP 的四个工具，都经过这一处。结局在 `status`：返回为 `completed`；领域错误为 `rejected`，`reason` 是错误码；其他异常为 `failed`。取消不发事件。预检索未获授权时任务进程照常继续，这时仍会留下一条 `rejected`。
 
-Patchouli 感知层在新建话题时发 `topic.created`，每次沉淀或退役时发 `topic.settled`（带触发原因、是否提交了生成与是否随之退役；在沉淀被生成队列接纳时发出，不等沉淀到达终态），不沉淀、直接删除时发 `topic.deleted`。接纳失败、话题保留时不发 `topic.settled`。写进展记录与命名这两件话题维护，开始时各发一次 `topic.progress_recorded` 或 `topic.named`，`status` 为 `started`；写下一条进展记录或命名时再发一次同类事件，失败时也发，结局在 `status`，失败的原因在 `reason`（`progress_record_failed`、`topic_naming_failed`）。一次性沉淀的生成任务请感知折叠、感知把这一次的折叠写回话题时发 `topic.folded`，只有结局（失败的原因为 `topic_fold_failed`），没有开始事件。写下或失败的结局另带这件维护调用模型的用量，生成任务的终态事件同样带，形状见[事件契约](../contracts/routes-and-events.md#4-runtimeevent-观测契约)第 4 节。没有写下东西的维护只有开始事件，例如关闭时被取消，或维护期间话题离开了话题池。开始事件让外面知道一件维护是否还在做：历史导入据此等一轮引起的维护做完，再提交下一轮。
+Patchouli 的话题系统在实际建立话题时发 `topic.created`，`data.created_by` 为 `prepare`（为一轮确认话题时建立）或 `interaction`（接收一轮交互时建立）；重交、回查与确认已有话题都不发。一轮交互首次写成、话题还没有命名、并且配置了命名用的模型时开始异步命名：读到命名的材料后发一次 `topic.named`，`status` 为 `started`；写下标题与摘要后再发一次，`status` 为 `completed`，失败时为 `failed`，原因 `topic_naming_failed`，结局另带这次调用模型的用量。没有写下东西的命名只有开始事件，例如关闭时被取消，或模型返回时话题的元信息已经变了。开始事件让外面知道一件维护是否还在做：历史导入据此等一轮引起的维护做完，再提交下一轮。
+
+短期记忆的加工另有几类话题事件，开发线上的版本不装配短期记忆的加工，它们不会发出（见 [Patchouli](../patchouli/README.md)）：每次沉淀或退役时发 `topic.settled`（带触发原因、是否提交了生成与是否随之退役；在沉淀被生成队列接纳时发出，不等沉淀到达终态），不沉淀、直接删除时发 `topic.deleted`。接纳失败、话题保留时不发 `topic.settled`。写进展记录开始时发一次 `topic.progress_recorded`，`status` 为 `started`；写下一条进展记录时再发一次，失败时也发，结局在 `status`，失败的原因在 `reason`（`progress_record_failed`）。一次性沉淀的生成任务请感知折叠、感知把这一次的折叠写回话题时发 `topic.folded`，只有结局（失败的原因为 `topic_fold_failed`），没有开始事件。写下或失败的结局另带这件维护调用模型的用量，生成任务的终态事件同样带，形状见[事件契约](../contracts/routes-and-events.md#4-runtimeevent-观测契约)第 4 节。没有写下东西的维护只有开始事件，例如关闭时被取消，或维护期间话题离开了话题池。
 
 这些事件描述状态转换，但不会驱动转换。例如 `maintenance.task.failed` 不自动重试任务，`work.retry_scheduled` 不直接修改 work record，`chat.run.cancelled` 也不由 UI event 反向取消 run；真正的业务控制分别由 scheduler、Work Queue Runtime 和 run registry 负责。
 
@@ -162,7 +165,7 @@ Agent token/MTP/CALL 交互输出不属于 RuntimeEvent。它由 Alice 的 `Fram
 - `tests/unit/components/test_trace_context.py`
 - `tests/unit/system/test_lifecycle.py`
 - `tests/integration/workspace/test_operation_requests.py`（actor 操作事件）
-- `tests/integration/patchouli/test_perception.py`（话题事件）
+- `tests/unit/patchouli/services/test_topics.py`、`tests/unit/patchouli/services/test_topic_naming.py`（话题事件）
 - `tests/unit/system/services/import_bus/test_ingestor.py`、`tests/integration/system/test_mcp_memory_access.py`（导入与 MCP 的 trace）
 - `tests/unit/architecture/test_package_layers.py`（只有 `components.events` 构造信封）
 - `tests/unit/system/services/import_bus/test_ingestor.py`

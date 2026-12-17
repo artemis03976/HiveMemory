@@ -3,8 +3,7 @@ title: 短期记忆的重新接入
 status: draft
 owner: patchouli
 scope: short-term-memory-reintegration
-depends_on:
-  - docs/plans/topic-system-integration.md
+depends_on: []
 code_paths:
   - src/hivememory/memory_library/topics/
   - src/hivememory/memory_library/short_term/

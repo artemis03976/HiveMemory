@@ -31,7 +31,7 @@ related_contracts:
 related_docs:
   - docs/workspace/README.md
   - docs/system/import-bus.md
-last_reviewed: 2026-12-15
+last_reviewed: 2026-12-16
 ---
 
 # 跨边界错误模型
@@ -80,7 +80,7 @@ HiveMemory 在产生失败的边界保留中立类型，在 HTTP、普通 MTP �
 
 ### 2.2 Agent run
 
-CPU 执行结果（`CPUExecutionResult`）的 `status` 为 `completed`、`cancelled` 或 `failed`。任务进程对有输出的三种结局封口，经 root API 提交交互并等待应用，再写入会话；无输出、异常或进入 FINALIZE 前断连不提交，只执行关闭流程（结束线程、释放附件租借）。已进入 FINALIZE 后交付方取消也必须等待提交完成。
+CPU 执行结果（`CPUExecutionResult`）的 `status` 为 `completed`、`cancelled` 或 `failed`。任务进程对有输出的三种结局封口，经 root API 提交交互并等待它写进话题时间线，再写入会话；无输出、异常或进入 FINALIZE 前断连不提交，只执行关闭流程（结束线程、释放附件租借）。已进入 FINALIZE 后交付方取消也必须等待提交完成。
 
 `CPUExecutionResult.failure_reason` 是可选的 `CPUFailureReason`，只在 failed 时有意义；未识别为以下类型的错误不填原因码，保留通用失败处理。Alice 按类型映射以下四种原因：
 
@@ -97,7 +97,7 @@ Alice CPU 宿主未启动或已停止时，await `execute()` 抛出 `AliceUnavai
 
 ### 2.3 Import Bus 导入结果
 
-一次导入的正常结果是 `ImportTurnResponse.status`：`accepted`（本次提交且已应用）、`duplicate`（此前已应用）或 `skipped`（用户消息之外没有输出，不提交），并带推导出的 `interaction_id` 与这一轮所在的话题 `topic_id`（跳过的轮次与结局已超出提交队列保留窗口的重复轮次为空）。Gateway 决定、内部 fallback、提交与等待的过程以及 RuntimeEvent 不进入响应。导入在交互应用完成之后才确认，因此“这一轮暂时无法完成”不是业务终态：Gateway 暂不可用、提交队列拥塞、等待应用超时与应用失败都以错误交回，由连接器按状态码决定保留还是放弃这一轮（第 4.3 节）。
+一次导入的正常结果是 `ImportTurnResponse.status`：`accepted`（这一轮这次新增进话题时间线）、`duplicate`（此前已经写成，这次是核实过的原样重交）或 `skipped`（用户消息之外没有输出，不提交），并带推导出的 `interaction_id` 与这一轮所在的话题 `topic_id`（跳过的轮次为空）。Gateway 决定、内部 fallback、提交与等待的过程以及 RuntimeEvent 不进入响应。导入在交互写成之后才确认，因此“这一轮暂时无法完成”不是业务终态：Gateway 暂不可用、话题线程满额、话题存储故障、等待到期、内容冲突与其他写入失败都以错误交回，由连接器按状态码决定保留还是放弃这一轮（第 4.3 节）。
 
 ## 3. MTP 结构化错误
 
@@ -193,26 +193,28 @@ Gateway Context Provider 只包装 `StorageOfflineError`、`StorageReadError`、
 
 ### 4.3 Import Bus
 
-Import Bus 在交互应用完成之后才确认，失败按“重发能否得到不同结果”分类，连接器据此决定保留游标稍后重发，还是放弃这一轮继续后续轮次（`system/services/import_bus/errors.py`）：
+Import Bus 在交互写进话题时间线之后才确认，失败按“重发能否得到不同结果”分类，连接器据此决定保留游标稍后重发，还是放弃这一轮继续后续轮次（`system/services/import_bus/errors.py`）：
 
 | 类型 / code | HTTP | `reason` | 语义与重发 |
 |:---|:---:|:---|:---|
-| `ImportBusUnavailableError` / `import_bus.unavailable` | 503 | `gateway_unavailable` | Gateway 整体抛出可恢复异常，交互尚未提交；以同一轮重发 |
-| 同上 | 503 | `queue_unavailable` | Patchouli 提交队列容量已满或已停止，交互未被接管；以同一 `interaction_id` 重发不会形成重复 |
-| 同上 | 503 | `apply_pending` | 交互已被接纳，等待应用超过 `import_bus.apply_wait_seconds`；重发时查到仍在应用，只继续等待、不重复提交 |
-| 同上 | 503 | `shutting_down` | 编排器已开始关闭：认证网关关闭之前已通过认证、关闭开始后才到达，或在同一外部会话的串行门外等待的请求 |
-| `ImportBusApplyFailedError` / `import_bus.apply_failed` | 500 | —— | 交互已被接纳，但在感知应用时失败（例如提交指定的话题在应用前已退役或被删除）；重发时重新路由并以同一 `interaction_id` 再次提交，失败可能反复出现，连接器有限次重试 |
-| `RuntimeError`（root API 的契约检查） | 500（`server.internal_error`） | —— | 下游破坏公共契约，例如 `PASSIVE_MEMORY` 返回命令结果，或已接纳的交互在等待时查不到；重发只会重复失败，不转为可重试错误 |
+| `ImportBusUnavailableError` / `import_bus.unavailable` | 503 | `gateway_unavailable` | Gateway 整体抛出可恢复异常，这一轮还没有路由；以同一轮重发 |
+| 同上 | 503 | `capacity_rejected` | 话题线程（Patchouli 中逐项执行话题读写的工作线程）上未完成的操作已达上限，这一轮没有交出；以同一 `interaction_id` 重发不会形成重复 |
+| 同上 | 503 | `topic_storage_unavailable` | 话题存储读写失败（包括已经确认这一轮没有写下的写入失败）、目录被另一个实例占用或写入结果不明；与这一轮的内容无关，保留游标等待重发，由时间线核对是否已经收下，不进入连接器对 500 的有限重试 |
+| 同上 | 503 | `apply_pending` | 这一轮已经交给话题线程，等待超过 `import_bus.apply_wait_seconds`；交出的操作仍会执行到底，以原交互重发时由时间线核对，此前写成的返回 `duplicate`。没有可供轮询的任务 |
+| 同上 | 503 | `shutting_down` | 编排器已开始关闭：认证网关关闭之前已通过认证、关闭开始后才到达，或在同一外部会话的串行门外等待的请求；提交时 Patchouli 已停止接收也用这个原因 |
+| `TopicConflictError` / `workspace.topic.conflict` | 422 | `interaction_differs` | 同一 `interaction_id` 已经对应内容不同的交互，首次收下的一轮保留；重发不会改变结果，连接器记下拒绝后继续 |
+| `ImportBusApplyFailedError` / `import_bus.apply_failed` | 500 | —— | 与环境无关的写入失败，例如提交指定的目标话题不存在；重发不会改变结果，连接器有限次重试后放弃这一轮 |
+| `RuntimeError`（root API 的契约检查） | 500（`server.internal_error`） | —— | 下游破坏公共契约，例如 `PASSIVE_MEMORY` 返回命令结果；重发只会重复失败，不转为可重试错误 |
 
 请求进入 Import Bus 之前的拒绝沿用 server 与访问边界的分类：请求体超过 `import_bus.max_request_bytes` 在框架解析请求体之前以 413 `request.body_too_large` 拒绝，过大且不是合法 JSON 的请求不会落成 422；请求校验失败为 422，缺少 principal 声明（`request.principal_required`）、Agent 缺失或为 `system` 为 400，凭据缺失或不一致（`invalid_credential`）与其他未获准入为 403，认证网关已关闭为 503（第 4.4 节）。其中只有认证网关关闭的 503 可以稍后重发，其余拒绝重发也不会改变结果。
 
-外部 harness 经 MCP 写入、更新与读当前话题（`topic:current`）、actor API 授权通过之后，Import Bus 为这一轮确定话题，失败使用同一类型：Gateway 整体抛出可恢复异常为 `gateway_unavailable`，编排器关闭中为 `shutting_down`，这一轮已经提交、等待应用超时仍在应用时为 `apply_pending`。三者都直接交给等待中的写入方或读取方，调用方稍后重试即可，不发出 `import.turn.deferred`（[Import Bus](../system/import-bus.md#47-写入与读当前话题时确定话题)）。
+外部 harness 经 MCP 写入、更新与读当前话题（`topic:current`）、actor API 授权通过之后，Import Bus 为这一轮确定话题，失败使用同一类型：Gateway 整体抛出可恢复异常为 `gateway_unavailable`，话题线程满额为 `capacity_rejected`，话题存储故障为 `topic_storage_unavailable`，编排器关闭中为 `shutting_down`。它们都直接交给等待中的写入方或读取方，调用方稍后重试即可，不发出 `import.turn.deferred`（[Import Bus](../system/import-bus.md#47-写入与读当前话题时确定话题)）。
 
-**提交队列的拥塞**：Patchouli 的公开提交路由在提交队列容量已满（`WorkQueueCapacityError`）或已停止（`WorkQueueStoppedError`）时抛出 `InteractionAdmissionUnavailableError`（`patchouli.interaction.admission_unavailable`，reason `capacity_rejected` / `queue_stopped`），表示队列没有接管这次提交；Import Bus 把它转为 `queue_unavailable`，因此这两种拥塞以 503 返回，不落入 500；任务进程把它转为接纳阶段的 `ActiveInteractionFinalizationError`（第 4.5 节）。`InteractionAdmissionUnavailableError` 本身没有 HTTP 映射，由消费它的一方翻译。
+**交给话题之前与之后**：Patchouli 的公开提交路由在没有把这一轮交给话题线程时抛出 `InteractionAdmissionUnavailableError`（`patchouli.interaction.admission_unavailable`，reason `capacity_rejected` 为未完成的话题操作已达上限，`shutting_down` 为 Patchouli 正在停止接收）；交出之后等待到期或话题存储没能确认写成时抛出 `InteractionApplyUnavailableError`（`patchouli.interaction.apply_unavailable`，reason `wait_timeout` / `storage_unavailable`，后者在 `details.error_class` 带存储异常的类名）。Import Bus 把前者转为 `capacity_rejected` / `shutting_down`，把后者转为 `apply_pending` / `topic_storage_unavailable`，因此它们都以 503 返回，不落入 500；任务进程把它们分别转为 `interaction_admission` 与 `interaction_apply` 阶段的 `ActiveInteractionFinalizationError`（第 4.5 节）。这两种错误本身没有 HTTP 映射，由消费它的一方翻译。
 
-**Gateway 的失败**：Gateway 各决策步骤的失败由 Gateway 自身按 step fallback 兜底，照常返回一个决定（话题路由失败时续接上一轮的话题，否则新话题），导入按兜底结果继续。只有 Gateway 整体抛出的可恢复异常——`TimeoutError`、`GatewayTimeoutError`、`StorageOfflineError`、`StorageReadError`、`ResourceUnavailableError`——转为 `gateway_unavailable`；查重、路由与提交在同一次 root API 调用内，Import Bus 对这次调用整体判断，其中抛出的这些异常都按这一原因交回。未知错误、授权拒绝、契约违约与原生取消原样传播，不能被“稍后重发”掩盖。
+**Gateway 的失败**：Gateway 各决策步骤的失败由 Gateway 自身按 step fallback 兜底，照常返回一个决定（话题路由失败时续接上一轮的话题，否则新话题），导入按兜底结果继续。只有 Gateway 整体抛出的可恢复异常——`TimeoutError`、`GatewayTimeoutError`、`StorageOfflineError`、`ResourceUnavailableError`——转为 `gateway_unavailable`。归属查询、路由与提交在同一次 root API 调用内，话题线程的拒绝与话题存储的故障先于 Gateway 判断，按上面的原因交回；存储读写异常不论来自哪一步，都按 `topic_storage_unavailable` 交回。未知错误、授权拒绝、契约违约与原生取消原样传播，不能被“稍后重发”掩盖。
 
-可重试失败与应用失败发布 `import.turn.deferred`（reason 为 `gateway_unavailable`、`queue_unavailable`、`apply_pending` 或 `apply_failed`；`data.error_class` 只带异常类型名，等待应用得出的两种原因为空）；`shutting_down` 不发布事件（[事件契约](./routes-and-events.md#44-失败与降级观测)）。
+可重试失败与 `apply_failed` 发布 `import.turn.deferred`（reason 为上表 503 的原因之一或 `apply_failed`；`data.error_class` 只带引发它的异常类型名）；编排器关闭中在串行门处的拒绝与内容冲突不发布事件（[事件契约](./routes-and-events.md#44-失败与降级观测)）。
 
 ### 4.4 Workspace 与访问边界错误
 
@@ -221,7 +223,7 @@ Workspace 错误在资源所有者、访问边界或身份交接边界产生，�
 | Code | 语义 |
 |:---|:---|
 | `workspace.scope_required` | 缺少完整 `IdentityScope`，或执行线程的接线缺陷（登记的不是这一个线程句柄、子线程试图派生、CPU 结束主线程） |
-| `workspace.mismatch` | 资源与请求 Workspace 不一致，例如同一 `interaction_id` 的交互已由另一个 Workspace 提交，或 Artifact、记忆生成任务的归属与请求的 Workspace 不符 |
+| `workspace.mismatch` | 资源与请求 Workspace 不一致，例如话题库首条建立记录的归属与打开它的 Workspace 不同，或 Artifact、记忆生成任务的归属与请求的 Workspace 不符 |
 | `workspace.admission_denied` | 统一认证网关的接入/准入拒绝（`details.reason` 区分阶段：`unknown_principal`、`adapter_mismatch`、`invalid_credential`、`actor_not_allowed_for_principal`、`agent_not_allowed_for_principal`、`system_actor_not_allowed`、`actor_not_owner`、`actor_not_admitted`、`authentication_gateway_closed`） |
 | `workspace.operation_denied` | 第 3 阶段授权失败（`details.reason` 区分：`actor_not_admitted`、`target_workspace_not_resident`、`target_owner_mismatch`、`operation_not_allowed`、`root_required`） |
 | `workspace.resource.not_found` | 当前 Workspace 作用域内不存在目标资源 |
@@ -301,7 +303,7 @@ WRITE/UPDATE 登记后的派发错误携带 `pending_alias` 与 `intent_id`，�
 | `MemoryMergeAbortedError`（`workspace.memory.merge_aborted`） | Familiar 的合并路径 | 不经 HTTP 呈现；合并任务以 `merge_aborted.<details.reason>` 失败收尾，任务快照的公开 error 仍是固定说明 | 两条记忆的合并在读取、条件、版本或模型输出上不满足要求，两条记忆都保持不变，不回退为追加或覆盖；`details.reason` 区分 `memory_missing`（任一记忆缺失或对发起者不可见，保留记忆沿吸收关系改指之后也找不到）、`not_mergeable`（访问策略不同，或吸收自身）、`version_changed`（写回前保留记忆的编辑集重放不了，或被吸收记忆的内容版本已变）与 `model_output_invalid`（模型输出为空、无法解析，或编辑集带着错误重试一次后仍不能应用） |
 | `InvalidAgentProfileError`（`workspace.agent_profile.invalid`） | AgentProfileStore 的保存与读取 | 422（Agent 管理 HTTP 入口；`reason` 只公开 `invalid_agent_id`、`unknown_field`、`invalid_value`、`unreadable`） | Agent Profile 的标识或字段不合格：保存时拒绝写入；读取时列出跳过这个文件，按 `agent_id` 解析时转为 `ProfileResolutionError(invalid_config)`；`details.reason` 另有读取文件时的 `missing_frontmatter`、`invalid_frontmatter` |
 | `AgentProfileExistsError`（`workspace.agent_profile.exists`） | Profile 管理服务的新建 | 409 | 同名的 Profile 文件已经存在；`agent_id` 创建后不可改，新建不覆盖 |
-| `TopicConflictError`（`workspace.topic.conflict`） | 话题时间线存储的建立话题、更新元信息与追加交互 | 不经 HTTP 呈现；回放工具报告错误码与 `details` | 话题或交互已经以不同的内容保存过，已有记录不变：`details.reason` 区分 `initial_metadata_differs`（重复建立时初始请求得出的标题与摘要不同）、`metadata_changed`（调用方上次读到的标题与摘要已经不是当前值）与 `interaction_differs`（同一交互标识下内容不同，`details` 带首次所在的 `topic_id`） |
+| `TopicConflictError`（`workspace.topic.conflict`） | 话题时间线存储的建立话题、更新元信息与追加交互 | 422（只公开 `reason=interaction_differs`，导入入口在同一标识的内容不同时原样交回）；回放工具报告错误码与 `details` | 话题或交互已经以不同的内容保存过，已有记录不变：`details.reason` 区分 `initial_metadata_differs`（重复建立时初始请求得出的标题与摘要不同）、`metadata_changed`（调用方上次读到的标题与摘要已经不是当前值）与 `interaction_differs`（同一交互标识下内容不同，`details` 带首次所在的 `topic_id`） |
 | `MemoryDecodeError` | Memory codec 读取边界 | 5xx | payload 无法安全归一化为 schema `"2.1"`（缺 `schema_version`、未知版本、投影不一致等），fail closed |
 
 Memory 领域模型的 `validate_assignment` 使构造与就地赋值执行同一套约束；外部编辑入口把值相等判定为无变化时不产生版本（§3.2 语义见 Patchouli 生成文档）。
@@ -312,7 +314,7 @@ Profile 缺失为 `ResourceNotFoundError`；文件不合格或已停用时为 `P
 
 话题时间线存储（[MemoryLibrary](../patchouli/memory-library.md#16-话题时间线独立保存的交互原文)第 1.6 节）的其余失败沿用共享类型：目标话题不存在为 `ResourceNotFoundError`，目录已被另一个实例打开为 `ResourceUnavailableError`（`reason=busy`），首条建立记录的归属与打开时给出的 Workspace 不同为 `WorkspaceMismatchError`，读取范围超界或倒序为 `ValueError`。写入失败为 `StorageWriteError`，`details.stage` 为 `append`、`sync` 或 `index`，`record_may_be_written` 说明这条记录是否可能已经写成，调用方以原标识重试核对；打开或恢复时遇到坏记录为 `StorageReadError`（`stage=recover`、`reason=invalid_record`，`offset` 是它在原始记录中的位置）。它们都不经 HTTP 呈现。
 
-Topic 缺失使用 `ResourceNotFoundError`，忙碌使用 `TopicBusyError`，明确的容量/停止接纳使用 `TopicSettleAdmissionError`。任务进程的交互提交没有跨过成功边界时，进程以 `ActiveInteractionFinalizationError`（`patchouli.interaction.finalization_failed`）失败：`stage` 为 `interaction_admission` 时接纳被拒，`reason` 取 `capacity_rejected` / `queue_stopped`；为 `interaction_apply` 时接纳后没有应用成功，`reason` 为 `apply_failed`（异常类名放在诊断字段 `error_class`），不设时限的等待停在应用之前只会因队列停止，`reason` 为 `queue_stopped`。其他提交异常原样传播，不能据此声称没有副作用。交互没有应用成功时（含提交异常），会话仍保存这一轮，话题为空；进程按失败收口。这个错误是 `workspace.contracts.errors` 中的 Workspace 领域错误：`stage`、`reason` 与 `error_class` 在 `details` 中，`chat.run.failed` 的 `reason` 与 SSE `error` 事件的 `code` 都是 `patchouli.interaction.finalization_failed`，前端据此提示会话已保存这一轮、记忆没有提交成功。生成任务的明确拒绝仅覆盖接纳前 codec、lane、容量与停止错误；任意 TypeError/ValueError、重复任务或未知队列失败保留 UNKNOWN 与原句柄结算权。
+Topic 缺失使用 `ResourceNotFoundError`，忙碌使用 `TopicBusyError`，明确的容量/停止接纳使用 `TopicSettleAdmissionError`。任务进程的交互提交没有写成时，进程以 `ActiveInteractionFinalizationError`（`patchouli.interaction.finalization_failed`）失败：`stage` 为 `interaction_admission` 时这一轮没有交给话题线程，`reason` 取 `capacity_rejected` / `shutting_down`；为 `interaction_apply` 时交出之后没有写成，`reason` 为 `storage_unavailable`（话题存储没能确认写成，存储异常的类名放在诊断字段 `error_class`）或 `apply_failed`（内容冲突或目标话题不存在，`error_class` 为 `TopicConflictError` 或 `ResourceNotFoundError`）。任务进程的提交不设等待时限，不会出现 `wait_timeout`。其他提交异常原样传播，不能据此声称没有副作用。交互没有写成时（含提交异常），会话仍保存这一轮，话题为空；进程按失败收口。这个错误是 `workspace.contracts.errors` 中的 Workspace 领域错误：`stage`、`reason` 与 `error_class` 在 `details` 中，`chat.run.failed` 的 `reason` 与 SSE `error` 事件的 `code` 都是 `patchouli.interaction.finalization_failed`，前端据此提示会话已保存这一轮、记忆没有提交成功。生成任务的明确拒绝仅覆盖接纳前 codec、lane、容量与停止错误；任意 TypeError/ValueError、重复任务或未知队列失败保留 UNKNOWN 与原句柄结算权。
 
 ### 4.6 模型调用错误
 
@@ -340,7 +342,7 @@ RuntimeEventSink 是 best-effort：
 
 这也是错误机制不能合并的一个现实原因：观测流允许丢失、回放缺口和慢订阅者隔离，业务终态却必须在调用点得到确定答案。把 `*.failed` RuntimeEvent 当成唯一失败事实，会让断连后的客户端无法知道任务究竟失败还是只是漏掉了事件。
 
-观测中的 `error_class` 只作诊断，不是稳定分类或重试依据；类合并或迁移后可变化。`import.turn.deferred` 的 reason 使用 `gateway_unavailable` / `queue_unavailable` / `apply_pending` / `apply_failed`。Import Bus、Gateway 与 Work Queue 的具体原因码见[事件契约](./routes-and-events.md#44-失败与降级观测)，不携带异常正文；生成任务的公开 error 使用固定说明，原始 WorkOutcome.error 仅留在进程内；失败原因码见[Patchouli 生成](../patchouli/generation.md#61-失败原因码)第 6.1 节。
+观测中的 `error_class` 只作诊断，不是稳定分类或重试依据；类合并或迁移后可变化。`import.turn.deferred` 的 reason 使用 `gateway_unavailable` / `capacity_rejected` / `topic_storage_unavailable` / `apply_pending` / `shutting_down` / `apply_failed`。Import Bus、Gateway 与 Work Queue 的具体原因码见[事件契约](./routes-and-events.md#44-失败与降级观测)，不携带异常正文；生成任务的公开 error 使用固定说明，原始 WorkOutcome.error 仅留在进程内；失败原因码见[Patchouli 生成](../patchouli/generation.md#61-失败原因码)第 6.1 节。
 
 ## 6. i18n 与信息泄漏
 

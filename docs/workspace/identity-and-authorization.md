@@ -22,7 +22,7 @@ related_docs:
   - docs/system/import-bus.md
   - docs/architecture/data-model.md
   - docs/governance/security/identity-and-execution-safety.md
-last_reviewed: 2026-12-11
+last_reviewed: 2026-12-16
 ---
 
 # 身份与授权
@@ -191,13 +191,13 @@ work queue、ordering/idempotency key、task/run registry、scheduler、runtime 
 
 主动 Chat 是 Agent action，必须携带具体 `agent_id`；注册入口认证执行者与系统的 root 工作 actor 并立即创建进程，进程的阶段调用以注册时通过认证的 Workspace 为目标，按第 4 节的执行者授权（[任务进程](./task-process.md#2-注册)）。`/chat/stop` 不是 Agent action：server 以 `(user, system)` 声明认证，注册入口对进程的 Workspace 执行 root 授权。
 
-导入 `POST /api/v1/import/turns` 也是 Agent action：server 以 (user, 请求体中的具体 Agent) 声明、请求声明的 principal、凭据与 `import` adapter 经网关认证，这一步证明请求来自哪个调用来源、参与者是哪个 Agent；Import Bus 服务再认证系统的 root 工作 actor，编排器以它调用 root API 的提交交互，查重、路由、提交与等待应用都在这一次调用之内，由 root 方法在入口授权一次。提交的交互归属取目标 Workspace，发起者是参与的 Agent。外部来源与外部会话标识只用于按会话串行与推导 `interaction_id`，不进入身份，也不因此建立第二套 Workspace 资源状态（[Import Bus](../system/import-bus.md)）。下游不使用进程当前 Workspace 推断资源归属。
+导入 `POST /api/v1/import/turns` 也是 Agent action：server 以 (user, 请求体中的具体 Agent) 声明、请求声明的 principal、凭据与 `import` adapter 经网关认证，这一步证明请求来自哪个调用来源、参与者是哪个 Agent；Import Bus 服务再认证系统的 root 工作 actor，编排器以它调用 root API 的提交交互，查询归属、路由、提交与等待写成都在这一次调用之内，由 root 方法在入口授权一次。提交的交互归属取目标 Workspace，发起者是参与的 Agent。外部来源与外部会话标识只用于按会话串行与推导 `interaction_id`，不进入身份，也不因此建立第二套 Workspace 资源状态（[Import Bus](../system/import-bus.md)）。下游不使用进程当前 Workspace 推断资源归属。
 
 MCP 工具调用同样是 Agent action：MCP 入口以 (user, `X-Agent-ID` 中的具体 Agent) 声明、请求声明的 principal、凭据与 `mcp` adapter 经网关认证一次，得到的工作 actor 经操作入口的请求级提交进入 actor API，actor API 以 `authorize_agent` 组装本次调用的 `IdentityScope`；写入与更新在授权通过之后，才经入口给出的回调由 Import Bus 服务以系统的 root 工作 actor 为这一轮确定话题，被拒的写入不确定话题。工具参数与连接器补上的轮次信息都不作为身份来源（[MCP 记忆访问](../contracts/mcp.md)）。
 
 ### 6.2 后台任务和重试
 
-`InteractionSubmission`、`MemoryGenerationTaskSpec`、`MemoryGenerationTask` 与 `PendingAtomMaterializeTask` 独立保存必需的 `belong_to` 和 `from_actor`，并携带所需的 interaction、intent、topic 或 task ID；`TopicSettleMaterial` 和 Topic working set 的 lease 只保存归属。Topic working set 每个驻留话题一条记录，键为 `(WorkspaceIdentity, topic_id)`，值是访问时间、在途沉淀与写进展记录失败的位置；话题扫描与池满腾位置的候选只返回归属与 Topic ID，不保存最近访问者。
+`MemoryGenerationTaskSpec`、`MemoryGenerationTask` 与 `PendingAtomMaterializeTask` 独立保存必需的 `belong_to` 和 `from_actor`，并携带所需的 interaction、intent、topic 或 task ID；`TopicSettleMaterial` 和 Topic working set 的 lease 只保存归属。Topic working set 每个驻留话题一条记录，键为 `(WorkspaceIdentity, topic_id)`，值是访问时间、在途沉淀与写进展记录失败的位置；话题扫描与池满腾位置的候选只返回归属与 Topic ID，不保存最近访问者。
 
 Interaction codec 为 v9，generation codec 的 `schema_version` 为字符串 `"1.1"`，分别完整编码归属与发起者；当前队列是进程内队列，未注册旧 codec。Work Queue 只运输编码后的 payload 和执行状态，不解释 Workspace 领域模型。retry 从 payload 分别恢复身份与领域 ID，再到真正的 Workspace-owned resource 边界执行检查；它不重跑默认 resolver、不读取进程当前 Workspace，也不重新组装 scope。任务 list/get/cancel 以 task 的 `belong_to` 检查目标 Workspace，越域与不存在统一按 not found 处理。
 

@@ -16,8 +16,9 @@ related_contracts:
   - docs/contracts/routes-and-events.md
   - docs/contracts/subsystem-contracts.md
 related_docs:
+  - docs/patchouli/README.md
   - docs/workspace/README.md
-last_reviewed: 2026-12-15
+last_reviewed: 2026-12-16
 ---
 
 # 记忆生成
@@ -29,6 +30,8 @@ last_reviewed: 2026-12-15
 每个 `MemoryGenerationTaskSpec` 都独立携带创建任务时冻结的 `belong_to: WorkspaceIdentity`、`from_actor: ActorIdentity` 和 `topic_id`；任务快照沿用相同字段，不保存 `IdentityScope` 或工作 actor。Generation 先限定资源归属，再按发起者读取策略查重，不从进程当前上下文重新推导 Workspace 或权限。WorkspaceAsset 不属于 Generation，生成链只接收 settlement 交接中已经冻结的资产绑定事实；Store 的归属接口见 [WorkspaceAsset](../workspace/assets.md#3-身份与归属)。
 
 提取阶段选择 LLM 而不是固定规则，是因为“是否值得长期保存”以及如何把自然语言重组为 title、summary、content 与 tags，本质上依赖跨表达方式的语义判断；只靠关键词或消息计数会把调用方措辞固化成记忆结构。代价是延迟、成本与非确定性，因此它被放在后台冷路径，并为显式 WRITE 保留确定性的 fallback；LLM 可以提出记忆草稿，但不能独自决定任务终态、持久化成功或用户承诺。
+
+**开发线上的版本不装配记忆生成**：生成协调、任务控制与生成使魔的装配代码保留、不调用，生成与任务控制的局部路由不挂载（[Patchouli](./README.md)）。因此主动写入与更新交给生成的一步、管理页的任务列表与取消、手动沉淀与丢弃都报错；关闭时不保存、启动时也不读回生成工作与任务历史（第 6、6.2 节）。生成读取短期话题上下文的本地路由 `topic.get` 签名不变，当前没有挂载提供方。下文描述记忆生成这套机制本身。
 
 ## 1. 控制面与数据面
 
@@ -434,14 +437,14 @@ Familiar 把一次任务分成两段：
 
 文件没写出（例如磁盘错误）时记录 `saved_work_write_failed`，这些工作随进程结束丢失。
 
-下次启动时，Patchouli 先从话题的日志读回话题池，再读回任务历史，在生成队列启动之后重新发起退役话题没有完成的最后一次沉淀，并读回保存文件：
+下次启动时，Patchouli 读回任务历史，在生成队列启动之后读回保存文件：
 
 - 先删除文件，再逐项经控制器重新接纳，与新任务走同一条路；只入队，执行在后台进行，不阻塞启动。接纳过程中崩溃会丢失这些工作，但不会在下一次启动重复生成。
 - 整个文件无法解析或格式版本不认识时，文件改名为同目录的 `pending_generation.rejected-<UTC 时间>.json`；单项的 `kind` 或 `schema_version` 不认识、载荷不规范或接纳被拒绝时，这些项写进同样命名的文件，其余照常接纳。两种情况都记录错误日志并发布事件，启动继续。
 - 读回的工作以新任务出现，主动写入的任务 ID 沿用 `active:{intent_id}`。写入意图登记同样在正常关闭时写盘，并在 Patchouli 启动之前读回，恢复的写入结算时事件落到原句柄上（[读取视图与写入意图](../workspace/read-view-and-write-intents.md#31-写盘读回与保留期)）。
 - 升级之前的版本关闭时保存的 SETTLE 照常读回执行，材料按读回时的装配准备：它的话题不在新的话题池里，一次性生成的折叠不写回，执行时只用冻结材料时本话题生成的记忆，完成时没有话题可记进度。
 
-观测：`patchouli.shutdown_drain` 的完成事件报告按来源分的保存数、等待提交结束的任务数与文件是否写出；生成工作没写出时状态为 `completed_without_saved_work`、级别 error。读回保存的生成工作作为一次 `patchouli.restore_saved_generation` 操作发布开始与完成事件，报告读回、重新接纳与写进 rejected 文件的数量；有内容进入 rejected 文件时状态为 `completed_with_rejections`、级别 error；从日志读回话题池是另一次操作 `patchouli.restore_topic_pool`，写法相同（[短期记忆](../architecture/short-term-memory.md#7-保存与重启)第 7 节）。
+观测：`patchouli.shutdown_drain` 的完成事件报告按来源分的保存数、等待提交结束的任务数与文件是否写出；生成工作没写出时状态为 `completed_without_saved_work`、级别 error。读回保存的生成工作作为一次 `patchouli.restore_saved_generation` 操作发布开始与完成事件，报告读回、重新接纳与写进 rejected 文件的数量；有内容进入 rejected 文件时状态为 `completed_with_rejections`、级别 error。
 
 停止取新工作由工作队列的单元测试覆盖，提交阶段不被取消打断由 Familiar 的单元测试覆盖，保存、读回、rejected 文件，以及沉淀到达哪些终态时记下进度、关闭时不保存沉淀，由控制器的单元测试覆盖；“正常关闭后重启，关闭时丢下的沉淀重新沉淀”“退役话题没有完成的最后一次沉淀在重启后重新发起”与“进程崩溃后已完成的进度读回、在途的沉淀重做”由[生成流水线集成测试](../../tests/integration/patchouli/test_memory_generation_pipeline.py)验证。
 
@@ -455,15 +458,15 @@ WRITE/UPDATE -> 授权 -> 取得派发话题 -> workspace 登记 -> memory_inten
   -> 后台生成、持久化与结算事件
 
 CPU 有输出（completed/cancelled/failed）-> 封口 InteractionPayload
-  -> root API 提交交互 -> interaction.submit：原样提交，等待交互应用
+  -> root API 提交交互 -> interaction.submit：原样提交，等待这一轮写进话题时间线
   -> 写入会话（话题取实际所在的话题）
 ```
 
 每次提交只携带一个意图：Coordinator 的 `submit_active()` 为它构建 spec，交给 Controller 的 `admit_generation()`，返回单个 `MemoryGenerationAdmission`。accepted 携带新建或幂等复用的任务快照；rejected 由 Controller 结算对应 PendingAtom failed，不伪造 FAILED 任务；unknown 不结算，可继续由实际接纳的任务给出终态。Coordinator 在构建 spec 时遇到确定性失败（如 UPDATE 基础不存在）同样结算 failed 并返回 rejected，遇到无法判断的失败或接纳请求本身失败则返回 unknown。稳定的 `active:{intent_id}` 是任务标识，同一 intent 携带不同 spec 重放时结果为 unknown，既有任务保留结算权，不能抢先发布 failed。
 
-Interaction applied 仍是 Chat 的硬成功边界，交互提交不派发主动任务，也不返回任务列表。提交任务由任务进程持有并以 shield 等待，HTTP/SSE 调用方离开不会中止已经开始的提交；已接纳的交互也不随调用方取消撤回。CPU 失败、取消、进程关闭与失败 CALL 子帧都不撤回此前的显式写入。
+交互写成仍是 Chat 的硬成功边界，交互提交不派发主动任务，也不返回任务列表。提交任务由任务进程持有并以 shield 等待，HTTP/SSE 调用方离开不会中止已经开始的提交；已交给话题系统的交互也不随调用方取消撤回。CPU 失败、取消、进程关闭与失败 CALL 子帧都不撤回此前的显式写入。
 
-主动生成不等待当前交互 applied，不读取当前轮，也不会为了 WRITE/UPDATE 调用话题 settlement、summary 或 clear。有输出轮次的当前交互留在话题中，之后在话题停下后、池满腾位置或手动沉淀并退役时参与 Mode A；主动保存与被动归档不能通过清空话题相互替代。写入建立的话题若最终没有接收交互（例如写入后 CPU 没有输出），不被补偿删除，在话题扫描中的沉淀或池满时按没有材料的话题退役；已派发任务保留该 topic_id 作观测，正式原子不保存 topic_id。
+主动生成不等待当前交互写成，不读取当前轮，也不会为了 WRITE/UPDATE 调用话题 settlement、summary 或 clear。有输出轮次的当前交互留在话题中，之后在话题停下后、池满腾位置或手动沉淀并退役时参与 Mode A；主动保存与被动归档不能通过清空话题相互替代。写入建立的话题若最终没有接收交互（例如写入后 CPU 没有输出），不被补偿删除，在话题扫描中的沉淀或池满时按没有材料的话题退役；已派发任务保留该 topic_id 作观测，正式原子不保存 topic_id。
 
 这条解耦边界是对旧链路实际问题的回应。旧实现曾把 MTP WRITE/UPDATE 当作话题结算理由，执行 `archive + compact + clear`：连续两次 WRITE 时，第二次只能看到已经被压扁的 summary；每次主动写还会额外触发一次 summary，使原始细节在明确保存意图下反复丢失。当前实现直接使用 topic 最近 context，并以 `WriteFocus`/`UpdateFocus` 驱动 Mode B/C；主动生成与被动归档保持两条正交流，主动写入后的 blocks 仍可在之后进入 Mode A。
 

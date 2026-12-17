@@ -6,7 +6,6 @@ scope: structured-ingestion
 code_paths:
   - src/hivememory/engines/perception/
   - src/hivememory/patchouli/services/perception.py
-  - src/hivememory/patchouli/control/interaction_submission.py
   - src/hivememory/patchouli/application/interaction_submission_service.py
   - src/hivememory/core/protocol/sealing.py
   - src/hivememory/core/models/interaction.py
@@ -14,9 +13,10 @@ related_contracts:
   - docs/contracts/subsystem-contracts.md
   - docs/system/import-bus.md
 related_docs:
+  - docs/patchouli/README.md
   - docs/architecture/short-term-memory.md
   - docs/workspace/README.md
-last_reviewed: 2026-12-03
+last_reviewed: 2026-12-16
 ---
 
 # 感知：交互的接收
@@ -24,6 +24,8 @@ last_reviewed: 2026-12-03
 Perception 负责把一轮已经发生的交互转化为 Patchouli 可以持续维护的短期事实：保存结构化 turn，并把它追加进话题。它不猜测用户下一步要做什么，也不直接决定某段文字应成为哪条正式记忆。话题怎样记下进展、沉淀、退役、折叠与读回前台，见[短期记忆](../architecture/short-term-memory.md)。
 
 “感知”在这里更接近记忆管理单元，而不是第二个 Gateway。Gateway 先解释入口，Alice 先完成 run，Perception 随后观察结果。这个先后关系防止记忆系统为了整理历史而重新取得入口决策或 Agent 执行权。
+
+**开发线上的版本不装配感知**：每一轮交互由话题系统接收，写进话题时间线，不经过 `PerceptionFamiliar`，也不写进话题日志（[Patchouli](./README.md)）。下文描述感知这套机制本身，它的代码保留、没有装配；交互载荷与封口（第 2 节开头）仍是两条提交链路共用的。
 
 ## 1. 模型分层
 
@@ -47,17 +49,11 @@ LogicalBlock = TurnRecord + perception metadata
 
 ## 2. 结构化摄入
 
-`InteractionPayload` 是主动链路与 [Import Bus](../system/import-bus.md) 共享的协议。交互内容只以 `turn_events` 表达，其余字段是本轮结局 `outcome`、执行者使用的模型 `model_used` 与实际使用的附件引用 `used_attachments`（Import Bus 的提交为空），它们不是对事件的解析；用户消息与回复正文是从事件读取的只读属性，不保存、不序列化。载荷构造时校验一轮事件集的不变量，违反时显式失败，不修补。两条链路都由 `core.protocol.sealing` 中同一个封口函数 `seal_interaction` 组装它，交给 Patchouli 的载荷因此同形；封口只组装、不解析事件，序号 0 的用户消息事件由提交方写出（Alice 执行循环、Import Bus 服务端），执行方只交出回复正文、没有写助手正文事件时，封口在末尾补一条助手正文事件，取本轮最后一个响应序号（本轮没有响应序号时不带），一轮的响应序号因此仍全有或全无。它不重复保存本轮 Workspace 身份；两条链路在资源 owner 边界拆分 `IdentityScope`，进入提交队列时由外层 `InteractionSubmission.belong_to` 与 `from_actor` 独立携带归属和本轮发起者。
+`InteractionPayload` 是主动链路与 [Import Bus](../system/import-bus.md) 共享的协议。交互内容只以 `turn_events` 表达，其余字段是本轮结局 `outcome`、执行者使用的模型 `model_used` 与实际使用的附件引用 `used_attachments`（Import Bus 的提交为空），它们不是对事件的解析；用户消息与回复正文是从事件读取的只读属性，不保存、不序列化。载荷构造时校验一轮事件集的不变量，违反时显式失败，不修补。两条链路都由 `core.protocol.sealing` 中同一个封口函数 `seal_interaction` 组装它，交给 Patchouli 的载荷因此同形；封口只组装、不解析事件，序号 0 的用户消息事件由提交方写出（Alice 执行循环、Import Bus 服务端），执行方只交出回复正文、没有写助手正文事件时，封口在末尾补一条助手正文事件，取本轮最后一个响应序号（本轮没有响应序号时不带），一轮的响应序号因此仍全有或全无。它不重复保存本轮 Workspace 身份；root API 在授权之后把载荷与这一轮的交互标识、来源会话和参与的执行者组合成一份不可变的 `Interaction`，连同本次授权得到的 `IdentityScope` 交给 Patchouli 的公开提交路由，Patchouli 在边界拆出资源归属。
 
-`InteractionSubmission` 不携带话题的标题与摘要：目标为 `NEW_TOPIC` 时，新话题的摘要取自载荷中这一轮的用户消息，标题与摘要都由话题自身持有。`InteractionSubmissionCodec` 当前为 v9（事件可带响应序号），只注册当前布局：缺失字段、额外字段、旧 `identity_scope` 布局及嵌套对象不能规范往返的载荷均被拒绝。队列使用 `InMemoryWorkStore`，提交快照与幂等收据只驻留于当前进程，不提供旧版本队列载荷迁移或重启恢复。
+提交不经过队列：公开提交路由把这份 `Interaction` 交给话题系统，按交互标识写进话题时间线，同一标识原样重交返回首次写成的结果，内容不同报告冲突；调用方怎样等待、怎样区分交接前被拒与交接后没能确认写成，见[子系统公共契约](../contracts/subsystem-contracts.md)与 [Patchouli](./README.md)。
 
-队列按 `interaction_id` 幂等：等待中或已成功的交互以相同载荷重交时复用原收据，载荷不同明确冲突。为此保留的旁路索引只存编码载荷的摘要与归属，冲突比较不需要留住整份载荷。应用失败（工作项已到终态但没有成功）的交互允许以同一标识重新提交，载荷可以不同，例如原先指定的话题已退役或被删除、提交方重新路由后再交；新提交以递增的尝试号作为工作项标识入队。这条例外只放开已经失败的交互：等待中的交互重交会被判为重复或冲突，已成功的交互不会被第二份载荷重复应用。同一轮也不会被写入两次：把 block 写入话题是应用中最后一个可能失败的步骤，应用要么失败且没有写入，要么写入并成功，因此重新提交的只会是没有写入的交互，感知一侧不另设应用记录。在写入之后加入可能失败的步骤会破坏这一点。
-
-公开提交路由 `patchouli.public.interaction.submit` 接纳交互后等待它应用到终态或时限，返回结局：成功时带实际所在的话题（`NEW_TOPIC` 已解析），应用失败时带异常类名，到时限仍未应用完成时为 `pending`，时限为空时等到终态；调用方取消等待不撤回已接纳的交互，它照常应用。`patchouli.public.interaction.status` 把队列中的工作状态归为四种进度：`pending`、`succeeded`（附实际所在的话题，`NEW_TOPIC` 已解析为实际话题）、`failed` 与 `unknown`（旁路索引仍在、工作记录已超出终态保留窗口，接纳过但结局不再可知），未被接纳时为空。`patchouli.public.interaction.wait` 在交互仍为 `pending` 时等待到终态或超时，超时时仍报告 `pending`，队列停止时返回停止那一刻的进度。两者都先校验归属，同名交互属于另一个 Workspace 时以 `WorkspaceMismatchError` 拒绝，不把其他 Workspace 的接纳当作重复。查询只覆盖队列的进程内保留窗口，窗口外的交互视为未接纳。公开提交路由在队列容量已满或已停止时以 `InteractionAdmissionUnavailableError` 拒绝，表示这次提交没有被接管，调用方可用同一标识重试。三条路由的生产调用方都是 root API 的提交交互与为一轮确定话题，查重与续接上一轮所在的话题在那里完成（[子系统公共契约](../contracts/subsystem-contracts.md#36-交互提交进度与等待)）。
-
-当前布局、幂等拒绝与失败后重交的回归入口为 [InteractionSubmission 测试](../../tests/unit/patchouli/control/test_interaction_submission.py)，提交并等待应用的结局、进度查询与等待见[提交服务测试](../../tests/unit/patchouli/application/test_submission_services.py)；Import Bus 经过真实队列与感知存储的身份交接、查重与新话题的标题与摘要见 [Import Bus 集成测试](../../tests/integration/system/test_import_bus_submission.py)。
-
-交互应用成功后，Perception 才会把用户明确使用的 `(asset_id, asset_ref)` 记录为 Topic 的 `TopicAssetBinding`。上传、候选列表或 UI 选择本身不会进入 Topic 事实。由此，感知层只接收已完成身份与资源前置校验的交接输入，不拥有 `WorkspaceAssetStore` 的生命周期。
+Perception 把一轮写进话题之后，才会把用户明确使用的 `(asset_id, asset_ref)` 记录为 Topic 的 `TopicAssetBinding`。上传、候选列表或 UI 选择本身不会进入 Topic 事实。由此，感知层只接收已完成身份与资源前置校验的交接输入，不拥有 `WorkspaceAssetStore` 的生命周期。
 
 ```text
 InteractionPayload（构造时已校验一轮的不变量）
@@ -70,7 +66,7 @@ InteractionPayload（构造时已校验一轮的不变量）
      -> name_topic（命名，见短期记忆第 4.7 节）
 ```
 
-任务进程与 Import Bus 以同一封口函数封口，经 root API 的提交交互调用同一条公开提交路由，载荷原样提交。两者先进入同一 `InteractionSubmissionQueue`，再由 `PerceptionFamiliar.receive_interaction()` 编排 `MemoryPerceptionEngine.build_block()`（纯算法）、占用（话题正被沉淀或删除占着时排队等，等待不计入应用的时限）与 Store 写入，不存在导入专用的扁平文本主链，也不存在中间感知层。应用在写入后即完成，不命名；话题还没有命名时，感知在这次写入之后另行开始一次命名，作为话题的维护直接执行，与写进展记录一样不占用话题，同一话题同时至多一件维护，这一轮不等它。感知自己从不触发折叠：折叠只在一次性生成沉淀时、由生成任务准备请求时经本地路由 `topic.fold` 请求，感知先读话题当前的折叠记录（同一话题排在前面的沉淀在冻结之后可能已经折过），感知引擎判断要不要再折叠并写好这一次的摘要，感知把它写回话题（退役话题在日志删除之前同样写回），并交回这次生成要用的全部折叠记录（`fold`，见[短期记忆](../architecture/short-term-memory.md#44-折叠)第 4.4 节）。
+任务进程与 Import Bus 以同一封口函数封口，经 root API 的提交交互调用同一条公开提交路由，载荷原样提交；这条路由交给话题系统，不到感知。感知的接收由 `PerceptionFamiliar.receive_interaction()` 编排 `MemoryPerceptionEngine.build_block()`（纯算法）、占用（话题正被沉淀或删除占着时排队等，等待不计入接收的时限）与 Store 写入，不存在导入专用的扁平文本主链，也不存在中间感知层。接收在写入后即完成，不命名；话题还没有命名时，感知在这次写入之后另行开始一次命名，作为话题的维护直接执行，与写进展记录一样不占用话题，同一话题同时至多一件维护，这一轮不等它。感知自己从不触发折叠：折叠只在一次性生成沉淀时、由生成任务准备请求时经本地路由 `topic.fold` 请求，感知先读话题当前的折叠记录（同一话题排在前面的沉淀在冻结之后可能已经折过），感知引擎判断要不要再折叠并写好这一次的摘要，感知把它写回话题（退役话题在日志删除之前同样写回），并交回这次生成要用的全部折叠记录（`fold`，见[短期记忆](../architecture/short-term-memory.md#44-折叠)第 4.4 节）。
 
 结构化摄入的边界来自外部 harness 的真实事件形态：Import Bus 接收的一轮整轮记录中，用户消息由服务端写为序号 0 的事件，其后是助手正文、思考与工具调用三类事件。两种来源写出的事件同形，来源之间真实存在的差异只体现为取值：调用 HiveMemory 能力（Alice 的 MTP 指令、外部 harness 经 HiveMemory MCP 工具的检索、读取、写入与更新）带动词与作用对象，外部工具带工具名，下游不判断来源。思考、工具调用与工具返回必须以 `TurnEvent` 保留，不能为了生成一段看似完整的 transcript 而提前丢弃。
 
@@ -85,7 +81,7 @@ InteractionPayload（构造时已校验一轮的不变量）
 
 各段的事件序号区间首尾相接，覆盖整轮。段不保存，读取时计算：切段以原始交互记录为准，生成材料只是它的一个视图；规则以后调整时，已经保存的引用（轮次标识加事件序号区间）不受影响。段只用于生成材料的标签与记忆引用，渲染函数本身不带段标签，token 统计与折叠摘要不受影响。
 
-目标话题属于提交前的路由决定，而不是应用时重新计算的感知结果：任务进程取自 Gateway 的话题路由，Import Bus 取自为这一轮确定的话题或提交前的 `PASSIVE_MEMORY` 路由，以 `requested_topic_id` 提交（[短期记忆](../architecture/short-term-memory.md#5-一轮交互属于哪个话题)第 5 节）。目标为 `NEW_TOPIC` 时，Perception 以命名之前的样子建立话题：标题“新建话题”，摘要是这一轮的用户消息，压成一行、截到 200 字；后续轮次的路由依赖候选话题的标题与摘要，它们在这一轮写入之后由命名换成描述这个话题的（[短期记忆](../architecture/short-term-memory.md)第 4.7 节）。应用失败的交互没有写入任何话题，重新提交时按提交方这一次交来的目标话题应用。Import Bus 拥有外部会话的串行、查重与确认，Gateway 只负责入口判断，两者都不持有话题内容。
+目标话题属于提交前的路由决定，而不是应用时重新计算的感知结果：任务进程取自 Gateway 的话题路由，Import Bus 取自为这一轮确定的话题或提交前的 `PASSIVE_MEMORY` 路由，以 `target_topic_id` 交来（[短期记忆](../architecture/short-term-memory.md#5-一轮交互属于哪个话题)第 5 节）。目标为 `NEW_TOPIC` 时，Perception 以命名之前的样子建立话题：标题“新建话题”，摘要是这一轮的用户消息，压成一行、截到 200 字；后续轮次的路由依赖候选话题的标题与摘要，它们在这一轮写入之后由命名换成描述这个话题的（[短期记忆](../architecture/short-term-memory.md)第 4.7 节）。Import Bus 拥有外部会话的串行与确认（重复与否以话题时间线的追加结果为准），Gateway 只负责入口判断，两者都不持有话题内容。
 
 ## 3. MemoryPerceptionEngine
 
@@ -96,7 +92,7 @@ InteractionPayload（构造时已校验一轮的不变量）
 
 什么时候折叠与命名、折叠摘要的写作者（由感知引擎持有）与话题的写作者（写进展记录与命名，由感知持有），见[短期记忆](../architecture/short-term-memory.md#44-折叠)第 4.4、4.7 与 10.1 节。
 
-引擎总是建立，感知没有关闭开关。Engine 不持有 Store / Queue 与话题的写作者，也不导入 `hivememory.patchouli.*`，可被其他 runtime 复用、可单元测试。
+感知没有关闭开关；开发线上的组合根不建立感知引擎与折叠摘要写作者。Engine 不持有 Store / Queue 与话题的写作者，也不导入 `hivememory.patchouli.*`，可被其他 runtime 复用、可单元测试。
 
 ## 4. 当前限制
 

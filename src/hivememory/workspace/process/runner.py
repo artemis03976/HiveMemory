@@ -343,9 +343,9 @@ class TaskProcessRunner:
         Profile 解析与附件租借是用户的选择，由 CPUAllocator 在副作用前以系统的
         root 工作 actor 授权。主线程在 Profile 解析之后派生，已有话题的确认以它
         提交：停止被接受后主线程随之结束，确认以 ``ThreadEndedError`` 被拒绝，在此
-        按 PREPARE 阶段的取消收口。记忆系统重设计期间预检索断开，不调用
-        :meth:`_pre_retrieve`，CPU 分配不带预检索的记忆。Gateway 指向新话题时这里不建立
-        话题，话题在第一次写入或交互应用时才建立。阶段内其余时刻收到的停止
+        按 PREPARE 阶段的取消收口。PREPARE 不调用 :meth:`_pre_retrieve`，CPU 分配不带
+        预检索的记忆。Gateway 指向新话题时这里不建立话题，话题在第一次写入或交互写进
+        话题时间线时才建立。阶段内其余时刻收到的停止
         在进入 Actor 之前统一检查。
         """
         record = process.record

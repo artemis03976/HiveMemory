@@ -12,7 +12,7 @@ last_reviewed: 2026-12-16
 
 ## 实施中（`active`）
 
-- [话题系统的独立接入](./topic-system-integration.md) | Controller 和外部 harness 的交互直接写进话题时间线，确认归属、交回原文并在重启后核对重发
+当前没有。
 
 ## 已成型（`planned`）
 

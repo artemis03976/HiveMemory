@@ -10,7 +10,7 @@
     - 持有 Patchouli local bus 与内部能力路由
     - 提供模型预热与空闲卸载、health、shutdown drain 等运行时能力
 
-记忆系统重设计期间，构造时只装配话题系统与 Agent Profile 存储，不调用中期记忆与记忆生成的装配
+构造时只装配话题系统与 Agent Profile 存储，不调用中期记忆与记忆生成的装配
 （``_init_infrastructure``、``_build_engines``、``_register_services``）：存储、模型、书库、使魔与
 生成任务控制都不创建，相应的内部路由没有挂载。
 
@@ -145,8 +145,8 @@ class PatchouliRuntime:
         self._local_routes: list[str] = []
         self._shutdown_drain_started = False
 
-        # 记忆系统重设计期间不装配中期记忆与记忆生成：基础设施初始化、引擎构建与微服务注册都不
-        # 调用，存储、模型、书库、使魔与生成任务控制都不创建。
+        # 不装配中期记忆与记忆生成：基础设施初始化、引擎构建与微服务注册都不调用，存储、模型、
+        # 书库、使魔与生成任务控制都不创建。
         self._engines: dict[str, Any] = {}
         self._services: _PatchouliServices = {}
 

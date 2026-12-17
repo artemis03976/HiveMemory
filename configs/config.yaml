@@ -119,7 +119,7 @@ patchouli:
     progress_record_after_tokens: 32768
     # 还没沉淀的交互超过多少 token 时沉淀，与停下的时长任一满足即可
     settle_after_tokens: 65536
-    # 每个 Workspace 同时驻留的话题数；建新话题时池满，最久没用的话题先沉淀再退役
+    # 每个 Workspace 话题池的容量；池满时最久没有确认过的话题移出候选，仍留在时间线上
     max_resident_topics: 5
     engine:
       # 一次性生成（generation.settle_mode: one_shot）沉淀时材料的上限：最后一次折叠之后的原文超过它时，

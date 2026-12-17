@@ -20,12 +20,12 @@ related_docs:
   - docs/workspace/authentication.md
   - docs/workspace/capability.md
   - docs/alice/orchestration.md
-last_reviewed: 2026-12-01
+last_reviewed: 2026-12-16
 ---
 
 # 执行线程
 
-执行线程是任务进程从 PREPARE 到 Actor 阶段的执行主体，回答“这一步是谁在执行”。主线程在 PREPARE 开始时派生，先以执行者的身份提交预检索，进入 Actor 阶段后交给 CPU；CALL 由主线程派生子线程；两者以同一种执行线程交给 CPU，线程记录各自持有一个工作 actor，CPU 只拿到不透明的线程句柄。工作 actor 的角色与子工作 actor 的准入见[认证与访问登记](./authentication.md#4-工作-actor-的角色与持有位置)；进程如何进入与结束 Actor 阶段见[任务进程](./task-process.md#7-actor-阶段)。
+执行线程是任务进程从 PREPARE 到 Actor 阶段的执行主体，回答“这一步是谁在执行”。主线程在 PREPARE 开始时派生，先以执行者的身份提交预检索（开发线上的 PREPARE 不执行预检索，见[任务进程](./task-process.md#51-主动链路)），进入 Actor 阶段后交给 CPU；CALL 由主线程派生子线程；两者以同一种执行线程交给 CPU，线程记录各自持有一个工作 actor，CPU 只拿到不透明的线程句柄。工作 actor 的角色与子工作 actor 的准入见[认证与访问登记](./authentication.md#4-工作-actor-的角色与持有位置)；进程如何进入与结束 Actor 阶段见[任务进程](./task-process.md#7-actor-阶段)。
 
 ## 1. 执行线程是什么
 
@@ -73,7 +73,7 @@ last_reviewed: 2026-12-01
 
 ## 5. 主线程交给 CPU
 
-PREPARE 开始时，执行器把刚解析的图纸交给 `ProcessThreads.derive_main(process, profile)`，后者以进程记录的执行者读取操作快照、生成线程描述与句柄并登记。返回的 `ExecutionThread` 先由执行器以主线程提交预检索、取得已有话题的派发话题，进入 Actor 阶段后作为 CPU `execute` 的独立 `thread` 参数，不进入输入清单。主线程在 PREPARE 派生，是为了让预检索与 CPU 的 actor 操作走同一个操作入口、按同一个工作 actor 授权，并共用同一个存活判定：PREPARE 中收到停止时，尚未开始的预检索与话题确认同样以 `ThreadEndedError` 被拒绝。CPU 驱动以 `ThreadOperationSubmitter` 把执行线程与入口绑定为主帧的提交函数，帧与线程的对应关系由此建立。
+PREPARE 开始时，执行器把刚解析的图纸交给 `ProcessThreads.derive_main(process, profile)`，后者以进程记录的执行者读取操作快照、生成线程描述与句柄并登记。返回的 `ExecutionThread` 先由执行器以主线程提交预检索（开发线上的版本不提交）、取得已有话题的派发话题，进入 Actor 阶段后作为 CPU `execute` 的独立 `thread` 参数，不进入输入清单。主线程在 PREPARE 派生，是为了让预检索与 CPU 的 actor 操作走同一个操作入口、按同一个工作 actor 授权，并共用同一个存活判定：PREPARE 中收到停止时，尚未开始的预检索与话题确认同样以 `ThreadEndedError` 被拒绝。CPU 驱动以 `ThreadOperationSubmitter` 把执行线程与入口绑定为主帧的提交函数，帧与线程的对应关系由此建立。
 
 **观测标签**：执行线程的标签取线程自己的身份，由线程表在派生时放进线程描述：主线程就是注册时创建的标签，CALL 子线程为 `ExecutionLabels(被调用方, 注册时的 workspace_id)`。Alice 的根帧与子帧各取所属线程描述中的标签，不据此组装身份，也不从图纸推导。标签只服务历史角色匹配、展示回退与观测，不能授权或选择资源目标。
 
@@ -113,9 +113,9 @@ WRITE/UPDATE 由入口带着句柄交给 actor API，依次：以线程的工作
 
 派发话题是进程这一轮唯一的话题，保存在工作集（`ProcessWorkingSet.dispatch_topic_id`）中，主线程与 CALL 子线程共享，请求与 CPU 不能指定派发目标。只有写入用到它：`resolve` 不涉及派发话题，写入经线程表的 `dispatch_topic(thread)` 取得——先做存活判定，派发话题已冻结时直接返回，否则加入正在进行的话题确定（没有、或上一次已失败时启动一次），等待它的结果。
 
-话题确定由进程持有，任务保存在工作集中：线程表以进程记录的系统 root 工作 actor 调用 root API 的“为一轮确定话题”（`RootTopicService.determine_topic`），传入工作集保存的 Gateway 决定，指向已有话题时确认它并刷新驻留，指向新话题时建立它；Gateway 的决定不带原始消息，线程表同时交出进程请求的消息，作为新话题命名之前的摘要。确定话题是系统级操作，授权在 root API 的方法入口；线程表只判定存活与取得派发话题，不授权。成功时冻结派发话题，此后的 `chat.run.*` 事件带这个话题；失败时不冻结，错误交回等待它的写入，下一次写入重新确定，一次暂时的失败不会让整轮无法写入。每个写入以 `join_shielded` 各自等待：一个写入被取消，不会取消话题确定，也不影响其他线程的写入；并发的写入只确定一次。
+话题确定由进程持有，任务保存在工作集中：线程表以进程记录的系统 root 工作 actor 调用 root API 的“为一轮确定话题”（`RootTopicService.determine_topic`），传入这一轮的交互标识（取 `process_id`）与工作集保存的 Gateway 决定，指向已有话题时确认它并刷新话题池，指向新话题时建立它；Gateway 的决定不带原始消息，线程表同时交出进程请求的消息，作为新话题命名之前的摘要。确定话题是系统级操作，授权在 root API 的方法入口；线程表只判定存活与取得派发话题，不授权。成功时冻结派发话题，此后的 `chat.run.*` 事件带这个话题；失败时不冻结，错误交回等待它的写入，下一次写入重新确定，一次暂时的失败不会让整轮无法写入。每个写入以 `join_shielded` 各自等待：一个写入被取消，不会取消话题确定，也不影响其他线程的写入；并发的写入只确定一次。
 
-Gateway 指向已有话题时，执行器在 PREPARE 以主线程调用同一个方法，派发话题从 Actor 阶段开始即已冻结；指向新话题时由第一次写入建立，本轮没有写入时话题在交互应用时建立（[任务进程](./task-process.md#53-话题何时确定)）。提交任务与关闭流程都先等待进行中的话题确定结束。
+Gateway 指向已有话题时，执行器在 PREPARE 以主线程调用同一个方法，派发话题从 Actor 阶段开始即已冻结；指向新话题时由第一次写入建立，本轮没有写入时话题在交互写进话题时间线时建立（[任务进程](./task-process.md#53-话题何时确定)）。提交任务与关闭流程都先等待进行中的话题确定结束。
 
 ## 9. 已知限制
 

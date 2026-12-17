@@ -4,14 +4,14 @@ status: accepted
 owner: project
 scope: identity-uniqueness-and-concurrency-complexity
 decided_at: 2026-09-02
-last_reviewed: 2026-11-30
+last_reviewed: 2026-12-16
 related_docs:
   - docs/architecture/overview.md
   - docs/architecture/boundaries.md
   - docs/workspace/README.md
   - docs/components/runtime-and-bus.md
   - docs/governance/reliability/idempotency-and-retry.md
-  - docs/patchouli/perception.md
+  - docs/patchouli/README.md
 ---
 
 # ADR-0002：全局唯一身份与按需并发保护
@@ -37,10 +37,12 @@ HiveMemory 当前是单用户、单进程、低并发的异步系统。系统内
 
 1. 当前实现基线是单用户、单进程、低频操作。新功能不得仅因为“理论上可能并发”就添加全局锁、额外 Controller、single-flight、跨层协调器或重复的幂等记录。
 2. 仍然保留已经由功能契约要求的保护：
-   - `InteractionSubmissionQueue` 的 admission、FIFO ordering、有限 retry、WorkStore 状态迁移和 shutdown drain；
-   - Passive Ingress 同一会话的顺序缓冲；
-   - 明确的领域状态转换原子性，例如一次 interaction apply 中 block 与 binding 的一致提交；
-   - 跨异步边界的不可变 payload snapshot；
+   - Import Bus 按外部会话的串行：同一外部会话的下一轮等上一轮写成或失败之后才开始；
+   - 话题线程的有界执行：全部 Workspace 的话题读写交给一个线程依次执行，已交出、还没结束的操作有上限，满额或停止接收时立即拒绝，不另设等待名单；
+   - 交出之后的取消保护：调用方等待到期或被取消只结束自己的等待，已交给话题线程的操作执行到底；
+   - 正常关闭时的等待：先拒绝新的交接，等已交出的操作全部结束，再关闭话题库；
+   - 明确的领域状态转换原子性，例如话题时间线的一次追加：原文同步落盘、索引事务提交之后才确认写成；
+   - 跨异步边界的不可变 payload snapshot，例如交给话题线程的封口交互；
 3. 上述保护只保护它所拥有的具体状态或交接契约，不应泛化为所有组件共享的并发框架。共享 runtime、cache、registry、EventBus 和 Workspace 资源 Store 仍按各自所有权工作，不因存在 ID 或 `IdentityScope` 就自动增加一套协调状态。
 4. 只有出现可复现的竞态、已承诺的外部语义，或测试能够证明不变量会被破坏时，才新增保护。实现应优先把状态写入收敛到唯一所有者和一个清晰入口，而不是为每个上游消费者复制一套 gate 或组合方法。
 
@@ -54,7 +56,7 @@ HiveMemory 当前是单用户、单进程、低并发的异步系统。系统内
 
 - 领域模型可以把 UUID 身份当作稳定前提，避免围绕随机碰撞维护不可重建的额外状态；
 - 队列重试、状态机原子性和领域幂等的职责边界更清楚，不会因为“幂等”一词而重复建设多层保护；
-- `ShortTermMemoryStore`、Perception 和应用服务不需要为每一种上游流程各自暴露一套理论并发协调 API；
+- 话题时间线的 Store、话题运行时和应用服务不需要为每一种上游流程各自暴露一套理论并发协调 API；
 - 代码评审可以要求每个新增锁或 Controller 给出具体不变量和可复现证据。
 
 代价与限制：
@@ -89,6 +91,8 @@ Accepted。该决策适用于当前单用户、单进程、低并发实现及其
 
 修订（2026-11-30）：决定不变。话题的维护（折叠与写进展记录）离开提交队列，由感知直接执行；一轮写入时话题正被折叠占着，这一轮排队等它做完，等待不计入应用的时限。写入仍是应用中最后一个可能失败的步骤；第 2 节保留的提交队列接纳、FIFO 顺序、有限重试、状态迁移与关机排空不变，关机时先关闭维护、再排空提交队列。
 
+修订（2026-12-16）：决定不变，删去对交互提交队列的保留。Controller 与 Import Bus 都直接把封口的一轮交互交给话题线程，并一直等到话题时间线确认写成；时间线按交互标识核对重交，内容相同就交回首次写成的归属与位置，内容不同就报告冲突。调用方据此判断这一轮是否已经收下，没有写成或等待到期时由提交方以原标识重发，所以交互不再需要 WorkStore 中的工作状态、按键调度与自动重试，提交队列随之删除。第 2 节改为保留真正承担契约的几项：交给话题线程的不可变交互、Import Bus 按外部会话的串行、话题线程的有界执行、交出之后的取消保护与正常关闭时的等待。当前语义见 [Patchouli](../../patchouli/README.md)与[跨子系统幂等性与重试治理](../../governance/reliability/idempotency-and-retry.md)。
+
 ## Related documents
 
 - [系统架构概览](../overview.md)
@@ -96,5 +100,5 @@ Accepted。该决策适用于当前单用户、单进程、低并发实现及其
 - [Workspace](../../workspace/README.md)
 - [运行时机制：总线、调度器与 Work Queue](../../components/runtime-and-bus.md)
 - [跨子系统幂等性与重试治理](../../governance/reliability/idempotency-and-retry.md)
-- [Patchouli 感知](../../patchouli/perception.md)
+- [Patchouli](../../patchouli/README.md)
 - [ADR-0001：按语义选择可变性，跨边界使用只读投影](./0001-data-model-mutability-and-boundary-projection.md)

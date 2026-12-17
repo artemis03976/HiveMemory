@@ -21,7 +21,7 @@ related_docs:
   - docs/help/deepseek-harness-plugin.md
   - docs/help/codex-plugin.md
   - docs/help/pi-plugin.md
-last_reviewed: 2026-11-25
+last_reviewed: 2026-12-16
 ---
 
 # 安装与启动 HiveMemory
@@ -192,14 +192,14 @@ cp scripts/hivememory-dev.env.example .hivememory/dev.env
 | `start [all\|qdrant\|backend\|frontend]` | 全部，或只启动指定的一个 | 开发模式：默认随代码改动自动重载 | Vite（`5173`） |
 | `serve [--build]` | Qdrant 与后端 | 不重载，单进程，与 Docker 镜像中的运行方式相同 | 由后端在 `8769` 提供 `frontend/dist` 的构建产物 |
 
-- `serve` 适合长期运行，例如让外部 harness 的插件持续导入对话：自动重载会在每次代码改动时重启后端，短期话题随时写在各自的日志里、重启后读回，进程内的重复导入检查会清空。`serve --build` 先构建前端再启动；不加 `--build` 时使用已有的构建产物，它可能早于当前代码。
+- `serve` 适合长期运行，例如让外部 harness 的插件持续导入对话：自动重载会在每次代码改动时重启后端；已经确认的每一轮都写在话题时间线里，重启之后重发的同一轮按交互标识认出，不会再收下一次。`serve --build` 先构建前端再启动；不加 `--build` 时使用已有的构建产物，它可能早于当前代码。
 - 开发模式下，在 `.hivememory/dev.env` 中设置 `HIVEMEMORY_BACKEND_RELOAD=0` 可以关闭自动重载。
 - `stop` 与 `restart` 同样接受服务名，缺省为全部；`restart` 保持后端原来的模式。`status` 显示各服务的状态与后端的模式，`logs [服务]` 查看日志（位于 `.hivememory/logs`）。
 - 后端自己写 `backend.log`，每天零点后改名为 `backend.log.YYYY-MM-DD` 并另起当天的文件，归档不自动清理；`logs backend` 跟随当天的文件。后端在日志配置生效之前的输出（如导入错误与自动重载的提示）写入 `backend.stdout.log`，启动失败时脚本会把两份日志的末尾一并打印出来。
 - 后端另写 `runtime-events.jsonl`，每行一个运行时事件，切分方式与 `backend.log` 相同。排查一个任务、进程或话题时，用 `python scripts/runtime_event_timeline.py task_id=<ID> .hivememory/logs/runtime-events.jsonl*` 按写入顺序列出它的事件（也可用 `process_id`、`topic_id`、`trace_id` 或 `agent_run_id`）。
-- 停止后端时最多等待 60 秒才强制结束，可用 `HIVEMEMORY_BACKEND_STOP_TIMEOUT` 调整。后端关闭时不生成记忆：还没执行的生成工作保存到 `.hivememory/pending_generation.json`，下次启动后在后台生成；短期话题随时写在 `.hivememory/topics` 下各自的日志里，下次启动时读回、照常续写，关闭时还没完成的沉淀在重启后重新进行。因此正常关闭通常几秒内完成。提前强制结束会丢失还没保存的生成工作；短期话题不受影响，连接器已得到确认的轮次已经写进话题的日志。
-- 升级之后，旧版本关闭时留下的话题池快照 `.hivememory/topic_pool.json` 不再读取，可以删除；跨升级的那一次重启照旧切开正在进行的话题，旧版本关闭时已经沉淀的交互照常生成记忆。
-- 降级到不认识话题日志的旧版本时，`.hivememory/topics` 目录既不会被读取也不会被删除；之后再升级会读回降级之前的日志，话题与沉淀进度停在降级那一刻，降级期间沉淀过的交互会再沉淀一次。降级之后先删除这个目录。
+- 停止后端时最多等待 60 秒才强制结束，可用 `HIVEMEMORY_BACKEND_STOP_TIMEOUT` 调整。话题时间线保存在 `.hivememory/topics` 下，每个 Workspace 一个目录；关闭时先等已经交给话题线程的读写做完，再关闭各个话题库；下次启动后第一次访问某个 Workspace 时读回它的近期话题池、照常续写，因此正常关闭通常几秒内完成。连接器已得到确认的轮次已经写进话题时间线，提前强制结束不影响它们。
+- 旧版本关闭时留下的话题池快照 `.hivememory/topic_pool.json` 不再读取，可以删除。
+- `.hivememory/topics` 下直接留有旧版本按话题保存的日志（`.jsonl` 文件）时，后端拒绝启动，报告这个目录，不读取、移动或改写这些文件（第 4.8 节）。
 - 同一时间只运行一个后端：后端已以另一种模式运行时，脚本拒绝启动并提示先执行 `stop backend`；`8769` 上已有不由脚本启动的后端时同样拒绝。启动失败时只停止本次启动的服务，之前已在运行的服务不受影响。
 - 脚本只停止自己启动的进程；它发现 Qdrant 已在脚本之外运行时直接复用，`stop` 不会停止它。
 
@@ -251,6 +251,25 @@ Copy-Item scripts\hivememory-dev.env.example .hivememory\dev.env
   | pi | `pi -ne -e <checkout>\integrations\hivememory\node\pi\index.js`：不加载已安装的扩展，只加载 checkout 中的这一个 |
   | dsh | 用单独的 profile：`dsh <profile> --from-default-profile tui` 建立，`dsh plugin --profile <profile> add <checkout>\integrations\hivememory` 安装插件，再以 `dsh <profile>` 启动 |
 
+### 4.8 记忆系统重设计开发线上的版本
+
+开发线上的版本指 `dev/memory-redesign` 分支上的版本，它只运行话题接收：Controller 的对话与外部 harness 导入的每一轮都写进话题时间线，话题路由、话题池与新话题的命名照常进行。中期记忆、记忆生成、短期记忆的进展记录与沉淀，以及 Controller 的预检索都没有装配，后端不连接 Qdrant 也能启动；开发线上的 Patchouli 装配了哪些能力见 [Patchouli](../patchouli/README.md)。主线上的版本不受影响。
+
+**调用时报错的能力**。下面这些能力的代码仍在，但没有装配，调用时返回错误，而不是空结果：
+
+- 记忆的检索、读取、写入与更新：Agent 的 MTP 操作与外部 harness 的四个 MCP 工具都报错，读话题句柄（`topic:<话题 id>`、`topic:current`）同样报错。存储固定报告为不可用，Agent 的提示词因此带有离线提示，一般不会发出记忆操作；发出时这次操作报错，这一轮照常完成并交回。写入要先为这一轮确定话题，约 3.5 秒后才报错，这一轮可能已经因此建立了新话题；
+- Controller 不预检索，对话不带记忆上下文；
+- 话题不写进展记录：话题列表中的进展记录、未整理的轮数、累计 token 与是否还有未沉淀的交互都为空，管理页的话题池不显示这几项，不把它们当作零或已经整理完；
+- 管理页的记忆列表、搜索与增删改，记忆任务的查看与控制，话题的手动沉淀与删除；
+- 模型的预热与就绪检查：后端启动时的后台预热失败，`/health/ready` 返回服务器错误，`/health` 照常；
+- 依赖记忆生成的评测：HaluMem、MERIT 与历史会话导入的 `--generate`。
+
+**与日常实例隔离**。
+
+- 日常使用继续运行主线上的版本，不要用开发线上的版本打开日常的数据根。开发实例从空的话题库开始。
+- `.hivememory/topics` 下直接留有旧版本的话题日志（`.jsonl` 文件）时，后端拒绝启动。按第 4.7 节从日常数据根复制数据时，不要复制这个目录。
+- 开发实例与日常实例不能共用连接器的状态目录。连接器在状态目录中按会话记下哪些轮次已经得到确认，一端确认过的轮次不会再交给另一端。让 harness 连开发实例时，除了第 4.7 节的地址与凭据，还要在这个 harness 进程的环境中把 `HIVEMEMORY_CONNECTOR_STATE_DIR` 设为单独的目录，各个 harness 的连接器都读这个变量。
+
 ## 5. 端口与进程对照
 
 | 端口 | 开发模式 | 脚本的 `serve` 模式 | Docker 模式 |
@@ -266,7 +285,7 @@ Copy-Item scripts\hivememory-dev.env.example .hivememory\dev.env
 ## 6. 健康检查的含义
 
 - `GET /health`：进程能够响应 HTTP，并返回与 Python 包和 OpenAPI 一致的代码版本；该字段不替代 Git tag 的发布状态；
-- `GET /health/ready`：Patchouli 的 Embedding 与可选 Reranker 已完成加载；未完成时返回 503；
+- `GET /health/ready`：Patchouli 的 Embedding 与可选 Reranker 已完成加载；未完成时返回 503；记忆系统重设计开发线上的版本不装配这些模型，这项检查返回服务器错误（第 4.8 节）；
 - Docker `hivememory-app` healthcheck 只调用 `/health`；部署脚本若要求“可以接收完整模型请求”，应另外检查 `/health/ready`。
 
 ## 7. 开发验证

@@ -3,8 +3,7 @@ title: 旧话题日志迁入话题时间线
 status: draft
 owner: patchouli
 scope: topic-log-migration
-depends_on:
-  - docs/plans/topic-system-integration.md
+depends_on: []
 code_paths:
   - src/hivememory/memory_library/short_term/topic_log.py
   - src/hivememory/memory_library/short_term/jsonl_storage.py
@@ -18,7 +17,7 @@ last_reviewed: 2026-12-16
 
 ## 1. 日常实例升级时，旧话题怎样接着用
 
-旧版本按话题保存日志，一个话题一个 JSON Lines 文件，原文、进展、折叠与沉淀位置混在一起。[话题系统的独立接入](./topic-system-integration.md)之后，交互只写进按 Workspace 保存的话题时间线，话题根目录下留有旧日志时服务拒绝启动。日常实例升级时如果不转换这些日志，正在进行的话题无法接续，旧轮次的重发也查不到首次结果。
+旧版本按话题保存日志，一个话题一个 JSON Lines 文件，原文、进展、折叠与沉淀位置混在一起。开发分支上，交互只写进按 Workspace 保存的[话题时间线](../patchouli/memory-library.md#16-话题时间线独立保存的交互原文)，话题根目录下留有旧日志时服务拒绝启动。日常实例升级时如果不转换这些日志，正在进行的话题无法接续，旧轮次的重发也查不到首次结果。
 
 按 2026-12-16 核对，日常实例的话题目录中有 5 个话题日志，开发实例的话题目录是空的。旧版本在退役话题的最后一次沉淀完成后删除它的日志，所以能迁入的只有升级时目录中仍在的话题。
 

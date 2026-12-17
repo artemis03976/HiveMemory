@@ -23,7 +23,7 @@ related_docs:
   - docs/workspace/README.md
   - docs/architecture/data-model.md
   - docs/system/import-bus.md
-last_reviewed: 2026-12-01
+last_reviewed: 2026-12-16
 ---
 
 # 系统边界与所有权
@@ -85,7 +85,7 @@ System 是舞台管理者：它装配所有参与者，知道它们按什么顺�
 ### 4.1 拥有的状态
 
 - `HiveMemorySystem` 启停状态与根配置；
-- Import Bus 按外部会话的串行门与在途导入计数；它不持有提交队列或跨请求的业务状态，导入进度以 Patchouli 交互提交队列的状态为准；
+- Import Bus 按外部会话的串行门与在途导入计数；它不持有提交队列或跨请求的业务状态，一轮是否已经收下以 Patchouli 的话题时间线为准；
 - `RuntimeEventBus` 与全局维护调度器实例（机制实现位于 `components`）；
 - Provider / Model 注册信息与调用来源接入登记；
 - 共享设施的关闭收尾：关闭时最后依次关闭 workspace 读取视图与清空 `WorkspaceAssetStore`（二者归属 workspace）。
@@ -135,7 +135,7 @@ Patchouli 是长期知识事实的核心。检索、话题、Profile、Interacti
 ### 6.1 拥有的状态
 
 - MemoryAtom、索引、payload、版本与 artifact 引用；
-- 活跃话题、语义缓冲、interaction 及 TopicAssetBinding；
+- 话题时间线（交互原文与话题元信息）、话题池与尚未写成的归属登记，语义缓冲及 TopicAssetBinding；
 - Workspace-owned Topic、Memory、Artifact 的归属校验与领域生命周期；
 - Agent Profile 的文件存储（AgentProfileStore，不是记忆）；
 - 记忆生成任务与维护状态；
@@ -145,13 +145,13 @@ Patchouli 是长期知识事实的核心。检索、话题、Profile、Interacti
 
 Patchouli 在主动链路两端各提供一组公开能力，中间由任务进程把本轮快照编译为输入清单交给 CPU（当前为 Alice）：
 
-- **预检索**：任务进程以主线程经操作入口进入 actor API 的检索，Patchouli 按执行者的可见性返回未编译的检索原子，经 workspace 读取视图交付，actor API 随检索为交付的记忆记录命中。Agent Profile 解析、附件租借与编译、记忆与中立提示词编译、输入清单组装属于 workspace 任务进程的 CPU 分配，不在 Patchouli 边界内完成。
-- **话题准备**：公开路由以 scope 的归属确认已有话题并刷新驻留，或以给出的这一轮用户消息建立新话题（池满时先让最久没用的话题沉淀并退役），返回真实话题标识；新话题的标题与摘要由 Patchouli 在它收到交互之后命名，Gateway 不写。它只由 root API 的“为一轮确定话题”调用：任务进程在 PREPARE 确认已有话题、在第一次写入时建立新话题，Import Bus 在外部 harness 写入时为一轮确定话题。
-- **交互提交**：公开提交路由接收封口的 `InteractionPayload`、当次 root 授权的 `IdentityScope`、显式的参与者与请求的话题（已确定的话题，或 `NEW_TOPIC`），以参与者为发起者创建 submission、原样提交感知链，接纳后等待应用到终态或时限，返回结局（进度、成功时实际所在的话题、失败时的异常类名）。它只由 root API 的提交交互调用，任务进程与 Import Bus 共用，接纳失败、应用失败与超时的归类只在 Patchouli 做一次。存储健康有一条公开路由，同样只经 root API 调用；主动写入经独立的意图路由实时派发。
+- **预检索**：任务进程以主线程经操作入口进入 actor API 的检索，Patchouli 按执行者的可见性返回未编译的检索原子，经 workspace 读取视图交付，actor API 随检索为交付的记忆记录命中。Agent Profile 解析、附件租借与编译、记忆与中立提示词编译、输入清单组装属于 workspace 任务进程的 CPU 分配，不在 Patchouli 边界内完成。记忆系统重设计开发线上的版本中任务进程不调用预检索。
+- **话题准备**：公开路由按这一轮的交互标识确认归属：这一轮已有归属时沿用；否则确认 scope 归属下的已有话题，或以给出的这一轮用户消息为初始请求，建立由交互标识推出的新话题。只有首次确认刷新话题池，池满时最久没用的话题只从池中换出。返回真实话题标识；新话题的标题与摘要由 Patchouli 在它收到交互之后命名，Gateway 不写。它只由 root API 的“为一轮确定话题”调用：任务进程在 PREPARE 确认已有话题、在第一次写入时建立新话题，Import Bus 在外部 harness 写入时为一轮确定话题。
+- **交互提交**：公开提交路由接收当次 root 授权的 `IdentityScope`、一份不可变的交互（交互标识、来源会话、显式的参与者与封口的 `InteractionPayload` 内容）与首次确认的目标（已确定的话题，或 `NEW_TOPIC`），把确认归属与追加作为一次完整操作交给话题线程，等待这一轮写进话题时间线，返回实际所在的话题、本次是否新增与是否新建了话题。原样重交返回原结果，同一标识的内容不同以冲突拒绝；没有交给话题线程（满额或正在关闭）与交出之后没能确认写成（等待到期或存储故障）是两种错误，归类只在 Patchouli 做一次。它只由 root API 的提交交互调用，任务进程与 Import Bus 共用。查询一轮归属、存储健康各有一条公开路由，同样只经 root API 调用；主动写入经独立的意图路由实时派发。
 
 交互记录由提交方封口（主动链路是任务进程，导入链路是 System 的 Import Bus），两者调用 core 中同一个封口函数 `seal_interaction`，Patchouli 的公开路由因此不接收任何执行者专属的运行结果；trace 归约规则只有 core 中的一份，由封口函数调用。任务进程与 Import Bus 都经 root API 交接，不持有提交队列。
 
-这一设计允许执行者专注执行，又确保长期状态的创建与结算仍经过 Patchouli。话题只在写入或交互应用时建立，没有为本轮预先建立、事后补偿的临时副作用；已经存在或已经产生内容的长期状态不会因为本轮执行失败而被调用方撤销，建立后没有接收交互的话题在停下超过沉淀阈值或池满时由 Patchouli 退役。完整契约见[子系统公共契约](../contracts/subsystem-contracts.md)。
+这一设计允许执行者专注执行，又确保长期状态的创建与结算仍经过 Patchouli。话题只在写入或提交交互时建立，没有为本轮预先建立、事后补偿的临时副作用；已经存在或已经产生内容的长期状态不会因为本轮执行失败而被调用方撤销，建立后没有接收交互的话题留在话题时间线，池满时只从话题池换出。完整契约见[子系统公共契约](../contracts/subsystem-contracts.md)。记忆系统重设计开发线上的版本中，Patchouli 只装配话题系统与 Agent Profile 存储，检索、生成与生命周期的代码保留、不装配（[Patchouli](../patchouli/README.md)）。
 
 ### 6.3 禁止的越界
 
@@ -186,7 +186,7 @@ Patchouli 结算意图后，经全局事件更新 workspace 登记；canonical �
 
 - Alice 不持有 Patchouli Runtime、Service 或存储客户端；
 - MTP WRITE/UPDATE 不在 Koakuma 内直接写入正式记忆；
-- Alice 不决定一个已完成 run 是否应被提交到感知层；
+- Alice 不决定一个已完成 run 是否提交为交互；
 - CALL 不能从深度大于等于 1 的子 frame 再递归发起。
 
 ## 8. 数据所有权
@@ -199,7 +199,7 @@ Patchouli 结算意图后，经全局事件更新 workspace 登记；canonical �
 | `CPUPort` | workspace 定义，CPU 实现（当前为 Alice 的 `AliceCPU`），组合根注入任务进程 | `workspace.contracts` 中的协议；任务进程只经它调用 CPU |
 | `CPUExecutionResult` | CPU 组装（当前为 Alice），任务进程消费 | `workspace.contracts` 中的 frozen Pydantic 模型，不含执行者专属的统计 |
 | `InteractionPayload` | 提交方以 core 的 `seal_interaction` 组装并封口（主动：任务进程；导入：System Import Bus），Patchouli 消费 | 公共协议模型，不由 router 拼装，提交不改写 |
-| `InteractionSubmission` / `MemoryGenerationTaskSpec` / `MemoryGenerationTask` | Patchouli | 独立保存必需的 `belong_to` 与 `from_actor`（交互提交时取自显式的参与者）；scope 与工作 actor 不进入记录或队列 |
+| `Interaction` / `MemoryGenerationTaskSpec` / `MemoryGenerationTask` | Patchouli | 交互以显式的参与者为 `identity`，写进所属 Workspace 的话题时间线；生成任务独立保存必需的 `belong_to` 与 `from_actor`；scope 与工作 actor 不进入记录或队列 |
 | `PendingAtomMaterializeTask` | Patchouli 意图提交服务内部构造，生成链消费 | 只读请求独立保存 `belong_to` 与 `from_actor`，不交接 Alice 的运行时 scope |
 | `MemoryAtom` / Topic | Patchouli | 公共模型或受控路由返回值 |
 | `WorkspaceAsset` working set | Workspace（组合根装配） | `core.ports.workspace_assets` 窄化端口、`WorkspaceAssetRef` 与 lease |
@@ -211,7 +211,7 @@ Patchouli 结算意图后，经全局事件更新 workspace 登记；canonical �
 | `OperationRequest[R]` / `OperationEntry` / `OperationSubmitter` | workspace 定义，actor API 执行，CPU 驱动绑定提交函数 | 只传操作参数与类型化结果，资源授权保持在 actor API 和资源 owner |
 | `ExecutionLabels` | 注册认证通过后创建，进程事件绑定载体持有 | CPU 清单、主子 frame 与运行事件共享只读标签，不携带授权身份 |
 | 任务进程控制（chat run 的 phase/outcome/stop reason/active_task） | Workspace 任务进程表（`workspace.process`） | 编排内部状态与 RuntimeEvent 投影 |
-| Import Bus 的串行门与在途导入计数 | System | 编排器内部状态，结局只投影为 RuntimeEvent；导入进度以 Patchouli 交互状态查询为准 |
+| Import Bus 的串行门与在途导入计数 | System | 编排器内部状态，结局只投影为 RuntimeEvent；一轮是否已经收下以 Patchouli 话题时间线为准 |
 | 根配置 / 配置段 | System 加载（`config.app`）/ 各组件接收自己的段（`config.<section>`） | 组合根按段注入；下层不持有根配置 |
 | RuntimeEvent | System 观测设施 | best-effort 事件信封 |
 

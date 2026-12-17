@@ -3,8 +3,8 @@
 
 定位：话题与记忆的子系统外壳，负责装配、公共路由与启停。
 职责：
-    - 持有 PatchouliRuntime：话题线程与命名、Agent Profile 存储；中期记忆的装配保留在运行时中，记忆
-      系统重设计期间不调用
+    - 持有 PatchouliRuntime：话题线程与命名、Agent Profile 存储；中期记忆的装配保留在运行时中，
+      不调用
     - 提供 Patchouli 的公开路由；中期记忆与记忆加工没有装配，它们的路由背后没有实现
     - 实现 SubsystemProtocol 契约
 
@@ -187,7 +187,7 @@ class PatchouliSystem(SubsystemProtocol):
     async def start(self) -> None:
         """开启话题线程（根目录留有旧版本的话题日志时失败），再挂载路由。
 
-        记忆系统重设计期间中期记忆没有装配：不开馆、不注册维护任务、不对账向量索引。
+        中期记忆没有装配：不开馆、不注册维护任务、不对账向量索引。
         """
         await self.runtime.topic_thread.start()
 

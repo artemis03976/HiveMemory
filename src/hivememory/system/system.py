@@ -269,9 +269,9 @@ class HiveMemorySystem:
             completed_steps.append("patchouli.stop")
             await self._gateway.stop()
             completed_steps.append("gateway.stop")
-            # 最终清理必须晚于 Patchouli Topic settlement/generation drain 与剩余消费者；
+            # 最终清理必须晚于 Patchouli 停止（等已交给话题线程的操作写完）与剩余消费者；
             # Alice 已卸载运行入口；workspace 继续保持
-            # 结算/失效订阅直到 Patchouli drain 完成，随后停止新读、取消订阅
+            # 结算/失效订阅直到 Patchouli 停止，随后停止新读、取消订阅
             # 并清理派生缓存（不触碰 canonical），最后收尾 AssetStore。
             self._workspace_read_view.close()
             completed_steps.append("workspace_read_view.close")

@@ -1,6 +1,6 @@
 """PatchouliRuntime 的声明式局部路由绑定。
 
-记忆系统重设计期间只挂载运行时实际装配了的能力：话题、Agent Profile 的解析与存储可用性。中期记忆
+只挂载运行时实际装配了的能力：话题、Agent Profile 的解析与存储可用性。中期记忆
 与记忆生成的绑定保留在 :func:`build_memory_route_bindings`，它们没有装配时不挂载。
 """
 

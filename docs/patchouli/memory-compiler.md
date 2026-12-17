@@ -12,7 +12,7 @@ related_contracts:
   - docs/contracts/mcp.md
   - docs/system/i18n.md
   - docs/contracts/subsystem-contracts.md
-last_reviewed: 2026-12-11
+last_reviewed: 2026-12-16
 ---
 
 # MemoryCompiler
@@ -81,7 +81,7 @@ Envelope 把多个 unit 分 section 组织成完整上下文：
 
 ### 4.1 话题句柄的读取结果
 
-话题句柄的 `topic` 与 `expired` 结果经 `READ_RESULT` 编译，中英文各一份（`get_topic_read_text`）：进展记录的索引、一条的全文与原文，以及话题已离开话题池的说明。各自的内容与上限见[短期记忆](../architecture/short-term-memory.md#62-读到什么)第 6.2 节。
+话题句柄的 `topic` 与 `expired` 结果经 `READ_RESULT` 编译，中英文各一份（`get_topic_read_text`）：进展记录的索引、一条的全文与原文，以及话题已离开话题池的说明。各自的内容与上限见[短期记忆](../architecture/short-term-memory.md#62-读到什么)第 6.2 节。开发线上的版本不装配短期记忆，读取话题句柄以错误失败，这项编译没有调用方（[Patchouli](./README.md)）。
 
 Retrieval context 中，记忆按 retrieval strategy 选择 full/index，不再单列 Agent Profile。其他默认 section 当前使用 `SHARED_CONTEXT` 编译。可用 agent 列表不是检索结果：任务进程在 CPU 分配时把每个可用 agent 编译为 `AGENT_PROFILE_MENU` 项，由中立提示词编译放进常驻的“可用子代理”一节（[任务进程](../workspace/task-process.md)）。
 
@@ -105,7 +105,7 @@ Compiler 维持输入顺序，不重新排序。top-k、分数和权限必须在
 
 ## 6. 当前调用点
 
-- workspace 任务进程：在 CPU 分配时把预检索返回的检索原子编译为 `RETRIEVAL_CONTEXT` 文本，再经中立提示词编译置于附件段之前，写入输入清单的 `turn_context`（检索路由本身不编译）；
+- workspace 任务进程：在 CPU 分配时把预检索返回的检索原子编译为 `RETRIEVAL_CONTEXT` 文本，再经中立提示词编译置于附件段之前，写入输入清单的 `turn_context`（检索路由本身不编译）；没有检索原子时不产生记忆段。开发线上的任务进程不做预检索，这一段总是省略；存储可用性又固定回答不可用，提示词的指令段总以离线提示开头（[Patchouli](./README.md)）；
 - Koakuma MTP：编译 SEARCH envelope 与 READ 的 atom/pending/redirect/terminal 结果；
 - MCP 入口：`memory_search` 编译关闭 header/footer 的 `RETRIEVAL_CONTEXT`，`memory_read` 逐项编译 `READ_RESULT`，并传入生成材料的截断配置（[MCP 记忆访问](../contracts/mcp.md)）；
 - Alice orchestration：编译子 Agent shared context injection；

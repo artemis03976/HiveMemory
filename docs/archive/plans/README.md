@@ -3,7 +3,7 @@ title: Archived Plans
 status: current
 owner: project
 scope: completed-or-superseded-plans
-last_reviewed: 2026-12-15
+last_reviewed: 2026-12-16
 ---
 
 # Archived Plans
@@ -14,6 +14,7 @@ last_reviewed: 2026-12-15
 
 ## v0.8.2 之后（版本未定）
 
+- 话题系统：独立接入：Controller 与外部 harness 交回的每一轮直接交给话题系统，经串行的话题线程写进话题时间线，调用方区分交接被拒、等待到期与存储故障，重启后按原交互核对重发；交互提交队列移除，开发分支上中期记忆、记忆加工与预检索断开装配：2026-12-16，PR #288（合入 `dev/memory-redesign`）；删除前最后一版在提交 `7872d52a`；[Patchouli](../../patchouli/README.md#34-话题时间线上的交互归属与话题池)、[Import Bus](../../system/import-bus.md)
 - 话题系统：交互归属管理与话题池：同一轮只确认一次归属，新话题的标识由交互标识推出，话题池只按每轮首次确认刷新，已确认的一轮换出后仍交回原话题；开发者用的回放工具在一次运行中比较两种确认时机：2026-12-15，PR #287；删除前提交的最后一版在该 PR 的提交 `3b418b3e`（成型版本，实施前的修订与实施记录见收尾提交说明）；[Patchouli](../../patchouli/README.md#34-话题时间线上的交互归属与话题池)、[回查话题时间线](../../help/topic-timeline-replay.md#3-运行时回放)
 - 记忆核心：写入链路（2026-12-15）退回[写入链路 Idea](../../ideas/memory-write-side.md)，删除前最后一版在 `9f6360f2`。
 - 话题系统：交互时间线的建立与回读：话题可以先于第一轮交互建立，按给定归属追加封口交互，原始记录是唯一事实、SQLite 索引可以重建，开发者用的回放工具在隔离目录中回查：2026-12-15，PR #286；删除前最后一版在该 PR 的提交 `b8cd9df2`，主线上的成型版本在 `e1112630`；[MemoryLibrary 与存储层](../../patchouli/memory-library.md#16-话题时间线独立保存的交互原文)、[回查话题时间线](../../help/topic-timeline-replay.md)

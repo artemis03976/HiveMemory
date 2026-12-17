@@ -23,7 +23,7 @@ related_docs:
   - docs/patchouli/generation.md
   - docs/governance/reliability/durability-and-recovery.md
   - docs/archive/plans/v0.6.1-local-work-queue-runtime.md
-last_reviewed: 2026-12-03
+last_reviewed: 2026-12-16
 ---
 
 # 运行时机制：总线、调度器与 Work Queue
@@ -102,10 +102,7 @@ jitter_seconds     -> 可选启动抖动
 
 调度器每个 tick 检查已注册任务。默认非重入；上一轮尚未结束且 `skip_if_running` 时，本轮增加 `skip_count` 并推迟下一次执行，不积压无限任务。注册相同 `task_key` 会覆盖旧 callback 并记录 warning，因此 owner/name 必须由业务所有者稳定命名。
 
-当前 System 通过同一调度器承载：
-
-- Patchouli 注册的维护任务（话题扫描 `perception_scan`（写进展记录与沉淀）、memory gardening 与 model idle unload）；
-- 其他已经实现的 subsystem maintenance callbacks。
+当前 System 通过同一调度器承载已经实现的 subsystem maintenance callbacks。Patchouli 的 memory gardening 与 model idle unload 都服务于中期记忆，开发线上的 Patchouli 不装配中期记忆，也不注册它们；写进展记录与沉淀的话题扫描 `perception_scan` 随短期记忆的加工一起不装配（见 [Patchouli](../patchouli/README.md)）。
 
 System 自身不注册维护任务：Import Bus 一次请求导入一轮完整记录，不在服务端累积待封口的轮次，因此没有需要定时冲刷的缓冲。
 
@@ -129,15 +126,17 @@ Local Work Queue Runtime 是 v0.6.1 落地的进程内工作执行底座。它�
 当前组成如下：
 
 ```text
-InteractionSubmissionQueue       MemoryGenerationTaskController
-             │                              │
-             └────── business adapters ─────┘
-                            │
-                   WorkQueueRuntime
-                   WorkQueueSupervisor
-                            │
-                   InMemoryWorkStore
+MemoryGenerationTaskController
+             │
+     business adapter
+             │
+     WorkQueueRuntime
+     WorkQueueSupervisor
+             │
+     InMemoryWorkStore
 ```
+
+开发线上的版本不装配记忆生成，生产中没有运行的 lane（见 [Patchouli](../patchouli/README.md)）；交互不经 Work Queue（第 3.3 节）。
 
 `components/work_queue` 拥有公共状态机、port、policy、codec registry、worker 生命周期和通用
 RuntimeEvent；`infrastructure/work_queue` 只提供存储与唤醒机制；Patchouli 业务组件拥有 payload、
@@ -175,32 +174,19 @@ retry-wait 与有限终态记录均不可恢复，因此当前入口只能声称
 
 ### 3.2 Lane 与业务所有权
 
-当前生产装配使用两条相互隔离的业务 lane：
+业务 lane 只有一条：
 
 | Lane | 业务所有者 | 顺序与并发 | Retry / Cancel | 成功条件 |
 |:---|:---|:---|:---|:---|
-| `interaction_submission` | Patchouli Interaction Submission | 同 ordering key FIFO，不同 key 可并发 | 仅明确瞬态 apply 失败有限重试（为新话题腾位置时池满且全部话题正被占用）；默认不可取消；lane 不设时限，应用的时限由感知施加，只算等话题以外的步骤 | interaction 已被幂等应用 |
 | `memory_generation` | Patchouli Memory Generation | 受全局低并发限制，不要求全局 FIFO | 整条含副作用数据面固定单次 attempt；支持 queued/running cancel 与 timeout | 生成数据面完成并形成领域终态 |
 
-两条 lane 不共享 payload、成功条件、retry classifier 或领域 API。通用 Runtime 虽保留多 lane registry，
-当前生产组件分别管理自己的 Runtime/Store 生命周期；是否收敛为单 lane 实例或共享 Store 需由真实拓扑
-需求触发，见[多 lane 拓扑 Todo](../todo/work-queue-runtime-lane-topology.md)。
+业务 lane 拥有自己的 payload、成功条件、retry classifier 与领域 API。通用 Runtime 虽保留多 lane registry，
+生成队列自行管理自己的 Runtime/Store 生命周期；是否收敛为单 lane 实例需由真实拓扑需求触发，见[多 lane
+拓扑 Todo](../todo/work-queue-runtime-lane-topology.md)。
 
 ### 3.3 Interaction Submission
 
-主动链路与 Import Bus 都通过唯一 `InteractionSubmissionQueue` 提交 versioned `InteractionSubmission`：
-两者都经 root API 的提交交互调用 Patchouli 公开的交互提交路由。稳定 `interaction_id`
-同时用于 work identity 和幂等定位；同 ID 相同 payload 的进程内重放返回原 receipt，等待中或已成功时
-同 ID 不同 canonical payload 被拒绝。应用失败（工作项终态未成功）的交互允许以同一 ID 重新提交，
-payload 可以不同，新提交以递增的尝试号区分工作项标识。为查重保留的旁路索引只存编码 payload 的摘要。
-`topic:{topic_id}` ordering key 只保证成功 apply 的 topic-local
-顺序，不代表执行时读取的 topic snapshot 或 Agent 因果顺序。队列只应用交互：话题的维护（写进展记录与命名）
-由感知直接执行，不进队列，也不占用话题；一轮写入时话题正被沉淀（等待生成队列接纳）或删除占着，感知让它排队等它做完，等待不计入应用的时限。折叠只在一次性生成沉淀时、在生成任务里进行。进展记录与折叠的语义见[短期记忆](../architecture/short-term-memory.md#44-折叠)第 4.3、4.4 节。
-
-提交路由在 admission 后等待 applied gate 到终态或调用方给出的时限，只有 work `SUCCEEDED` 才以成功结局交回：
-任务进程不设时限，成功后才以实际所在的话题写入会话并交付终态；Import Bus 以 `import_bus.apply_wait_seconds`
-为时限，成功才向调用方确认。查重在 root API 的提交方法内经交互状态查询完成，调用方都不持有队列。调用方
-在 admission 后取消等待或断开不会撤销已接纳的 interaction。
+交互不经 Work Queue。Controller 与 Import Bus 都经 root API 的提交交互，把封口的一轮交互交给 Patchouli 的话题线程，并一直等到话题时间线确认写成；时间线按 `interaction_id` 核对重交，Patchouli 不另存提交进度，也不自动重试。话题线程是 Patchouli 持有的单线程执行器：全部 Workspace 的话题读写在上面依次执行，已交出、还没结束的操作有上限，满额或停止接收时立即拒绝；调用方等待到期或被取消只结束自己的等待，已交出的操作执行到底。它不使用本包的状态机与 Store，完整说明见 [Patchouli](../patchouli/README.md#34-话题时间线上的交互归属与话题池)。
 
 ### 3.4 Memory Generation
 
@@ -221,7 +207,7 @@ Codec 编码失败在接纳前拒绝，解码失败在已接纳 work 的 attempt
 - cancel 是否允许由 lane policy 与业务 handler 共同决定，Runtime 不强行回滚已发生副作用；
 - shutdown 先停止新接纳，再 drain 已接纳 work，最后按 policy 取消或保留明确终态；
 - `stop_dispatch()` 只停止取新工作：已在执行的 work 照常结束，入队照常接受，排队的 work 留在 store 中直到 `stop()`。业务方据此在关闭前先放入仍需接纳的 work，再自行处置排队的 work；Patchouli 的生成队列用它在关闭时保存未执行的工作（[记忆生成](../patchouli/generation.md#62-提交阶段关闭时保存与启动时继续））；
-- System shutdown 必须在关闭 Patchouli perception、artifact/storage 与 RuntimeEvent 基础设施前完成相关 queue drain。
+- System shutdown 必须在关闭 Patchouli 的 artifact/storage 与 RuntimeEvent 基础设施前完成相关 queue drain。
 
 ### 3.6 Workspace 与共享运行时
 
@@ -293,7 +279,6 @@ Chat cancel -> ProcessTable（任务进程表，workspace.process，不属于本
 - `tests/unit/components/scheduler/test_async_scheduler.py`
 - `tests/unit/components/work_queue/`
 - `tests/unit/infrastructure/work_queue/`
-- `tests/unit/patchouli/control/test_interaction_submission.py`
 - `tests/unit/patchouli/control/test_memory_generation_*.py`
 - `tests/unit/patchouli/application/test_submission_services.py`
 - `tests/unit/components/events/test_operations.py`

@@ -14,7 +14,7 @@ code_paths:
   - src/hivememory/workspace/capability/root/topic.py
   - src/hivememory/system/services/import_bus/ingestor.py
   - frontend/src/components/memory/TopicPool.tsx
-last_reviewed: 2026-12-14
+last_reviewed: 2026-12-16
 ---
 
 # 话题历史的持续保存
@@ -49,9 +49,9 @@ last_reviewed: 2026-12-14
 
 ### 3.2 能续接上一轮，不一定能识别同一轮重发
 
-[为下一轮路由](../../src/hivememory/workspace/capability/root/passive_routing.py)时，可以按上一轮的交互标识查话题，尚存日志中的归属能在重启后重建。但[提交同一轮之前](../../src/hivememory/workspace/capability/root/interaction.py)，[进度查询](../../src/hivememory/patchouli/application/interaction_submission_service.py)只查提交队列。两条路径能看到的资料不同。
+[为下一轮路由](../../src/hivememory/workspace/capability/root/passive_routing.py)时，可以按上一轮的交互标识查话题，尚存日志中的归属能在重启后重建。但主线的版本在提交同一轮之前只查提交队列的进度，两条路径能看到的资料不同，日常实例上的结果如下表。开发线上的版本改为先查这一轮的归属，重发由[话题时间线](../patchouli/memory-library.md#16-话题时间线独立保存的交互原文)按完整交互核对，重启后仍返回 `duplicate` 和实际话题（[导入结果](../system/import-bus.md#44-归属查询与重发)），这一缺口在开发线上已经覆盖。
 
-| 已经写成的一轮再次送达时 | [当前导入结果](../system/import-bus.md#44-进度查询与重发) |
+| 已经写成的一轮再次送达时 | 主线版本的导入结果 |
 |---|---|
 | 队列还保留成功结果 | 返回 `duplicate` 和实际话题 |
 | 工作结果已裁剪，只剩队列旁路索引 | 进度为 `unknown`，返回 `duplicate`，没有话题标识 |
