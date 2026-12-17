@@ -42,7 +42,7 @@ last_reviewed: 2026-12-16
 
 中期记忆的开关与记忆加工的暂停留作草稿[记忆层的开关与记忆加工的暂停](./plans/memory-layer-switch-and-processing-pause.md)，等各层的边界清楚后再定。
 
-**话题系统已由话题运行时统一管理（分支 `refactor/patchouli-internal-systems`）。** 每个 Workspace 一份话题状态，建库与建题在同一次确认中判断；话题运行时以一个话题线程执行全部话题读写，并管理调用方离开之后的收尾、命名与启停，Patchouli 只调用一次启动与关闭。调用方离开后交互照常写成并命名，正常关闭后重新打开能核对原样重交（[Patchouli](./patchouli/README.md#34-话题时间线上的交互归属与话题池)）。
+**话题系统已由话题运行时统一管理（PR #289）。** 每个 Workspace 一份话题状态，建库与建题在同一次确认中判断；话题运行时以一个话题线程执行全部话题读写，并管理调用方离开之后的收尾、命名与启停，Patchouli 只调用一次启动与关闭。调用方离开后交互照常写成并命名，正常关闭后重新打开能核对原样重交（[Patchouli](./patchouli/README.md#34-话题时间线上的交互归属与话题池)）。
 
 **接下来处理[短期记忆的重新接入](./plans/topic-short-term-separation.md)（草稿）。** 在中期生成关闭时，验证已换出的话题仍能从第 8 轮进展接着整理第 9～13 轮，离线后能补齐，按条目能回查依据。[普通换出后已有句柄的读取范围](./plans/topic-short-term-separation.md#阻塞问题)在恢复进展读取时决定，不阻塞话题接收。
 
