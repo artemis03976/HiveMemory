@@ -107,11 +107,15 @@ export function UnrecordedTurnList({ turns, total, recordAfter }: { turns: Topic
  * 进展记录只往后追加，最后一条覆盖到的位置之后就是还没有整理的原始交互；还没有写过一条时，
  * 话题的进展就是全部原始交互。展开的状态属于这一个话题，切换话题时由调用方以 key 重置。
  */
-function ProgressSection({ topic, recordAfterSeconds, now }: { topic: Topic; recordAfterSeconds: number | null; now: number }) {
+function ProgressSection({ entries, unrecorded, unrecordedTurns, recordAfterSeconds, now }: {
+  entries: TopicProgressEntry[];
+  unrecorded: number;
+  unrecordedTurns: TopicTurnExcerpt[];
+  recordAfterSeconds: number | null;
+  now: number;
+}) {
   const [unrecordedOpen, setUnrecordedOpen] = useState(false);
-  const entries = topic.progressRecord;
   const recorded = entries.length > 0 ? entries[entries.length - 1].toTurn : 0;
-  const unrecorded = topic.unrecordedTurnCount;
   const totalTurns = recorded + unrecorded;
   const summary = entries.length === 0
     ? `还没有进展记录 · ${unrecorded} 轮没有整理`
@@ -176,7 +180,7 @@ function ProgressSection({ topic, recordAfterSeconds, now }: { topic: Topic; rec
                 <ChevronRight className={`h-3.5 w-3.5 transition-transform ${unrecordedOpen ? 'rotate-90' : ''}`} strokeWidth={2.4} aria-hidden="true" />
                 还有 {unrecorded} 轮没有整理
               </button>
-              {unrecordedOpen && <UnrecordedTurnList turns={topic.unrecordedTurns} total={unrecorded} recordAfter={recordAfter} />}
+              {unrecordedOpen && <UnrecordedTurnList turns={unrecordedTurns} total={unrecorded} recordAfter={recordAfter} />}
             </div>
           </div>
         ) : (
@@ -213,9 +217,9 @@ export function TopicRow({ topic, selected, settleMinutes, now, onSelect }: {
         {subtitle && <span className="line-clamp-2 text-[13px] leading-normal text-fg-2">{subtitle}</span>}
         <span className="mt-0.5 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-fg-3">
           <span>{topic.blockCount} 个片段</span>
-          <span>{formatTokens(topic.totalTokens)} tokens</span>
+          {topic.totalTokens !== null && <span>{formatTokens(topic.totalTokens)} tokens</span>}
           <span>{formatTimeAgo(topic.lastActive, now)}写入</span>
-          {topic.progressRecord.length > 0 && (
+          {topic.progressRecord !== null && topic.progressRecord.length > 0 && (
             <span title="这个话题已经写下的进展记录条数" className="inline-flex h-5 items-center gap-1 rounded-full bg-accent/15 px-[7px] font-semibold text-accent">
               <List className="h-[11px] w-[11px]" strokeWidth={2.4} aria-hidden="true" />
               {topic.progressRecord.length} 条进展
@@ -245,7 +249,10 @@ export function TopicDetail({ topic, settings, settleMinutes, now, onReference, 
   const addToast = useToastStore((s) => s.addToast);
   const shortId = topic.id.length > 12 ? `${topic.id.slice(0, 4)}…${topic.id.slice(-4)}` : topic.id;
   const soon = settleMinutes !== null && settleMinutes <= SETTLE_SOON_MINUTES;
-  const hasProgress = topic.progressRecord.length > 0 || topic.unrecordedTurnCount > 0;
+  // 进展不可用时不显示这一节，不能写成还没有进展
+  const { progressRecord, unrecordedTurnCount, unrecordedTurns } = topic;
+  const progressAvailable = progressRecord !== null && unrecordedTurnCount !== null && unrecordedTurns !== null;
+  const hasProgress = progressAvailable && (progressRecord.length > 0 || unrecordedTurnCount > 0);
   const hasContent = topic.topicSummary || hasProgress || topic.lastTurn;
 
   return (
@@ -269,7 +276,7 @@ export function TopicDetail({ topic, settings, settleMinutes, now, onReference, 
               <Copy className="h-3 w-3" aria-hidden="true" />
             </button>
             <span>
-              {topic.blockCount} 个片段 · {formatTokens(topic.totalTokens)} tokens{topic.model ? ` · ${topic.model}` : ''}
+              {topic.blockCount} 个片段{topic.totalTokens !== null ? ` · ${formatTokens(topic.totalTokens)} tokens` : ''}{topic.model ? ` · ${topic.model}` : ''}
             </span>
           </div>
         </div>
@@ -309,7 +316,16 @@ export function TopicDetail({ topic, settings, settleMinutes, now, onReference, 
               <p className="text-[15px] leading-relaxed text-fg">{topic.topicSummary}</p>
             </div>
           )}
-          {hasProgress && <ProgressSection key={topic.id} topic={topic} recordAfterSeconds={settings?.progressRecordAfterSeconds ?? null} now={now} />}
+          {hasProgress && (
+            <ProgressSection
+              key={topic.id}
+              entries={progressRecord}
+              unrecorded={unrecordedTurnCount}
+              unrecordedTurns={unrecordedTurns}
+              recordAfterSeconds={settings?.progressRecordAfterSeconds ?? null}
+              now={now}
+            />
+          )}
           {topic.lastTurn && (
             <div className="flex flex-col gap-2.5">
               <span className="text-xs font-semibold text-fg-3">最近一轮</span>
@@ -331,12 +347,14 @@ export function TopicDetail({ topic, settings, settleMinutes, now, onReference, 
         </div>
 
         <aside aria-label="话题信息" className="flex shrink-0 flex-col gap-3 px-5.5 pb-5.5 xl:w-[288px] xl:pl-1 xl:pt-4.5">
-          <SideCard title="上下文" hint="话题收到的全部交互，按 token 估算">
-            <span className="flex items-baseline gap-1.5">
-              <b className="font-manrope text-xl font-extrabold text-fg">{formatTokens(topic.totalTokens)}</b>
-              <span className="text-[13px] text-fg-3">tokens</span>
-            </span>
-          </SideCard>
+          {topic.totalTokens !== null && (
+            <SideCard title="上下文" hint="话题收到的全部交互，按 token 估算">
+              <span className="flex items-baseline gap-1.5">
+                <b className="font-manrope text-xl font-extrabold text-fg">{formatTokens(topic.totalTokens)}</b>
+                <span className="text-[13px] text-fg-3">tokens</span>
+              </span>
+            </SideCard>
+          )}
           {settings && settleMinutes !== null && (
             <SideCard title="自动沉淀" hint="按最近一次写入估算；话题再次写入后重新计时">
               <span className={`flex items-center gap-1.5 text-sm font-semibold ${soon ? 'text-magic-metal' : 'text-fg'}`}>

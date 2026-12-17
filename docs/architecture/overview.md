@@ -13,6 +13,7 @@ code_paths:
   - src/hivememory/system/application/import_bus_service.py
   - src/hivememory/system/services/import_bus/
   - src/hivememory/patchouli/services/perception.py
+  - src/hivememory/patchouli/services/topics.py
   - src/hivememory/workspace/resolution/memory.py
   - src/hivememory/gateway/system.py
   - src/hivememory/patchouli/system.py
@@ -29,7 +30,7 @@ related_docs:
   - docs/workspace/sessions.md
 related_decisions:
   - docs/architecture/decisions/0002-unique-identities-and-minimal-concurrency.md
-last_reviewed: 2026-12-07
+last_reviewed: 2026-12-16
 ---
 
 # HiveMemory 当前系统架构
@@ -68,6 +69,7 @@ HiveMemory 因而保留了原项目“双系统”的核心思想：热路径负
 - v0.8.0 升级生成核心：记忆类型收敛，Agent Profile 移出中期库、改为全局的 Profile 文件；生成的记忆指向具体的交互轮次与段；话题结算可选 Patchouli 馆长 agent，先看本话题生成的记忆与库中相关记忆，再新建或修订；馆长的修订、主动 UPDATE 与查重提名的合并都以编辑集只改变化的部分；
 - v0.8.1 让短期记忆以话题为载体：话题停下或积够一定的量时写一条进展记录；停下只沉淀、话题留在池中，每个话题一条只追加的日志、跨重启读回；折叠只为读材料的模型服务；agent 经话题句柄读回进展，会话压缩之后只推送句柄；沉淀时馆长按进展记录组成的目录读原文（[短期记忆](./short-term-memory.md)）；
 - v0.8.2 让一轮交互归进正确的话题：话题路由只做选择，新话题收到第一轮交互之后由 Patchouli 命名；路由按上下文独立性判断、单列本会话上一轮所在的话题，候选话题带最后一轮，提示词按前缀缓存排布；交互提交队列只管交互，折叠只为一次性生成服务；后端重启之后上一轮所在的话题由话题日志回答，由另一个会话开出的会话以开始请求开启第一轮（[短期记忆](./short-term-memory.md#5-一轮交互属于哪个话题)、[Gateway 分析](../gateway/analysis.md#3-topic-router只做选择)）；
+- 开发线上的版本（`dev/memory-redesign` 分支上的版本）只运行话题接收，Controller 与 Import Bus 交回的每一轮直接写进话题时间线；中期记忆、记忆生成、短期记忆的进展与沉淀以及预检索的代码保留、不装配（[Patchouli](../patchouli/README.md)）；
 - Python 包、FastAPI/OpenAPI、health 响应和前端包清单保持同一版本；Git tag 仍是“已经发布”的唯一判断依据。
 
 版本规划与完成度以[路线图](../ROADMAP.md)为准，系统当前由什么组件组成则以本文和代码为准。
@@ -146,11 +148,13 @@ Patchouli 是记忆与知识平面，拥有：
 
 - 记忆与话题的存储与查询，以及 Agent Profile 文件的管理与解析；
 - Retrieval、Perception、Generation、Lifecycle 与 MemoryCompiler 协作；
-- 交互的提交与应用（主动对话与导入共用一条提交队列，提交并等待应用）、话题的确认与建立；
+- 交互的接收（主动对话与导入共用同一个提交入口，交给话题线程并等待这一轮写进话题时间线）、话题的确认与建立；
 - 记忆生成任务、PendingAtom 结算与引用/反馈记录；
 - 存储健康、模型预热和 Patchouli 维护任务。
 
 Patchouli 对应“大图书馆”本身：检索使魔负责快速找书，感知与生成链负责整理新材料，生命周期能力负责让知识在使用、衰减和归档之间演化。这个形象的工程含义是，所有会影响长期记忆真相的状态只能有一个权威所有者。
+
+记忆系统重设计开发线上的版本中，Patchouli 只装配话题系统与 Agent Profile 存储，其余能力的代码保留、不装配，调用时报错（[Patchouli](../patchouli/README.md)）。
 
 Patchouli 消费 Gateway 已形成的决策，不重新承担入口分析；它也不因为需要 Alice 的运行结果，就取得 Agent loop 的控制权。
 
@@ -186,13 +190,13 @@ Alice 是在图书馆中工作的 Agent 执行环境。它可以阅读书页、�
 
 ### 4.3 GlobalMaintenanceScheduler
 
-全局调度器提供统一维护时钟和任务生命周期；子系统注册自己拥有的任务。当前 Patchouli 注册话题扫描（写进展记录与沉淀）、memory gardening 与推理模型的空闲卸载。调度器只回答“何时运行、如何停止和如何观测”，不回答“怎样整理记忆”，因此不会取得这些任务的业务所有权。
+全局调度器提供统一维护时钟和任务生命周期；子系统注册自己拥有的任务。Patchouli 的维护任务是 memory gardening 与推理模型的空闲卸载，记忆系统重设计开发线上的版本不注册它们。调度器只回答“何时运行、如何停止和如何观测”，不回答“怎样整理记忆”，因此不会取得这些任务的业务所有权。
 
 ### 4.4 Local Work Queue Runtime
 
 Local Work Queue Runtime 统一进程内 work 的 enqueue、状态迁移、并发、retry wait、timeout、cancel、
-backpressure 与 shutdown drain。Interaction Submission 与 Memory Generation 使用独立业务 lane、payload、
-成功条件和失败策略；work queue 机制（`components.work_queue`）只拥有机械生命周期，不解释 Patchouli 业务。
+backpressure 与 shutdown drain。Memory Generation 使用自己的业务 lane、payload、成功条件和失败策略；交互的接收不经过
+work queue，由 Patchouli 的话题线程直接执行；work queue 机制（`components.work_queue`）只拥有机械生命周期，不解释 Patchouli 业务。
 
 当前 Store 是 in-memory，只承诺单进程生命周期内的 accepted 与状态查询，不承诺重启恢复或 durable
 accepted。当前契约见 [运行时机制：总线、调度器与 Work Queue](../components/runtime-and-bus.md#3-local-work-queue-runtime)，
@@ -209,14 +213,14 @@ TaskProcessService（workspace.process）
   -> PREPARE：
        -> workspace Profile 读取能力（系统执行，按管理语义读取执行者的图纸）
        -> 以执行者与图纸派生主线程
-       -> 预检索：以主线程经操作入口进入 actor API 的检索（按执行者的 memory.search 授权与可见性），actor API 随检索记录命中
+       -> 预检索（记忆系统重设计开发线上的版本不调用）：以主线程经操作入口进入 actor API 的检索（按执行者的 memory.search 授权与可见性），actor API 随检索记录命中
        -> Gateway 指向已有话题：root API 确认话题并冻结为派发话题（系统执行）；指向新话题时不建立
        -> root API 读取存储健康；CPU 分配：附件租借（系统执行）与编译、记忆编译、组装 CPUInputManifest
   -> Actor 执行：把主线程的线程描述与线程句柄经 CPU 端口交给执行者（当前为 Alice，直接调用运行服务）
        新话题的第一次写入：root API 建立话题并冻结为派发话题（系统执行）
   -> CPU 结束：同步结束全部线程
   -> 任务进程封口交互记录（InteractionPayload），进入 FINALIZE
-  -> root API 提交交互并等待应用（系统执行，执行者作为参与者）
+  -> root API 提交交互并等待它写进话题时间线（系统执行，执行者作为参与者）
   -> 追加 ConversationSession（话题取交互实际所在的话题）
   -> 释放附件租借（已接纳写入继续生成）
   -> 在进程自己的 task 中关闭进程，交付 Agent 结果（记忆任务独立经事件观察）
@@ -227,11 +231,11 @@ TaskProcessService（workspace.process）
 关键语义：
 
 1. Gateway 必须先形成命令终态或完整决策；
-2. 预检索是执行者的 actor 操作，以主线程经操作入口提交，与 Alice 的 SEARCH 走同一条路：按执行者的白名单授权与可见性过滤，结果经读取视图交付，命中随检索记录、不依赖本轮的结局；执行者没有 `memory.search` 时不检索，对话照常进行；
-3. 话题按需确定，不预先建立：Gateway 指向已有话题时在 PREPARE 确认，指向新话题时在第一次写入时建立，没有写入时在交互应用时建立；因此没有任何补偿或清理话题的路径，建立后没有接收交互的话题停下超过沉淀阈值时直接退役，或在池满时退役；
+2. 预检索是执行者的 actor 操作，以主线程经操作入口提交，与 Alice 的 SEARCH 走同一条路：按执行者的白名单授权与可见性过滤，结果经读取视图交付，命中随检索记录、不依赖本轮的结局；执行者没有 `memory.search` 时不检索，对话照常进行；记忆系统重设计开发线上的版本中 PREPARE 不调用预检索，CPU 分配不带记忆；
+3. 话题按需确定，不预先建立：Gateway 指向已有话题时在 PREPARE 确认，指向新话题时在第一次写入时建立，没有写入时在提交交互时建立；因此没有任何补偿或清理话题的路径，建立后没有接收交互的话题照常留在话题时间线，池满时只从话题池换出；
 4. 任务进程在 CPU 分配时取得附件租借、编译附件与记忆，组装 `CPUInputManifest`；CPU 消费输入清单、不透明的线程句柄（只用于提交操作请求，CPU 执行结束线程即结束）和单次生成覆盖参数，任务进程只经 CPU 端口调用它，因此执行者可以替换而不改动进程；
-5. 执行结果为 completed/cancelled/failed 且有输出时，进入 FINALIZE 提交交互，应用之后追加 ConversationSession；无输出、进程异常与 FINALIZE 前断连不提交、不追加；附件租借无论结局如何都在进程结束时释放；
-6. 任务进程封口交互记录（只组装、不解析：交互内容只以结构化 `turn_events` 表达，由感知层解析），经 root API 的提交交互原样提交，与 Import Bus 共用同一个方法；WRITE/UPDATE 已在 actor 操作内独立派发；
+5. 执行结果为 completed/cancelled/failed 且有输出时，进入 FINALIZE 提交交互，写成之后追加 ConversationSession；无输出、进程异常与 FINALIZE 前断连不提交、不追加；附件租借无论结局如何都在进程结束时释放；
+6. 任务进程封口交互记录（只组装、不解析：交互内容只以结构化 `turn_events` 表达，Patchouli 原样写进话题时间线），经 root API 的提交交互原样提交，与 Import Bus 共用同一个方法；WRITE/UPDATE 已在 actor 操作内独立派发；
 7. 每次阶段调用以真正执行它的身份授权：Gateway、Profile、附件、话题确认与建立、存储健康与交互提交是系统级操作，由进程记录的系统 root 工作 actor 授权；预检索与 CPU 的请求是执行者的 actor 操作。交互中的执行 Agent 作为参与者显式交给提交，交互记录的发起者仍是它（[身份与授权](../workspace/identity-and-authorization.md#4-操作授权)）。
 
 阶段顺序、停止与关闭见[任务进程](../workspace/task-process.md#51-主动链路)。
@@ -248,9 +252,8 @@ POST /api/v1/import/turns
      -> 推导 interaction_id；没有输出的轮次直接 skipped
      -> core 共用封口函数 seal_interaction
      -> root API 提交交互（方法入口 root 授权一次，不检查 actor 操作白名单）：
-          -> Patchouli interaction.status 查进度：已应用的返回此前已接纳，仍在应用的等待，都不再提交
-          -> 话题：写入或读当前话题时已确定的沿用（第 6.1 节）；否则 Gateway PROCESS (PASSIVE_MEMORY) 只取话题路由，不运行查询分析
-          -> Patchouli interaction.submit：感知队列接纳（参与的 Agent 记为发起者），等待感知应用完成
+          -> 话题：Patchouli 查这一轮的归属（写入或读当前话题时已确定的，第 6.1 节），已知时沿用；未知时 Gateway PROCESS (PASSIVE_MEMORY) 只取话题路由，不运行查询分析
+          -> Patchouli interaction.submit：交给话题线程（参与的 Agent 记为发起者），等待这一轮写进话题时间线；已经写成的原样重交返回原结果
   -> 按结局确认：accepted / duplicate / skipped，或交回连接器重发
 ```
 
@@ -260,8 +263,8 @@ POST /api/v1/import/turns
 - 禁止系统指令分支；形如 `/clear` 的文本仍按普通外部消息处理；
 - 不运行 Alice，不生成面向用户的回复，不执行 MTP 或全局命令；
 - 与主动链路同样在认证之后由授权点组装 `IdentityScope`；导入与交互提交都是系统级操作，由系统经 root API 以 root 授权执行，不检查 actor 操作白名单，参与的 Agent 只作为数据；Import Bus 服务只认证，不授权；
-- 交互记录与任务进程使用同一个封口函数，经同一个 root 方法（提交交互）进入同一条感知队列，一轮导入只做一次 root 授权；
-- 应用完成后才确认：同一轮重发得到同一 `interaction_id`，已应用返回 duplicate；等待超时以 503 交回、重发时继续等待，应用失败以 500 交回、重发时重新路由并以同一标识再次提交。Import Bus 不持有提交队列，不维护第二个 outbox，也不注册维护任务。
+- 交互记录与任务进程使用同一个封口函数，经同一个 root 方法（提交交互）交给同一个话题线程，一轮导入只做一次 root 授权；
+- 写成之后才确认：同一轮重发得到同一 `interaction_id`，话题时间线按它核对，已经写成的返回 duplicate，重启之后同样认得出；交出之后等待超时（交出的这一轮仍会写完）、话题线程满额、话题存储故障、Gateway 不可用与正在关闭都以 503 交回，连接器保留进度稍后重发；同一标识的内容与已经收下的不同以 422 拒绝，其余失败以 500 交回。Import Bus 不持有提交队列，不维护第二个 outbox，也不注册维护任务。
 
 链路、失败分类与关闭语义见 [Import Bus](../system/import-bus.md)。
 
@@ -278,11 +281,11 @@ POST /mcp（插件 .mcp.json 声明；请求头带 principal、接入凭据、us
   -> MemoryCompiler 呈现检索与读取结果；写入与更新返回 pending alias
 ```
 
-外部 harness 的任务对 HiveMemory 不可见，不建进程、不派生线程，每次工具调用只认证一次，工作 actor 只留在本次调用内。MCP 入口与 Alice 的 MTP 适配器同为操作适配器：都把协议调用归一为固定类型的操作请求，经同一个操作入口进入同一组 actor API 方法，入口仍是 actor API 唯一的调用方；写入与更新与主动链路共用同一意图登记与生成链路。写入发生在一轮进行之中，而外部 harness 的一轮在 HiveMemory 没有任务进程，Import Bus 因此在写入时经 root API 的“为一轮确定话题”就地确定话题，这一轮结束回流时沿用该话题，写入的话题就是这一轮最终所在的话题；agent 读当前话题 `topic:current` 时同样先为这一轮确定话题（[Import Bus](../system/import-bus.md#47-写入与读当前话题时确定话题)）。确定话题排在 actor API 的授权之后，没有对应许可的调用不会路由、建立话题或触发 LRU 结算。连接器把插件自身四个工具的调用标为 SEARCH、READ、WRITE、UPDATE 后导入，生成视图对检索与读取只留一行摘要、不渲染写入与更新，经 MCP 取回或显式写入的内容因此不会被再提取一遍。契约见 [MCP 记忆访问](../contracts/mcp.md)。
+外部 harness 的任务对 HiveMemory 不可见，不建进程、不派生线程，每次工具调用只认证一次，工作 actor 只留在本次调用内。MCP 入口与 Alice 的 MTP 适配器同为操作适配器：都把协议调用归一为固定类型的操作请求，经同一个操作入口进入同一组 actor API 方法，入口仍是 actor API 唯一的调用方；写入与更新与主动链路共用同一意图登记与生成链路。写入发生在一轮进行之中，而外部 harness 的一轮在 HiveMemory 没有任务进程，Import Bus 因此在写入时经 root API 的“为一轮确定话题”就地确定话题，这一轮结束回流时沿用该话题，写入的话题就是这一轮最终所在的话题；agent 读当前话题 `topic:current` 时同样先为这一轮确定话题（[Import Bus](../system/import-bus.md#47-写入与读当前话题时确定话题)）。确定话题排在 actor API 的授权之后，没有对应许可的调用不会路由、建立话题或改变话题池。记忆系统重设计开发线上的版本不装配中期记忆，这四个工具调用时报错。连接器把插件自身四个工具的调用标为 SEARCH、READ、WRITE、UPDATE 后导入，生成视图对检索与读取只留一行摘要、不渲染写入与更新，经 MCP 取回或显式写入的内容因此不会被再提取一遍。契约见 [MCP 记忆访问](../contracts/mcp.md)。
 
 ## 7. 短期记忆：话题是前台与中期之间由 HiveMemory 持有的一环
 
-长上下文的遗忘与注意力衰减是短期记忆的问题。controller 模式下 agent 由 HiveMemory 自己运行，它的上下文由 HiveMemory 构建，记忆系统本身就是对 agent 的上下文管理；plugin 模式下前台上下文属于外部 harness，HiveMemory 只能提供信息。两种模式共有的是话题这一环。交互从会话流进话题，话题记下进展、沉淀进中期，回到话题的 agent 再按句柄把话题的进展读回前台：拉取是基线，会话压缩之后只推送一个指针；话题的归属按需确定，每轮至多一次。整条链、话题的生命周期与跨层不变量见[短期记忆](./short-term-memory.md)。
+长上下文的遗忘与注意力衰减是短期记忆的问题。controller 模式下 agent 由 HiveMemory 自己运行，它的上下文由 HiveMemory 构建，记忆系统本身就是对 agent 的上下文管理；plugin 模式下前台上下文属于外部 harness，HiveMemory 只能提供信息。两种模式共有的是话题这一环。交互从会话流进话题，话题记下进展、沉淀进中期，回到话题的 agent 再按句柄把话题的进展读回前台：拉取是基线，会话压缩之后只推送一个指针；话题的归属按需确定，每轮至多一次。整条链、话题的生命周期与跨层不变量见[短期记忆](./short-term-memory.md)。记忆系统重设计开发线上的版本只保留交互进入话题这一段：话题时间线收下原文，话题池维护近期的候选，进展、沉淀与按句柄读回都不装配（[Patchouli](../patchouli/README.md)）。
 
 ## 8. 生命周期顺序与设计理由
 
@@ -294,7 +297,7 @@ Gateway -> Patchouli -> Alice -> Scheduler
 
 启动时先让入口决策可用，再挂载记忆和执行能力，最后接受后台维护。Import Bus 没有启动步骤：它只在请求到来时经认证网关工作。
 
-停止顺序的逐步列表与各步约束只由 [System 组合根](../system/composition.md#3-停止顺序)维护，这里只说明它遵循的原则：先拒绝新的认证与维护，等待在途导入完成（提交队列此时仍在运行，已提交的轮次能得到确认）；再关闭在途任务进程并清空会话，随后撤销执行、记忆和入口能力；最后关闭 workspace 读取视图（停止新读并清理派生缓存，不触碰 canonical 数据）并清空进程级 WorkspaceAssetStore。这个顺序避免系统在半关闭状态继续创建需要下游处理的新工作，并保持当前 settlement ref 交接约定在 Patchouli drain 期间仍有可用的 Store。
+停止顺序的逐步列表与各步约束只由 [System 组合根](../system/composition.md#3-停止顺序)维护，这里只说明它遵循的原则：先拒绝新的认证与维护，等待在途导入完成（话题线程此时仍在运行，已交出的轮次能得到确认）；再关闭在途任务进程并清空会话，随后撤销执行、记忆和入口能力；最后关闭 workspace 读取视图（停止新读并清理派生缓存，不触碰 canonical 数据）并清空进程级 WorkspaceAssetStore。这个顺序避免系统在半关闭状态继续创建需要下游处理的新工作，并保证 Patchouli 停止之前 workspace 读取视图仍然可用。
 
 ## 9. 当前不变量
 
@@ -305,9 +308,9 @@ Gateway -> Patchouli -> Alice -> Scheduler
 - 跨子系统业务调用依赖公开契约：任务进程调用 CPU 对象端口，执行者提交 workspace 操作请求，其他子系统业务调用使用 `GlobalSystemBus` 公开路由；
 - local bus 路由不得成为其他子系统的隐式 API；
 - Gateway 命令结果与普通决策互斥；
-- `PASSIVE_MEMORY` 模式不得产生命令结果；Import Bus 不检索记忆、不返回记忆上下文，只在交互应用完成后确认；
+- `PASSIVE_MEMORY` 模式不得产生命令结果；Import Bus 不检索记忆、不返回记忆上下文，只在这一轮写进话题时间线之后确认；
 - Alice 不直接请求 Patchouli，也不持有其 Runtime / Service；MTP 与 MCP 都经 workspace 的操作入口访问记忆能力，MCP 的请求级提交只能检索、读取、写入与更新，写入与更新的派发话题、读 `topic:current` 所读的话题在授权之后由 Import Bus 为这一轮确定；
-- 交互提交只有一个入口：root API 的提交交互，任务进程与 Import Bus 共用；话题只在为一轮确定话题（第一次写入，plugin 模式下还有第一次读 `topic:current`）或交互应用时建立，没有补偿或清理话题的路径；
+- 交互提交只有一个入口：root API 的提交交互，任务进程与 Import Bus 共用；话题只在为一轮确定话题（第一次写入，plugin 模式下还有第一次读 `topic:current`）或提交交互时建立，没有补偿或清理话题的路径；
 - 观测事件是旁路信息，不参与业务正确性判断；
 - 当前实现是单进程异步架构，不承诺分布式投递语义。
 
@@ -340,6 +343,7 @@ Gateway -> Patchouli -> Alice -> Scheduler
 - 包分层：`tests/unit/architecture/test_package_layers.py`；
 - 主动链路：`src/hivememory/workspace/process/`；
 - Import Bus：`src/hivememory/server/routers/import_bus.py`、`src/hivememory/system/application/import_bus_service.py`、`src/hivememory/system/services/import_bus/`，连接器插件 `integrations/hivememory/`；
+- 话题系统：`src/hivememory/patchouli/services/topics.py`（局部路由背后的话题用例）、`topic_thread.py`（话题线程）、`topic_runtime.py`（归属与话题池）、`topic_naming.py`（命名），`src/hivememory/memory_library/topics/`（话题时间线）；
 - 短期记忆：`src/hivememory/patchouli/services/perception.py`（话题的触发表）、`src/hivememory/workspace/resolution/memory.py`（话题句柄的解析）、`src/hivememory/engines/memory_compiler/handlers/topic.py`（话题的渲染）、`integrations/hivememory/connector/claude_code/hooks.py`（压缩之后的注入）；
 - 子系统宿主：`src/hivememory/{gateway,patchouli,alice}/system.py`；
 - 主要测试：`tests/unit/system/`、`tests/unit/gateway/`、`tests/e2e/pipeline/`。

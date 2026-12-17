@@ -18,7 +18,12 @@ from hivememory.config.gateway import (
 )
 from hivememory.core.contracts.runtime_events import RuntimeEventType
 from hivememory.core.errors import StorageReadError
-from hivememory.core.models import TopicSnapshot
+from hivememory.core.models import (
+    Topic,
+    TopicInteraction,
+    TopicRecentInteractions,
+    TopicSnapshot,
+)
 from hivememory.core.protocol.gateway import (
     GatewayIngressMode,
     IntentType,
@@ -32,6 +37,7 @@ from hivememory.gateway.context import GlobalBusGatewayContextProvider
 from hivememory.gateway.errors import RecoverableGatewayError
 from hivememory.gateway.workflow.topology import build_gateway_workflow
 from hivememory.patchouli.contracts import PatchouliRoutes
+from tests.helpers.sessions import make_interaction
 from tests.helpers.workspace import make_identity_scope
 
 
@@ -57,6 +63,7 @@ async def test_provider_prepares_candidate_topics() -> None:
     bus.register(PatchouliRoutes.TOPIC_LIST_ACTIVE, list_active_topics)
     provider = GlobalBusGatewayContextProvider(
         global_bus=bus,
+        routed_topic_turn_limit=3,
         include_empty_topics=True,
     )
 
@@ -67,7 +74,9 @@ async def test_provider_prepares_candidate_topics() -> None:
 
 @pytest.mark.asyncio
 async def test_provider_new_topic_does_not_issue_bus_request() -> None:
-    provider = GlobalBusGatewayContextProvider(global_bus=GlobalSystemBus())
+    provider = GlobalBusGatewayContextProvider(
+        global_bus=GlobalSystemBus(), routed_topic_turn_limit=3
+    )
 
     result = await provider.prepare_routed_topic(
         identity_scope=make_identity_scope(user_id="u1"),
@@ -78,8 +87,43 @@ async def test_provider_new_topic_does_not_issue_bus_request() -> None:
 
 
 @pytest.mark.asyncio
+async def test_provider_reads_routed_topic_with_its_turn_limit() -> None:
+    """读取选中话题时把 ``routed_topic_turn_limit`` 作为轮数上限交给 Patchouli，只取回最近几轮。"""
+    bus = GlobalSystemBus()
+    identity_scope = make_identity_scope(user_id="u1")
+    topic = Topic(
+        topic_id="topic-1",
+        workspace_identity=identity_scope.workspace_identity,
+        created_at=1.0,
+        topic_title="Gateway",
+        topic_summary="",
+    )
+    timeline = tuple(
+        TopicInteraction(
+            topic_id="topic-1",
+            position=position,
+            received_at=float(position),
+            interaction=make_interaction(f"i-{position}", f"问题{position}"),
+        )
+        for position in range(1, 6)
+    )
+
+    async def get_topic_data(*, identity_scope, topic_id, recent_limit):
+        return TopicRecentInteractions(topic=topic, interactions=timeline[-recent_limit:])
+
+    bus.register(PatchouliRoutes.TOPIC_GET_DATA, get_topic_data)
+    provider = GlobalBusGatewayContextProvider(global_bus=bus, routed_topic_turn_limit=2)
+
+    result = await provider.prepare_routed_topic(identity_scope=identity_scope, topic_id="topic-1")
+
+    assert [placed.position for placed in result.interactions] == [4, 5]
+
+
+@pytest.mark.asyncio
 async def test_provider_does_not_degrade_missing_route() -> None:
-    provider = GlobalBusGatewayContextProvider(global_bus=GlobalSystemBus())
+    provider = GlobalBusGatewayContextProvider(
+        global_bus=GlobalSystemBus(), routed_topic_turn_limit=3
+    )
 
     with pytest.raises(KeyError):
         await provider.prepare_candidate_topics(identity_scope=make_identity_scope(user_id="u1"))
@@ -97,12 +141,12 @@ async def test_provider_rejects_mutable_or_noncanonical_route_results() -> None:
 
     bus.register(PatchouliRoutes.TOPIC_LIST_ACTIVE, list_active_topics)
     bus.register(PatchouliRoutes.TOPIC_GET_DATA, get_topic_data)
-    provider = GlobalBusGatewayContextProvider(global_bus=bus)
+    provider = GlobalBusGatewayContextProvider(global_bus=bus, routed_topic_turn_limit=3)
     identity_scope = make_identity_scope(user_id="u1")
 
     with pytest.raises(TypeError, match="tuple"):
         await provider.prepare_candidate_topics(identity_scope=identity_scope)
-    with pytest.raises(TypeError, match="TopicData"):
+    with pytest.raises(TypeError, match="TopicRecentInteractions"):
         await provider.prepare_routed_topic(
             identity_scope=identity_scope,
             topic_id="topic-1",
@@ -120,7 +164,7 @@ def _build_provider_workflow(
     registry = create_builtin_command_registry()
     return build_gateway_workflow(
         interceptor=create_interceptor(RuleInterceptorConfig(), registry),
-        context_provider=GlobalBusGatewayContextProvider(global_bus=bus),
+        context_provider=GlobalBusGatewayContextProvider(global_bus=bus, routed_topic_turn_limit=3),
         topic_router=router,
         analysis_resolver=resolver,
         context_config=context_config,
@@ -248,7 +292,7 @@ async def test_provider_converts_declared_read_failure(routed):
 
     bus.register(PatchouliRoutes.TOPIC_LIST_ACTIVE, unavailable)
     bus.register(PatchouliRoutes.TOPIC_GET_DATA, unavailable)
-    provider = GlobalBusGatewayContextProvider(global_bus=bus)
+    provider = GlobalBusGatewayContextProvider(global_bus=bus, routed_topic_turn_limit=3)
     with pytest.raises(RecoverableGatewayError) as caught:
         if routed:
             await provider.prepare_routed_topic(identity_scope=make_identity_scope(), topic_id="t")
@@ -270,7 +314,7 @@ async def test_provider_propagates_dependency_program_error(routed):
 
     bus.register(PatchouliRoutes.TOPIC_LIST_ACTIVE, broken)
     bus.register(PatchouliRoutes.TOPIC_GET_DATA, broken)
-    provider = GlobalBusGatewayContextProvider(global_bus=bus)
+    provider = GlobalBusGatewayContextProvider(global_bus=bus, routed_topic_turn_limit=3)
     with pytest.raises(TypeError) as caught:
         if routed:
             await provider.prepare_routed_topic(identity_scope=make_identity_scope(), topic_id="t")

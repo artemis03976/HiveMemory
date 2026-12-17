@@ -41,7 +41,7 @@ class ImportTurnResponse(BaseModel):
     interaction_id: str = Field(description="由认证结果与外部标识推导的稳定交互标识")
     topic_id: str | None = Field(
         default=None,
-        description="这一轮实际所在的话题；跳过的轮次与结局已超出提交队列保留窗口的重复轮次为空",
+        description="这一轮实际所在的话题；跳过的轮次为空",
     )
 
 

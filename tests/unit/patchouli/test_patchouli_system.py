@@ -1,140 +1,112 @@
-import asyncio
-from unittest.mock import AsyncMock, MagicMock, call
+"""PatchouliSystem 的启停：话题系统随系统启动与接收，重启后接着用，没有装配的记忆生成的工作文件不被触碰。
+
+被测对象：真实装配的 ``PatchouliSystem``（不装配中期记忆与记忆生成，不连向量服务），经全局总线
+调用它的公开路由；话题根目录由测试夹具隔离到临时目录。
+保护的契约：
+- 一轮交互经公开提交路由写进话题时间线；停止之后重新启动，交互的归属与话题池都还在；
+- 重复启停不读回、不保存、也不清理记忆生成的工作：保存的生成工作、任务历史与拒绝文件的字节不变；
+- 话题根目录留有旧版本的话题日志时启动失败，日志字节不变。
+"""
 
 import pytest
 
+from hivememory.components.bus.global_bus import GlobalSystemBus
+from hivememory.config.patchouli import PatchouliConfig
+from hivememory.core.constants import SYSTEM_AGENT_ID
+from hivememory.core.errors import StorageReadError
+from hivememory.patchouli.contracts import PatchouliRoutes
 from hivememory.patchouli.system import PatchouliSystem
+from tests.helpers.sessions import make_interaction
+from tests.helpers.workspace import make_identity_scope
+
+_ROOT_SCOPE = make_identity_scope(user_id="u1", agent_id=SYSTEM_AGENT_ID)
 
 
-def _system_with_mocked_runtime() -> PatchouliSystem:
-    system = PatchouliSystem.__new__(PatchouliSystem)
-    system.runtime = MagicMock()
-    system.runtime.ensure_storage_ready = AsyncMock()
-    system.runtime.restore_topic_pool = AsyncMock()
-    system.runtime.start_memory_generation_queue = AsyncMock()
-    system.runtime.resettle_retired_topics = AsyncMock()
-    system.runtime.restore_saved_generation = AsyncMock()
-    system.runtime.memory_library.reconcile_index = AsyncMock()
-    system.runtime.close_storage = AsyncMock()
-    system.runtime.local_routes_registered = False
-    system.runtime.mount_local_routes = MagicMock()
-    system._service = MagicMock()
-    system._bridge = MagicMock()
-    system._interaction_submission_queue = MagicMock()
-    system._interaction_submission_queue.start = AsyncMock()
-    system._scheduler = None
-    system._maintenance_registered = False
-    system._index_reconcile_task = None
-    return system
+def _config(tmp_path) -> PatchouliConfig:
+    return PatchouliConfig.model_validate(
+        {
+            "agent_profiles": {"root_dir": str(tmp_path / "agents")},
+            "shutdown": {
+                "pending_work_file": str(tmp_path / "saved" / "pending_generation.json"),
+                "task_history_file": str(tmp_path / "saved" / "task_history.json"),
+            },
+        }
+    )
+
+
+def _system(tmp_path, bus: GlobalSystemBus | None = None) -> PatchouliSystem:
+    return PatchouliSystem(_config(tmp_path), global_bus=bus or GlobalSystemBus())
+
+
+async def _submit(bus: GlobalSystemBus, interaction_id: str):
+    return await bus.request(
+        PatchouliRoutes.INTERACTION_SUBMIT,
+        identity_scope=_ROOT_SCOPE,
+        interaction=make_interaction(interaction_id, "比较两套部署方案"),
+        target_topic_id="NEW_TOPIC",
+        origin="import_bus",
+    )
 
 
 @pytest.mark.asyncio
-async def test_start_ensures_storage_ready_before_mounting_routes():
-    system = _system_with_mocked_runtime()
-
+async def test_the_system_receives_a_turn_and_resumes_its_topics_after_a_restart(tmp_path):
+    bus = GlobalSystemBus()
+    system = _system(tmp_path, bus)
     await system.start()
+    try:
+        result = await _submit(bus, "I1")
+    finally:
+        await system.stop()
 
-    system.runtime.ensure_storage_ready.assert_awaited_once()
-    system.runtime.mount_local_routes.assert_called_once_with(system.service)
-    system._bridge.mount.assert_called_once()
-    system._interaction_submission_queue.start.assert_awaited_once()
-    system.runtime.start_memory_generation_queue.assert_awaited_once()
-    system.runtime.restore_saved_generation.assert_awaited_once()
+    restarted = _system(tmp_path, bus)
+    await restarted.start()
+    try:
+        known = await bus.request(
+            PatchouliRoutes.TOPIC_OF_INTERACTION, identity_scope=_ROOT_SCOPE, interaction_id="I1"
+        )
+        pool = await bus.request(
+            PatchouliRoutes.TOPIC_LIST_ACTIVE, identity_scope=_ROOT_SCOPE, include_empty=True
+        )
+        resent = await _submit(bus, "I1")
+    finally:
+        await restarted.stop()
 
-
-@pytest.mark.asyncio
-async def test_start_restores_topic_pool_before_interactions_and_resettles_after_queue_starts():
-    """话题池先于公开路由与交互提交读回，交互与 Gateway 看到的是上次运行留下的话题池；退役
-    话题没有完成的最后一次沉淀要等生成队列启动后才能重新发起。"""
-    system = _system_with_mocked_runtime()
-    steps = MagicMock()
-    steps.attach_mock(system.runtime.restore_topic_pool, "restore_topic_pool")
-    steps.attach_mock(system._bridge.mount, "mount_public_routes")
-    steps.attach_mock(system._interaction_submission_queue.start, "start_interactions")
-    steps.attach_mock(system.runtime.restore_task_history, "restore_task_history")
-    steps.attach_mock(system.runtime.start_memory_generation_queue, "start_generation")
-    steps.attach_mock(system.runtime.resettle_retired_topics, "resettle_retired_topics")
-    steps.attach_mock(system.runtime.restore_saved_generation, "restore_saved_generation")
-
-    await system.start()
-
-    assert steps.mock_calls == [
-        call.restore_topic_pool(),
-        call.mount_public_routes(),
-        call.start_interactions(),
-        call.restore_task_history(),
-        call.start_generation(),
-        call.resettle_retired_topics(),
-        call.restore_saved_generation(),
-    ]
+    assert (result.appended, result.new_topic) == (True, True)
+    assert known == result.topic_id
+    assert [snapshot.topic_id for snapshot in pool] == [result.topic_id]
+    assert (resent.topic_id, resent.appended) == (result.topic_id, False)
 
 
 @pytest.mark.asyncio
-async def test_stop_closes_topic_maintenance_before_draining_interactions():
-    """停止时先关闭感知的维护（取消进行中的写进展记录与命名），再排空交互提交队列：排空期间写进
-    话题的交互不再开始新的维护。"""
-    system = _system_with_mocked_runtime()
-    for name in (
-        "shutdown_drain",
-        "stop_memory_generation_queue",
-        "stop_inference_workers",
-    ):
-        setattr(system.runtime, name, AsyncMock())
-    system.runtime.topic_maintenance.close = AsyncMock()
-    system._interaction_submission_queue.drain_all = AsyncMock()
-    system._interaction_submission_queue.stop = AsyncMock()
-    steps = MagicMock()
-    steps.attach_mock(system.runtime.topic_maintenance.close, "close_topic_maintenance")
-    steps.attach_mock(system._interaction_submission_queue.drain_all, "drain_interactions")
+async def test_repeated_start_and_stop_leave_generation_work_files_untouched(tmp_path):
+    saved = tmp_path / "saved"
+    saved.mkdir()
+    files = {
+        saved / "pending_generation.json": b'{"items":[{"kind":"settle"}]}',
+        saved / "task_history.json": b'{"tasks":[]}',
+        saved / "pending_generation.rejected-20261201.json": b"broken",
+    }
+    for path, content in files.items():
+        path.write_bytes(content)
 
-    await system.stop()
+    for _ in range(2):
+        system = _system(tmp_path)
+        await system.start()
+        await system.stop()
 
-    assert steps.mock_calls == [
-        call.close_topic_maintenance(),
-        call.drain_interactions(timeout=None),
-    ]
-
-
-def _stoppable(system: PatchouliSystem) -> PatchouliSystem:
-    for name in ("shutdown_drain", "stop_memory_generation_queue", "stop_inference_workers"):
-        setattr(system.runtime, name, AsyncMock())
-    system.runtime.topic_maintenance.close = AsyncMock()
-    system._interaction_submission_queue.drain_all = AsyncMock()
-    system._interaction_submission_queue.stop = AsyncMock()
-    return system
+    assert {path: path.read_bytes() for path in files} == files
 
 
 @pytest.mark.asyncio
-async def test_start_does_not_wait_for_index_reconcile_and_stop_cancels_it():
-    """向量索引的对账与记忆条数成正比，在后台执行：启动不等它，停止时取消它。"""
-    system = _stoppable(_system_with_mocked_runtime())
-    started, cancelled = asyncio.Event(), asyncio.Event()
+async def test_legacy_topic_logs_stop_the_start_and_stay_untouched(tmp_path):
+    system = _system(tmp_path)
+    root = system.runtime.topic_dir
+    root.mkdir(parents=True, exist_ok=True)
+    legacy = root / "0f1e2d3c.jsonl"
+    legacy.write_bytes(b'{"kind":"created"}\n')
 
-    async def reconcile_forever():
-        started.set()
-        try:
-            await asyncio.Event().wait()
-        except asyncio.CancelledError:
-            cancelled.set()
-            raise
+    with pytest.raises(StorageReadError) as error:
+        await system.start()
 
-    system.runtime.memory_library.reconcile_index = reconcile_forever
-
-    await system.start()
-    await asyncio.wait_for(started.wait(), timeout=1)
-    await system.stop()
-
-    assert cancelled.is_set()
-
-
-@pytest.mark.asyncio
-async def test_stop_closes_record_store_after_generation_queue_stops():
-    """生成队列排空期间仍在写记录系统：数据库在队列停止之后才关闭。"""
-    system = _stoppable(_system_with_mocked_runtime())
-    steps = MagicMock()
-    steps.attach_mock(system.runtime.stop_memory_generation_queue, "stop_generation")
-    steps.attach_mock(system.runtime.close_storage, "close_storage")
-
-    await system.stop()
-
-    assert steps.mock_calls == [call.stop_generation(), call.close_storage()]
+    assert error.value.details["reason"] == "legacy_topic_logs"
+    assert legacy.read_bytes() == b'{"kind":"created"}\n'

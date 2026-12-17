@@ -180,7 +180,6 @@ async def test_settle_scan_persists_public_memory_without_merging_similar_privat
     )
     library = MemoryLibrary(
         agent_profiles=AgentProfileStore(tmp_path / "agent_profiles"),
-        short_term=store,
         mid_term=mid_term,
         artifact_store=artifacts,
     )

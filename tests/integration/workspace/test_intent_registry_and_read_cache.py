@@ -57,6 +57,7 @@ from hivememory.patchouli.control.memory_generation.models import (
 )
 from hivememory.patchouli.runtime.bridge import PatchouliBridge, PatchouliPublicApi
 from hivememory.patchouli.runtime.bus import PatchouliBus
+from hivememory.patchouli.services.agent_profiles import resolve_agent_profile
 from hivememory.patchouli.services.memory_generation import MemoryGenerationFamiliar
 from hivememory.patchouli.services.retrieval import RetrievalFamiliar
 from hivememory.workspace.assets.store import InMemoryWorkspaceAssetStore
@@ -155,7 +156,6 @@ async def _chain(tmp_path, exit_stack: AsyncExitStack):
     store = mid_term.store
     profile_store = AgentProfileStore(tmp_path / "agent_profiles")
     library = MemoryLibrary(
-        short_term=ShortTermMemoryStore(JsonlShortTermStorage(tmp_path / "topics")),
         mid_term=store,
         agent_profiles=profile_store,
     )
@@ -170,7 +170,11 @@ async def _chain(tmp_path, exit_stack: AsyncExitStack):
     local_bus.register(
         PatchouliLocalRoutes.MEMORY_RETRIEVE_BY_ALIASES, retrieval.retrieve_by_aliases_async
     )
-    local_bus.register(PatchouliLocalRoutes.GET_AGENT_PROFILE, retrieval.get_agent_profile)
+
+    async def get_agent_profile(agent_alias: str | None) -> AgentProfile:
+        return resolve_agent_profile(profile_store, agent_alias)
+
+    local_bus.register(PatchouliLocalRoutes.GET_AGENT_PROFILE, get_agent_profile)
     local_bus.register(PatchouliLocalRoutes.MEMORY_UPDATE, generation.update_external_memory)
     placeholder = _UnusedPort()
     bridge = PatchouliBridge(
@@ -346,7 +350,7 @@ async def test_write_handle_follows_created_memory_through_real_merge(chain, tmp
     short_term = ShortTermMemoryStore(JsonlShortTermStorage(tmp_path / "topics"))
     familiar = MemoryGenerationFamiliar(
         generation_engine=engine,
-        memory_library=MemoryLibrary(short_term, chain.store, _UnusedPort(), chain.profile_store),
+        memory_library=MemoryLibrary(chain.store, _UnusedPort(), chain.profile_store),
         artifact_engine=ArtifactEngine.from_store(artifacts),
     )
     retained = await familiar.create_external_memory(

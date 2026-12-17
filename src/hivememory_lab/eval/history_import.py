@@ -384,7 +384,10 @@ def pool_summary(topics: list[dict[str, Any]]) -> list[dict[str, Any]]:
             "title": topic["topic_title"],
             "summary": topic["topic_summary"],
             "block_count": topic["block_count"],
-            "progress": len(topic["progress_record"]),
+            # 进展由短期记忆提供，实例没有装配它时为空。
+            "progress": (
+                len(topic["progress_record"]) if topic["progress_record"] is not None else None
+            ),
         }
         for topic in topics
     ]

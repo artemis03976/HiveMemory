@@ -11,7 +11,7 @@ code_paths:
 related_docs:
   - docs/patchouli/memory-library.md
   - docs/patchouli/README.md
-last_reviewed: 2026-12-15
+last_reviewed: 2026-12-16
 ---
 
 # 回查话题时间线
@@ -107,7 +107,7 @@ python scripts/replay/topics.py --dir $timeline --owner u1 --workspace w1 update
 python scripts/replay/topics.py --dir $timeline --owner u1 --workspace w1 rebuild
 ```
 
-从原始记录重建索引，输出话题数、交互数与已索引的字节数，例如 `{"topics": 1, "interactions": 2, "indexed_bytes": 2305}`。索引文件丢失、损坏或与原始记录对不上时，普通的打开会自动重建，不需要先运行它；移动或替换过目录中的文件之后，运行一次。
+从原始记录重建索引，输出话题数、交互数与已索引的字节数，例如 `{"topics": 1, "interactions": 2, "indexed_bytes": 2305}`。索引文件丢失、损坏、与原始记录对不上，或由索引版本不同的工具建立时，普通的打开会自动重建，不需要先运行它；移动或替换过目录中的文件之后，运行一次。重建同时清空近期话题表（第 3 节），之后的 `runtime` 从空池开始。
 
 ## 3. 运行时回放
 
@@ -117,7 +117,7 @@ python scripts/replay/topics.py --dir $timeline --owner u1 --workspace w1 rebuil
 python scripts/replay/topics.py --dir $timeline --owner u1 --workspace w1 runtime --capacity 5 ops.jsonl
 ```
 
-`--capacity` 必须给出，是话题池的容量。归属登记与话题池只在这一次运行内：再运行一次从空池开始，已经收下的轮次仍由时间线回答。输入每行一条操作：
+`--capacity` 必须给出，是话题池的容量。归属登记只在这一次运行内；话题池在每次访问之后写进目录的近期话题表，再运行时从那里读回，只留仍然存在的话题，至多容量个。已经收下的轮次仍由时间线回答。输入每行一条操作：
 
 | `op` | 字段 | 输出的话题 |
 |:---|:---|:---|
@@ -183,12 +183,12 @@ foreach ($group in "group1", "group2") {
 - **同一交互标识、内容不同**：报告 `workspace.topic.conflict`，`reason` 为 `interaction_differs`，并带首次所在的话题。只补上原先未知的时间或模型也算内容不同，时间线不借重交修订已经收下的一轮。
 - **指定的话题不存在**：报告 `workspace.resource.not_found`。回放不会隐式建立话题，先用 `create` 建立。
 - **读取范围超出 1 到当前轮数，或首位置大于末位置**：报告这个范围与话题现有的位置，不缩短范围。
-- **运行时回放同样在出错的一行停止**，报告行号与这一行能取得的 `op`、`interaction_id` 与 `target`，例如 `line 3 op=determine interaction_id=I3 target=Z: workspace.resource.not_found ...`，不带初始请求。确认归属失败不改变话题池。修正之后再运行整个文件：已经收下的轮次按交互标识核对，确认与话题池从头开始。
+- **运行时回放同样在出错的一行停止**，报告行号与这一行能取得的 `op`、`interaction_id` 与 `target`，例如 `line 3 op=determine interaction_id=I3 target=Z: workspace.resource.not_found ...`，不带初始请求。确认归属失败不改变话题池。修正之后再运行整个文件：已经收下的轮次按交互标识核对，确认从头开始，话题池从上次运行留下的样子接着变化，输出的池因此可能与一次跑通时不同；要从空池开始，先运行 `rebuild`。
 - **打开时发现原始记录中有坏行**：报告 `storage.read_failed`，`reason` 为 `invalid_record`，`offset` 是坏行在原始记录文件中的字节位置。文件保持原样，需要人工检查这一行。只有文件末尾没有换行的半行会在打开时自动清除。
 
 ## 5. 与线上实例的关系
 
-回放目录与线上实例的话题互不可见：线上的感知、检索与维护仍使用短期存储，回放写下的话题不会出现在线上的话题池中，也不会生成记忆；`runtime` 的话题池只存在于那一次运行。工具不解析各个 harness 的原始会话记录，输入需要事先整理成上面的格式；把会话记录导入试验实例、经过真实话题路由的做法见[把历史会话记录导入试验实例的话题](./history-import.md)。
+回放目录与线上实例的话题互不可见：线上实例的话题系统用同样格式的时间线，保存在自己数据根的话题目录中，回放目录不在其中；回放写下的话题不会出现在线上的话题池中，也不会生成记忆。`runtime` 用的是与线上相同的话题运行时，但在命令自己的线程上同步执行，不经过线上的话题线程，也不为新话题命名。工具不解析各个 harness 的原始会话记录，输入需要事先整理成上面的格式；把会话记录导入试验实例、经过真实话题路由的做法见[把历史会话记录导入试验实例的话题](./history-import.md)。
 
 ## 6. 参考
 

@@ -4,8 +4,9 @@ MemoryLibrary — 记忆存储协调层（书库）
 书库是各层记忆存储的聚合，对外承担整体才有的职责：装配各层存储、开馆与闭馆、盘点向量索引、
 跨层的状态转移与健康汇总。各层存储的读写仍按层注入给使用它的引擎与服务，书库不逐个转发。
 
+话题时间线不属于书库，由 Patchouli 运行时单独装配。
+
 状态转移：
-    短期 → 中期：由 Topic 结算触发的记忆生成驱动，Library 提供两端读写能力
     中期 活跃 → 休眠：MemoryLibrary.archive()  （记录系统内切换状态，退出热检索）
     中期 休眠 → 活跃：MemoryLibrary.revive()   （记录系统内切换状态，重新进入热检索）
 """
@@ -27,8 +28,6 @@ from hivememory.memory_library.mid_term.qdrant_vector_index import QdrantVectorI
 from hivememory.memory_library.mid_term.sqlite_record_store import SQLiteMemoryRecordStore
 from hivememory.memory_library.mid_term.store import MidTermMemoryStore
 from hivememory.memory_library.models import StorageHealthComponent, StorageHealthReport
-from hivememory.memory_library.short_term.jsonl_storage import JsonlShortTermStorage
-from hivememory.memory_library.short_term.store import ShortTermMemoryStore
 
 if TYPE_CHECKING:
     from hivememory.infrastructure.storage import QdrantMemoryStore
@@ -55,7 +54,6 @@ class MemoryLibrary:
     记忆书库。
 
     图书馆隐喻:
-        short_term  — 工作台（活跃话题的日志）
         mid_term    — 主书库（记录系统为真相，向量索引供检索；低活跃记忆在库中休眠）
         agent_profiles — 人偶图纸柜（每个 Agent Profile 一个文件，不是记忆）
 
@@ -65,14 +63,12 @@ class MemoryLibrary:
 
     def __init__(
         self,
-        short_term: ShortTermMemoryStore,
         mid_term: MidTermMemoryStore,
         agent_profiles: AgentProfileStore,
         artifact_store: ArtifactStore | None = None,
         *,
         storage: LibraryStorage | None = None,
     ) -> None:
-        self.short_term = short_term
         self.mid_term = mid_term
         self.agent_profiles = agent_profiles
         self.artifact_store = artifact_store
@@ -144,10 +140,7 @@ class MemoryLibrary:
 
     async def check_storage_health(self) -> StorageHealthReport:
         """返回完整记忆存储系统的健康报告。"""
-        components = [
-            await self.short_term.check_health(),
-            *await self.mid_term.check_health(),
-        ]
+        components = list(await self.mid_term.check_health())
         if self.artifact_store is None:
             components.append(
                 StorageHealthComponent(
@@ -164,7 +157,6 @@ class MemoryLibrary:
 
 def build_memory_library(
     *,
-    topic_dir: Path,
     record_store_path: Path,
     legacy_archive_dir: Path,
     agent_profiles_dir: Path,
@@ -172,7 +164,7 @@ def build_memory_library(
     qdrant_store: QdrantMemoryStore,
     change_publisher: MemoryChangePublisherPort,
 ) -> MemoryLibrary:
-    """装配书库：短期话题日志、中期记录系统与派生向量索引、Artifact 仓库与 Agent Profile。
+    """装配书库：中期记录系统与派生向量索引、Artifact 仓库与 Agent Profile。
 
     记录系统的数据库与向量索引在 :meth:`MemoryLibrary.open` 时才打开。Qdrant 存储由调用方
     持有并传入：它的嵌入服务同时由调用方管理加载与卸载。
@@ -180,7 +172,6 @@ def build_memory_library(
     record_store = SQLiteMemoryRecordStore(record_store_path)
     vector_index = QdrantVectorIndex(qdrant_store)
     return MemoryLibrary(
-        short_term=ShortTermMemoryStore(JsonlShortTermStorage(topic_dir)),
         mid_term=MidTermMemoryStore(record_store, vector_index, change_publisher=change_publisher),
         agent_profiles=AgentProfileStore(agent_profiles_dir),
         artifact_store=artifact_store,

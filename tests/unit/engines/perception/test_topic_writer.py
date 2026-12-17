@@ -20,7 +20,7 @@ from hivememory.engines.perception.topic_writer import TopicWriter
 from hivememory.i18n import get_progress_record_prompt_text, get_topic_naming_prompt_text
 from hivememory.utils.json_parser import JSONParseError
 from tests.helpers.llm import DEFAULT_LLM_PARAMS, CallbackLLMService, ScriptedLLMService
-from tests.helpers.sessions import make_logical_block
+from tests.helpers.sessions import make_logical_block, text_turn_events
 
 
 def _writer(llm, *, timeout_seconds: float = 60) -> TopicWriter:
@@ -93,34 +93,33 @@ async def test_first_entry_writes_none_for_the_previous_record():
 
 @pytest.mark.asyncio
 async def test_naming_material_is_the_first_three_turns_with_user_message_and_reply_clipped():
-    """只读最先 3 轮；每轮的用户消息与最后一条助手消息各从开头截到 2,000 个字符，之前的过程播报
-    与工具调用不进材料；用户消息为空的一轮照样列出。标题与摘要去掉首尾空白后交回。"""
+    """只读最先 3 轮的事件；每轮的用户消息与最后一条助手消息各从开头截到 2,000 个字符，之前的过程
+    播报与工具调用不进材料；没有用户消息的一轮（例如后台唤醒）照样列出，用户消息为空。标题与摘要
+    去掉首尾空白后交回。"""
     llm = ScriptedLLMService('{"title": " 修复失败的测试 ", "summary": " 排查并修复单元测试 "}')
-    first = make_logical_block(
-        turn_events=[
-            TurnEvent(kind="user_message", sequence=0, content="问" * 2500),
-            TurnEvent(kind="assistant_message", sequence=1, content="先看测试"),
-            TurnEvent(
-                kind="tool_call",
-                sequence=2,
-                content="",
-                action_id="toolu-1",
-                tool_name="Bash",
-                tool_args={"command": "pytest -q"},
-                status="error",
-                result="1 failed",
-            ),
-            TurnEvent(kind="assistant_message", sequence=3, content="答" * 2500),
-        ]
-    )
-    blocks = [
+    first = [
+        TurnEvent(kind="user_message", sequence=0, content="问" * 2500),
+        TurnEvent(kind="assistant_message", sequence=1, content="先看测试"),
+        TurnEvent(
+            kind="tool_call",
+            sequence=2,
+            content="",
+            action_id="toolu-1",
+            tool_name="Bash",
+            tool_args={"command": "pytest -q"},
+            status="error",
+            result="1 failed",
+        ),
+        TurnEvent(kind="assistant_message", sequence=3, content="答" * 2500),
+    ]
+    turns = [
         first,
-        make_logical_block("", "后台任务完成了"),
-        make_logical_block("第三轮", "好"),
-        make_logical_block("第四轮", "不读"),
+        [TurnEvent(kind="assistant_message", sequence=0, content="后台任务完成了")],
+        text_turn_events("第三轮", "好"),
+        text_turn_events("第四轮", "不读"),
     ]
 
-    named = await _writer(llm).write_name(blocks)
+    named = await _writer(llm).write_name(turns)
 
     assert named == ("修复失败的测试", "排查并修复单元测试")
     [call] = llm.calls
@@ -142,7 +141,7 @@ async def test_long_title_and_summary_are_clipped():
     不跟着变长。"""
     llm = ScriptedLLMService(f'{{"title": "{"题" * 60}", "summary": "{"摘" * 250}"}}')
 
-    named = await _writer(llm).write_name([make_logical_block("q", "a")])
+    named = await _writer(llm).write_name([text_turn_events("q", "a")])
 
     assert named == ("题" * 50 + "(已截断)", "摘" * 200 + "(已截断)")
 
@@ -155,7 +154,7 @@ def _write_entry(writer: TopicWriter):
 
 
 def _write_name(writer: TopicWriter):
-    return writer.write_name([make_logical_block("q", "a")])
+    return writer.write_name([text_turn_events("q", "a")])
 
 
 @pytest.mark.asyncio

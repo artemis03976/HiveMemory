@@ -126,7 +126,6 @@ def task_api_stack(tmp_path) -> Iterator[_TaskApiStack]:
     mid_term = MidTermMemoryStore(records, vector)
     library = MemoryLibrary(
         agent_profiles=AgentProfileStore(tmp_path / "agent_profiles"),
-        short_term=ShortTermMemoryStore(JsonlShortTermStorage(tmp_path / "topics")),
         mid_term=mid_term,
     )
     generation = MemoryGenerationFamiliar(
@@ -141,7 +140,9 @@ def task_api_stack(tmp_path) -> Iterator[_TaskApiStack]:
         bus=local_bus, request_preparer=make_request_preparer(local_bus)
     )
     local_bus.register(PatchouliLocalRoutes.GENERATION_EXECUTE_SPEC, generation.execute)
-    register_topic_routes(local_bus, library.short_term)
+    register_topic_routes(
+        local_bus, ShortTermMemoryStore(JsonlShortTermStorage(tmp_path / "topics"))
+    )
     local_bus.register(PatchouliLocalRoutes.MEMORY_TASK_LIST, controller.list_tasks)
     local_bus.register(PatchouliLocalRoutes.MEMORY_TASK_GET, controller.get_task)
     local_bus.register(PatchouliLocalRoutes.MEMORY_TASK_CANCEL, controller.cancel_task)

@@ -3,8 +3,8 @@
 真实协作边界：GlobalSystemBus + PatchouliBridge + PatchouliPublicApi（真实
 application 服务）+ 统一认证网关（真实两类注册表）+ Patchouli local bus
 （真实 familiar/controller/coordinator handler）+ 真实 Qdrant ``:memory:``
-存储 + 真实 InteractionSubmissionQueue。只替换进程外依赖：embedding 用确
-定性二维向量、生成执行（LLM）与 Topic 会话读取用确定性实现。不创建
+存储 + 真实话题使魔与话题线程（临时目录）。只替换进程外依赖：embedding 用确
+定性二维向量、生成执行（LLM）与生成读取的话题上下文用确定性实现。不创建
 Alice/PendingAtomRuntime/MTP（headless）。
 
 保护的契约：
@@ -16,13 +16,12 @@ Alice/PendingAtomRuntime/MTP（headless）。
 - 空白名单可进入但资源动作全拒绝；operation 互不隐含；
 - 工作 actor 与单次 operation 解耦：同一工作 actor 先后执行不同获准操作；
 - 交互提交由系统以 root scope 执行，参与的 Agent 记为发起者；System 停止
-  先关网关（拒绝新认证），已接纳的交互照常应用；
+  先关网关（拒绝新认证），已经写成的交互仍在话题里；
   授权拒绝不产生副作用、不包装成服务不可用。
 """
 
 from __future__ import annotations
 
-import json
 from contextlib import AsyncExitStack
 from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
@@ -39,6 +38,7 @@ from hivememory.core.errors import (
 )
 from hivememory.core.models import (
     ActorIdentity,
+    AgentProfile,
     IndexLayer,
     MemoryAccessPolicy,
     MemoryAtom,
@@ -62,7 +62,6 @@ from hivememory.patchouli.application import (
 from hivememory.patchouli.contracts import PatchouliRoutes
 from hivememory.patchouli.contracts.local_routes import PatchouliLocalRoutes
 from hivememory.patchouli.contracts.memory_intent import MemoryIntent
-from hivememory.patchouli.control.interaction_submission import InteractionSubmissionQueue
 from hivememory.patchouli.control.memory_generation.controller import (
     MemoryGenerationTaskController,
 )
@@ -72,7 +71,11 @@ from hivememory.patchouli.control.memory_generation.coordinator import (
 from hivememory.patchouli.control.memory_generation.models import MemoryGenerationResult
 from hivememory.patchouli.runtime.bridge import PatchouliBridge, PatchouliPublicApi
 from hivememory.patchouli.runtime.bus import PatchouliBus
+from hivememory.patchouli.services.agent_profiles import resolve_agent_profile
 from hivememory.patchouli.services.retrieval import RetrievalFamiliar
+from hivememory.patchouli.services.topic_naming import TopicNaming
+from hivememory.patchouli.services.topic_thread import TopicThread
+from hivememory.patchouli.services.topics import TopicFamiliar
 from hivememory.workspace.capability.actor.memory import ActorMemoryService
 from hivememory.workspace.capability.root.agent_profiles import RootAgentProfileService
 from hivememory.workspace.capability.root.memory import RootMemoryService
@@ -81,7 +84,7 @@ from hivememory.workspace.contracts import ResolveReferencesRequest, RetrieveReq
 from tests.helpers.generation_bus import make_request_preparer
 from tests.helpers.memory import make_memory_metadata
 from tests.helpers.memory_store import open_local_qdrant_mid_term
-from tests.helpers.sessions import make_interaction_payload, make_logical_block
+from tests.helpers.sessions import make_interaction, make_logical_block
 from tests.helpers.workspace import (
     AccessTestComposition,
     make_access_composition,
@@ -175,11 +178,7 @@ async def wired(tmp_path):
     profile_store = AgentProfileStore(tmp_path / "agent_profiles")
     familiar = RetrievalFamiliar(
         engine=_FakeRetrievalEngine([]),
-        memory_library=MemoryLibrary(
-            short_term=object(),  # 读取用例不触达短期库
-            mid_term=qdrant.store,
-            agent_profiles=profile_store,
-        ),
+        memory_library=MemoryLibrary(mid_term=qdrant.store, agent_profiles=profile_store),
         local_bus=local_bus,
     )
 
@@ -204,10 +203,11 @@ async def wired(tmp_path):
         PatchouliLocalRoutes.MEMORY_RETRIEVE_BY_ALIASES,
         familiar.retrieve_by_aliases_async,
     )
-    local_bus.register(
-        PatchouliLocalRoutes.GET_AGENT_PROFILE,
-        familiar.get_agent_profile,
-    )
+
+    async def get_agent_profile(agent_alias: str | None) -> AgentProfile:
+        return resolve_agent_profile(profile_store, agent_alias)
+
+    local_bus.register(PatchouliLocalRoutes.GET_AGENT_PROFILE, get_agent_profile)
     local_bus.register(
         PatchouliLocalRoutes.MEMORY_TASK_SUBMIT_GENERATION,
         controller.submit_generation,
@@ -247,18 +247,16 @@ async def wired(tmp_path):
         PatchouliLocalRoutes.TOPIC_RECORD_GENERATED_MEMORIES, AsyncMock(return_value=None)
     )
 
-    async def _apply(
-        payload,
-        *,
-        belong_to,
-        from_actor,
-        target_topic_id,
-        interaction_id=None,
-        asset_refs=(),
-    ):
-        return target_topic_id
-
-    queue = InteractionSubmissionQueue(_apply)
+    topic_thread = TopicThread(tmp_path / "topics", pool_capacity=4)
+    topic_naming = TopicNaming(topic_thread=topic_thread, topic_writer=None)
+    topic_familiar = TopicFamiliar(topic_thread=topic_thread, naming=topic_naming)
+    await topic_thread.start()
+    local_bus.register(
+        PatchouliLocalRoutes.TOPIC_RECEIVE_INTERACTION, topic_familiar.receive_interaction
+    )
+    local_bus.register(
+        PatchouliLocalRoutes.TOPIC_GET_RECENT_INTERACTIONS, topic_familiar.get_recent_interactions
+    )
 
     access = make_access_composition(_access_records(), default_workspace=MAIN)
 
@@ -267,7 +265,7 @@ async def wired(tmp_path):
     memory_service = MemoryManagementService(bus=local_bus)
     profile_service = AgentProfileManagementService(store=profile_store, bus=local_bus)
     task_service = MemoryTaskManagementService(bus=local_bus)
-    interactions = InteractionSubmissionService(interaction_queue=queue)
+    interactions = InteractionSubmissionService(bus=local_bus)
     memory_intents = MemoryIntentSubmissionService(bus=local_bus)
     topics = TopicManagementService(bus=local_bus)
 
@@ -310,7 +308,7 @@ async def wired(tmp_path):
             global_bus=global_bus,
             store=qdrant.store,
             controller=controller,
-            queue=queue,
+            topics=topics,
             access=access,
             actor_memory=actor_memory,
             root_memory=root_memory,
@@ -318,7 +316,9 @@ async def wired(tmp_path):
             root_tasks=root_tasks,
         )
     finally:
-        await queue.stop()
+        await topic_familiar.close()
+        await topic_naming.close()
+        await topic_thread.close()
         await controller.stop()
         runtime.close()
         access.gateway.close()
@@ -335,7 +335,7 @@ class _Wired:
         global_bus,
         store,
         controller,
-        queue,
+        topics,
         access: AccessTestComposition,
         actor_memory,
         root_memory,
@@ -345,7 +345,7 @@ class _Wired:
         self.global_bus = global_bus
         self.store = store
         self.controller = controller
-        self.queue = queue
+        self.topics = topics
         self.access = access
         self.actor_memory = actor_memory
         self.root_memory = root_memory
@@ -628,73 +628,69 @@ async def test_single_working_actor_reused_across_different_permitted_operations
 
 
 @pytest.mark.asyncio
-async def test_interaction_submit_reaches_real_queue_with_participant_as_initiator(wired):
+async def test_interaction_submit_reaches_the_topic_with_participant_as_initiator(wired):
     """交互由系统以 root scope 经真实全局路由提交，参与的 Agent 记为发起者。
 
-    参与者 a3 是空白名单的 Agent，交互提交不要求它持有 actor 操作；队列记录的
-    发起者是参与者而不是执行提交的 system，归属取 root scope 的 Workspace。队列
-    尚未启动，提交以零时限等待，接纳后以 ``pending`` 交回。
+    参与者 a3 是空白名单的 Agent，交互提交不要求它持有 actor 操作；时间线记下的
+    发起者是参与者而不是执行提交的 system，归属取 root scope 的 Workspace。
     """
     system_actor = await wired.access.authenticate(agent_id="system", workspace=MAIN)
     scope = wired.access.authorizer.authorize_root(system_actor, MAIN)
     participant = ActorIdentity(user_id="u1", agent_id="a3")
     result = await wired.global_bus.request(
         PatchouliRoutes.INTERACTION_SUBMIT,
-        payload=make_interaction_payload("boundary question", "boundary answer"),
         identity_scope=scope,
-        participant=participant,
-        requested_topic_id="topic_boundary",
-        interaction_id="interaction_boundary_1",
-        timeout_seconds=0,
+        interaction=make_interaction(
+            "interaction_boundary_1",
+            "boundary question",
+            "boundary answer",
+            identity=participant,
+        ),
+        target_topic_id="NEW_TOPIC",
+        origin="import_bus",
     )
-    assert (result.interaction_id, result.state) == ("interaction_boundary_1", "pending")
-    record = await wired.queue.runtime.get("interaction:interaction_boundary_1")
-    persisted = json.loads(record.item.payload)
-    assert persisted["correlation"] == {}
-    assert persisted["belong_to"] == MAIN.model_dump(mode="json")
-    assert persisted["from_actor"] == participant.model_dump(mode="json")
+
+    data = await wired.topics.get_topic_data(
+        identity_scope=scope, topic_id=result.topic_id, recent_limit=1
+    )
+    [placed] = data.interactions
+    assert (result.interaction_id, result.appended) == ("interaction_boundary_1", True)
+    assert data.topic.workspace_identity == MAIN
+    assert placed.interaction.identity == participant
 
 
 @pytest.mark.asyncio
-async def test_gateway_close_rejects_new_authentication_and_accepted_work_survives(wired):
-    """网关关闭只拒绝新认证：已接纳的交互携带独立的归属与发起者，关闭后仍可应用。
-
-    System 停止先关闭网关；同一 interaction_id 的重放在关闭前照常被接纳。队列尚未
-    启动，两次提交都以零时限等待并以 ``pending`` 交回。
-    """
+async def test_gateway_close_rejects_new_authentication_and_written_work_survives(wired):
+    """网关关闭只拒绝新认证：关闭前已经写成的交互仍在话题里，原样重发核对为重交。"""
     system_actor = await wired.access.authenticate(agent_id="system", workspace=MAIN)
     scope = wired.access.authorizer.authorize_root(system_actor, MAIN)
-    participant = ActorIdentity(user_id="u1", agent_id="a1")
-    payload = make_interaction_payload("delayed question", "delayed answer")
+    interaction = make_interaction(
+        "delayed_interaction",
+        "delayed question",
+        "delayed answer",
+        identity=ActorIdentity(user_id="u1", agent_id="a1"),
+    )
     first = await wired.global_bus.request(
         PatchouliRoutes.INTERACTION_SUBMIT,
-        payload=payload,
         identity_scope=scope,
-        participant=participant,
-        interaction_id="delayed_interaction",
-        requested_topic_id="topic_delayed",
-        timeout_seconds=0,
+        interaction=interaction,
+        target_topic_id="NEW_TOPIC",
+        origin="import_bus",
     )
-    replay = await wired.global_bus.request(
-        PatchouliRoutes.INTERACTION_SUBMIT,
-        payload=payload,
-        identity_scope=scope,
-        participant=participant,
-        interaction_id="delayed_interaction",
-        requested_topic_id="topic_delayed",
-        timeout_seconds=0,
-    )
-    assert (first.state, replay.state) == ("pending", "pending")
 
     wired.access.gateway.close()
     with pytest.raises(AdmissionDeniedError) as auth_error:
         await wired.access.authenticate(agent_id="a1", workspace=MAIN)
-    assert auth_error.value.details["reason"] == "authentication_gateway_closed"
+    replay = await wired.global_bus.request(
+        PatchouliRoutes.INTERACTION_SUBMIT,
+        identity_scope=scope,
+        interaction=interaction,
+        target_topic_id="NEW_TOPIC",
+        origin="import_bus",
+    )
 
-    await wired.queue.start()
-    outcome = await wired.queue.wait(first.interaction_id, timeout=2)
-    assert outcome.state.value == "succeeded"
-    assert outcome.topic_id == "topic_delayed"
+    assert auth_error.value.details["reason"] == "authentication_gateway_closed"
+    assert (replay.topic_id, replay.appended) == (first.topic_id, False)
 
 
 @pytest.mark.asyncio

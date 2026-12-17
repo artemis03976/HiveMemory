@@ -13,7 +13,7 @@ related_contracts:
   - docs/contracts/routes-and-events.md
   - docs/contracts/mtp.md
   - docs/contracts/mcp.md
-last_reviewed: 2026-12-13
+last_reviewed: 2026-12-16
 ---
 
 # HiveMemory 项目总览
@@ -143,18 +143,22 @@ HiveMemory 不是通用 AGI，也不是已经完成的分布式 Agent 平台。�
 
 版本号与发布状态是两个不同事实。`pyproject.toml` 通过 setuptools dynamic metadata 读取规范代码版本，FastAPI/OpenAPI 与 `/health` 直接复用运行时版本，前端清单由 CI 一致性检查约束。版本目标判定与核对记录见 [v0.8.2 收尾审计](./archive/plans/v0.8.2-release-closeout-audit.md)。Python PEP 440 与 npm SemVer 对预发布后缀的规范化方式不同，因此当前门禁不发布预发布包。未来若需要 rc/beta，必须先为两种生态补充显式映射和构建产物校验，不能绕过一致性检查。
 
+`dev/memory-redesign` 分支上的版本（下文称开发线上的版本）只运行话题接收（第 5 节），主线与已经发布的版本不受影响。
+
 发布信息以 Git tag 为准。已落地的能力见[当前架构](./architecture/overview.md)，近期优先考虑什么见[路线图](./ROADMAP.md#近期工作)，计划是否可以实施见 [Plans](./plans/README.md)。
 
 ## 5. 当前已具备的能力
 
+记忆系统重设计开发线上的版本只装配话题接收：Controller 与 Import Bus 交回的每一轮写进话题时间线，话题路由、话题池与命名照常进行。中期记忆（检索、读取、管理与生命周期）、记忆生成、短期记忆的进展与沉淀，以及 Controller 的预检索都保留代码、不装配，经 MTP、MCP 与管理页调用这些能力时报错，模型预热与就绪检查也报错（[Patchouli 总览](./patchouli/README.md)、[安装与启动](./help/setup.md#48-记忆系统重设计开发线上的版本)）。下面各节列出的能力中，依赖这些部分的在开发线上的版本中不可用。
+
 ### 5.1 入口与对话
 
 - 任务请求的唯一注册入口：chat 与命令经两阶段认证登记为任务进程，以 `process_id` 标识；进程持有自己的 task 与输出通道，用户停止、交付方断连与系统关闭都由进程在自己的 task 中收尾；
-- 主动 chat：Gateway 决策后进入 PREPARE（解析 Profile、派生主线程并以它预检索、确认已有话题、CPU 分配中的附件与记忆编译），经 CPU 端口执行 Actor（当前为 Alice run），有输出时任务进程封口，经 root API 提交交互并等待应用，再追加会话；话题按需确定，新话题在第一次写入或交互应用时才建立；
+- 主动 chat：Gateway 决策后进入 PREPARE（解析 Profile、派生主线程并以它预检索、确认已有话题、CPU 分配中的附件与记忆编译），经 CPU 端口执行 Actor（当前为 Alice run），有输出时任务进程封口，经 root API 提交交互并等待它写进话题时间线，再追加会话；话题按需确定，新话题在第一次写入或提交交互时才建立；
 - ConversationSession 的创建、列表、重命名、删除与历史恢复；会话属于 Workspace，逐轮选择 Agent，Alice 从全量原文构建带工具减重与接力摘要的预算视图，Gateway 使用最近 N 轮；原文与压缩检查点仅在进程内保存；
 - SSE 流式 Agent run；
 - 全局系统指令的注册与解析：命令以命令终态结束、不进入普通 chat，当前不执行内置命令（[Gateway 全局命令](./gateway/commands.md)）；
-- Import Bus：外部 harness 一轮已结束交互的整轮导入（`POST /api/v1/import/turns`），经统一认证证明来源与参与的 Agent，共用封口后由系统经 root API 的提交交互（与主动 chat 共用，一轮一次 root 授权）完成查重、Gateway 话题路由与 Patchouli 感知提交（参与的 Agent 记为交互的发起者），交互应用完成后才确认，不检索记忆、不返回记忆上下文；外部 harness 写入记忆或读当前话题时，Import Bus 为进行中的一轮就地确定话题，每轮至多一次，这一轮回流时沿用该话题；仓库附带 Claude Code 与 Codex 合用的插件（`integrations/hivememory/`），其中的连接器在轮次结束与会话开始、结束时把会话记录中已结束的轮次导入，并把插件自身记忆工具的调用标为 SEARCH、READ、WRITE、UPDATE，避免取回或显式写入的内容被再提取；同一插件目录中还有 DeepSeek Harness 插件（`node/dsh/`）与 pi 扩展（`node/pi/`），两者共用 `node/core/`：dsh 插件经 dsh 的会话查询服务读取已结束的轮次导入，pi 扩展为 pi 的每一轮在会话记录中写下结束标记、据此导入已结束的轮次，规则相同；
+- Import Bus：外部 harness 一轮已结束交互的整轮导入（`POST /api/v1/import/turns`），经统一认证证明来源与参与的 Agent，共用封口后由系统经 root API 的提交交互（与主动 chat 共用，一轮一次 root 授权）完成归属查询、未知时的 Gateway 话题路由与提交（参与的 Agent 记为交互的发起者），这一轮写进话题时间线之后才确认，重发的同一轮按交互标识认出，不检索记忆、不返回记忆上下文；外部 harness 写入记忆或读当前话题时，Import Bus 为进行中的一轮就地确定话题，每轮至多一次，这一轮回流时沿用该话题；仓库附带 Claude Code 与 Codex 合用的插件（`integrations/hivememory/`），其中的连接器在轮次结束与会话开始、结束时把会话记录中已结束的轮次导入，并把插件自身记忆工具的调用标为 SEARCH、READ、WRITE、UPDATE，避免取回或显式写入的内容被再提取；同一插件目录中还有 DeepSeek Harness 插件（`node/dsh/`）与 pi 扩展（`node/pi/`），两者共用 `node/core/`：dsh 插件经 dsh 的会话查询服务读取已结束的轮次导入，pi 扩展为 pi 的每一轮在会话记录中写下结束标记、据此导入已结束的轮次，规则相同；
 - MCP 记忆访问：外部 harness 经 `POST /mcp` 的四个工具检索（`memory_search`）、读取（`memory_read`，也读 `topic:` 开头的话题句柄，得到话题的进展记录索引或一条的全文与原文，`topic:current` 读这个会话这一轮所在的话题）、写入（`memory_write`）与更新（`memory_update`）记忆；Claude Code 插件在会话压缩之后只注入会话最近一轮所在话题的句柄与一句读法，不推送记忆内容，agent 需要时自己读；每次工具调用以请求头中的接入身份与凭据经统一认证网关认证一次，得到的工作 actor 经操作入口的请求级提交进入 actor API、按访问登记逐次授权，不建进程；写入、更新与读 `topic:current` 在授权通过之后才经 Import Bus 为这一轮确定话题，写入与更新与主动链路共用同一意图登记与生成链路，返回 pending alias；Claude Code 与 Codex 的插件各以自己的 MCP 配置声明这个 MCP server，并以 `PreToolUse` hook 为写入、更新与读当前话题补上当前一轮的信息；dsh 不能在工具执行前改写参数，DeepSeek Harness 插件因此把四个工具注册为 dsh 原生工具，执行时经本端点调用，并以调用方会话的当前一轮补上轮次信息，pi 扩展同样自己注册这四个工具、只交给模型直接调用（[MCP 记忆访问](./contracts/mcp.md)）；插件另附 HiveMemory 使用手册 skill（`integrations/hivememory/skills/hivememory/`），引导 agent 主动检索、写入与修正记忆，Claude Code、Codex 与 pi 随插件加载，其他 harness 复制到自己的 skill 目录使用；
 - 外部 harness 的接入身份：每个外部 harness 在接入登记中有自己的 principal 与接入凭据（Claude Code 为 `harness:claude-code`，DeepSeek Harness 为 `harness:dsh`，Codex 为 `harness:codex`，pi 为 `harness:pi`），导入与 MCP 共用；能否声明保留的 `system` 由登记逐个限定；
 - Gateway 的话题路由、查询分析、请求取消、总超时和局部保守降级。
@@ -163,7 +167,8 @@ HiveMemory 不是通用 AGI，也不是已经完成的分布式 Agent 平台。�
 
 - MemoryAtom 的创建、查询、更新、删除、引用和反馈；
 - 以 SQLite 记录系统为真相的记忆存储，Qdrant 作为可随时重建的派生索引承担 Dense + Sparse 混合检索；
-- 活跃话题、语义缓冲、感知、生成和生命周期维护；
+- 话题时间线与话题池：每个 Workspace 一份只追加的交互原文，按交互标识核对重交，索引可以从原文重建，近期的话题池跨重启接续；新话题收到第一轮之后在后台命名；
+- 感知、生成和生命周期维护；
 - Raw Interaction、Transcript、Retrieval Evidence、Memory Version 等 artifact/provenance 基础；
 - MemoryCompiler 的统一检索上下文与 MTP READ 渲染；
 - 可查询、可取消、可观测的记忆生成任务。
@@ -219,7 +224,7 @@ Gateway 把原始入口消息投影为命令终态或稳定 `GatewayDecision`。
 
 ### 7.2 Patchouli
 
-Patchouli 拥有长期记忆、话题、Agent Profile、检索、感知、生成、生命周期和记忆任务。它为主动 chat 与 Import Bus 提供同一条交互提交队列（提交并等待应用）与话题的确认、建立，MTP 所需的长期记忆能力也由它通过公开路由提供。
+Patchouli 拥有长期记忆、话题、Agent Profile、检索、感知、生成、生命周期和记忆任务。它为主动 chat 与 Import Bus 提供同一个交互提交入口（交给话题线程，等待这一轮写进话题时间线）与话题的确认、建立，MTP 所需的长期记忆能力也由它通过公开路由提供。记忆系统重设计开发线上的版本中，Patchouli 只装配话题系统与 Agent Profile 存储，其余能力的代码保留、不装配。
 
 代码入口：`src/hivememory/patchouli/system.py`、`runtime/`、`application/`、`services/`、`control/`、`memory_library/`，以及由它拥有的 `src/hivememory/engines/{perception,generation,retrieval,lifecycle,artifacts,memory_compiler}/`。
 
@@ -249,11 +254,11 @@ Workspace 是与上述三个子系统同层的包，没有独立的生命周期�
 message
   -> Gateway PROCESS
   -> [命令终态（只解析，不执行）] 或 GatewayDecision
-  -> PREPARE：解析 Profile、派生主线程、以主线程预检索、确认已有话题、读取存储健康
+  -> PREPARE：解析 Profile、派生主线程、以主线程预检索（开发线上的版本不调用）、确认已有话题、读取存储健康
   -> 任务进程 CPU 分配（附件租借与编译、记忆编译、输入清单）
   -> Actor 执行：CPU 端口（当前为 Alice run）；新话题在第一次写入时建立
   -> 有输出时封口交互记录（InteractionPayload，含结局）
-  -> root API 提交交互并等待应用（没有写入的新话题在应用时建立）
+  -> root API 提交交互并等待它写进话题时间线（没有写入的新话题在提交时建立）
   -> 追加会话（话题取交互实际所在的话题）
   -> response + background memory tasks
 ```
@@ -268,8 +273,8 @@ message
   -> 统一认证网关（来源与参与的 Agent）+ 认证系统自身的 system
   -> Import Bus 编排（按外部会话串行；没有输出的轮次跳过）
   -> 共用封口函数 seal_interaction
-  -> root API 提交交互（一次 root 授权）：查重 -> 未确定话题时 Gateway PROCESS(PASSIVE_MEMORY) 只取话题路由
-       -> Patchouli interaction.submit -> 感知队列 -> 等待应用
+  -> root API 提交交互（一次 root 授权）：查这一轮的归属 -> 未知时 Gateway PROCESS(PASSIVE_MEMORY) 只取话题路由
+       -> Patchouli interaction.submit -> 话题线程 -> 等待写进话题时间线（已经写成的原样重交返回原结果）
   -> 按结局确认（accepted / duplicate / skipped）或交回连接器重发
 ```
 

@@ -237,7 +237,7 @@ class HiveMemorySystem:
             scheduler_stopped = self._scheduler_stopped
             completed_steps.append("scheduler.stop")
             # 认证网关已关闭，新的导入请求以 503 拒绝；这里只等待在途导入，
-            # 已接纳的交互由 Patchouli 停止时排空提交队列。
+            # 已交给话题线程的交互由 Patchouli 停止时等它们写完。
             import_bus_shutdown = await self._import_bus_service.shutdown()
             completed_steps.append("import_bus.shutdown")
             await self._process_service.shutdown()
@@ -269,9 +269,9 @@ class HiveMemorySystem:
             completed_steps.append("patchouli.stop")
             await self._gateway.stop()
             completed_steps.append("gateway.stop")
-            # 最终清理必须晚于 Patchouli Topic settlement/generation drain 与剩余消费者；
+            # 最终清理必须晚于 Patchouli 停止（等已交给话题线程的操作写完）与剩余消费者；
             # Alice 已卸载运行入口；workspace 继续保持
-            # 结算/失效订阅直到 Patchouli drain 完成，随后停止新读、取消订阅
+            # 结算/失效订阅直到 Patchouli 停止，随后停止新读、取消订阅
             # 并清理派生缓存（不触碰 canonical），最后收尾 AssetStore。
             self._workspace_read_view.close()
             completed_steps.append("workspace_read_view.close")

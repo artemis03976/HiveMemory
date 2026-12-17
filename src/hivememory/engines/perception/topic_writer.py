@@ -8,7 +8,8 @@
 
 命名：话题建立时标题是“新建话题”、摘要是第一轮的用户消息，用户消息为空或含糊时话题路由认不出
 它。命名读最先几轮的用户消息与每轮最后一条助手消息（各从开头截，不含工具调用与思考），写出标题与
-一句话摘要；两项交回前截断，因为路由菜单与话题列表直接展示它们。
+一句话摘要；两项交回前截断，因为路由菜单与话题列表直接展示它们。命名只读每轮的事件：一轮可以由
+后台唤醒等引发，没有用户消息时这一项为空。
 """
 
 from __future__ import annotations
@@ -23,6 +24,7 @@ from hivememory.core.models import (
     TURN_TEXT_MAX_CHARS,
     LogicalBlock,
     TopicProgressEntry,
+    TurnEvent,
     final_assistant_message,
     topic_excerpt,
     truncate_text,
@@ -92,9 +94,9 @@ class TopicWriter:
             raise ValueError("进展记录的正文为空")
         return text
 
-    async def write_name(self, interactions: Sequence[LogicalBlock]) -> tuple[str, str]:
-        """以话题最先 ``NAMING_TURN_LIMIT`` 轮写出 ``(标题, 摘要)``，交回的两项已经截断。"""
-        messages = self._naming_messages(interactions[:NAMING_TURN_LIMIT])
+    async def write_name(self, turns: Sequence[Sequence[TurnEvent]]) -> tuple[str, str]:
+        """以话题最先 ``NAMING_TURN_LIMIT`` 轮的事件写出 ``(标题, 摘要)``，交回的两项已经截断。"""
+        messages = self._naming_messages(turns[:NAMING_TURN_LIMIT])
         output = await self._complete_json(messages, _NamingOutput)
         title, summary = output.title.strip(), output.summary.strip()
         if not title or not summary:
@@ -135,10 +137,10 @@ class TopicWriter:
         ]
 
     @staticmethod
-    def _naming_messages(blocks: Sequence[LogicalBlock]) -> list[dict[str, str]]:
+    def _naming_messages(turns: Sequence[Sequence[TurnEvent]]) -> list[dict[str, str]]:
         """命名一次调用的消息：系统提示词，与列出这几轮的用户提示词。"""
         interactions = "\n\n".join(
-            _render_naming_turn(number, block) for number, block in enumerate(blocks, start=1)
+            _render_naming_turn(number, events) for number, events in enumerate(turns, start=1)
         )
         user_prompt = get_topic_naming_prompt_text("user_prompt").format(interactions=interactions)
         return [
@@ -147,11 +149,12 @@ class TopicWriter:
         ]
 
 
-def _render_naming_turn(number: int, block: LogicalBlock) -> str:
+def _render_naming_turn(number: int, events: Sequence[TurnEvent]) -> str:
     """命名材料中的一轮：截断之后的用户消息与最后一条助手消息，前面标上轮次号。"""
-    last_message = final_assistant_message(block.turn_events)
+    user_message = next((event.content for event in events if event.kind == "user_message"), "")
+    last_message = final_assistant_message(events)
     reply = f"[Assistant]: {truncate_text(last_message, TURN_TEXT_MAX_CHARS)}"
-    material = format_turn_material(truncate_text(block.user_message, TURN_TEXT_MAX_CHARS), [reply])
+    material = format_turn_material(truncate_text(user_message, TURN_TEXT_MAX_CHARS), [reply])
     return f"[Turn {number}]\n{material}"
 
 

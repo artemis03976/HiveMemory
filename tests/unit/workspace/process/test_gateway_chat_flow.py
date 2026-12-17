@@ -1,8 +1,8 @@
 """主动聊天任务进程的编排测试。
 
 被测边界：``TaskProcessService`` 注册入口与四阶段编排在命令短路、完成、取消与失败
-路径上的行为：PREPARE 的预检索与已有话题的确认、有输出时的交互提交与会话写入、提交前
-等待进行中的话题确定，以及各阶段停止的响应点。注册经真实认证网关认证执行者与系统的
+路径上的行为：PREPARE 的预检索与已有话题的确认、有输出时的交互提交与会话写入，以及
+各阶段停止的响应点。注册经真实认证网关认证执行者与系统的
 root 工作 actor（组合内显式登记）并返回进程句柄；系统阶段（Gateway、话题确认、交互
 提交）以 root scope 调用，预检索与随它记录的检索命中经真实操作入口以执行者授权；停止请求以 process_id 加 system
 的工作 actor 注入；Actor 阶段以测试 CPU 替换 Alice（总线上不注册 Alice 路由），
@@ -28,6 +28,7 @@ from hivememory.core.contracts.runtime_events import RuntimeEventType
 from hivememory.core.errors import (
     AssetNotReadyError,
     OperationDeniedError,
+    TopicConflictError,
 )
 from hivememory.core.models import (
     ActorIdentity,
@@ -52,7 +53,10 @@ from hivememory.core.protocol.gateway import (
 from hivememory.gateway.contracts import GatewayPublicRoutes
 from hivememory.gateway.errors import DesignatedTopicUnavailableError
 from hivememory.patchouli.contracts import PatchouliRoutes
-from hivememory.patchouli.contracts.errors import InteractionAdmissionUnavailableError
+from hivememory.patchouli.contracts.errors import (
+    InteractionAdmissionUnavailableError,
+    InteractionApplyUnavailableError,
+)
 from hivememory.patchouli.contracts.interaction_submission import InteractionSubmitResult
 from hivememory.workspace.contracts import CPUExecutionStatus, SubmitWriteIntentRequest
 from hivememory.workspace.contracts.errors import ActiveInteractionFinalizationError
@@ -219,18 +223,19 @@ def _memory_ref_atom(
     )
 
 
-def _assert_sealed_payload(payload, *, turn_events: list[TurnEvent]) -> None:
-    """完成的进程提交的交互记录逐字段等于 CPU 的执行结果与实际使用的附件。
+def _assert_sealed_interaction(interaction, *, turn_events: list[TurnEvent]) -> None:
+    """完成的进程提交的交互逐字段等于 CPU 的执行结果与实际使用的附件，参与者是执行者。
 
-    Gateway 的改写与价值预判不进入交互记录。
+    Gateway 的改写与价值预判不进入交互。
     """
-    assert payload.turn_events == [
+    assert interaction.turn_events == (
         *turn_events,
         TurnEvent(kind="assistant_message", sequence=3, content="完成"),
-    ]
-    assert payload.model_used == "glm-4"
+    )
+    assert (interaction.model_used, interaction.outcome) == ("glm-4", "completed")
+    assert interaction.identity == _actor()
     # 本测试未选择附件：附件编译的实际使用集合为空
-    assert payload.used_attachments == []
+    assert interaction.used_attachments == ()
 
 
 def _profile_route():
@@ -262,13 +267,16 @@ def _turn_bus(
 
 
 def _gated_submission(started: asyncio.Event, release: asyncio.Event):
-    """交互提交替身：开始后挂起，``release`` 置位后以应用成功结束，实际话题为请求的话题。"""
+    """交互提交替身：开始后挂起，``release`` 置位后写成，实际话题为提交的目标。"""
 
-    async def submit(*, interaction_id, requested_topic_id, **_kwargs):
+    async def submit(*, interaction, target_topic_id, **_kwargs):
         started.set()
         await release.wait()
         return InteractionSubmitResult(
-            interaction_id=interaction_id, state="succeeded", topic_id=requested_topic_id
+            interaction_id=interaction.interaction_id,
+            topic_id=target_topic_id,
+            appended=True,
+            new_topic=False,
         )
 
     return submit
@@ -399,7 +407,7 @@ async def test_model_prefetch_precedes_gateway_and_its_failure_does_not_affect_p
 
 @pytest.mark.asyncio
 async def test_completed_process_seals_interaction_payload() -> None:
-    """完成的进程：done 与提交的交互记录都来自 CPU 的执行结果，交互记录由进程封口、逐字段进入。"""
+    """完成的进程：done 与提交的交互都来自 CPU 的执行结果，交互由进程封口、逐字段进入。"""
     bus, stub = _turn_bus()
     turn_events = make_mtp_turn_events()
     cpu = ScriptedCPU(
@@ -414,7 +422,7 @@ async def test_completed_process_seals_interaction_payload() -> None:
     assert done["status"] == "completed"
     assert done["final_text"] == "完成"
     assert done["model_used"] == "glm-4"
-    _assert_sealed_payload(stub.submissions[0]["payload"], turn_events=turn_events)
+    _assert_sealed_interaction(stub.submissions[0]["interaction"], turn_events=turn_events)
 
 
 @pytest.mark.asyncio
@@ -488,7 +496,7 @@ async def test_streaming_done_omits_sealing_only_result_fields(
 @pytest.mark.asyncio
 async def test_completed_stream_uses_one_process_id_for_events_and_downstream_routes() -> None:
     """完成的流式进程：SSE 首个事件、finalizing 状态与 done 携带同一 process_id，
-    并以它作为交互提交的交互标识与 CPU 清单的 process_id。"""
+    并以它作为交互提交的交互标识与 CPU 清单的 process_id；交互的来源会话是这一轮的会话。"""
     bus, stub = _turn_bus()
     cpu = ScriptedCPU(
         events=[{"event": "token", "data": {"content": "完成"}}],
@@ -512,7 +520,10 @@ async def test_completed_stream_uses_one_process_id_for_events_and_downstream_ro
     assert events[-1]["event"] == "done"
     assert events[-1]["data"]["status"] == "completed"
     assert events[-1]["data"]["process_id"] == "process-complete"
-    assert [call["interaction_id"] for call in stub.submissions] == ["process-complete"]
+    assert [
+        (call["interaction"].interaction_id, call["interaction"].session_id)
+        for call in stub.submissions
+    ] == [("process-complete", events[0]["data"]["session_id"])]
     assert cpu.calls[0].manifest.process_id == "process-complete"
 
 
@@ -544,7 +555,8 @@ async def test_system_stages_run_with_root_scope_and_executor_is_explicit() -> N
     assert [call["identity_scope"] for call in stub.prepared_topics] == [_root_scope()]
     assert [hit["identity_scope"] for hit in stub.hits] == [_executor_scope()]
     assert [
-        (call["identity_scope"], call["participant"], call["origin"]) for call in stub.submissions
+        (call["identity_scope"], call["interaction"].identity, call["origin"])
+        for call in stub.submissions
     ] == [(_root_scope(), _actor(), "active_chat")]
 
 
@@ -585,7 +597,7 @@ async def test_process_without_pre_retrieval_still_completes(
 
     assert done_data(events)["status"] == CPUExecutionStatus.COMPLETED.value
     assert stub.retrievals == []
-    assert [call["participant"] for call in stub.submissions] == [_actor()]
+    assert [call["interaction"].identity for call in stub.submissions] == [_actor()]
 
 
 class _ExecutorAdmissionLostAtRetrieval:
@@ -655,7 +667,7 @@ async def test_existing_topic_is_determined_before_cpu_and_writes_dispatch_to_it
 async def test_new_topic_without_writes_is_created_by_submission() -> None:
     """Gateway 指向新话题且本轮没有写入：PREPARE 与 Actor 都不建立话题，清单不带话题。
 
-    提交携带 ``NEW_TOPIC``；done 与会话记录的是交互应用时建立的实际话题。
+    提交携带 ``NEW_TOPIC``；done 与会话记录的是交互写入时建立的实际话题。
     """
     decision = _decision_outcome(target_topic_id="NEW_TOPIC")
     bus, stub = _turn_bus(PatchouliTurnStub(new_topic_id="topic-created"), decision=decision)
@@ -668,86 +680,48 @@ async def test_new_topic_without_writes_is_created_by_submission() -> None:
 
     assert stub.prepared_topics == []
     assert cpu.calls[0].manifest.topic_id is None
-    assert [call["requested_topic_id"] for call in stub.submissions] == ["NEW_TOPIC"]
+    assert [call["target_topic_id"] for call in stub.submissions] == ["NEW_TOPIC"]
     assert done_data(events)["topic_id"] == "topic-created"
     turns = sessions.get(_workspace(), handle.session_id).turns
     assert [turn.topic_id for turn in turns] == ["topic-created"]
 
 
 @pytest.mark.asyncio
-async def test_submission_waits_for_topic_determination_left_running_by_cpu() -> None:
-    """CPU 返回时写入仍在为这一轮建立新话题：提交先等话题确定结束，再提交到这个话题。
-
-    不等待时提交读到空的派发话题，以 ``NEW_TOPIC`` 另建一个话题，交互与写入分落两处。
-    提交任务在交付 finalizing 之前已经开始，话题建立到这时才放行。
-    """
-    decision = _decision_outcome(target_topic_id="NEW_TOPIC")
-    bus, stub = _turn_bus(decision=decision)
-    install_intent_admission(bus)
-    entered, release = asyncio.Event(), asyncio.Event()
-
-    async def prepare_topic(**_kwargs):
-        entered.set()
-        await release.wait()
-        return "topic-created"
-
-    bus.unregister(PatchouliRoutes.PREPARE_TOPIC)
-    bus.register(PatchouliRoutes.PREPARE_TOPIC, prepare_topic)
-    writes: list[asyncio.Task] = []
-
-    async def leave_write_running(submit):
-        request = SubmitWriteIntentRequest(focus=WriteFocus(content="记住这一点"))
-        writes.append(asyncio.create_task(submit(request)))
-        await entered.wait()
-
-    cpu = ScriptedCPU(result=make_cpu_result(), operation_script=leave_write_running)
-    service, composition = await _service(bus, cpu)
-    handle = await _register(composition, service, "问题", process_id="process-pending-topic")
-    events = []
-    try:
-        async with asyncio.timeout(5):
-            async for event in service.run_process(handle):
-                events.append(event)
-                if event["event"] == "run_status" and event["data"]["status"] == "finalizing":
-                    release.set()
-    finally:
-        await asyncio.gather(*writes, return_exceptions=True)
-
-    assert [call["requested_topic_id"] for call in stub.submissions] == ["topic-created"]
-    assert done_data(events)["topic_id"] == "topic-created"
-
-
-async def _admission_unavailable(**_kwargs):
-    raise InteractionAdmissionUnavailableError(reason="capacity_rejected")
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("submit_state", "rejects_admission", "stage", "reason"),
+    ("submit_error", "stage", "reason", "error_class"),
     [
         pytest.param(
-            "succeeded",
-            True,
+            InteractionAdmissionUnavailableError(reason="capacity_rejected"),
             "interaction_admission",
             "capacity_rejected",
+            None,
             id="admission-unavailable",
         ),
-        pytest.param("failed", False, "interaction_apply", "apply_failed", id="apply-failed"),
-        pytest.param("pending", False, "interaction_apply", "queue_stopped", id="queue-stopped"),
+        pytest.param(
+            InteractionApplyUnavailableError(reason="storage_unavailable", error_class="OSError"),
+            "interaction_apply",
+            "storage_unavailable",
+            "OSError",
+            id="apply-unavailable",
+        ),
+        pytest.param(
+            TopicConflictError(details={"reason": "interaction_differs"}),
+            "interaction_apply",
+            "apply_failed",
+            "TopicConflictError",
+            id="apply-failed",
+        ),
     ],
 )
 async def test_unsuccessful_submission_keeps_turn_without_topic_and_fails_process(
-    submit_state, rejects_admission, stage, reason, caplog
+    submit_error, stage, reason, error_class, caplog
 ) -> None:
-    """交互没有应用成功：会话仍写入这一轮且话题为空，进程以交互提交错误失败，流式错误带它的码。
+    """交互没有写成：会话仍写入这一轮且话题为空，进程以交互提交错误失败，流式错误带它的码。
 
-    接纳被拒译为接纳阶段；应用失败、或队列停止使提交停在应用之前，译为应用阶段。
+    没有交给话题线程译为接纳阶段；交出后没能确认写成、或写入被拒，译为应用阶段并带上异常类名。
     """
     caplog.set_level(logging.WARNING, logger="hivememory.workspace.process.runner")
-    bus, _stub = _turn_bus(PatchouliTurnStub(submit_state=submit_state))
-    if rejects_admission:
-        bus.unregister(PatchouliRoutes.INTERACTION_SUBMIT)
-        bus.register(PatchouliRoutes.INTERACTION_SUBMIT, _admission_unavailable)
+    bus, _stub = _turn_bus(PatchouliTurnStub(submit_error=submit_error))
     sessions = ConversationSessionService(WorkspaceSessionConfig())
     service, composition = await _service(bus, sessions=sessions)
     handle = await _register(composition, service, "问题", process_id="process-submit-failed")
@@ -758,7 +732,11 @@ async def test_unsuccessful_submission_keeps_turn_without_topic_and_fails_proces
     turns = sessions.get(_workspace(), handle.session_id).turns
     assert [(turn.payload.reply_text, turn.topic_id) for turn in turns] == [("完成", None)]
     details = _logged_finalization_details(caplog)
-    assert (details["stage"], details["reason"]) == (stage, reason)
+    assert (details["stage"], details["reason"], details.get("error_class")) == (
+        stage,
+        reason,
+        error_class,
+    )
 
 
 class _AdmissionChangingAuthorizer:
@@ -858,7 +836,7 @@ async def test_stop_during_pre_retrieval_skips_topic_and_cpu_as_prepare_cancel()
     handle = await _register(composition, service, "问题", process_id="process-prepare")
 
     task = asyncio.create_task(collect_events(service, handle))
-    await retrieval_started.wait()
+    await asyncio.wait_for(retrieval_started.wait(), timeout=5)
     stop_result = service.cancel_process("process-prepare", actor=requestor)
     release_retrieval.set()
     events = await task

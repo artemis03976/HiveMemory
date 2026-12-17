@@ -15,7 +15,8 @@ code_paths:
   - src/hivememory/workspace/capability/root/topic.py
   - src/hivememory/workspace/capability/root/passive_routing.py
   - src/hivememory/patchouli/contracts/public_routes.py
-  - src/hivememory/patchouli/control/interaction_submission.py
+  - src/hivememory/patchouli/contracts/interaction_submission.py
+  - src/hivememory/patchouli/application/interaction_submission_service.py
   - integrations/hivememory/
   - integrations/.claude-plugin/marketplace.json
   - configs/workspace_actors.yaml
@@ -30,7 +31,7 @@ related_docs:
   - docs/workspace/authentication.md
   - docs/workspace/task-process.md
   - docs/gateway/analysis.md
-  - docs/patchouli/perception.md
+  - docs/patchouli/README.md
   - docs/patchouli/generation.md
   - docs/components/runtime-and-bus.md
   - docs/help/claude-code-plugin.md
@@ -45,14 +46,14 @@ related_plans:
   - docs/archive/plans/codex-plugin-integration.md
   - docs/archive/plans/pi-plugin-integration.md
   - docs/archive/plans/claude-code-wake-turns.md
-last_reviewed: 2026-12-14
+last_reviewed: 2026-12-16
 ---
 
 # Import Bus
 
-Import Bus 是外部 harness 对话回流 HiveMemory 的入口。harness 中的一轮交互结束后，连接器把这一轮的完整记录（用户消息、助手正文、思考、工具调用与结果）一次交给 Import Bus；Import Bus 用与任务进程相同的封口函数组装交互记录，经 root API 的提交交互一次完成查重、Gateway 话题路由、提交与等待应用，并在感知应用完成后才确认。第一个接入的 harness 是 Claude Code，连接器以插件形式位于 `integrations/hivememory/`（第 8 节）；第二个是 DeepSeek Harness（dsh），插件也在这个目录中（第 9 节）；Codex 与 Claude Code 合用这个插件目录（第 10 节），pi 的扩展同样在其中（第 11 节）。
+Import Bus 是外部 harness 对话回流 HiveMemory 的入口。harness 中的一轮交互结束后，连接器把这一轮的完整记录（用户消息、助手正文、思考、工具调用与结果）一次交给 Import Bus；Import Bus 用与任务进程相同的封口函数组装交互记录，经 root API 的提交交互一次完成归属查询、Gateway 话题路由、提交与等待写成，并在这一轮写进话题时间线之后才确认。话题时间线是 Patchouli 为每个 Workspace 保存交互原文的只追加记录：每一轮按交互标识记下它所在的话题，重发的同一轮能被认出（[Patchouli](../patchouli/README.md#34-话题时间线上的交互归属与话题池)）。第一个接入的 harness 是 Claude Code，连接器以插件形式位于 `integrations/hivememory/`（第 8 节）；第二个是 DeepSeek Harness（dsh），插件也在这个目录中（第 9 节）；Codex 与 Claude Code 合用这个插件目录（第 10 节），pi 的扩展同样在其中（第 11 节）。
 
-外部 harness 经 MCP 写入与更新记忆时，写入发生在一轮进行之中，需要这一轮最终所在的话题；agent 读当前话题 `topic:current` 时同样需要它。Import Bus 为此在写入或读当前话题时为这一轮确定话题并登记，这一轮结束回流时沿用已确定的话题（第 4.7 节）。
+外部 harness 经 MCP 写入与更新记忆时，写入发生在一轮进行之中，需要这一轮最终所在的话题；agent 读当前话题 `topic:current` 时同样需要它。Import Bus 为此在写入或读当前话题时为这一轮确定话题，Patchouli 记下这一轮的归属，这一轮结束回流时沿用已确定的话题（第 4.7 节）。
 
 Import Bus 只向记忆网络输入：它不检索记忆，也不向调用方返回记忆上下文，不运行 Alice、MTP、命令或回复生成，不经任务进程的注册入口，导入的轮次也不写入 ConversationSession（plugin 模式下会话归外部 harness 所有）。为话题路由读取候选话题属于 Gateway 的分析，不算读取记忆。Gateway 的调用模式仍名为 `PASSIVE_MEMORY`。
 
@@ -61,8 +62,8 @@ Import Bus 只向记忆网络输入：它不检索记忆，也不向调用方返
 ## 1. 为什么一次接收一整轮
 
 - **不返回记忆上下文，提前路由没有收益**：Import Bus 不在用户消息到达时返回任何上下文，在轮次中途路由只剩时序成本——harness 的 hook 只在少数节点触发，响应很快时模型的首条消息可能先于路由完成到达。在轮次结束处一次接收完整记录，Gateway 可以照常路由，服务端也不需要跨请求累积事件、按空闲或下一条用户消息封口。
-- **载荷与主动链路同形**：导入的交互记录与任务进程封口的交互记录由同一个函数产出，Patchouli 不区分来源即可感知、折叠与生成。
-- **确认等于已应用**：连接器只在得到确认后前进游标。若在提交被队列接纳时就确认，应用失败（例如提交指定的话题在应用前已退役或被删除）发生在确认之后，连接器不会重发，这一轮就丢失了；因此 Import Bus 等待感知应用完成才确认，应用失败时交回可重发的错误。
+- **载荷与主动链路同形**：导入的交互记录与任务进程封口的交互记录由同一个函数产出，Patchouli 不区分来源，收进同一条话题时间线。
+- **确认等于已写成**：连接器只在得到确认后前进游标。若在把这一轮交给 Patchouli 时就确认，之后的写入失败（例如话题存储读写出错）发生在确认之后，连接器不会重发，这一轮就丢失了；因此 Import Bus 等这一轮写进话题时间线才确认，没有写成时交回可重发的错误。
 
 ## 2. 边界与组成
 
@@ -70,17 +71,17 @@ Import Bus 只向记忆网络输入：它不检索记忆，也不向调用方返
 |:---|:---|:---|:---|
 | HTTP 入口 | `server/routers/import_bus.py`、`server/models/import_bus.py` | 请求体上限、请求校验、身份声明解析、经统一认证网关认证得到请求的工作 actor、错误映射 | 授权、编排 |
 | 应用服务 `ImportBusService` | `system/application/import_bus_service.py` | 导入（`import_turn`）与写入、读当前话题时确定话题（`place_turn`）：以系统自身的 principal 认证系统的 root 工作 actor，连同目标 Workspace、参与的 Agent 与 principal 标识委托编排器；关闭时转交 | 授权、跨请求的业务状态 |
-| 编排器 `ImportBusIngestor` | `system/services/import_bus/` | 按外部会话串行、推导 `interaction_id`、跳过没有输出的轮次、封口、登记已确定的话题、把提交的结局译为导入结果、观测事件、关闭时等待在途请求；导入一轮与为一轮确定话题各以系统的 root 工作 actor 调用一次 root API | 授权、查重、路由与等待（都在 root API 的方法内）、持有 scope 或提交队列、注册维护任务、检索、记忆存储、写入意图的登记与派发 |
-| root API `RootInteractionService` | `workspace/capability/root/interaction.py` | 提交交互：入口 root 授权一次，方法内查这一轮的进度（仍在应用的经 `.wait` 等待）、以 PASSIVE_MEMORY 路由待路由的一轮（续接时查收下上一轮的话题），再调用 `patchouli.public.interaction.submit` 提交并等待应用（参与者显式传递）；与任务进程共用 | 串行、登记、结局到导入结果的映射 |
-| root API `RootTopicService` | `workspace/capability/root/topic.py` | 为一轮确定话题：入口 root 授权一次，方法内查这一轮的进度、以 PASSIVE_MEMORY 路由，再经 `patchouli.public.topic.prepare` 确认或建立话题；与任务进程共用 | 编排、登记 |
-| 封口函数 `seal_interaction` | `core/protocol/sealing.py` | 两条链路共用：组装 `InteractionPayload` | 解析事件（只在感知层进行） |
-| Patchouli | 公开路由 `patchouli.public.interaction.submit` / `.status` / `.wait`、`patchouli.public.topic.prepare` | 提交队列、提交并等待应用、进度、应用、新话题的建立 | 导入的身份与重试策略 |
+| 编排器 `ImportBusIngestor` | `system/services/import_bus/` | 按外部会话串行、推导 `interaction_id`、跳过没有输出的轮次、封口、把提交结果译为导入结果、观测事件、关闭时等待在途请求；导入一轮与为一轮确定话题各以系统的 root 工作 actor 调用一次 root API | 授权、归属查询、路由与等待（都在 root API 的方法内）、持有 scope 或提交进度、登记归属、注册维护任务、检索、记忆存储、写入意图的登记与派发 |
+| root API `RootInteractionService` | `workspace/capability/root/interaction.py` | 提交交互：入口 root 授权一次，方法内经 `patchouli.public.topic.of_interaction` 查这一轮的归属，未知时才以 PASSIVE_MEMORY 路由（续接时查上一轮所在的话题），再调用 `patchouli.public.interaction.submit` 提交并等待写成（参与者显式传递）；与任务进程共用 | 串行、结果到导入结果的映射 |
+| root API `RootTopicService` | `workspace/capability/root/topic.py` | 为一轮确定话题：入口 root 授权一次，方法内查这一轮的归属，未知时以 PASSIVE_MEMORY 路由，再经 `patchouli.public.topic.prepare` 确认或建立话题；与任务进程共用 | 编排、登记归属 |
+| 封口函数 `seal_interaction` | `core/protocol/sealing.py` | 两条链路共用：组装 `InteractionPayload` | 解析事件 |
+| Patchouli | 公开路由 `patchouli.public.interaction.submit`、`patchouli.public.topic.of_interaction`、`patchouli.public.topic.prepare` | 确认并记下一轮的归属、把这一轮交给话题线程（Patchouli 中按交接顺序逐项执行全部话题读写的一条工作线程）写进话题时间线并等待结果、核对重交、新话题的建立与命名 | 导入的身份与重试策略 |
 | Python 连接器（Claude Code 与 Codex） | `integrations/hivememory/` | 读取会话记录、切分轮次、游标与重发；两个 harness 合用一个插件目录与公共骨架 | 服务端的查重与授权 |
 | DeepSeek Harness 插件 | `integrations/hivememory/node/dsh/` | 读取 dsh 会话的逻辑记录、切分轮次、水位与重发；注册记忆工具 | 服务端的查重与授权 |
 | pi 扩展 | `integrations/hivememory/node/pi/` | 注册记忆工具、为每一轮写结束标记、按待提交的轮次回流与重发 | 服务端的查重与授权 |
 | Node 公共部分 | `integrations/hivememory/node/core/`、`package.json` | dsh 插件与 pi 扩展共用的配置、MCP 调用与导入提交及结果分类、状态、日志与回声规则；包清单同时是 dsh bundle 与 pi 包 | harness 各自的轮次投影与触发 |
 
-编排器的状态只有串行门、在途计数与已确定话题的登记，都只在进程内。它只经 root API 调用 Gateway 与 Patchouli 的公开路由，不持有全局总线、任何子系统的 Runtime 或 Patchouli 的提交队列；组合根只注入 root API 的 `RootInteractionService` 与 `RootTopicService`（与任务进程共用同一实例，Gateway 请求时限注入在它们上面）、最近轮数（沿用 Gateway 配置）、等待应用的时限与观测 publisher。应用服务另由组合根注入认证网关与系统自身的 principal 及其 adapter，与任务进程的注册入口相同，不注入操作授权者。
+编排器的状态只有串行门与在途计数，都只在进程内；一轮已经确定的话题由 Patchouli 的话题系统记着，编排器不另存登记。它只经 root API 调用 Gateway 与 Patchouli 的公开路由，不持有全局总线或任何子系统的 Runtime；组合根只注入 root API 的 `RootInteractionService` 与 `RootTopicService`（与任务进程共用同一实例，Gateway 请求时限注入在它们上面）、最近轮数（沿用 Gateway 配置）、等待写成的时限与观测 publisher。应用服务另由组合根注入认证网关与系统自身的 principal 及其 adapter，与任务进程的注册入口相同，不注入操作授权者。
 
 ## 3. HTTP 入口
 
@@ -109,11 +110,11 @@ Import Bus 只向记忆网络输入：它不检索记忆，也不向调用方返
 
 | `status` | 含义 |
 |:---|:---|
-| `accepted` | 本次提交，且已经应用 |
-| `duplicate` | 此前已经提交，现已应用（含本次请求等到上一次提交应用完成） |
+| `accepted` | 这一轮本次写进话题时间线 |
+| `duplicate` | 这一轮此前已经写成，本次是原样重交 |
 | `skipped` | 该轮没有用户消息之外的事件，与任务进程一样不封口 |
 
-`topic_id` 原样取自 root API 提交交互的结局：这一轮已经应用时就是它实际所在的话题，不论是这次提交的还是此前已接纳的；`skipped` 的轮次没有提交，此前接纳的结局已超出提交队列保留窗口的重复轮次查不到话题，两者都为空。导入一侧不另做判断。话题标识只是句柄：连接器拿它构造话题句柄，在会话压缩之后写进指针（第 8.2 节）；agent 读这个句柄仍要经 MCP 的认证与 `memory.read` 授权。响应不带 Gateway 决定与记忆内容。失败的状态码与可重试性见第 5 节。
+`topic_id` 原样取自 root API 提交交互的结果：这一轮实际所在的话题，不论是这次写成的还是此前写成的；`skipped` 的轮次没有提交，`topic_id` 为空。导入一侧不另做判断。话题标识只是句柄：连接器拿它构造话题句柄，在会话压缩之后写进指针（第 8.2 节）；agent 读这个句柄仍要经 MCP 的认证与 `memory.read` 授权。响应不带 Gateway 决定与记忆内容。失败的状态码与可重试性见第 5 节。
 
 ## 4. 认证、授权与编排
 
@@ -121,9 +122,9 @@ Import Bus 只向记忆网络输入：它不检索记忆，也不向调用方返
 
 导入是 Agent action：server 用 `resolve_request_identity_claims(require_agent=True)` 把请求头的用户选择与请求体的 `agent_id` 解析为 (user, 具体 Agent) 声明，缺失 `agent_id` 返回 400（`request.agent_required`），显式给出保留的 `system` 返回 400（`request.agent_reserved`）；`X-Workspace-ID` 只接受 `main_workspace`，其他值返回 404。principal 取自请求头 `X-Principal-ID`，缺省返回 400（`request.principal_required`）；凭据取自 `Authorization: Bearer`。随后以请求声明的 principal、`import` adapter 与凭据经统一认证网关认证（`authenticate_request_actor`），得到请求的工作 actor：它证明请求来自哪个调用来源、交互的参与者是哪个 Agent，只在本次调用内使用；凭据由网关第一阶段核对，缺失或不一致以 403 `invalid_credential` 拒绝。连接器以 Claude Code 自己的接入登记 `harness:claude-code` 认证，与插件中的 MCP server 共用（[认证与访问登记](../workspace/authentication.md#1-两阶段认证)）；server 的 principal 只用于前端路由。认证前不组装 `IdentityScope`。请求头中的用户身份不做证明，沿用本地单用户部署的信任假设。
 
-导入与确定话题是系统级操作，执行者是系统，交互中的 Agent 只是参与者（[身份与授权](../workspace/identity-and-authorization.md#4-操作授权)）。应用服务以系统自身的 principal 经 `local` adapter 认证同一用户在参与者驻留 Workspace 的 `system`，得到系统的 root 工作 actor（[认证与访问登记](../workspace/authentication.md#5-系统自身的-principal)），交给编排器；应用服务只认证、不授权。编排器以这个工作 actor 调用 root API，由 root API 在方法入口以 `authorize_root` 对目标授权。system 驻留在参与者的 Workspace，root 授权因此同时确认目标就是参与者驻留的 Workspace，否则 root 方法在入口即以 `target_workspace_not_resident` 拒绝，先于查进度、路由与提交，交互不会落到参与者所在之外的 Workspace。actor 操作白名单不参与：导入提交的是已经在外部发生的交互，与任务进程封口后提交交互记录同类，不调用任何 actor 操作，因此白名单为空的 Agent 也能导入；保留的 `system` 作为参与者已由声明解析以 `request.agent_reserved` 拒绝。写入与读当前话题时确定话题（第 4.7 节）同样由系统执行，它只为这一轮选定话题；写入、更新与读取由 actor API 按请求的工作 actor 的白名单逐次授权，授权通过之后才确定话题。系统自身的 principal 未登记时以 403 `unknown_principal` 拒绝，该用户在这个 Workspace 没有 `system` 的访问记录时以 403 `actor_not_admitted` 拒绝。`authorize_root` 只在 root API 与任务进程中调用，系统自身的 principal 的使用位置也由架构测试锁定。
+导入与确定话题是系统级操作，执行者是系统，交互中的 Agent 只是参与者（[身份与授权](../workspace/identity-and-authorization.md#4-操作授权)）。应用服务以系统自身的 principal 经 `local` adapter 认证同一用户在参与者驻留 Workspace 的 `system`，得到系统的 root 工作 actor（[认证与访问登记](../workspace/authentication.md#5-系统自身的-principal)），交给编排器；应用服务只认证、不授权。编排器以这个工作 actor 调用 root API，由 root API 在方法入口以 `authorize_root` 对目标授权。system 驻留在参与者的 Workspace，root 授权因此同时确认目标就是参与者驻留的 Workspace，否则 root 方法在入口即以 `target_workspace_not_resident` 拒绝，先于查归属、路由与提交，交互不会落到参与者所在之外的 Workspace。actor 操作白名单不参与：导入提交的是已经在外部发生的交互，与任务进程封口后提交交互记录同类，不调用任何 actor 操作，因此白名单为空的 Agent 也能导入；保留的 `system` 作为参与者已由声明解析以 `request.agent_reserved` 拒绝。写入与读当前话题时确定话题（第 4.7 节）同样由系统执行，它只为这一轮选定话题；写入、更新与读取由 actor API 按请求的工作 actor 的白名单逐次授权，授权通过之后才确定话题。系统自身的 principal 未登记时以 403 `unknown_principal` 拒绝，该用户在这个 Workspace 没有 `system` 的访问记录时以 403 `actor_not_admitted` 拒绝。`authorize_root` 只在 root API 与任务进程中调用，系统自身的 principal 的使用位置也由架构测试锁定。
 
-编排器不持有 `IdentityScope`：root API 在方法入口授权得到的 scope 只在那一次调用内经公共路由到达 Gateway 与 Patchouli，不写入记录、事件或后台任务；一轮导入与一次确定话题各授权一次，查进度、路由、提交与等待都在同一次方法调用内沿用这个 scope。已确定话题的登记命中时直接返回、不经 root API：登记项只由此前经过 root 授权的请求写入，键由同一 principal 与参与者推导。提交经 root API 的提交交互进行，它把参与的 Agent 显式交给 `patchouli.public.interaction.submit`：Patchouli 以 scope 作归属（目标 Workspace），以参与者作交互的发起者。访问模型见[身份与授权](../workspace/identity-and-authorization.md)，访问登记的匹配规则见[认证与访问登记](../workspace/authentication.md#2-两类访问登记)。随仓库发布的 `configs/workspace_actors.yaml` 为 `default` 用户在 `main_workspace` 登记了 `claude_code` 的精确记录，`allowed_operations` 为 `memory.read`、`memory.search`、`memory.write` 与 `memory.update`，供 MCP 工具使用；导入与确定话题不读取白名单，不受它影响。精确记录优先于用户级记录，这个 Agent 不继承用户级的 `memory.run` 与 `agent.call`：MCP 入口不提供这两项操作。
+编排器不持有 `IdentityScope`：root API 在方法入口授权得到的 scope 只在那一次调用内经公共路由到达 Gateway 与 Patchouli，不写入记录、事件或后台任务；一轮导入与一次确定话题各授权一次，查归属、路由、提交与等待都在同一次方法调用内沿用这个 scope。一轮已经确定的话题由 Patchouli 按交互标识记着，回流时同样由 root API 在授权之后查到，编排器不经 root API 取用任何归属。提交经 root API 的提交交互进行，它把参与的 Agent 显式交给 `patchouli.public.interaction.submit`：Patchouli 以 scope 作归属（目标 Workspace），以参与者作交互的发起者。访问模型见[身份与授权](../workspace/identity-and-authorization.md)，访问登记的匹配规则见[认证与访问登记](../workspace/authentication.md#2-两类访问登记)。随仓库发布的 `configs/workspace_actors.yaml` 为 `default` 用户在 `main_workspace` 登记了 `claude_code` 的精确记录，`allowed_operations` 为 `memory.read`、`memory.search`、`memory.write` 与 `memory.update`，供 MCP 工具使用；导入与确定话题不读取白名单，不受它影响。精确记录优先于用户级记录，这个 Agent 不继承用户级的 `memory.run` 与 `agent.call`：MCP 入口不提供这两项操作。
 
 ### 4.2 编排顺序
 
@@ -132,60 +133,57 @@ Import Bus 只向记忆网络输入：它不检索记忆，也不向调用方返
 推导 interaction_id
 持串行门（user, Agent, source, external_conversation_id）
   关闭中？ -> 503 shutting_down
-  没有输出              -> skipped（不查进度）
-  话题来源：已确定话题 -> 该话题（第 4.7 节）；否则一轮待路由的导入（第 4.5 节）
+  没有输出              -> skipped（不提交）
   seal_interaction -> InteractionPayload
   root API 的提交交互（origin import_bus，参与者，时限 apply_wait_seconds；目标不符在入口拒绝）
-    查进度 succeeded / unknown -> 此前已接纳
-           pending             -> 等待应用（第 4.6 节），等待的结果作为结局
-           failed / 未提交      -> （待路由时）Gateway PASSIVE_MEMORY
-                                  -> patchouli.public.interaction.submit：提交并等待应用
-  接纳被拒 -> 503 queue_unavailable；Gateway 可恢复异常 -> 503 gateway_unavailable（登记都保留）
-  调用返回 -> 取走已确定话题的登记
-  结局 -> accepted / duplicate / apply_pending / apply_failed（第 4.6 节）
+    查这一轮的归属 已知 -> 以该话题为目标（第 4.4、4.7 节）
+                   未知 -> Gateway PASSIVE_MEMORY（第 4.5 节）
+    -> patchouli.public.interaction.submit：交给话题线程，等待写成（第 4.6 节）
+  结果 appended=true -> accepted；appended=false -> duplicate
+  失败 -> 503 gateway_unavailable / capacity_rejected / topic_storage_unavailable / apply_pending / shutting_down，
+          422 workspace.topic.conflict，或 500 import_bus.apply_failed（第 5 节）
 ```
 
 ### 4.3 交互标识与串行
 
-`interaction_id` 是 `import_` 加上对（principal、user、Agent、`source`、`external_conversation_id`、`external_turn_id`）规范化 JSON 序列取 SHA-256 的前 32 位十六进制。同一轮重发得到同一标识，队列据此幂等；principal 是连接器声明、经凭据核对的接入来源（Claude Code 为 `harness:claude-code`），user 与 Agent 取自显式的参与者（请求认证通过的 actor），代表不同用户或 Agent 的连接器因此不会撞号；前缀把它与任务进程的 `process_id` 及其他来源的标识分开。执行导入的 `system` 不进入推导，标识不随执行者变化。
+`interaction_id` 是 `import_` 加上对（principal、user、Agent、`source`、`external_conversation_id`、`external_turn_id`）规范化 JSON 序列取 SHA-256 的前 32 位十六进制。同一轮重发得到同一标识，话题时间线据此认出重交；principal 是连接器声明、经凭据核对的接入来源（Claude Code 为 `harness:claude-code`），user 与 Agent 取自显式的参与者（请求认证通过的 actor），代表不同用户或 Agent 的连接器因此不会撞号；前缀把它与任务进程的 `process_id` 及其他来源的标识分开。执行导入的 `system` 不进入推导，标识不随执行者变化。
 
-编排器按参与者的（user、Agent）与（`source`、`external_conversation_id`）持 `KeyedSerialGate`（[运行时与总线](../components/runtime-and-bus.md#5-keyedserialgate)），门内完成封口与一次 root 提交，其中依次是进度查询、Gateway、提交与等待应用。同一外部会话的并发请求（例如两个 hook 同时触发补发）因此按到达顺序处理，后到的请求看到前一个的结果；串行门持有到应用完成，同一外部会话的下一轮路由时，上一轮新建的话题已经建立，可以成为候选话题与续接目标。不同外部会话互不阻塞。串行键只用于进程内排序，不参与授权。
+编排器按参与者的（user、Agent）与（`source`、`external_conversation_id`）持 `KeyedSerialGate`（[运行时与总线](../components/runtime-and-bus.md#5-keyedserialgate)），门内完成封口与一次 root 提交，其中依次是归属查询、Gateway（归属未知时）、提交与等待写成。同一外部会话的并发请求（例如两个 hook 同时触发补发）因此按到达顺序处理，后到的请求看到前一个的结果；串行门持有到写成或等待到期，同一外部会话的下一轮路由时，上一轮新建的话题已经建立，可以成为候选话题与续接目标。不同外部会话互不阻塞。串行键只用于进程内排序，不参与授权。
 
-### 4.4 进度查询与重发
+### 4.4 归属查询与重发
 
-查重先于路由，在 root API 的提交交互内部进行，以 Patchouli 的交互状态查询 `patchouli.public.interaction.status` 为准，它返回 `InteractionStatus | None`：未被接纳时为空；接纳后为 `pending`、`succeeded`（附实际所在的话题，`NEW_TOPIC` 已解析）、`failed` 或 `unknown`（接纳过但结局已超出队列的保留窗口）。
+查重先于路由，在 root API 的提交交互内部进行：方法先经 `patchouli.public.topic.of_interaction` 查这一轮的归属。Patchouli 回答这一轮已经确认的话题（写入或读当前话题时确定、还没写成），或已经写进时间线的话题，都没有时为空。查到话题只说明这一轮归属已定，不代表这一轮已经写成。
 
-| 进度 | 处理 |
+| 归属 | 处理 |
 |:---|:---|
-| `succeeded` 或 `unknown` | 返回此前已接纳的结局，导入返回 `duplicate`，不调用 Gateway |
-| `pending` | 只继续等待应用，不再路由与提交（第 4.6 节） |
-| `failed` | 重新路由，以同一 `interaction_id` 再次提交 |
-| 未被接纳 | 已确定话题则以该话题提交，否则路由并提交 |
+| 未知 | Gateway 路由，以路由的目标提交，写成返回 `accepted` |
+| 已确认、还没写成 | 以确认的话题提交，不调用 Gateway，写成返回 `accepted` |
+| 已经写成 | 以原话题提交，不调用 Gateway；时间线认出是原样重交，返回 `duplicate`，不新增 |
 
-没有输出的轮次在查进度之前就返回 `skipped`：它从不提交，同一轮重发时同样没有输出，不必查进度。
+不论哪种情况都提交完整的一轮，是否已经收下只由话题时间线判断：它按 `interaction_id` 比较整份交互，相同即原样重交，返回首次写成时的话题；不同则保留首次收下的一轮，以冲突拒绝（第 5 节）。路由的目标不参与比较，重发时即使路由结果变了也不算冲突。没有输出的轮次在查归属之前就返回 `skipped`：它从不提交，同一轮重发时同样没有输出。
 
-已应用与仍在应用的轮次不再调用 Gateway：Gateway 的结果写入载荷，重新路由可能得到不同载荷而被队列判为冲突。应用失败的轮次是例外：提交队列允许终态未成功的交互以同一标识重新提交，载荷可以不同（重新路由后的新目标话题），新提交以递增的尝试号作为工作项标识；等待中与已成功的交互仍按原规则幂等（[运行时与总线](../components/runtime-and-bus.md#33-interaction-submission)）。
+已有归属的轮次不再调用 Gateway：重新路由可能得到另一个话题。等待到期之后重发时，前一次交出的操作仍在话题线程上执行，这一次排在它之后：前一次写成就返回 `duplicate`，确实没写成才追加。已经写成的归属来自磁盘上的时间线，服务在确认送达之前重启过，重发仍能认出已经写成的一轮；确认过、还没写成的归属只在进程内（第 13 节）。
 
 ### 4.5 Gateway 路由、封口与提交
 
-- **Gateway**：编排器交给 root API 一轮待路由的导入（`PassiveTurnRouting`），由 root API 在方法内以 `PASSIVE_MEMORY` 模式调用 `gateway.public.process`，消息为该轮的用户消息，时限为 `gateway.workflow.default_request_timeout_ms`。`session_turns` 取请求中 `recent_turns` 的最后 `gateway.context_preparation.session_turn_limit` 轮；最近一轮带 `external_turn_id` 时，编排器推导它的 `interaction_id`，它在写入或读当前话题时已确定话题、尚未回流时直接取该话题，否则把这个交互标识交给 root API，由方法在路由前经 `patchouli.public.topic.of_interaction` 查收下它的话题，写入该轮的 `topic_id`。回答它的是话题日志，而不是进程内的提交队列：日志记着每一轮的交互标识，后端在两轮之间重启过也查得到；只在进程内的记录重启后就没了，用户消息为空的一轮会因此新建话题，而不是续接。连接器的回流可能晚于下一轮的写入到达，此时上一轮只有已确定的话题。话题路由失败，或这一轮的用户消息为空（外部 harness 中被后台通知、子 Agent 交回等唤醒的续作）时，Gateway 不交给模型判断，续接上一轮仍在候选中的话题，否则新建话题（[Gateway 分析](../gateway/analysis.md#3-topic-router只做选择)）。Import Bus 只使用决定中的 `target_topic_id`，它来自话题路由；Gateway 在这一模式下不运行查询分析，每个导入轮次至多只有话题路由一次模型调用，决定中的意图与检索计划是不检索的默认值，Import Bus 不调用检索。导入一侧不在入口作任何价值判断，交互记录不因入口判断被丢弃。
+- **Gateway**：编排器交给 root API 一轮待路由的导入（`PassiveTurnRouting`），由 root API 在方法内以 `PASSIVE_MEMORY` 模式调用 `gateway.public.process`，消息为该轮的用户消息，时限为 `gateway.workflow.default_request_timeout_ms`。`session_turns` 取请求中 `recent_turns` 的最后 `gateway.context_preparation.session_turn_limit` 轮；最近一轮带 `external_turn_id` 时，编排器推导它的 `interaction_id` 交给 root API，由方法在路由前经 `patchouli.public.topic.of_interaction` 查上一轮所在的话题，写入该轮的 `topic_id`，Gateway 按自己的候选规则用它续接。上一轮已经写成时，回答取自话题时间线，后端在两轮之间重启过也查得到；连接器的回流可能晚于下一轮的写入到达，此时上一轮只有写入时确认过的归属，同样查得到。连接器无需保存或回传话题。话题路由失败，或这一轮的用户消息为空（外部 harness 中被后台通知、子 Agent 交回等唤醒的续作）时，Gateway 不交给模型判断，续接上一轮仍在候选中的话题，否则新建话题（[Gateway 分析](../gateway/analysis.md#3-topic-router只做选择)）。Import Bus 只使用决定中的 `target_topic_id`，它来自话题路由；Gateway 在这一模式下不运行查询分析，每个导入轮次至多只有话题路由一次模型调用，决定中的意图与检索计划是不检索的默认值，Import Bus 不调用检索。导入一侧不在入口作任何价值判断，交互记录不因入口判断被丢弃。
 - **封口**：以补上序号 0 用户消息事件后的轮次事件、`outcome` 与 `model_used` 调用 `seal_interaction`；Import Bus 不携带附件，`used_attachments` 为空。Gateway 决定不进入交互记录。
-- **提交**：root API 的提交交互调用 `patchouli.public.interaction.submit`，`origin` 为 `import_bus`，参与者为请求认证通过的 Agent；目标为 `NEW_TOPIC` 时，感知以这一轮的用户消息建立新话题（标题“新建话题”，摘要是这条消息），这一轮应用之后由 Patchouli 读回复为它命名，后续路由凭命名写下的标题与摘要认出它（[短期记忆](../architecture/short-term-memory.md)第 4.7 节）。用户消息为空的续作新建的话题，在命名之前没有描述。已确定话题的轮次以该话题的真实 id 提交：新话题在确定话题时已经以这一轮的用户消息建立，回流应用之后同样命名。提交按话题生成排序键，导入与主动链路落到同一话题时由同一个排序键保证先后。
+- **提交**：root API 的提交交互调用 `patchouli.public.interaction.submit`，`origin` 为 `import_bus`，参与者为请求认证通过的 Agent；目标为 `NEW_TOPIC` 时，话题系统在写入这一轮时建立新话题：话题标识由交互标识推出，标题是“新建话题”，摘要是这一轮的用户消息。这一轮写成之后，Patchouli 在后台以话题最初至多三轮为它命名，后续路由凭命名写下的标题与摘要认出它；没有配置模型时不命名（[Patchouli](../patchouli/README.md#34-话题时间线上的交互归属与话题池)）。用户消息为空的续作新建的话题，在命名之前没有描述。已确定话题的轮次以该话题的真实 id 提交：新话题在确定话题时已经以这一轮的用户消息建立，回流写成之后同样命名。同一话题上各轮的先后按话题线程实际写入的顺序排定，导入与主动链路落到同一话题时也是如此。
 
-### 4.6 等待应用与确认
+### 4.6 等待写成与确认
 
-提交与等待在同一次 root 调用内：`patchouli.public.interaction.submit` 接纳交互后等待它应用，最多等待 `import_bus.apply_wait_seconds`；这一轮已被接纳、仍在应用时，root API 改以 `patchouli.public.interaction.wait` 等待同样的时限。编排器在串行门内等待这次调用返回，把结局译为导入结果：
+提交与等待在同一次 root 调用内：`patchouli.public.interaction.submit` 把这一轮交给话题线程，等它写进话题时间线，最多等待 `import_bus.apply_wait_seconds`；时限从交给话题线程时起算，包含排在其他操作之后等候执行的时间。编排器在串行门内等待这次调用返回，把结果译为导入结果：
 
-- 本次提交且应用成功：发出 `import.turn.accepted`，返回 `accepted`；
-- 此前已接纳且已应用（含这次等到上一次提交应用完成），或结局已超出保留窗口：发出 `import.turn.duplicate`，返回 `duplicate`；
-- 仍为 `pending`（等待超时）：返回 503（`import_bus.unavailable`，reason `apply_pending`）；重发时查到仍在应用，只继续等待；
-- `failed`：返回 500（`import_bus.apply_failed`）；重发时重新路由并再次提交。
+- 本次写成（`appended` 为真）：发出 `import.turn.accepted`，返回 `accepted`；
+- 此前已经写成、本次是原样重交（`appended` 为假）：发出 `import.turn.duplicate`，返回 `duplicate`；
+- 等待到期：返回 503（`import_bus.unavailable`，reason `apply_pending`）。交出的操作不随等待结束而撤回，仍会执行到底；没有可供轮询的任务，重发时由时间线核对是否已经收下；
+- 其他失败按第 5 节分类。
 
-等待的代价是每次导入多等一次应用。应用之后的命名与写进展记录不在应用内、也不占用话题，折叠只在一次性生成沉淀时、在生成任务里进行，导入不等它们（[短期记忆](../architecture/short-term-memory.md#44-折叠)第 4.4 节）。同一话题的下一轮只在话题正被沉淀等待接纳或被删除占着时排队，超过 `apply_wait_seconds` 时以 503 `apply_pending` 交回，重发时只继续等待。已接纳的交互在等待时查不到属于契约违约，root API 以 `RuntimeError` 原样传播。
+等待的代价是每次导入多等一次写入：追加原文并提交索引。写成之后的命名在话题线程之外调用模型，不在等待之内，导入不等它。话题线程逐项执行，一次慢的磁盘操作会推迟排在后面的导入，也会推迟其他 Workspace 的话题读写。
 
 ### 4.7 写入与读当前话题时确定话题
 
-外部 harness 经 MCP 写入、更新与读 `topic:current` 时，一轮还在进行，这一轮所在的话题在 Import Bus 中提前确定：MCP 入口在 actor API 授权之后经回调调用 `ImportBusService.place_turn`，它与导入共用串行门和交互标识的推导，经 root API 的为一轮确定话题确认或建立话题，并按交互标识登记；这一轮回流时以登记的话题提交、不再路由。这时建立的新话题以这一轮的用户消息作摘要，要到这一轮回流应用之后才命名，在那之前别的会话的路由与这条写入的材料读到的都是这条消息。流程、登记、迟到的写入与失败见[短期记忆](../architecture/short-term-memory.md#5-一轮交互属于哪个话题)第 5 节。
+外部 harness 经 MCP 写入、更新与读 `topic:current` 时，一轮还在进行，这一轮所在的话题在 Import Bus 中提前确定：MCP 入口在 actor API 授权之后经回调调用 `ImportBusService.place_turn`，它与导入共用串行门和交互标识的推导，经 root API 的为一轮确定话题先查这一轮已有的归属，未知时以与导入相同的输入路由，再经 `patchouli.public.topic.prepare` 确认或建立话题。确认的归属由 Patchouli 的话题系统按交互标识记着，这一轮回流时 root API 查到它，以该话题提交、不再路由；这一轮已经写成之后才到达的写入，同样查到它实际所在的话题。这时建立的新话题以这一轮的用户消息作摘要，要到这一轮回流写成之后才命名，在那之前别的会话的路由读到的都是这条消息。确定话题的可重试失败以第 5 节的同一组原因交给发起写入或读取的调用方，不记为导入推迟。归属的确认、话题池与重启后的行为见 [Patchouli](../patchouli/README.md#34-话题时间线上的交互归属与话题池)。
 
 ## 5. 失败分类与 HTTP 映射
 
@@ -203,16 +201,19 @@ Import Bus 只向记忆网络输入：它不检索记忆，也不向调用方返
 | 服务端接入登记缺少系统自身的 principal | 403 | `workspace.admission_denied` / `unknown_principal` | 保留游标，停止；与连接器自己的 principal 未登记同一原因，排查时两条登记都要核对 |
 | 认证网关已关闭 | 503 | `workspace.admission_denied` / `authentication_gateway_closed` | 保留游标，稍后重发 |
 | Gateway 整体抛出可恢复异常 | 503 | `import_bus.unavailable` / `gateway_unavailable` | 保留游标，稍后重发 |
-| 提交队列容量已满或已停止 | 503 | `import_bus.unavailable` / `queue_unavailable` | 保留游标，稍后重发 |
-| 已提交、等待应用超时 | 503 | `import_bus.unavailable` / `apply_pending` | 保留游标，重发时继续等待 |
-| 编排器已开始关闭 | 503 | `import_bus.unavailable` / `shutting_down` | 保留游标，稍后重发 |
-| 已提交、应用失败 | 500 | `import_bus.apply_failed` | 有限次重发，重发时重新路由并再次提交 |
+| 话题线程上未完成的操作已达上限，这一轮没有交出 | 503 | `import_bus.unavailable` / `capacity_rejected` | 保留游标，稍后重发 |
+| 话题存储读写失败、目录被占用或写入结果不明 | 503 | `import_bus.unavailable` / `topic_storage_unavailable` | 保留游标，稍后重发 |
+| 已交给话题线程、等待到期 | 503 | `import_bus.unavailable` / `apply_pending` | 保留游标，重发时由时间线核对是否已经收下 |
+| 编排器或话题线程已开始关闭 | 503 | `import_bus.unavailable` / `shutting_down` | 保留游标，稍后重发 |
+| 同一 `interaction_id` 已经写成另一份不同的交互 | 422 | `workspace.topic.conflict` / `interaction_differs` | 写入拒绝记录，前进；首次收下的一轮保持不变 |
+| 与环境无关、重发也不会改变的失败（例如目标话题不存在） | 500 | `import_bus.apply_failed` | 有限次重发，之后写入拒绝记录 |
 | 契约违约、程序错误 | 500 | `server.internal_error` | 有限次重发 |
 
-- Gateway 各决策步骤的失败由 Gateway 自身兜底，照常返回一个决定，导入按兜底结果继续。只有 Gateway 整体抛出的超时与明确的只读依赖故障（`TimeoutError`、`GatewayTimeoutError`、`StorageOfflineError`、`StorageReadError`、`ResourceUnavailableError`）才转为 `gateway_unavailable`：导入没有用户在等待，稍后重发可以得到正常的结果。查重、路由与提交在同一次 root 调用内，编排器对这次调用整体判断，其中抛出的这些异常都按这一原因交回。未知异常、授权拒绝与取消原样传播。
-- Patchouli 提交路由在队列容量已满或已停止时抛出 `InteractionAdmissionUnavailableError`，Import Bus 转为 `queue_unavailable`；队列没有接管这次提交，以同一 `interaction_id` 重发不会形成重复交互。
+- Gateway 各决策步骤的失败由 Gateway 自身兜底，照常返回一个决定，导入按兜底结果继续。只有 Gateway 整体抛出的超时与明确的依赖故障（`TimeoutError`、`GatewayTimeoutError`、`StorageOfflineError`，以及话题线程与话题存储之外的 `ResourceUnavailableError`）才转为 `gateway_unavailable`：导入没有用户在等待，稍后重发可以得到正常的结果。查归属、路由与提交在同一次 root 调用内，编排器对这次调用整体判断：话题线程的拒绝与话题存储的故障来自导入自己对话题的查询与提交，先于 Gateway 认出，分别交回 `capacity_rejected`（或 `shutting_down`）与 `topic_storage_unavailable`；Gateway 读取候选话题失败时自行降级，不会把存储异常交到这里。未知异常、授权拒绝与取消原样传播。
+- Patchouli 提交路由分两种情况报告没能写成。这一轮还没有交给话题线程（未完成的操作已达上限，或正在停止接收）时以 `InteractionAdmissionUnavailableError` 拒绝，Import Bus 转为 `capacity_rejected` 或 `shutting_down`，以同一 `interaction_id` 重发不会形成重复交互。已经交出、没能确认写成时以 `InteractionApplyUnavailableError` 交回：等待到期转为 `apply_pending`，存储读写失败、目录被占用或写入结果不明转为 `topic_storage_unavailable`。写入结果不明时不能假定没有写成，重发时由话题存储按原文恢复索引后核对。存储故障与这一轮的内容无关，所以走 503 让连接器保留游标，而不是 500 的有限次重发：否则一次磁盘故障会让这一轮被记为拒绝。
+- 话题时间线证实同一 `interaction_id` 对应不同的交互时，`TopicConflictError` 原样交回，以 422 `workspace.topic.conflict`（reason `interaction_differs`）返回；这是这一轮内容本身的问题，连接器记下拒绝后继续。话题的其他冲突与目标话题不存在都转为 `import_bus.apply_failed`，不透露话题。
 - `PASSIVE_MEMORY` 返回命令结果视为契约错误，root API 以 `RuntimeError` 原样传播，不转为可重试错误。
-- 503 的 `reason` 只在白名单内公开（`gateway_unavailable`、`queue_unavailable`、`apply_pending`、`shutting_down`）；异常正文不进入响应。公共错误模型见[错误模型](../contracts/error-model.md)。
+- 503 的 `reason` 只在白名单内公开（`gateway_unavailable`、`capacity_rejected`、`topic_storage_unavailable`、`apply_pending`、`shutting_down`），422 的话题冲突只公开 `interaction_differs`；异常正文不进入响应。公共错误模型见[错误模型](../contracts/error-model.md)。
 
 ## 6. 关闭与观测
 
@@ -225,10 +226,10 @@ ActorAuthenticationGateway.close      新的导入请求以 503 拒绝
   -> GlobalMaintenanceScheduler.stop
   -> ImportBusService.shutdown        等待在途导入结束
   -> ……
-  -> Patchouli.stop                   排空提交队列
+  -> Patchouli.stop                   等已交给话题线程的操作写完
 ```
 
-编排器关闭时先标记关闭：认证网关关闭之前已通过认证、在关闭后才到达编排器的请求，以及在串行门外等待的请求，都以 503 `shutting_down` 拒绝（不发出 `import.turn.deferred`）；每个会话正在门内处理的请求继续完成，包括等待应用的时间，受 Gateway 请求时限与 `apply_wait_seconds` 约束。确定话题与导入共用串行门与在途计数，关闭时同样被拒绝或等待。已确定话题的登记只在进程内，不持久化。提交队列此时仍在运行，已提交的轮次因此能得到确认；Import Bus 不排空队列，队列由 Patchouli 停止时排空。`shutdown()` 返回 `{"waited_requests": n}`（开始关闭时的在途请求数），System 把它放进 `system.stopped` 与 `system.stop_failed` 的 `import_bus_shutdown` 字段。Import Bus 没有维护任务，不向调度器注册，也没有启动步骤。
+编排器关闭时先标记关闭：认证网关关闭之前已通过认证、在关闭后才到达编排器的请求，以及在串行门外等待的请求，都以 503 `shutting_down` 拒绝（不发出 `import.turn.deferred`）；每个会话正在门内处理的请求继续完成，包括等待写成的时间，受 Gateway 请求时限与 `apply_wait_seconds` 约束。确定话题与导入共用串行门与在途计数，关闭时同样被拒绝或等待。确认过、还没写成的归属只在 Patchouli 的进程内，不持久化。话题线程此时仍在运行，已交出的轮次因此能得到确认；Import Bus 不等话题线程，Patchouli 停止时等全部已交出的操作写完，包括等待到期、调用方已经离开的操作。`shutdown()` 返回 `{"waited_requests": n}`（开始关闭时的在途请求数），System 把它放进 `system.stopped` 与 `system.stop_failed` 的 `import_bus_shutdown` 字段。Import Bus 没有维护任务，不向调度器注册，也没有启动步骤。
 
 ### 6.2 运行时事件
 
@@ -238,14 +239,14 @@ ActorAuthenticationGateway.close      新的导入请求以 503 拒绝
 
 | 事件 | 时机 | 附加内容 |
 |:---|:---|:---|
-| `import.turn.accepted` | 本次提交应用完成后 | `topic_id`（实际所在的话题）、`outcome`、`is_new_topic`（这一轮已确定话题时取它是否新建，否则取本次提交是否请求建立新话题） |
-| `import.turn.duplicate` | 已应用的轮次重发，或重发等到上一次提交应用完成 | reason `interaction_already_accepted` |
+| `import.turn.accepted` | 本次写成之后 | `topic_id`（实际所在的话题）、`outcome`、`is_new_topic`（这次写入时是否新建了话题；写入或读当前话题时已经建立的话题为否） |
+| `import.turn.duplicate` | 已经写成的轮次原样重交 | reason `interaction_already_accepted` |
 | `import.turn.skipped` | 没有输出的轮次 | reason `no_output` |
-| `import.turn.deferred` | 可重试或应用失败的推迟（severity `warning`） | reason `gateway_unavailable`、`queue_unavailable`、`apply_pending` 或 `apply_failed`；`error_class` 只有异常类型名 |
+| `import.turn.deferred` | 提交中可重试的失败或 `apply_failed`（severity `warning`） | reason 为第 5 节 503 的原因之一（`gateway_unavailable`、`capacity_rejected`、`topic_storage_unavailable`、`apply_pending`、`shutting_down`）或 `apply_failed`；`error_class` 只有异常类型名 |
 
 事件发布失败不改变导入结果，事件也不能替代 HTTP 响应决定业务成功（[路由与事件](../contracts/routes-and-events.md)）。
 
-确定话题本身不发出 `import.turn.*`，只在 debug 级别记录一行日志：来源、`interaction_id`、确定的话题与是否新建，不记录正文；写入落在哪个话题由这次写入的 `memory.task.*` 给出（`topic_id` 与 `pending_alias`）。它在 MCP 工具调用的 trace 中执行，引起的 Gateway 路由与新建话题的事件归入那一次工具调用（[MCP 记忆访问](../contracts/mcp.md#7-观测)）。
+确定话题本身不发出 `import.turn.*`，只在 debug 级别记录一行日志：来源、`interaction_id` 与确定的话题，不记录正文；写入落在哪个话题由这次写入的 `memory.task.*` 给出（`topic_id` 与 `pending_alias`）。它在 MCP 工具调用的 trace 中执行，引起的 Gateway 路由与新建话题的事件归入那一次工具调用（[MCP 记忆访问](../contracts/mcp.md#7-观测)）。
 
 ## 7. 配置
 
@@ -254,9 +255,9 @@ ActorAuthenticationGateway.close      新的导入请求以 503 拒绝
 | 键 | 默认值 | 作用 |
 |:---|---:|:---|
 | `max_request_bytes` | `8388608`（8 MiB） | 单次导入请求体的字节上限，超出返回 413 |
-| `apply_wait_seconds` | `30` | 提交后等待感知应用完成的时限，超时返回 503 `apply_pending` |
+| `apply_wait_seconds` | `30` | 等待这一轮写进话题时间线的时限，从交给话题线程时起算、包含排队等候的时间，超时返回 503 `apply_pending` |
 
-Gateway 请求时限（`gateway.workflow.default_request_timeout_ms`，默认 8000）与最近轮数（`gateway.context_preparation.session_turn_limit`，默认 3）沿用 Gateway 配置。随仓库发布的 `configs/config.yaml` 不含 `import_bus` 段，按默认值运行。连接器的 HTTP 时限固定为 60 秒，覆盖默认的 Gateway 时限与等待时限之和；调大这两项时需要保持在连接器时限之内，否则连接器先超时并按可重试错误重发，重发时服务端查到仍在应用而继续等待。
+Gateway 请求时限（`gateway.workflow.default_request_timeout_ms`，默认 8000）与最近轮数（`gateway.context_preparation.session_turn_limit`，默认 3）沿用 Gateway 配置。随仓库发布的 `configs/config.yaml` 不含 `import_bus` 段，按默认值运行。连接器的 HTTP 时限固定为 60 秒，覆盖默认的 Gateway 时限与等待时限之和；调大这两项时需要保持在连接器时限之内，否则连接器先超时并按可重试错误重发，重发的操作排在前一次之后，由时间线核对是否已经收下。
 
 ## 8. Claude Code 连接器
 
@@ -539,33 +540,33 @@ pi 的会话记录是一棵树：条目以 `id` 与 `parentId` 相连，`/tree` 
 ## 12. 设计不变量
 
 - Import Bus 不检索记忆、不返回记忆上下文，不运行 Alice、MTP、命令或回复生成，不写入 ConversationSession；`PASSIVE_MEMORY` 只能得到 Gateway 决定。导入结果只带回这一轮所在话题的标识，读话题的内容要经 MCP 的认证与授权。
-- 确认只在感知应用成功之后：`accepted` 与 `duplicate` 都表示这一轮已经应用，应用失败或等待超时都不确认。
-- 查重先于路由：已应用或仍在应用的轮次不再调用 Gateway；只有应用失败的轮次重新路由，并以同一 `interaction_id` 再次提交。没有输出的轮次直接跳过，不查进度。
-- 已确定话题的轮次回流时以该话题提交、不调用 Gateway，写入与读当前话题用的就是这一轮所在的话题；登记在提交被接纳后才取走。这一轮已经应用后才到达的写入沿用它实际所在的话题，不重新路由。
-- 确定话题与导入对同一轮推导出同一个 `interaction_id`，在同一把串行门内按到达顺序处理；确定话题只读取候选话题与交互进度，不读取记忆。
-- 同一（user、Agent、`source`、外部会话）内按到达顺序处理，串行门持有到应用完成；不同外部会话不被一把全局锁串行化。
+- 确认只在写成之后：`accepted` 与 `duplicate` 都表示这一轮已经写进话题时间线，没有写成或等待到期都不确认。
+- 查重先于路由：已有归属（已确认或已写成）的轮次不再调用 Gateway；是否已经收下由话题时间线按 `interaction_id` 比较整份交互判断，原样重交返回 `duplicate`，内容不同以冲突拒绝。没有输出的轮次直接跳过，不查归属。
+- 已确定话题的轮次回流时以该话题提交、不调用 Gateway，写入与读当前话题用的就是这一轮所在的话题；确认的归属由 Patchouli 记到这一轮写成为止。这一轮已经写成后才到达的写入沿用它实际所在的话题，不重新路由。
+- 确定话题与导入对同一轮推导出同一个 `interaction_id`，在同一把串行门内按到达顺序处理；确定话题只读取候选话题与这一轮的归属，不读取记忆。
+- 同一（user、Agent、`source`、外部会话）内按到达顺序处理，串行门持有到写成或等待到期；不同外部会话不被一把全局锁串行化。
 - `interaction_id` 只由认证结果与外部标识推导，同一轮重发不变。
 - 导入与确定话题由系统经 root API 以 root 授权执行，各调用一次 root 方法、授权一次，应用服务只认证、不授权；目标只能是参与者驻留的 Workspace，不检查参与者的白名单；交互的发起者是参与的 Agent；`IdentityScope` 只在一次 root API 调用内、工作 actor 只在一次请求的调用链内使用。
-- 写入与读当前话题时确定话题发生在 actor API 授权之后：被拒的写入与读取不路由、不建立话题，也不触发池满时的退役。
+- 写入与读当前话题时确定话题发生在 actor API 授权之后：被拒的写入与读取不路由、不建立话题，也不改变话题池。
 - 交互记录由共用的 `seal_interaction` 产出，与任务进程的交互记录同形，只以事件表达交互内容；Gateway 决定不进入交互记录，也不得删除原始交互。
-- 编排器不持有提交队列、不注册维护任务；关闭时只等待在途请求，不排空队列。
+- 编排器不持有提交进度、不登记归属、不注册维护任务；关闭时只等待在途请求，已交给话题线程的操作由 Patchouli 停止时等它们写完。
 - RuntimeEvent 不携带正文，发布失败不改变结果。
 - 连接器只在得到确认，或判定这一轮不可重试并写入拒绝记录之后前进游标；hook 不做网络请求，不阻塞 Claude Code 与 Codex：Claude Code 压缩之后的指针只读连接器状态。dsh 插件的水位遵循同一规则，事件监听只做本地工作，不阻塞 dsh。pi 扩展的待提交列表同样只在确认或写入拒绝记录之后移出一轮；结束标记写在会话记录中，网络提交在后台进行，会话关闭时的等待有上限。
 - 同一外部会话的轮次按发生的先后提交：服务端按到达顺序处理，无法从中还原原始先后，所以由连接器保证。Python 连接器把同一会话的几份会话记录按开始时间依次同步，较早一份还有没提交的轮次时不提交较晚的；dsh 插件与 pi 扩展的状态本来就按会话保存，按轮次在会话中的先后提交。
 
 ## 13. 已知限制
 
-- 查重依赖 Patchouli 提交队列的进程内记录，终态记录有保留上限：确认送达之前服务重启，或超出保留窗口后重发，会形成重复的交互。
+- 写入或读当前话题时确认、还没写成的归属只在进程内：确认之后、回流之前服务重启，回流时重新路由，可能落到与写入不同的话题。
 - 话题路由失败时续接上一轮的兜底，会把用户恰在故障期间换了话题的轮次归入旧话题。
-- 超过请求体上限的一轮以 413 整轮跳过；提交队列的终态工作记录保存完整的编码载荷，工具输出很大时占用可观的内存。
+- 超过请求体上限的一轮以 413 整轮跳过。
 - 工具结果可能包含密钥、令牌等凭据：连接器不筛选，原文随交互 Artifact 持久化，截断后的结果进入生成转写；提取提示词要求不把凭据写入记忆。
 - 请求头中的用户身份不做证明，只适用于本地单用户部署；接入凭据是本地共享密钥，插件页安装时生成并写进 harness 一侧的 Windows 用户环境变量，同一用户运行的程序都能读到；后端环境变量中的凭据修改经重启生效。
 - 回声标记依赖 Claude Code 的工具调用命名规则：规则变化时标记静默失效，回声恢复，表现为重复记忆；`PreToolUse` 的 matcher 写的也是这些调用名，同样失效，写入与更新以缺少轮次信息被拒绝，读 `topic:current` 读不到。
-- 已确定话题的轮次始终没有回流（连接器长期不可用，或 hook 未运行时模型编造了轮次信息）时，登记留到进程重启，写入或读当前话题时建立、没有接收交互的话题由话题扫描按没有材料的话题结束。
+- 已确定话题的轮次始终没有回流（连接器长期不可用，或 hook 未运行时模型编造了轮次信息）时，确认的归属留到进程重启；写入或读当前话题时建立、没有接收交互的话题保留为空话题，随话题池满被换出。
 - 后台运行的子代理在会话开启下一轮之后（用户发出下一条消息，或 agent 被唤醒）才写入时，写入落在那时的当前一轮：`PreToolUse` 的输入只给出会话当时的当前一轮。dsh 的子 Agent 同样落在顶层会话那时最近的一轮。
-- 第一次写入要等一次 Gateway 路由；同一外部会话的上一轮仍持有串行门等待应用时，还要等它完成。
+- 第一次写入要等一次 Gateway 路由；同一外部会话的上一轮仍持有串行门等待写成时，还要等它完成。
 - 压缩之后的指针只指向会话最近一轮所在的话题，一个会话交替在两个话题上时，压缩之后只看到最近的那个；话题已退役或被删除时读指针得到的是过期说明，下一轮导入后话题标识才更新。注入只保证交到模型手里，不保证模型会去读。只有 Claude Code 的连接器在压缩之后注入：Codex、pi 与 dsh 的连接器不注入，它们的 agent 只能拉取（读 `topic:current` 或话题句柄）。
-- Claude Code 中一次 Monitor 调用可能多次唤醒 agent，每次唤醒都是一轮，续接在同一话题中，交互数随之增加。后台任务运行很久、上一轮的话题已经退役或被删除时，唤醒之后的续作新开一个话题，它的第一轮没有用户消息，命名之前没有描述，这一轮应用之后由 Patchouli 读回复为它命名。派生会话的第一轮只凭交接说明路由，可能落进别的会话的话题。
+- Claude Code 中一次 Monitor 调用可能多次唤醒 agent，每次唤醒都是一轮，续接在同一话题中，交互数随之增加。后台任务运行很久、上一轮的话题已经不在候选中（换出了话题池）时，唤醒之后的续作新开一个话题，它的第一轮没有用户消息，命名之前没有描述，这一轮写成之后由 Patchouli 为它命名。派生会话的第一轮只凭交接说明路由，可能落进别的会话的话题。
 - 宿主附加的块只按连接器的表去掉：宿主新附加、尚未加入表的块随用户消息导入，进入话题路由与生成材料；表更新之前已经导入的轮次不改写。
 - Claude Code 的会话记录有时只记下同一条消息并行发出的多个调用中最后一个的结果，其余调用以没有结局的形式导入，生成材料中缺少这些结果；连接器无法补回会话记录没有保存的内容。
 - 连接器依赖 Claude Code 未公开承诺的会话记录格式；本地记录中的思考多数只有签名，连接器只能转交有正文的部分。唤醒条目的识别依赖 `turnOrigin` 的取值与子 Agent 交回的 `origin.handbackReportText`，字段变化或旧版本不写 `turnOrigin` 时，唤醒之后的续作不再单独成轮、不会导入。30 分钟无新条目即按中断结束的规则，会把等待权限确认超过 30 分钟、恰逢其他会话唤醒补发的一轮按中断提交，之后写入的内容不再导入。连接器在 Linux（WSL）与 Windows 原生上实际运行过，Windows 上的文件锁以持续重试取得。
@@ -598,18 +599,18 @@ pi 的会话记录是一棵树：条目以 `id` 与 `parentId` 相连，`/tree` 
 - 服务与编排：[`system/application/import_bus_service.py`](../../src/hivememory/system/application/import_bus_service.py)、[`system/services/import_bus/`](../../src/hivememory/system/services/import_bus/)（`ingestor.py`、`models.py`、`errors.py`、`events.py`）；装配见 [`system/assembler.py`](../../src/hivememory/system/assembler.py)，停止顺序见 [`system/system.py`](../../src/hivememory/system/system.py)；
 - 授权：[`workspace/authorization.py`](../../src/hivememory/workspace/authorization.py) 的 `authorize_root`；root API 的提交交互：[`workspace/capability/root/interaction.py`](../../src/hivememory/workspace/capability/root/interaction.py)，为一轮确定话题：[`workspace/capability/root/topic.py`](../../src/hivememory/workspace/capability/root/topic.py)，两者共用的被动路由：[`workspace/capability/root/passive_routing.py`](../../src/hivememory/workspace/capability/root/passive_routing.py)；
 - 封口：[`core/protocol/sealing.py`](../../src/hivememory/core/protocol/sealing.py)；
-- Patchouli 公开路由与提交队列：[`patchouli/contracts/public_routes.py`](../../src/hivememory/patchouli/contracts/public_routes.py)、[`patchouli/contracts/interaction_submission.py`](../../src/hivememory/patchouli/contracts/interaction_submission.py)、[`patchouli/application/interaction_submission_service.py`](../../src/hivememory/patchouli/application/interaction_submission_service.py)、[`patchouli/control/interaction_submission.py`](../../src/hivememory/patchouli/control/interaction_submission.py)；
+- Patchouli 公开路由与交互提交：[`patchouli/contracts/public_routes.py`](../../src/hivememory/patchouli/contracts/public_routes.py)、[`patchouli/contracts/interaction_submission.py`](../../src/hivememory/patchouli/contracts/interaction_submission.py)、[`patchouli/application/interaction_submission_service.py`](../../src/hivememory/patchouli/application/interaction_submission_service.py)；话题系统见 [Patchouli](../patchouli/README.md#34-话题时间线上的交互归属与话题池)；
 - 配置：[`config/import_bus.py`](../../src/hivememory/config/import_bus.py)；访问登记：[`configs/workspace_actors.yaml`](../../configs/workspace_actors.yaml)；
 - 连接器（Claude Code 与 Codex）：[`integrations/hivememory/`](../../integrations/hivememory/)、[`integrations/.claude-plugin/marketplace.json`](../../integrations/.claude-plugin/marketplace.json)；dsh 插件与 pi 扩展：[`integrations/hivememory/package.json`](../../integrations/hivememory/package.json)、[`integrations/hivememory/node/`](../../integrations/hivememory/node/)（`dsh/`、`pi/` 与共用的 `core/`）。
 
 测试：
 
-- 编排（跳过、路由输入与续接、结局到导入结果的映射与重发、导入结果带回这一轮所在的话题、失败分类、串行、事件脱敏、关闭，为一轮确定话题、回流沿用与登记的保留、以已确定的话题续接与迟到的写入）：`tests/unit/system/services/import_bus/test_ingestor.py`；输入模型、动词与交互标识：`tests/unit/system/services/import_bus/test_models.py`；
+- 编排（跳过、路由输入与续接、提交结果到导入结果的映射与重发、导入结果带回这一轮所在的话题、失败分类、串行、事件脱敏、关闭，为一轮确定话题、回流沿用确认的归属、以已确定的话题续接与迟到的写入）：`tests/unit/system/services/import_bus/test_ingestor.py`；输入模型、动词与交互标识：`tests/unit/system/services/import_bus/test_models.py`；
 - HTTP 入口（principal 与凭据、声明、准入、响应带回话题、413 在解析前判定、503/500 映射）：`tests/unit/server/routers/test_import_bus.py`、`tests/unit/server/test_error_handlers.py`；
-- root 授权与调用位置、系统自身的 principal 的使用位置：`tests/unit/workspace/test_access.py`、`tests/unit/architecture/test_access_boundaries.py`；提交交互（查重先于路由、仍在应用的只等待、失败后重新路由、续接上一轮的话题、路由失败不提交）：`tests/unit/workspace/capability/root/test_interaction.py`；为一轮确定话题（已应用返回实际所在的话题、应用中不返回话题）：`tests/unit/workspace/capability/root/test_topic.py`；root 方法只接受 `system`、目标不是驻留 Workspace 时先于路由拒绝：`tests/integration/workspace/test_root_api_authorization.py`；
-- 封口：`tests/unit/core/protocol/test_seal_interaction.py`；提交队列的状态、等待与失败后重交：`tests/unit/patchouli/control/test_interaction_submission.py`；提交并等待应用的结局、进度与等待：`tests/unit/patchouli/application/test_submission_services.py`；
+- root 授权与调用位置、系统自身的 principal 的使用位置：`tests/unit/workspace/test_access.py`、`tests/unit/architecture/test_access_boundaries.py`；提交交互（已知归属不再路由、仍提交整轮，未知时以 PASSIVE_MEMORY 路由，续接上一轮的话题，路由失败不提交）：`tests/unit/workspace/capability/root/test_interaction.py`；为一轮确定话题（已知归属直接返回，未知时路由后确认，按 Gateway 的决定确认或建立）：`tests/unit/workspace/capability/root/test_topic.py`；root 方法只接受 `system`、目标不是驻留 Workspace 时先于路由拒绝：`tests/integration/workspace/test_root_api_authorization.py`；
+- 封口：`tests/unit/core/protocol/test_seal_interaction.py`；交给话题线程、交接被拒与交出后没能确认写成的区分、冲突与目标缺失原样传出：`tests/unit/patchouli/application/test_submission_services.py`；重启后的重发不再路由、同一轮并发提交只新增一次、路由不同不算冲突而内容不同算、其他 Workspace 看不到这一轮：`tests/integration/patchouli/test_workspace_interaction_retry.py`；
 - 装配与关闭：`tests/unit/system/application/test_api_services.py`、`tests/unit/system/test_hivememory_system.py`、`tests/unit/system/test_lifecycle.py`；配置：`tests/unit/system/test_config_agent_runtime.py`；
-- 真实队列与感知的协作、交互的发起者是参与者、系统自身的 principal 未登记与目标不是参与者驻留的 Workspace 时的拒绝：`tests/integration/system/test_import_bus_submission.py`；经 MCP 写入后回流落在写入派发的话题：`tests/integration/system/test_mcp_memory_access.py`；离线 E2E：`tests/e2e/system/test_import_turns.py`；
+- 经真实话题线程写进时间线只收下一次、新话题以用户消息作摘要、交互的发起者是参与者，系统自身的 principal 未登记与目标不是参与者驻留的 Workspace 时在路由前拒绝：`tests/integration/system/test_import_bus_submission.py`；经 MCP 写入后回流落在写入派发的话题：`tests/integration/system/test_mcp_memory_access.py`；离线 E2E：`tests/e2e/system/test_import_turns.py`；
 - 用户消息中宿主附加的块（表中从行首开始的完整块去掉，代码块、粘贴的内容、行内提及与表外的标签保留）：`tests/unit/connectors/test_user_message.py`；
 - 连接器（含唤醒开启的一轮与它的用户消息、由人发出的消息去掉宿主附加的块、子 Agent 交回的事件、上一轮提交之后的续作单独提交、回声标记、`PreToolUse` 的轮次信息与之后的导入一致、读取只在读 `topic:current` 时补上轮次信息、插件声明与 hooks matcher 和常量一致、principal、缺省 Agent、凭据变量与 hook 的解释器变量和插件服务一致、按 harness 取凭据、会话记录写明的结局、确认带回的话题记为最近所在的话题与旧状态文件的读回、压缩之后的 `SessionStart` 只注入指针、不发网络请求，其他来源与没有话题时不输出，会话标识与文件名不同时登记时记下，同一会话的几份会话记录按开始时间依次提交、较早一份没提交完时不提交较晚的、被阻塞的不挡住较晚的）：`tests/unit/connectors/test_claude_code_reader.py`、`tests/unit/connectors/test_claude_code_hooks.py`、`tests/unit/connectors/test_sync.py`；Codex（轮次切分、用户消息的拼接与去掉宿主附加的块、事件映射、回声标记与结局、根轮的取得、`PreToolUse` 的输出与子 Agent 归属（含根线程换文件续写之后）、读取只在读 `topic:current` 时补上轮次信息、扩展长度前缀、清单与插件服务的登记一致、hook 经启动脚本选择解释器、唤醒当前会话记录时先提交同一线程更早的会话记录、补发全部会话时一个线程停下不挡住其他线程、登记时记下没有处理的会话结构）：`tests/unit/connectors/test_codex_reader.py`、`tests/unit/connectors/test_codex_hooks.py`；
 - dsh 插件（轮次投影、回声标记与结局、写入与读当前话题时的轮次信息与之后的导入一致、水位与补发）：`integrations/hivememory/node/test/dsh-*.test.js`；事件种类是导入接受的，principal、缺省 Agent 与凭据变量和插件服务登记的一致，包清单的入口与 bundle 配置存在、补丁指向的使用手册 skill 目录存在：`tests/unit/connectors/test_deepseek_harness_plugin.py`；

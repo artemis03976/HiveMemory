@@ -112,13 +112,15 @@ class MemoryPerceptionConfig(BaseModel):
     topic_dir: str = Field(
         default=".hivememory/topics",
         description=(
-            "短期话题日志所在的目录，每个话题一个只追加的文件，话题因此跨过重启与崩溃；"
-            "相对路径按工作目录解析"
+            "话题时间线的根目录，每个 Workspace 一个子目录，原文只追加，话题因此跨过重启与崩溃；"
+            "根目录下留有旧版本的话题日志时拒绝启动；相对路径按工作目录解析"
         ),
     )
     max_resident_topics: int = Field(
         default=5,
-        description=("每个 Workspace 同时驻留的话题数；建新话题时池满，最久没用的话题先沉淀再退役"),
+        description=(
+            "每个 Workspace 话题池的容量；池满时最久没有确认过的话题移出候选，仍留在时间线上"
+        ),
     )
     engine: PerceptionEngineConfig = Field(default_factory=PerceptionEngineConfig)
 

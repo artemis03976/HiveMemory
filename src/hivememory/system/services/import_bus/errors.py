@@ -1,12 +1,20 @@
 """Import Bus 的失败分类。
 
-导入在交互应用完成之后才确认。Gateway 整体抛出的可恢复异常、提交队列
-拥塞与等待应用超时都以可重试错误交回连接器，稍后重发；连接器据此保留
-游标、按顺序积压。交互在应用时失败另作一类：重发会重新路由并再次提交，
-但失败可能反复出现，连接器按服务器内部错误有限次重试后放弃这一轮。
+导入在交互写进话题时间线之后才确认。可重试的失败以 ``ImportBusUnavailableError`` 交回连接器，
+连接器保留游标、按顺序稍后重发，原因区分：
 
-契约违约与程序错误不属于可重试失败——它们代表系统被错误组装或下游破坏
-了公共契约，重发只会重复失败，因此原样向上抛出。
+- ``gateway_unavailable``：Gateway 整体抛出可恢复异常，这一轮还没有路由；
+- ``capacity_rejected``：话题线程上未完成的操作已达上限，这一轮没有交出；
+- ``topic_storage_unavailable``：话题存储读写失败、目录被占用或写入结果不明。这些故障与这一轮的
+  内容无关，不能让连接器按服务器错误有限重试后放弃这一轮；
+- ``apply_pending``：这一轮已经交给话题线程，等待到期。交出的操作仍会执行到底，重发时由时间线
+  核对是否已经收下；没有可供轮询的任务；
+- ``shutting_down``：服务正在关闭。
+
+同一交互标识对应不同的交互是已经证实的输入冲突，原样以 ``TopicConflictError`` 交回（HTTP 422），
+连接器记下拒绝后继续。与环境无关、重发也不会改变的失败（例如目标话题不存在）以
+``ImportBusApplyFailedError`` 交回，连接器按服务器内部错误有限次重试后放弃这一轮。契约违约与
+程序错误原样向上抛出。
 """
 
 from __future__ import annotations
@@ -18,21 +26,25 @@ from hivememory.core.errors import (
     ResourceUnavailableError,
     StorageOfflineError,
     StorageReadError,
+    StorageWriteError,
 )
 from hivememory.core.protocol.gateway import GatewayTimeoutError
+from hivememory.patchouli.contracts.errors import (
+    InteractionAdmissionUnavailableError,
+    InteractionApplyUnavailableError,
+)
 
 ImportUnavailableReason = Literal[
-    "gateway_unavailable", "queue_unavailable", "apply_pending", "shutting_down"
+    "gateway_unavailable",
+    "capacity_rejected",
+    "topic_storage_unavailable",
+    "apply_pending",
+    "shutting_down",
 ]
 
 
 class ImportBusUnavailableError(DomainError):
-    """这次导入暂时无法完成，连接器保留游标并以同一轮次稍后重发。
-
-    ``reason`` 区分 Gateway 暂不可用、提交队列拥塞、等待应用超时与服务正在
-    关闭。前两者与关闭发生在交互被接纳之前；等待超时时交互已被接纳、仍在
-    应用，重发时继续等待，不重复提交。
-    """
+    """这次导入暂时无法完成，连接器保留游标并以同一轮次稍后重发；原因见模块说明。"""
 
     code = "import_bus.unavailable"
 
@@ -41,16 +53,45 @@ class ImportBusUnavailableError(DomainError):
 
 
 class ImportBusApplyFailedError(DomainError):
-    """交互已被接纳，但在感知应用时失败（例如提交指定的话题在应用前已退役或被删除）。
+    """这一轮没有写成，失败与环境无关（例如提交指定的目标话题不存在）。
 
-    重发时 Import Bus 重新路由并以同一交互标识再次提交；失败若反复出现，
-    连接器按服务器内部错误有限次重试后放弃这一轮。
+    重发不会改变结果，连接器按服务器内部错误有限次重试后放弃这一轮。
     """
 
     code = "import_bus.apply_failed"
 
     def __init__(self) -> None:
         super().__init__(details={})
+
+
+def import_unavailable_reason(error: BaseException) -> ImportUnavailableReason | None:
+    """可重试失败对应的原因；不属于可重试失败时为空。
+
+    话题线程的拒绝与话题存储的故障先于 Gateway 判断：它们来自导入自己对话题的查询与提交，
+    Gateway 读取候选话题失败时自行降级，不会把存储异常交到这里。
+    """
+    if isinstance(error, InteractionAdmissionUnavailableError):
+        return (
+            "shutting_down" if error.details["reason"] == "shutting_down" else "capacity_rejected"
+        )
+    if isinstance(error, InteractionApplyUnavailableError):
+        return (
+            "apply_pending"
+            if error.details["reason"] == "wait_timeout"
+            else ("topic_storage_unavailable")
+        )
+    if isinstance(error, ResourceUnavailableError):
+        resource = error.details.get("resource")
+        if resource == "topic_thread":
+            reason = error.details.get("reason")
+            return "shutting_down" if reason == "shutting_down" else "capacity_rejected"
+        if resource == "topic_store":
+            return "topic_storage_unavailable"
+    if isinstance(error, (StorageReadError, StorageWriteError)):
+        return "topic_storage_unavailable"
+    if is_recoverable_gateway_error(error):
+        return "gateway_unavailable"
+    return None
 
 
 def is_recoverable_gateway_error(error: BaseException) -> bool:
@@ -71,5 +112,6 @@ __all__ = [
     "ImportBusApplyFailedError",
     "ImportBusUnavailableError",
     "ImportUnavailableReason",
+    "import_unavailable_reason",
     "is_recoverable_gateway_error",
 ]

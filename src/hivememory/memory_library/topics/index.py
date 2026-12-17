@@ -1,12 +1,14 @@
 """话题时间线的 SQLite 索引：由原始记录派生、可以随时重建的数据。
 
-- 话题索引以 ``topic_id`` 为键，保存建立记录在原始文件中的位置与长度、建立时间和当前的标题与摘要；
-  列出话题时不解析交互正文。
+- 话题索引以 ``topic_id`` 为键，保存建立记录在原始文件中的位置与长度、建立时间、当前的标题与摘要，
+  以及是否写过元信息更新；列出话题时不解析交互正文。
 - 交互索引对 ``interaction_id`` 与 ``(topic_id, position)`` 分别保证唯一，保存首次接收时间与该行在
   原始文件中的起始偏移和含 LF 的长度；按话题取最大位置即得末轮。正文只在原始文件中。
 - 索引进度记下已经连续完成索引的原始文件前缀长度 ``indexed_offset``、首条建立记录的哈希、进度
   之前至多 4 KiB 原始字节的哈希，以及已经索引的话题数与交互数，供打开时判断索引能否接着使用。首条
   建立记录含完整的 Workspace 归属，它的哈希相同即说明索引出自同一归属的原始记录。
+- 近期话题表保存话题池按访问先后排列的话题标识，供重启后接着使用。它不来自原始记录：索引重建时
+  随之清空，原文不受影响；它的读写不参与判断索引能否接着使用。
 
 索引格式的版本写在 ``PRAGMA user_version``，独立于原始记录的版本。记录与索引的协调属于
 ``TopicStore``：本模块只保证加入的每条记录与已有的索引不矛盾。
@@ -23,7 +25,7 @@ from pathlib import Path
 from hivememory.core.models import Topic, TopicInteraction
 from hivememory.memory_library.topics.records import TopicMetadataUpdate, TopicRecord
 
-INDEX_VERSION = 1
+INDEX_VERSION = 2
 
 _SCHEMA = (
     """
@@ -43,7 +45,8 @@ _SCHEMA = (
         created_length INTEGER NOT NULL,
         created_at REAL NOT NULL,
         topic_title TEXT NOT NULL,
-        topic_summary TEXT NOT NULL
+        topic_summary TEXT NOT NULL,
+        named INTEGER NOT NULL DEFAULT 0
     )
     """,
     """
@@ -57,14 +60,20 @@ _SCHEMA = (
         UNIQUE (topic_id, position)
     )
     """,
+    """
+    CREATE TABLE recent_topics (
+        rank INTEGER PRIMARY KEY,
+        topic_id TEXT NOT NULL UNIQUE
+    )
+    """,
 )
-_TABLES = {"progress", "topics", "interactions"}
+_TABLES = {"progress", "topics", "interactions", "recent_topics"}
 
 # 话题行连同从末轮取得的轮数与末轮的首次接收时间；位置从 1 连续递增，末轮的位置即轮数。
 _TOPIC_SELECT = """
     SELECT
         t.topic_id, t.created_offset, t.created_length, t.created_at, t.topic_title, t.topic_summary,
-        last.position, last.received_at
+        t.named, last.position, last.received_at
     FROM topics AS t
     LEFT JOIN interactions AS last ON last.interaction_id = (
         SELECT i.interaction_id FROM interactions AS i
@@ -90,7 +99,10 @@ class IndexProgress:
 
 @dataclass(frozen=True)
 class TopicRow:
-    """话题索引的一行；``interaction_count`` 与 ``last_received_at`` 取自时间线的末轮。"""
+    """话题索引的一行；``interaction_count`` 与 ``last_received_at`` 取自时间线的末轮。
+
+    ``named`` 表示写过元信息更新：命名写成过一次，标题与摘要就不再是建立时的初始值。
+    """
 
     topic_id: str
     created_offset: int
@@ -98,6 +110,7 @@ class TopicRow:
     created_at: float
     topic_title: str
     topic_summary: str
+    named: bool
     interaction_count: int
     last_received_at: float | None
 
@@ -214,7 +227,7 @@ class TopicIndex:
             if self.topic(record.topic_id) is not None:
                 raise ValueError("topic is created twice")
             self._connection.execute(
-                "INSERT INTO topics VALUES (?, ?, ?, ?, ?, ?)",
+                "INSERT INTO topics VALUES (?, ?, ?, ?, ?, ?, 0)",
                 (
                     record.topic_id,
                     offset,
@@ -245,7 +258,7 @@ class TopicIndex:
             )
         elif isinstance(record, TopicMetadataUpdate):
             updated = self._connection.execute(
-                "UPDATE topics SET topic_title = ?, topic_summary = ? WHERE topic_id = ?",
+                "UPDATE topics SET topic_title = ?, topic_summary = ?, named = 1 WHERE topic_id = ?",
                 (record.topic_title, record.topic_summary, record.topic_id),
             )
             if updated.rowcount == 0:
@@ -277,9 +290,26 @@ class TopicIndex:
         )
         return [InteractionRow(*row) for row in rows]
 
+    def recent_topic_ids(self) -> list[str]:
+        """近期话题表中的话题标识，从最久未访问到最近访问。"""
+        rows = self._connection.execute("SELECT topic_id FROM recent_topics ORDER BY rank")
+        return [topic_id for (topic_id,) in rows]
 
-def _topic_row(row: tuple[str, int, int, float, str, str, int | None, float | None]) -> TopicRow:
-    topic_id, created_offset, created_length, created_at, title, summary, last, received = row
+    def replace_recent_topic_ids(self, topic_ids: list[str]) -> None:
+        """在一个事务中整体替换近期话题表，``topic_ids`` 从最久未访问到最近访问。"""
+        with self.transaction():
+            self._connection.execute("DELETE FROM recent_topics")
+            self._connection.executemany(
+                "INSERT INTO recent_topics VALUES (?, ?)", enumerate(topic_ids)
+            )
+
+
+def _topic_row(
+    row: tuple[str, int, int, float, str, str, int, int | None, float | None],
+) -> TopicRow:
+    topic_id, created_offset, created_length, created_at, title, summary, named, last, received = (
+        row
+    )
     return TopicRow(
         topic_id=topic_id,
         created_offset=created_offset,
@@ -287,6 +317,7 @@ def _topic_row(row: tuple[str, int, int, float, str, str, int | None, float | No
         created_at=created_at,
         topic_title=title,
         topic_summary=summary,
+        named=bool(named),
         interaction_count=last or 0,
         last_received_at=received,
     )

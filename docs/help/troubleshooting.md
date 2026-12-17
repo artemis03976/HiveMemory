@@ -15,7 +15,7 @@ code_paths:
 related_contracts:
   - docs/contracts/error-model.md
   - docs/contracts/mcp.md
-last_reviewed: 2026-11-11
+last_reviewed: 2026-12-16
 ---
 
 # HiveMemory 故障排查
@@ -67,6 +67,8 @@ docker compose -f docker/docker-compose.yml logs qdrant
 空闲卸载之后的第一次检索或记忆生成会先重新加载模型，单个模型约需 1～3 秒，这期间其他请求与流式输出可能停顿数秒；第一次检索还可能跳过重排，日志出现 `重排模型未加载` 的 warning，之后的检索恢复重排。这是空闲卸载的预期代价；内存充足时可以把驻留方式设为 `resident`（[配置](../system/configuration.md)）。外部脚本不应再用 `/health/ready` 判断模型是否已在内存中，它只表示服务可用。
 
 Docker 镜像默认尝试在 build 阶段预下载模型；构建失败与运行时 warmup 失败是两个不同阶段。
+
+记忆系统重设计开发线上的版本不装配这些模型，`/health/ready` 总是返回服务器错误，后台预热也会失败，这是预期的，不需要按上面的步骤排查（[安装与启动](./setup.md#48-记忆系统重设计开发线上的版本)）。
 
 ## 4. LLM 请求失败
 
@@ -132,7 +134,7 @@ debug 模式的页面没有 mock 标识。验证后端能力时不要设置 `VIT
 - 后端重启后旧会话不存在，读取历史返回 404；前端清除失效选择，此时需要新建会话；
 - 网络或服务错误不会当作空历史，页面保留错误并禁止发送，可重新选择会话重试；
 - 在另一个窗口运行的同一会话会返回 busy，等该任务进程结束后再继续；
-- 会话与 Topic 独立，MemoryLibrary 的短期话题池用于整理记忆材料，不负责恢复聊天。
+- 会话与 Topic 独立，话题时间线与话题池为记忆整理保存原文与近期的话题，不负责恢复聊天。
 
 本轮回复的 Topic 标注来自 `done.topic_id`，重新加载时来自会话轮次。会话 CRUD 与历史契约见[公开路由与事件](../contracts/routes-and-events.md#61-会话管理与-chat-sse)。
 

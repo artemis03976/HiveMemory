@@ -17,7 +17,7 @@ related_docs:
   - docs/workspace/README.md
   - docs/contracts/subsystem-contracts.md
   - docs/patchouli/artifacts.md
-last_reviewed: 2026-12-01
+last_reviewed: 2026-12-16
 ---
 
 # 跨子系统幂等性与重试治理
@@ -30,8 +30,8 @@ HiveMemory 的后台任务、Artifact、MemoryAtom、Import Bus、PendingAtom �
 
 | 操作 | 当前已有基础 | 当前缺口 |
 |:---|:---|:---|
-| Import Bus | 同一轮重发得到同一 `interaction_id`（由认证通过的 principal、user、Agent 与 `source`、外部会话、外部轮次推导）；同一外部会话串行处理；经 root API 的提交交互判重（方法内查询交互进度）：已应用返回 duplicate，仍在应用只继续等待，应用失败后重新路由并以同一标识再次提交；应用完成后才确认 | 判重依赖提交队列的进程内记录，终态记录与旁路索引都有保留上限；接纳之后、确认送达之前服务重启，或超出保留窗口后重发，会形成重复交互 |
-| Interaction submission | 主动链路与 Import Bus 共用 root API 的同一个提交入口，共享 apply、ordering key 与有限 retry；明确瞬态异常复用同一 `interaction_id`；应用失败（终态未成功）的交互允许以同一 `interaction_id` 重新提交新 payload，以递增尝试号区分工作项，等待中与已成功的仍按原规则幂等；应用把 block 写入话题是最后一个可能失败的步骤，未成功的应用没有写入，重新提交不会重复写入，感知一侧不另设应用记录 | retry 结果与跨重启 operation record 仍未耐久化；模糊失败 reconciliation 尚未完成 |
+| Import Bus | 同一轮重发得到同一 `interaction_id`（由认证通过的 principal、user、Agent 与 `source`、外部会话、外部轮次推导）；同一外部会话串行处理；经 root API 提交：这一轮已有归属（已经写成，或本进程内已经确认）时沿用、不再路由，否则路由后提交；话题时间线首次写成返回 accepted，原样重交返回 duplicate；写进时间线之后才确认，进程重启后重发仍得到 duplicate | 已确认、还没写成的归属只在进程内，重启后这一轮按正常路由重新确认；建题事件与命名没有跨重启的交付承诺 |
+| Interaction submission | 主动链路与 Import Bus 共用 root API 的同一个提交入口，把封口的一轮交互直接交给话题线程并等待写成，不经队列、不自动重试；时间线按 `interaction_id` 比较整份交互，首次写成时标明新增，原样重交返回首次写成的归属、位置与首次接收时间，任一字段不同时报告冲突并保留首次记录；原文同步落盘、索引事务提交之后才确认写成 | 等待到期或存储失败时，调用方只知道这一轮还没有确认写成，由提交方以原标识重发核对；Controller 不另设后台补交，提交没有成功的一轮不再交回 |
 | Memory generation | TaskController 只写一次终态，lane 固定单次 attempt | 任务失败后的部分副作用仍可能无法确认；task id 是运行句柄，不自动等同业务幂等键 |
 | PendingAtom settlement | workspace `WriteIntentRegistry` 按 alias/intent_id 校验；登记生成唯一 intent_id，生成侧以 `active:{intent_id}` 幂等；同步拒绝与结算通知幂等，终态不再被后续通知重写 | registry 进程内，resolution 与重复 settlement 缺少耐久唯一约束、跨重启 replay 和通知未送达对账 |
 | Artifact | 随机 artifact id、hash 校验和 ref | `put()` 没有 compare-and-set，调用方仍需保证 id 一次性；artifact 写入和 atom upsert 不原子 |
@@ -39,11 +39,11 @@ HiveMemory 的后台任务、Artifact、MemoryAtom、Import Bus、PendingAtom �
 | archive/revive | MemoryLibrary 编排跨层搬运，GC 会检查已归档 | 中间失败可能产生重复副本；重复 archive/revive 的返回语义未形成公共规则 |
 | Retrieval HIT | actor API 在每次检索时记录（含任务进程的预检索），公开路由内有单批 `seen` 去重和 best-effort 记录 | 有意不提供跨轮去重、retry 或耐久 event key；允许少量遗漏或重复 |
 | CITATION/feedback | 生命周期事件入口已经存在 | 若未来被提升为必须恢复的用户事实，再为其定义稳定身份与重复语义 |
-| Work Queue | 当前进程内 Runtime 携带 lane 级 `idempotency_key`；Interaction 与 Memory Generation payload 独立保存 `belong_to` 与 `from_actor`，不保存 `IdentityScope`，并提供有限 retry 的 at-least-once 机械能力 | Store 尚无跨重启唯一约束；lane、ordering、registry 与 idempotency key 不因 Workspace 自动分区，业务 consumer 必须检查资源归属与适用的 actor policy；当前契约不含 lease，通用 key 不能替代领域对重复副作用的解释 |
+| Work Queue | 当前进程内 Runtime 携带 lane 级 `idempotency_key`；Memory Generation payload 独立保存 `belong_to` 与 `from_actor`，不保存 `IdentityScope`，并提供有限 retry 的 at-least-once 机械能力 | Store 尚无跨重启唯一约束；lane、ordering、registry 与 idempotency key 不因 Workspace 自动分区，业务 consumer 必须检查资源归属与适用的 actor policy；当前契约不含 lease，通用 key 不能替代领域对重复副作用的解释 |
 
 canonical 变更失效只清除派生缓存并推进 Workspace 代次，不回放资源值；重复或失败提交的通知可以保守多失效，当前不自动重试未送达事件。它不创建幂等操作记录，也不能证明写入完成，具体边界见[MemoryLibrary](../../patchouli/memory-library.md)。
 
-当前较完整的例子是 Import Bus 的轮次判重：外部标识推导稳定的 `interaction_id`，判重与重交都以 Patchouli 提交队列的状态为准，而不是另建一张去重表。它同样不能被直接推广为所有业务的“全局去重表”：不同操作的重复输入可能代表重试、同一意图的新版本、合法的再次引用或必须拒绝的冲突。
+当前较完整的例子是 Import Bus 的轮次判重：外部标识推导稳定的 `interaction_id`，判重与重交都以话题时间线中已经写成的交互为准，而不是另建一张去重表。它同样不能被直接推广为所有业务的“全局去重表”：不同操作的重复输入可能代表重试、同一意图的新版本、合法的再次引用或必须拒绝的冲突。
 
 ## 2. 术语与基本原则
 
@@ -83,14 +83,14 @@ at-least-once delivery
 
 幂等 key 需要根据业务包含 user、team、workspace、topic、memory、ordering key 或 source scope。这里的作用域由业务操作定义：操作 scope 只到公开资源边界，后台 payload 独立保存归属与发起者；共享 Work Queue、registry 和 cache 不因携带这些字段就自动按 Workspace 分区。一个全局短字符串可能把两个用户的合法操作错误合并；把随机 task id 当作幂等 key 又无法识别重试。
 
-同一交互的幂等只由提交队列负责：队列以 `interaction_id` 定位，等待中与已成功的交互以相同载荷重交时复用原收据，载荷不同或同一标识属于另一个 Workspace 时冲突，只有应用未成功的交互可以重新提交。感知的 apply 在写入 block 之后不再有可能失败的步骤，话题折叠作为独立工作项在应用之后排入，因此“未成功”就意味着没有写入。原先在感知一侧按摘要判断重放的 apply journal 已随折叠移出应用而删除（2026-10-27）。代码与回归见 [提交队列](../../../src/hivememory/patchouli/control/interaction_submission.py) 与 [提交队列测试](../../../tests/unit/patchouli/control/test_interaction_submission.py)。Interaction Submission codec 为 v9，Memory Generation codec 的 `schema_version` 为字符串 `"1.1"`；旧 codec 不注册，旧版本解码显式拒绝。当前 Store 只有 `InMemoryWorkStore`，重启后无旧队列 payload，故此轮不提供旧载荷读升级；这不扩大跨重启恢复承诺。
+同一交互的幂等只由话题时间线负责：时间线以 `interaction_id` 定位，原样重交返回首次写成的归属、位置与首次接收时间，不再追加；任一字段不同时报告冲突，保留首次记录；话题路由建议与观测来源不是交互的一部分，不参与比较。写入结果不明时，调用方不能断定没有写入；下一次读写之前由 Store 按原文恢复索引再核对，所以以原标识重交不会写出第二份（[话题时间线](../../patchouli/memory-library.md#16-话题时间线独立保存的交互原文)）。提交方不另存提交进度，Patchouli 也不自动重试。代码与回归见[话题时间线](../../../src/hivememory/memory_library/topics/store.py)、[时间线测试](../../../tests/integration/memory_library/topics/test_store.py)与[并发重交测试](../../../tests/integration/patchouli/test_workspace_interaction_retry.py)。Memory Generation codec 的 `schema_version` 为字符串 `"1.1"`；旧 codec 不注册，旧版本解码显式拒绝。当前 Store 只有 `InMemoryWorkStore`，重启后无旧队列 payload，故此轮不提供旧载荷读升级；这不扩大跨重启恢复承诺。
 
 ## 3. 初步幂等键目录
 
 | 业务操作 | 候选稳定 key | 重复语义 |
 |:---|:---|:---|
-| Import Bus 外部轮次 | 由 principal、actor、`source`、外部会话与外部轮次推导的 `interaction_id` | 已应用返回 duplicate，不再路由与提交；应用失败的轮次重新路由后以同一标识再次提交 |
-| Interaction apply | 提交队列的 `interaction_id`；感知一侧不另设记录 | 等待中与已成功的交互重交返回原收据，不重复创建 block；载荷不同或跨 Workspace 复用同一标识显式冲突；只有未写入的失败交互可以重新提交 |
+| Import Bus 外部轮次 | 由 principal、actor、`source`、外部会话与外部轮次推导的 `interaction_id` | 已写成的返回 duplicate，不再路由；本进程内已确认归属的沿用归属提交；没有写成的以同一标识重发 |
+| Interaction 接收 | 话题时间线中的 `interaction_id` | 原样重交返回首次写成的归属与位置，不重复追加；内容不同显式冲突，保留首次记录 |
 | Memory generation | `generation_intent_id` / `pending intent_id` + schema version | 返回原 task/settlement，不能重复 CREATE/UPDATE |
 | PendingAtom settlement | `intent_id + settlement_version` | 第一次终态胜出，后续同结果 no-op，冲突终态显式拒绝 |
 | MemoryAtom update | `memory_id + expected_version + operation_id` | 同一 operation 重放返回原 version；不同版本冲突进入 retry/merge |
@@ -114,7 +114,8 @@ at-least-once delivery
 
 ### 4.3 Retry 由错误类别和副作用状态共同决定
 
-重试必须同时满足错误类别和副作用边界。Interaction Submission 只允许明确的瞬态连接/提交错误有限重试；
+重试必须同时满足错误类别和副作用边界。交互提交不自动重试：等待到期或存储失败时交回调用方，由提交方
+以原标识重发，时间线核对这一轮是否已经收下；
 Memory Generation 整条数据面不自动重试，模型、存储和 timeout 都进入单次 `FAILED`，因为它们可能已经
 产生部分副作用。schema/permission/identity 错误同样不应盲目 retry；外部副作用已经不确定时应进入
 reconciliation，而不是无限重试。LLM client 在单次 generation attempt 内的调用级 retry 是独立边界，不能
@@ -122,7 +123,7 @@ reconciliation，而不是无限重试。LLM client 在单次 generation attempt
 
 ### 4.4 幂等不替代业务顺序
 
-同一 conversation/topic 的 interaction 仍需要 ordering key；同一 MemoryAtom 的不同版本仍需要 compare-and-set 或显式 merge。一个成功的旧操作不能覆盖更新的合法操作。
+同一外部会话的交互仍按到达顺序串行处理，话题时间线按实际追加的先后分配位置；同一 MemoryAtom 的不同版本仍需要 compare-and-set 或显式 merge。一个成功的旧操作不能覆盖更新的合法操作。
 
 ## 5. 未排期治理工作包
 
@@ -136,7 +137,7 @@ reconciliation，而不是无限重试。LLM client 在单次 generation attempt
 ### Phase I1：基础记录与 Work Queue 接线
 
 1. 在持久化 WorkStore 阶段实现 `(lane, idempotency_key)` 唯一约束，并按真实崩溃恢复需求设计 claim ownership；当前 in-memory 契约不预留 lease 字段；
-2. 为 interaction 与 memory generation 保存可查询的 operation result ref；
+2. 为 memory generation 保存可查询的 operation result ref；
 3. 让 retry enqueue 返回已有 work，而不是创建第二个 handler；
 4. unknown kind/version、abandoned running work 和 dead-letter 都保留可解释的操作结果；若恢复方案采用 lease，再定义 expired lease 语义。
 

@@ -15,7 +15,7 @@ code_paths:
   - scripts/
 related_contracts:
   - docs/contracts/routes-and-events.md
-last_reviewed: 2026-12-15
+last_reviewed: 2026-12-16
 ---
 
 # HiveMemory Help
@@ -25,7 +25,7 @@ last_reviewed: 2026-12-15
 ## 当前指南
 
 - [使用桌面客户端](./desktop-client.md)：Windows 安装版的安装、首次启动、升级、删除记忆数据与卸载；
-- [安装与启动](./setup.md)：Docker 一体化运行、本地开发、端口、health/readiness、验证，以及外部 harness 的接入入口；
+- [安装与启动](./setup.md)：Docker 一体化运行、本地开发、端口、health/readiness、验证，记忆系统重设计开发线上的版本有哪些能力调用时报错、怎样与日常实例隔离，以及外部 harness 的接入入口；
 - [接入 Claude Code](./claude-code-plugin.md)：Claude Code 插件的安装、凭据、配置、确认、排查与更新；
 - [接入 DeepSeek Harness](./deepseek-harness-plugin.md)：dsh 插件的安装（Windows 桌面端与命令行）、凭据、配置、确认、排查与更新；
 - [接入 Codex](./codex-plugin.md)：Codex 插件（与 Claude Code 合用插件目录）在 Windows 上的安装、hook 信任、凭据、配置、确认、排查与更新；

@@ -1,4 +1,4 @@
-/** 短期话题池的估算与显示：话题停下后自动沉淀的剩余时间按秒级配置与毫秒时间戳换算，只对有未沉淀交互的话题计时；详情列出话题的进展；卡片的副标题是最近一条进展记录（还没有写过一条时是话题摘要），并标出进展记录的条数。 */
+/** 短期话题池的估算与显示：话题停下后自动沉淀的剩余时间按秒级配置与毫秒时间戳换算，只对有未沉淀交互的话题计时；详情列出话题的进展；卡片的副标题是最近一条进展记录（还没有写过一条时是话题摘要），并标出进展记录的条数；记忆加工不提供的几项显示为不可用，不写成零或已经处理完，结算与丢弃随之停用。 */
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'vite';
@@ -32,6 +32,14 @@ test('没有未沉淀交互的话题不计时：沉淀之后话题留在池中�
   );
 });
 
+test('未沉淀标志不可用时不计时：无从估算，不显示自动沉淀', () => {
+  const now = Date.UTC(2026, 10, 11, 12, 0);
+  assert.equal(
+    minutesUntilAutoSettle({ lastActive: now - 3 * 60_000, hasUnsettledInteractions: null }, 3600, now),
+    null,
+  );
+});
+
 const SETTINGS = { capacity: 5, settleAfterSeconds: 3600, progressRecordAfterSeconds: 1800 };
 
 function apiTopic(fields) {
@@ -45,6 +53,18 @@ function apiTopic(fields) {
     unrecorded_turns: [],
     ...fields,
   };
+}
+
+/** 本实例暂停记忆加工时的话题：来自记忆加工的几项都是 null。 */
+function unavailableTopic(fields) {
+  return apiTopic({
+    total_tokens: null,
+    has_unsettled_interactions: null,
+    progress_record: null,
+    unrecorded_turn_count: null,
+    unrecorded_turns: null,
+    ...fields,
+  });
 }
 
 function apiEntry(text, coveredUntil, turnCount, writtenAt = 1_700_000_100) {
@@ -156,6 +176,34 @@ test('话题卡片的副标题是最近一条进展记录，还没有写过一�
 test('话题卡片标出进展记录的条数，还没有写过一条时不标', async () => {
   assert.match(await renderRow(apiTopic({ progress_record: [apiEntry('a', 1, 1), apiEntry('b', 3, 2), apiEntry('c', 4, 1)] })), /3 条进展/);
   assert.doesNotMatch(await renderRow(apiTopic({ unrecorded_turn_count: 2 })), /条进展/);
+});
+
+test('记忆加工不提供的几项映射为 null，不换成零或空列表', async () => {
+  const { mapTopic } = await vite.ssrLoadModule('/src/services/topicApi.ts');
+
+  const topic = mapTopic(unavailableTopic());
+
+  assert.deepEqual(
+    [topic.totalTokens, topic.hasUnsettledInteractions, topic.progressRecord, topic.unrecordedTurnCount, topic.unrecordedTurns],
+    [null, null, null, null, null],
+  );
+});
+
+test('记忆加工不可用时，卡片与详情不写 tokens、进展与整理状态，副标题用话题摘要', async () => {
+  const raw = unavailableTopic({
+    block_count: 3,
+    topic_summary: '打包脚本的发布顺序',
+    last_turn: { user: '先发哪个环境？', assistant: '先发 staging。' },
+  });
+  const detail = await renderDetail(raw);
+  const row = await renderRow(raw);
+
+  for (const html of [detail, row]) {
+    assert.doesNotMatch(html, /tokens|进展|整理|沉淀/);
+    assert.match(html, /3 个片段/);
+  }
+  assert.match(row, /<span class="line-clamp-2[^"]*">打包脚本的发布顺序<\/span>/);
+  assert.match(detail, /先发 staging。/);
 });
 
 test('tokens 按量级取不同精度', () => {

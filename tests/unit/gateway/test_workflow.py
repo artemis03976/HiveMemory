@@ -16,7 +16,7 @@ from hivememory.config.gateway import (
     UserQueryAnalysisConfig,
 )
 from hivememory.core.contracts.runtime_events import RuntimeEventType
-from hivememory.core.models import TopicSnapshot
+from hivememory.core.models import Topic, TopicRecentInteractions, TopicSnapshot
 from hivememory.core.protocol.gateway import (
     CommandParseResult,
     CommandParseStatus,
@@ -172,6 +172,7 @@ def test_passive_state_with_command_flow_end_cannot_finalize() -> None:
 
 @pytest.mark.asyncio
 async def test_simple_chat_keeps_topic_prefix_and_skips_resolver() -> None:
+    """简单聊天以默认值收口：照常路由话题，不读选中话题的背景，也不运行查询分析。"""
     provider = _Provider()
     router = _Router()
     resolver = _Resolver()
@@ -194,14 +195,25 @@ async def test_simple_chat_keeps_topic_prefix_and_skips_resolver() -> None:
     assert result.decision.search_keywords == ()
     assert result.decision.retrieval_plan.mode == RetrievalMode.SKIP
     provider.prepare_candidate_topics.assert_awaited_once()
-    provider.prepare_routed_topic.assert_awaited_once()
+    provider.prepare_routed_topic.assert_not_awaited()
     router.route.assert_awaited_once()
     resolver.resolve.assert_not_awaited()
 
 
 @pytest.mark.asyncio
 async def test_standard_branch_applies_one_complete_analysis_result() -> None:
+    """查询分析之前读选中话题的背景，交给查询分析；分析结果完整地进入决定。"""
     provider = _Provider()
+    routed = TopicRecentInteractions(
+        topic=Topic(
+            topic_id="topic-1",
+            workspace_identity=make_identity_scope(user_id="u1").workspace_identity,
+            created_at=1.0,
+            topic_title="Gateway",
+            topic_summary="",
+        )
+    )
+    provider.prepare_routed_topic = AsyncMock(return_value=routed)
     router = _Router()
     resolver = _Resolver()
     workflow = _make_workflow(
@@ -222,6 +234,7 @@ async def test_standard_branch_applies_one_complete_analysis_result() -> None:
     context = resolver.resolve.await_args.args[0]
     assert context.topic_id == "topic-1"
     assert context.candidate_topics.topic_snapshots[0].topic_id == "topic-1"
+    assert context.routed_topic_data == routed
 
 
 @pytest.mark.asyncio
@@ -247,10 +260,11 @@ async def test_passive_slash_input_is_not_a_system_command() -> None:
 
 @pytest.mark.asyncio
 async def test_passive_memory_routes_topic_without_query_analysis() -> None:
-    """被动入口照常路由话题，但不运行查询分析：决定以不检索的默认值收口。"""
+    """被动入口照常路由话题，但不读选中话题的背景、不运行查询分析：决定以不检索的默认值收口。"""
+    provider = _Provider()
     router = _Router()
     resolver = _Resolver()
-    workflow = _make_workflow(provider=_Provider(), router=router, resolver=resolver)
+    workflow = _make_workflow(provider=provider, router=router, resolver=resolver)
 
     result = await workflow.run(
         "继续实现 Gateway",
@@ -263,6 +277,7 @@ async def test_passive_memory_routes_topic_without_query_analysis() -> None:
     assert result.decision.rewritten_query == "继续实现 Gateway"
     assert result.decision.retrieval_plan.mode == RetrievalMode.SKIP
     router.route.assert_awaited_once()
+    provider.prepare_routed_topic.assert_not_awaited()
     resolver.resolve.assert_not_awaited()
 
 

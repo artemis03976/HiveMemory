@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from enum import Enum
 
-from hivememory.core.models import IdentityScope, TopicData
+from hivememory.core.models import IdentityScope, TopicRecentInteractions
 from hivememory.core.protocol.gateway import (
     CommandParseResult,
     GatewayCommandOutcome,
@@ -40,7 +40,7 @@ class GatewayStateSnapshot:
     candidate_topics: CandidateTopics | None
     l1_result: InterceptorResult | None
     command_parse_result: CommandParseResult | None
-    routed_topic_data: TopicData | None
+    routed_topic_data: TopicRecentInteractions | None
     topic_id: str | None
     user_query_analysis: UserQueryAnalysisResult | None
     session_turns: tuple[GatewaySessionTurn, ...] = ()
@@ -67,7 +67,7 @@ class GatewayExecutionState:
     topic_id: str | None = None
     # 话题路由向模型要到有效选择时的用量；只写进终态事件，不进入快照与决策。
     topic_routing_usage: LLMUsage | None = None
-    routed_topic_data: TopicData | None = None
+    routed_topic_data: TopicRecentInteractions | None = None
     user_query_analysis: UserQueryAnalysisResult | None = None
     status: ExecutionStateStatus = ExecutionStateStatus.RUNNING
 

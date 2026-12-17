@@ -7,9 +7,12 @@
 - 追加不隐式建立话题，目标话题不存在时什么都不写；
 - 位置在各话题内从 1 起按成功追加的顺序确定，时钟相同或回拨不影响位置；只取归属的查询回答首次
   收下的话题，没有收下时为空；
+- 追加说明这次是否新增：首次写成为真，重交为假；
 - 重交按交互标识核对：内容一致时返回首次的归属、位置与接收时间，即使这次指定了另一个话题；补上
   原先未知的来源时间或模型也报告冲突，首次的记录保留；标识不同的两轮即使原话相同也分别保留；
-- 元信息成组更新：当前值已等于新值时直接成功、不再写；上次读到的值过期时报告冲突；
+- 元信息成组更新：当前值已等于新值时直接成功、不再写；上次读到的值过期时报告冲突；写成过一次
+  更新的话题算已命名，没有写成的不算；
+- 近期话题表随话题池写入，重新打开后按原顺序读回，索引重建时清空，原文不受影响；
 - 读取范围须满足 1 ≤ 首位置 ≤ 末位置 ≤ 当前轮数，话题不存在与话题为空分开报告；
 - 同一目录同一时间只能由一个 Store 打开；建库要求目录尚不存在。
 """
@@ -60,6 +63,7 @@ class TestCreate:
         overview = store.get_topic("Y")
         assert (overview.topic.topic_title, overview.topic.topic_summary) == ("新建话题", "")
         assert (overview.interaction_count, overview.last_received_at) == (0, None)
+        assert not overview.named
         assert store.read("Y") == []
         assert store.get_topic("X").topic.topic_summary == _REQUEST
 
@@ -104,16 +108,17 @@ class TestAppend:
     def test_positions_follow_successful_appends_per_topic_whatever_the_clock(self, store, clock):
         store.create_topic("Y", "")
 
-        first = store.append("X", make_interaction("I1"))
-        other = store.append("Y", make_interaction("I2"))
+        first, first_appended = store.append("X", make_interaction("I1"))
+        other, other_appended = store.append("Y", make_interaction("I2"))
         clock.now = 90.0
-        second = store.append("X", make_interaction("I3"))
+        second, second_appended = store.append("X", make_interaction("I3"))
 
         assert [(p.topic_id, p.position, p.received_at) for p in (first, other, second)] == [
             ("X", 1, 100.0),
             ("Y", 1, 100.0),
             ("X", 2, 90.0),
         ]
+        assert (first_appended, other_appended, second_appended) == (True, True, True)
         assert [p.interaction.interaction_id for p in store.read("X")] == ["I1", "I3"]
         assert store.get_topic("X").last_received_at == 90.0
         assert [store.topic_of_interaction(i) for i in ("I1", "I2", "I3", "I4")] == [
@@ -128,9 +133,10 @@ class TestAppend:
         store.append("X", make_interaction("I1"))
         clock.now = 200.0
 
-        placed = store.append("Y", make_interaction("I1"))
+        placed, appended = store.append("Y", make_interaction("I1"))
 
         assert (placed.topic_id, placed.position, placed.received_at) == ("X", 1, 100.0)
+        assert not appended
         assert store.topic_of_interaction("I1") == "X"
         assert store.get_topic("X").interaction_count == 1
         assert store.get_topic("Y").interaction_count == 0
@@ -155,9 +161,9 @@ class TestAppend:
     def test_distinct_interactions_with_the_same_words_are_both_kept(self, store):
         store.append("X", make_interaction("I1", user_message="同一句话"))
 
-        placed = store.append("X", make_interaction("I2", user_message="同一句话"))
+        placed, appended = store.append("X", make_interaction("I2", user_message="同一句话"))
 
-        assert placed.position == 2
+        assert (placed.position, appended) == (2, True)
 
 
 class TestUpdateMetadata:
@@ -177,6 +183,23 @@ class TestUpdateMetadata:
         assert overview.topic == topic
         assert (topic.topic_title, topic.topic_summary, topic.created_at) == ("标题", "摘要", 100.0)
         assert (overview.interaction_count, overview.last_received_at) == (1, 100.0)
+        assert overview.named
+
+    def test_update_to_the_current_values_writes_nothing_and_leaves_the_topic_unnamed(
+        self, store, tmp_path
+    ):
+        size = _records_size(tmp_path)
+
+        store.update_metadata(
+            "X",
+            seen_title="新建话题",
+            seen_summary=_REQUEST,
+            topic_title="新建话题",
+            topic_summary=_REQUEST,
+        )
+
+        assert _records_size(tmp_path) == size
+        assert not store.get_topic("X").named
 
     def test_retrying_an_applied_update_succeeds_without_writing(self, store, tmp_path):
         store.update_metadata(
@@ -225,6 +248,26 @@ class TestUpdateMetadata:
             store.update_metadata(
                 "Z", seen_title="新建话题", seen_summary="", topic_title="t", topic_summary=""
             )
+
+
+class TestRecentTopics:
+    def test_recent_topics_survive_reopening_but_not_an_index_rebuild(self, store, tmp_path):
+        store.create_topic("Y", "")
+        store.save_recent_topic_ids(["Y", "X"])
+        store.close()
+
+        reopened = TopicStore.open(tmp_path / "timeline", _WORKSPACE)
+        try:
+            assert reopened.recent_topic_ids() == ["Y", "X"]
+        finally:
+            reopened.close()
+
+        rebuilt = TopicStore.open(tmp_path / "timeline", _WORKSPACE, rebuild_index=True)
+        try:
+            assert rebuilt.recent_topic_ids() == []
+            assert {o.topic.topic_id for o in rebuilt.list_topics()} == {"X", "Y"}
+        finally:
+            rebuilt.close()
 
 
 class TestRead:

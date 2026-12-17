@@ -1,8 +1,5 @@
 from hivememory.patchouli.contracts.interaction_submission import (
     InteractionOrigin,
-    InteractionProgress,
-    InteractionStatus,
-    InteractionSubmissionResult,
     InteractionSubmitResult,
 )
 from hivememory.patchouli.contracts.local_events import PatchouliLocalEvents
@@ -33,10 +30,7 @@ __all__ = [
     "MemoryIntent",
     "MemoryIntentSubmissionResult",
     "InteractionOrigin",
-    "InteractionProgress",
-    "InteractionStatus",
     "InteractionSubmitResult",
-    "InteractionSubmissionResult",
     "MemoryGenerationAdmission",
     "MemoryGenerationAdmissionStatus",
     "MemoryGenerationSource",

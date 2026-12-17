@@ -3,7 +3,7 @@ title: Ideas
 status: current
 owner: project
 scope: unimplemented-design-rules-and-index
-last_reviewed: 2026-12-15
+last_reviewed: 2026-12-16
 ---
 
 # Ideas
@@ -25,7 +25,7 @@ last_reviewed: 2026-12-15
 | [记忆置信度：起始值与浮动](./memory-confidence.md) | 置信度的起始值由来源推出，并由带证据的事件推动浮动 |
 | [记忆核心：v0.8.2 之后的候选演进切片](./memory-core-evolution-slices.md) | 记忆核心中可以分别验证的问题、各自的依据与前提 |
 | [记忆核心：类型体系](./memory-type-system.md) | 记忆类型的用途、划分与回放检验 |
-| [记忆核心：写入链路](./memory-write-side.md) | 按新增材料发现待办，按停顿或积量触发加工，让主动写入与被动沉淀在中期记忆上汇合 |
+| [记忆核心：写入链路](./memory-write-side.md) | 感知如何发现待办并触发加工，中期生成如何接续主动意图和被动沉淀，按任务目的与生成模式取材 |
 | [记忆核心：读取链路](./memory-read-side.md) | 读取与工作的双循环，怎样组合互补的记忆，并在新证据改变问题时重新查证 |
 | [查询长度与分数阈值](./query-length-and-score-thresholds.md) | agent 写的短查询稳不稳，固定的余弦阈值在不同长度的查询上是否还是同一个意思 |
 | [短期记忆：话题的进展及其维护](./short-term-memory-and-context-compaction.md) | 怎样从进展和后续原文恢复当前状态，何时值得写一条，如何处理持续增长的目录和轮内进展 |

@@ -1,8 +1,14 @@
-"""话题测试的装配与辅助：感知、话题的生命周期与话题的维护按组合根的方式装配在一起，三者共用同一份
-话题存储与驻留记录。"""
+"""话题测试的装配与辅助。
+
+``open_topic_services`` 按生产的局部路由表装配话题线程、命名与话题使魔，交出经本地总线调用它们的
+应用服务。其余辅助服务于不再装配的旧短期链路（感知、话题的生命周期与维护共用同一份话题存储与驻留
+记录），供其保留的测试使用。"""
 
 import asyncio
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, Mock
@@ -16,14 +22,20 @@ from hivememory.engines.perception import MemoryPerceptionEngine, TopicWriter
 from hivememory.engines.perception.fold_summary import RuleFoldSummaryWriter
 from hivememory.memory_library.short_term.jsonl_storage import JsonlShortTermStorage
 from hivememory.memory_library.short_term.store import ShortTermMemoryStore
+from hivememory.patchouli.application import InteractionSubmissionService, TopicManagementService
 from hivememory.patchouli.control.memory_generation.models import (
     MemoryGenerationSource,
     MemoryGenerationTask,
 )
+from hivememory.patchouli.runtime.bus import PatchouliBus
+from hivememory.patchouli.runtime.route_bindings import build_patchouli_route_bindings
 from hivememory.patchouli.services.perception import PerceptionFamiliar
 from hivememory.patchouli.services.topic_lifecycle import TopicLifecycle
 from hivememory.patchouli.services.topic_maintenance import TopicMaintenance
+from hivememory.patchouli.services.topic_naming import TopicNaming
+from hivememory.patchouli.services.topic_thread import TopicThread
 from hivememory.patchouli.services.topic_working_set import TopicWorkingSet
+from hivememory.patchouli.services.topics import TopicFamiliar
 from tests.helpers.llm import DEFAULT_LLM_PARAMS
 from tests.helpers.sessions import make_interaction_payload
 from tests.helpers.workspace import make_identity_scope
@@ -249,3 +261,52 @@ __all__ = [
     "turn_payload",
     "wait_until",
 ]
+
+
+@dataclass(frozen=True)
+class OpenTopicServices:
+    """经真实本地总线连到话题使魔的两个应用服务，及其背后的话题线程。"""
+
+    thread: TopicThread
+    familiar: TopicFamiliar
+    bus: PatchouliBus
+    submissions: InteractionSubmissionService
+    topics: TopicManagementService
+
+
+@asynccontextmanager
+async def open_topic_services(
+    root: Path,
+    *,
+    pool_capacity: int = 8,
+    operation_limit: int = 256,
+    topic_writer: Any = None,
+    runtime_events: RuntimeEventPublisher | None = None,
+) -> AsyncIterator[OpenTopicServices]:
+    """开启真实的话题线程、命名与话题使魔，本地总线按生产的局部路由表挂载（中期记忆不装配）。
+
+    关闭顺序同 Patchouli 停止：先等调用方已经离开的接收，再停命名，最后关闭话题线程。
+    """
+    thread = TopicThread(root, pool_capacity=pool_capacity, operation_limit=operation_limit)
+    naming = TopicNaming(
+        topic_thread=thread, topic_writer=topic_writer, runtime_events=runtime_events
+    )
+    familiar = TopicFamiliar(topic_thread=thread, naming=naming, runtime_events=runtime_events)
+    bus = PatchouliBus()
+    for route, handler in build_patchouli_route_bindings(
+        Mock(topics=familiar, mid_term=None), Mock()
+    ):
+        bus.register(route, handler)
+    await thread.start()
+    try:
+        yield OpenTopicServices(
+            thread=thread,
+            familiar=familiar,
+            bus=bus,
+            submissions=InteractionSubmissionService(bus=bus),
+            topics=TopicManagementService(bus=bus),
+        )
+    finally:
+        await familiar.close()
+        await naming.close()
+        await thread.close()

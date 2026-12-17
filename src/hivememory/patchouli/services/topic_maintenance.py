@@ -182,7 +182,9 @@ class TopicMaintenance:
         topic = self._store.get(belong_to, topic_id)
         if topic is None or topic.named:
             return False
-        title, summary = await writer.write_name(topic.interactions)
+        title, summary = await writer.write_name(
+            [block.turn_events for block in topic.interactions]
+        )
         written = self._store.append_named(belong_to, topic_id, title=title, summary=summary)
         if written is None:
             logger.info("话题在命名期间离开了话题池，命名不记: topic_id=%s", topic_id)

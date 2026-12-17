@@ -1,12 +1,17 @@
-"""PatchouliRuntime 的声明式局部路由绑定。"""
+"""PatchouliRuntime 的声明式局部路由绑定。
+
+只挂载运行时实际装配了的能力：话题、Agent Profile 的解析与存储可用性。中期记忆
+与记忆生成的绑定保留在 :func:`build_memory_route_bindings`，它们没有装配时不挂载。
+"""
 
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
 from hivememory.components.bus.binding import RouteBinding
-from hivememory.core.models import TopicData, TopicSnapshot, WorkspaceIdentity
+from hivememory.core.models import AgentProfile
 from hivememory.patchouli.contracts.local_routes import PatchouliLocalRoutes
+from hivememory.patchouli.services.agent_profiles import resolve_agent_profile
 
 if TYPE_CHECKING:
     from hivememory.patchouli.runtime.core import PatchouliRuntime
@@ -17,7 +22,36 @@ def build_patchouli_route_bindings(
     runtime: PatchouliRuntime,
     service: PatchouliService,
 ) -> tuple[RouteBinding, ...]:
-    """从运行时组合根构建 Patchouli 局部路由绑定。"""
+    """从运行时组合根构建当前挂载的 Patchouli 局部路由绑定。"""
+
+    async def storage_available() -> bool:
+        """中期记忆没有装配，记忆存储不可用；提示词据此注入离线提示，Agent 不发出记忆操作。"""
+        return False
+
+    async def get_agent_profile(agent_alias: str | None) -> AgentProfile:
+        """按 Profile 存储解析可以执行的 Profile。"""
+        return resolve_agent_profile(runtime.agent_profiles, agent_alias)
+
+    topics = runtime.topics
+    return (
+        RouteBinding.of(PatchouliLocalRoutes.RUNTIME_STORAGE_HEALTH, storage_available),
+        RouteBinding.of(PatchouliLocalRoutes.GET_AGENT_PROFILE, get_agent_profile),
+        RouteBinding.of(PatchouliLocalRoutes.TOPIC_RECEIVE_INTERACTION, topics.receive_interaction),
+        RouteBinding.of(PatchouliLocalRoutes.TOPIC_PREPARE, topics.prepare_topic),
+        RouteBinding.of(
+            PatchouliLocalRoutes.TOPIC_GET_RECENT_INTERACTIONS, topics.get_recent_interactions
+        ),
+        RouteBinding.of(PatchouliLocalRoutes.TOPIC_OF_INTERACTION, topics.topic_of_interaction),
+        RouteBinding.of(PatchouliLocalRoutes.TOPIC_LIST_ACTIVE, topics.list_active_topics),
+    )
+
+
+def build_memory_route_bindings(runtime: PatchouliRuntime) -> tuple[RouteBinding, ...]:
+    """中期记忆与记忆生成的局部路由绑定：推理模型、存储健康、生成提交与任务控制、记忆读写、
+    检索、命中与生命周期。
+
+    要求运行时已经装配中期记忆与记忆生成（存储、书库、使魔、生成协调器与任务控制器）。
+    """
 
     # 同步查询保留原有直接调用接口；只在 RPC 边界适配为异步 handler。
     async def models_ready() -> bool:
@@ -27,23 +61,6 @@ def build_patchouli_route_bindings(
     async def models_failed() -> list[str]:
         """读取最近一次加载失败的推理模型名。"""
         return runtime.failed_models()
-
-    async def get_topic(topic_id: str, *, belong_to: WorkspaceIdentity) -> TopicData | None:
-        """读取指定归属的话题。"""
-        return runtime.retrieval_familiar.get_topic(topic_id, belong_to=belong_to)
-
-    async def list_active_topics(
-        *,
-        belong_to: WorkspaceIdentity,
-        include_empty: bool = False,
-        sort_by_recency: bool = True,
-    ) -> tuple[TopicSnapshot, ...]:
-        """列出指定归属的活跃话题快照。"""
-        return runtime.retrieval_familiar.list_active_topics(
-            belong_to=belong_to,
-            include_empty=include_empty,
-            sort_by_recency=sort_by_recency,
-        )
 
     return (
         RouteBinding.of(
@@ -80,14 +97,18 @@ def build_patchouli_route_bindings(
         RouteBinding.of(
             PatchouliLocalRoutes.MEMORY_TASK_WAIT_ALL, runtime._task_controller.wait_all
         ),
+        RouteBinding.of(PatchouliLocalRoutes.RUNTIME_MODELS_WARMUP, runtime.warmup_models),
+        RouteBinding.of(PatchouliLocalRoutes.RUNTIME_MODELS_PREFETCH, runtime.prefetch_models),
+        RouteBinding.of(PatchouliLocalRoutes.RUNTIME_MODELS_READY, models_ready),
+        RouteBinding.of(PatchouliLocalRoutes.RUNTIME_MODELS_FAILED, models_failed),
+        RouteBinding.of(PatchouliLocalRoutes.RUNTIME_STORAGE_HEALTH, runtime.check_storage_health),
         RouteBinding.of(
             PatchouliLocalRoutes.MEMORY_CREATE,
             runtime.memory_generation_familiar.create_external_memory,
         ),
         RouteBinding.of(PatchouliLocalRoutes.MEMORY_LIST, runtime.retrieval_familiar.list_memories),
         RouteBinding.of(
-            PatchouliLocalRoutes.MEMORY_RETRIEVE,
-            runtime.retrieval_familiar.retrieve_async,
+            PatchouliLocalRoutes.MEMORY_RETRIEVE, runtime.retrieval_familiar.retrieve_async
         ),
         RouteBinding.of(
             PatchouliLocalRoutes.MEMORY_RETRIEVE_BY_ALIASES,
@@ -107,59 +128,19 @@ def build_patchouli_route_bindings(
             PatchouliLocalRoutes.LIFECYCLE_RUN_GARDENING_ONCE,
             runtime.lifecycle_familiar.run_gardening_once,
         ),
-        RouteBinding.of(PatchouliLocalRoutes.RUNTIME_MODELS_WARMUP, runtime.warmup_models),
-        RouteBinding.of(PatchouliLocalRoutes.RUNTIME_MODELS_PREFETCH, runtime.prefetch_models),
-        RouteBinding.of(PatchouliLocalRoutes.RUNTIME_MODELS_READY, models_ready),
-        RouteBinding.of(PatchouliLocalRoutes.RUNTIME_MODELS_FAILED, models_failed),
-        RouteBinding.of(PatchouliLocalRoutes.RUNTIME_STORAGE_HEALTH, runtime.check_storage_health),
         RouteBinding.of(
             PatchouliLocalRoutes.MEMORY_RECORD_HIT, runtime.lifecycle_familiar.record_hit
         ),
         RouteBinding.of(
-            PatchouliLocalRoutes.MEMORY_RECORD_CITATION,
-            runtime.lifecycle_familiar.record_citation,
+            PatchouliLocalRoutes.MEMORY_RECORD_CITATION, runtime.lifecycle_familiar.record_citation
         ),
         RouteBinding.of(
-            PatchouliLocalRoutes.MEMORY_RECORD_FEEDBACK,
-            runtime.lifecycle_familiar.record_feedback,
+            PatchouliLocalRoutes.MEMORY_RECORD_FEEDBACK, runtime.lifecycle_familiar.record_feedback
         ),
         RouteBinding.of(
             PatchouliLocalRoutes.MEMORY_REVIVE, runtime.lifecycle_familiar.revive_memory
         ),
-        RouteBinding.of(
-            PatchouliLocalRoutes.GET_AGENT_PROFILE,
-            runtime.retrieval_familiar.get_agent_profile,
-        ),
-        RouteBinding.of(
-            PatchouliLocalRoutes.TOPIC_PREPARE, runtime.perception_familiar.prepare_topic
-        ),
-        RouteBinding.of(PatchouliLocalRoutes.TOPIC_GET, get_topic),
-        RouteBinding.of(
-            PatchouliLocalRoutes.TOPIC_GET_GENERATED_MEMORIES,
-            runtime.perception_familiar.get_generated_memories,
-        ),
-        RouteBinding.of(
-            PatchouliLocalRoutes.TOPIC_OF_INTERACTION,
-            runtime.perception_familiar.topic_of_interaction,
-        ),
-        RouteBinding.of(
-            PatchouliLocalRoutes.TOPIC_RECORD_GENERATED_MEMORIES,
-            runtime.perception_familiar.record_generated_memories,
-        ),
-        RouteBinding.of(PatchouliLocalRoutes.TOPIC_FOLD, runtime.perception_familiar.fold),
-        RouteBinding.of(
-            PatchouliLocalRoutes.TOPIC_RECORD_SETTLED, runtime.topic_lifecycle.record_settled
-        ),
-        RouteBinding.of(
-            PatchouliLocalRoutes.TOPIC_LIST_ACTIVE,
-            list_active_topics,
-        ),
-        RouteBinding.of(PatchouliLocalRoutes.TOPIC_DELETE, runtime.topic_lifecycle.delete_topic),
-        RouteBinding.of(
-            PatchouliLocalRoutes.TOPIC_SETTLE_AND_RETIRE,
-            runtime.topic_lifecycle.settle_and_retire_topic,
-        ),
     )
 
 
-__all__ = ["RouteBinding", "build_patchouli_route_bindings"]
+__all__ = ["RouteBinding", "build_memory_route_bindings", "build_patchouli_route_bindings"]

@@ -178,7 +178,7 @@ async def test_concurrent_scoped_runs_keep_independent_contexts_on_shared_servic
     assert set(gateway_scopes) == root_scopes
     assert {s["identity_scope"] for s in patchouli.prepared_topics} == root_scopes
     assert {s["identity_scope"] for s in patchouli.submissions} == root_scopes
-    assert [s["participant"] for s in patchouli.submissions] == [
+    assert [s["interaction"].identity for s in patchouli.submissions] == [
         ActorIdentity(user_id="u1", agent_id="a1")
     ] * 2
 

@@ -12,7 +12,12 @@ import type { MTPVerb } from './types/mtp';
 
 export type NavTab = 'chat' | 'database' | 'agents' | 'theme' | 'terminal' | 'settings';
 
-/** 短期话题池中的一个话题；没有标题时 `title` 为空字符串。 */
+/**
+ * 短期话题池中的一个话题；没有标题时 `title` 为空字符串。
+ *
+ * 累计 token、未沉淀标志、进展记录与未整理轮次来自记忆加工；记忆加工不提供时为 null，
+ * 表示此刻不可用，不是零、没有进展或已经沉淀。
+ */
 export interface Topic {
   id: string;
   title: string;
@@ -24,15 +29,15 @@ export interface Topic {
   blockCount: number;
   /** 最近一次写入的毫秒时间戳，由后端的写入时间换算。 */
   lastActive: number;
-  totalTokens: number;
+  totalTokens: number | null;
   /** 是否有还没有沉淀为长期记忆的交互；没有时话题停下也不会再触发沉淀。 */
-  hasUnsettledInteractions: boolean;
-  /** 话题的进展记录，按写下的顺序；还没有写过一条时为空。 */
-  progressRecord: TopicProgressEntry[];
+  hasUnsettledInteractions: boolean | null;
+  /** 话题的进展记录，按写下的顺序；还没有写过一条时为空列表。 */
+  progressRecord: TopicProgressEntry[] | null;
   /** 进展记录还没有覆盖到的交互轮数。 */
-  unrecordedTurnCount: number;
+  unrecordedTurnCount: number | null;
   /** 还没有整理的交互中最近的几轮的节选，按轮次先后；后端截取，可能少于总轮数。 */
-  unrecordedTurns: TopicTurnExcerpt[];
+  unrecordedTurns: TopicTurnExcerpt[] | null;
 }
 
 /** 一轮交互的节选：轮次号（话题中从 1 数起）、用户消息与回复，后端已截到固定长度。 */

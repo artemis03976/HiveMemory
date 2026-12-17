@@ -28,8 +28,6 @@ from hivememory.engines.retrieval.retriever import DenseRetriever
 from hivememory.memory_library.agent_profiles import AgentProfileStore
 from hivememory.memory_library.library import MemoryLibrary
 from hivememory.memory_library.mid_term.store import MidTermMemoryStore
-from hivememory.memory_library.short_term.jsonl_storage import JsonlShortTermStorage
-from hivememory.memory_library.short_term.store import ShortTermMemoryStore
 from hivememory.patchouli.application.memory_management_service import MemoryManagementService
 from hivememory.patchouli.contracts.local_routes import PatchouliLocalRoutes
 from hivememory.patchouli.contracts.public_routes import PatchouliRoutes
@@ -57,7 +55,6 @@ async def search_stack(tmp_path) -> AsyncIterator[tuple[KoakumaRuntime, MidTermM
         mid_term = stack.store
         library = MemoryLibrary(
             agent_profiles=AgentProfileStore(tmp_path / "agent_profiles"),
-            short_term=ShortTermMemoryStore(JsonlShortTermStorage(tmp_path / "topics")),
             mid_term=mid_term,
         )
         retrieval_config = MemoryRetrievalConfig(

@@ -126,29 +126,35 @@ class TopicInteraction(BaseModel):
 
 
 class TopicSnapshot(BaseModel):
-    """供 Gateway 路由和前端话题池使用的只读快照。"""
+    """供 Gateway 路由和前端话题池使用的只读快照。
+
+    累计 token、未沉淀标志、进展记录与未整理轮次来自记忆加工；没有记忆加工提供它们时为 ``None``，
+    表示此刻不可用，不表示零条或已经处理完。
+    """
 
     topic_id: str
     workspace_identity: WorkspaceIdentity
     topic_title: str
     topic_summary: str = ""
     last_turn: TopicLastTurn | None = None
-    total_tokens: int = Field(default=0, description="话题全部交互的 token 估算之和")
+    total_tokens: int | None = Field(
+        default=None, description="话题全部交互的 token 估算之和；不可用时为空"
+    )
     block_count: int = Field(default=0, description="话题收到的交互轮数")
     model_used: str = ""
     last_update: float = Field(description="话题最近一次写入的 Unix 时间戳（秒）")
-    has_unsettled_interactions: bool = Field(
-        default=False, description="话题是否有还没有沉淀为长期记忆的交互"
+    has_unsettled_interactions: bool | None = Field(
+        default=None, description="话题是否有还没有沉淀为长期记忆的交互；不可用时为空"
     )
-    progress_record: tuple[TopicProgressEntry, ...] = Field(
-        default_factory=tuple, description="话题的进展记录，按写下的顺序"
+    progress_record: tuple[TopicProgressEntry, ...] | None = Field(
+        default=None, description="话题的进展记录，按写下的顺序；不可用时为空"
     )
-    unrecorded_turn_count: int = Field(
-        default=0, ge=0, description="进展记录还没有覆盖到的交互轮数"
+    unrecorded_turn_count: int | None = Field(
+        default=None, ge=0, description="进展记录还没有覆盖到的交互轮数；不可用时为空"
     )
-    unrecorded_turns: tuple[TopicTurnExcerpt, ...] = Field(
-        default_factory=tuple,
-        description="进展记录还没有覆盖到的交互中最近的几轮的节选，按轮次先后",
+    unrecorded_turns: tuple[TopicTurnExcerpt, ...] | None = Field(
+        default=None,
+        description="进展记录还没有覆盖到的交互中最近的几轮的节选，按轮次先后；不可用时为空",
     )
     last_turn_excerpt: TopicTurnExcerpt | None = Field(
         default=None,
@@ -156,6 +162,18 @@ class TopicSnapshot(BaseModel):
     )
 
     model_config = ConfigDict(frozen=True, use_enum_values=True)
+
+
+class TopicRecentInteractions(BaseModel):
+    """选中话题的背景：话题当前的元信息，与时间线上最近至多若干轮交互（按位置递增）。
+
+    这只是话题的一段原文，不是完整的话题数据：轮数由读取时给出的上限决定，空话题没有交互。
+    """
+
+    topic: Topic
+    interactions: tuple[TopicInteraction, ...] = ()
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
 
 
 class LogicalBlock(BaseModel):
@@ -428,6 +446,7 @@ __all__ = [
     "TopicInteraction",
     "TopicLastTurn",
     "TopicProgressEntry",
+    "TopicRecentInteractions",
     "TopicSnapshot",
     "TopicTurnExcerpt",
     "format_topic_handle",

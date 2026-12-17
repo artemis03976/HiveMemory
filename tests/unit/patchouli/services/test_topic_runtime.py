@@ -9,6 +9,8 @@
   一轮只按原结果回答，不算访问；
 - 话题池按最近最少使用替换：每轮首次成功确认算一次访问，纯查询、重复确定与重交不算；新建的空话题
   从确认起占一个位置；
+- 话题池随访问写进近期话题表，重新打开后接着用，只留仍然存在的话题；
+- 确认与接收说明这次是否建立了话题、是否新增了一轮；
 - 确认失败不登记、不改池：目标不存在时报告缺失；建立或追加结果不明之后以同一轮重试，不多建话题、
   不重复追加；同一标识的正文冲突原样报告；
 - 缺少首次确认所需的选择、交互标识为空或容量非法时，在任何变更之前拒绝。
@@ -60,11 +62,12 @@ class TestOneDeterminationPerTurn:
     def test_repeated_determinations_keep_the_first_topic(self, store):
         runtime = TopicRuntime(store, capacity=5)
 
-        first = runtime.determine("I", "NEW_TOPIC", "重跑两组评测")
-        again = runtime.determine("I", "NEW_TOPIC")
-        other = runtime.determine("I", "B")
+        first, first_created = runtime.determine("I", "NEW_TOPIC", "重跑两组评测")
+        again, again_created = runtime.determine("I", "NEW_TOPIC")
+        other, other_created = runtime.determine("I", "B")
 
         assert again == other == first
+        assert (first_created, again_created, other_created) == (True, False, False)
         assert len(store.list_topics()) == 7
         assert store.get_topic(first).topic.topic_summary == "重跑两组评测"
         assert runtime.recent_topic_ids() == (first,)
@@ -73,17 +76,21 @@ class TestOneDeterminationPerTurn:
         runtime = TopicRuntime(store, capacity=5)
         runtime.determine("I", "A")
 
-        placed = runtime.receive(make_interaction("I"), "NEW_TOPIC")
+        received = runtime.receive(make_interaction("I"), "NEW_TOPIC")
 
+        placed = received.placed
         assert (placed.topic_id, placed.position) == ("A", 1)
+        assert (received.appended, received.topic_created) == (True, False)
         assert len(store.list_topics()) == 6
         assert runtime.topic_of_interaction("I") == "A"
 
     def test_new_topic_from_the_first_delivery_uses_its_user_message(self, store):
         runtime = TopicRuntime(store, capacity=5)
 
-        placed = runtime.receive(make_interaction("I", "比较两套部署方案"), "NEW_TOPIC")
+        received = runtime.receive(make_interaction("I", "比较两套部署方案"), "NEW_TOPIC")
 
+        placed = received.placed
+        assert received.topic_created
         assert store.get_topic(placed.topic_id).topic.topic_summary == "比较两套部署方案"
         assert runtime.recent_topic_ids() == (placed.topic_id,)
 
@@ -102,10 +109,11 @@ class TestSwappedOutTopic:
         early = runtime.receive(make_interaction("J"))
         redelivered = runtime.receive(make_interaction("I"))
 
-        assert (late.topic_id, late.position, early.topic_id) == ("A", 1, "B")
-        assert redelivered == late
+        assert (late.placed.topic_id, late.placed.position, early.placed.topic_id) == ("A", 1, "B")
+        assert (late.appended, redelivered.appended) == (True, False)
+        assert redelivered.placed == late.placed
         assert runtime.recent_topic_ids() == ("B", "C", "D", "E", "F")
-        assert runtime.determine("I2", "A") == "A"
+        assert runtime.determine("I2", "A") == ("A", False)
         assert runtime.recent_topic_ids() == ("C", "D", "E", "F", "A")
         assert [p.interaction.interaction_id for p in store.read("A")] == ["I"]
 
@@ -113,10 +121,11 @@ class TestSwappedOutTopic:
         store.append("C", make_interaction("I"))
         runtime = TopicRuntime(store, capacity=5)
 
-        determined = runtime.determine("I", "NEW_TOPIC")
-        placed = runtime.receive(make_interaction("I"), "A")
+        determined, _created = runtime.determine("I", "NEW_TOPIC")
+        received = runtime.receive(make_interaction("I"), "A")
 
-        assert (determined, placed.topic_id, placed.position) == ("C", "C", 1)
+        assert (determined, received.placed.topic_id, received.placed.position) == ("C", "C", 1)
+        assert not received.appended
         assert runtime.recent_topic_ids() == ()
         assert len(store.list_topics()) == 6
 
@@ -139,13 +148,47 @@ class TestTopicPool:
     def test_a_new_empty_topic_takes_a_place_from_its_determination(self, store):
         runtime = TopicRuntime(store, capacity=1)
 
-        created = runtime.determine("I1", "NEW_TOPIC")
+        created, _ = runtime.determine("I1", "NEW_TOPIC")
         assert runtime.recent_topic_ids() == (created,)
         runtime.determine("I2", "A")
 
         assert runtime.recent_topic_ids() == ("A",)
         assert store.get_topic(created).interaction_count == 0
         assert runtime.topic_of_interaction("I1") == created
+
+
+class TestPoolAcrossReopening:
+    def test_the_pool_is_read_back_after_reopening_keeping_only_existing_topics(
+        self, store, tmp_path
+    ):
+        runtime = TopicRuntime(store, capacity=3)
+        for interaction_id, topic_id in zip(["IA", "IB", "IC", "ID"], "ABCD", strict=True):
+            runtime.determine(interaction_id, topic_id)
+        store.save_recent_topic_ids(["B", "gone", "C", "D"])
+        store.close()
+
+        reopened = TopicStore.open(tmp_path / "timeline", _WORKSPACE, clock=FakeClock())
+        try:
+            restored = TopicRuntime(reopened, capacity=2)
+
+            assert restored.recent_topic_ids() == ("C", "D")
+            assert restored.topic_of_interaction("IA") is None
+        finally:
+            reopened.close()
+
+    def test_a_pool_that_cannot_be_saved_does_not_change_the_determination(
+        self, store, monkeypatch
+    ):
+        runtime = TopicRuntime(store, capacity=5)
+
+        def unsavable(_ids):
+            raise StorageWriteError(details={"stage": "recent_topics"})
+
+        monkeypatch.setattr(store, "save_recent_topic_ids", unsavable)
+
+        assert runtime.determine("I", "A") == ("A", False)
+        assert runtime.recent_topic_ids() == ("A",)
+        assert runtime.topic_of_interaction("I") == "A"
 
 
 class TestFailures:
@@ -159,7 +202,7 @@ class TestFailures:
         assert error.value.details == {"resource": "topic", "topic_id": "Z"}
         assert runtime.recent_topic_ids() == ("A",)
         assert runtime.topic_of_interaction("I2") is None
-        assert runtime.determine("I2", "B") == "B"
+        assert runtime.determine("I2", "B") == ("B", False)
 
     @pytest.mark.parametrize("written", [True, False], ids=["written", "not-written"])
     def test_retrying_an_unclear_creation_creates_one_topic(self, store, monkeypatch, written):
@@ -173,7 +216,7 @@ class TestFailures:
         assert runtime.topic_of_interaction("I") is None
         assert runtime.recent_topic_ids() == ("A", "B", "C", "D", "E")
 
-        created = runtime.determine("I", "NEW_TOPIC", "重跑两组评测")
+        created, _ = runtime.determine("I", "NEW_TOPIC", "重跑两组评测")
 
         assert len(store.list_topics()) == 7
         assert runtime.recent_topic_ids() == ("B", "C", "D", "E", created)
@@ -190,9 +233,10 @@ class TestFailures:
         assert runtime.topic_of_interaction("I") == "A"
         runtime.determine("J", "B")
 
-        placed = runtime.receive(make_interaction("I"))
+        received = runtime.receive(make_interaction("I"))
 
-        assert (placed.topic_id, placed.position) == ("A", 1)
+        assert (received.placed.topic_id, received.placed.position) == ("A", 1)
+        assert received.appended is not written
         assert store.get_topic("A").interaction_count == 1
         assert runtime.recent_topic_ids() == ("B",)
 

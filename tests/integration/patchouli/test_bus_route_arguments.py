@@ -23,17 +23,12 @@ from hivememory.patchouli.application import (
     TopicManagementService,
 )
 from hivememory.patchouli.contracts.local_routes import PatchouliLocalRoutes
-from hivememory.patchouli.control.interaction_submission import InteractionSubmissionQueue
 from hivememory.patchouli.control.memory_generation.coordinator import (
     MemoryGenerationCoordinator,
 )
 from hivememory.patchouli.runtime.bridge import PatchouliBridge, PatchouliPublicApi
 from hivememory.patchouli.runtime.bus import PatchouliBus
 from tests.helpers.workspace import make_identity_scope
-
-
-async def _never_applied(*_args, **_kwargs):
-    raise AssertionError("本测试不应触达交互 apply")
 
 
 def _mount_public_routes() -> GlobalSystemBus:
@@ -44,9 +39,7 @@ def _mount_public_routes() -> GlobalSystemBus:
         memory=MemoryManagementService(bus=local_bus),
         memory_tasks=MemoryTaskManagementService(bus=local_bus),
         agent_profiles=AgentProfileManagementService(store=MagicMock(), bus=local_bus),
-        interactions=InteractionSubmissionService(
-            interaction_queue=InteractionSubmissionQueue(_never_applied)
-        ),
+        interactions=InteractionSubmissionService(bus=local_bus),
         memory_intents=MemoryIntentSubmissionService(bus=local_bus),
         topics=TopicManagementService(bus=local_bus),
         readiness=MagicMock(),

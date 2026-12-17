@@ -24,7 +24,7 @@ related_docs:
   - docs/architecture/data-model.md
   - docs/system/composition.md
   - docs/components/runtime-and-bus.md
-last_reviewed: 2026-11-06
+last_reviewed: 2026-12-16
 ---
 
 # Workspace
@@ -112,7 +112,7 @@ workspace 不负责：
 - 调用来源的接入登记与 Principal authentication：属于 System，经 `core.access.PrincipalAuthenticator` 端口注入；
 - Agent loop、MTP 解释与 CALL 编排：属于 Alice，workspace 只经 CPU 端口调用执行者；
 - 入口分析：Gateway 只产生 `GatewayDecision`；
-- 外部交互的导入：属于 System 的 Import Bus 服务（[Import Bus](../system/import-bus.md)）；workspace 只提供它调用的 root API：查进度、PASSIVE_MEMORY 路由、准备话题、提交交互与等待应用，每次调用在方法入口 root 授权（[身份与授权](./identity-and-authorization.md#4-操作授权)），不为导入创建任务进程。
+- 外部交互的导入：属于 System 的 Import Bus 服务（[Import Bus](../system/import-bus.md)）；workspace 只提供它调用的 root API：提交交互与为一轮确定话题（方法内先查这一轮的归属，未知时才以 PASSIVE_MEMORY 路由；提交等待交互写进话题时间线），每次调用在方法入口 root 授权（[身份与授权](./identity-and-authorization.md#4-操作授权)），不为导入创建任务进程。
 
 ## 4. 包结构与依赖规则
 
@@ -138,7 +138,7 @@ System 的启动顺序为 `Gateway -> Patchouli -> Alice -> Scheduler`；Import 
 
 停止顺序的逐步列表只由 [System 组合根](../system/composition.md#3-停止顺序)维护；本节说明其中与 workspace 相关的约束。
 
-认证网关最先关闭，此后新的请求与导入不再取得工作 actor；已有任务进程照常收尾，进程记录中的工作 actor 不受影响，子线程的被调用方仍可准入；在途请求由随后各组件的关闭拒绝。工作 actor 不是需要撤销的凭据，停止流程没有撤销步骤。网关关闭后新的导入请求即以 503 拒绝；随后先停调度器，再等待在途导入结束（含其等待应用的时间，不排空提交队列，队列由 Patchouli 停止时排空），避免 shutdown 期间继续接纳新的维护或导入；任务进程全部关闭后才清空会话，会话认领随进程关闭释放（[任务进程](./task-process.md#13-关闭与系统停止)）。Alice 卸载运行入口、Patchouli 完成已接纳工作的 drain 后，先解除 workspace 的 canonical 变更与意图结算订阅、关闭读取视图（停止新读、清理派生缓存，不触碰 canonical 数据），再清空 WorkspaceAssetStore（[WorkspaceAsset](./assets.md#5-关闭与失败边界)）。`close_and_clear()` 幂等，重复 stop 不会重新打开或恢复任何状态。Patchouli 内部的 drain 顺序见[System 组合根与生命周期](../system/composition.md)。
+认证网关最先关闭，此后新的请求与导入不再取得工作 actor；已有任务进程照常收尾，进程记录中的工作 actor 不受影响，子线程的被调用方仍可准入；在途请求由随后各组件的关闭拒绝。工作 actor 不是需要撤销的凭据，停止流程没有撤销步骤。网关关闭后新的导入请求即以 503 拒绝；随后先停调度器，再等待在途导入结束（含其等待交互写成的时间；已经交给话题线程的交互由 Patchouli 停止时等它们写完），避免 shutdown 期间继续接纳新的维护或导入；任务进程全部关闭后才清空会话，会话认领随进程关闭释放（[任务进程](./task-process.md#13-关闭与系统停止)）。Alice 卸载运行入口、Patchouli 停止后，先解除 workspace 的 canonical 变更与意图结算订阅、关闭读取视图（停止新读、清理派生缓存，不触碰 canonical 数据），再清空 WorkspaceAssetStore（[WorkspaceAsset](./assets.md#5-关闭与失败边界)）。`close_and_clear()` 幂等，重复 stop 不会重新打开或恢复任何状态。Patchouli 内部的 drain 顺序见[System 组合根与生命周期](../system/composition.md)。
 
 ## 6. 当前设计文档
 

@@ -281,16 +281,16 @@ class ProcessThreads:
         decision = working_set.gateway_decision
         if decision is None:
             raise ScopeRequiredError("进程还没有 Gateway 决定，无法确定话题")
-        determined = await self._topics.determine_topic(
+        topic_id = await self._topics.determine_topic(
             target_workspace=process.request.target_workspace,
             interaction_id=process.record.process_id,
             topic_source=decision,
             user_message=process.request.message,
             actor=process.record.system_actor,
         )
-        working_set.dispatch_topic_id = determined.topic_id
-        process.record.events.bind_topic(determined.topic_id)
-        return determined.topic_id
+        working_set.dispatch_topic_id = topic_id
+        process.record.events.bind_topic(topic_id)
+        return topic_id
 
     def _register(
         self,

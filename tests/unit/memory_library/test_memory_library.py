@@ -21,7 +21,6 @@ from hivememory.memory_library import (
     LibraryStorage,
     MemoryLibrary,
     MidTermMemoryStore,
-    ShortTermMemoryStore,
     SQLiteMemoryRecordStore,
     StorageHealthComponent,
 )
@@ -31,11 +30,8 @@ from tests.helpers.workspace import make_identity_scope
 
 
 def _library(mid_term, *, artifact_store=None) -> MemoryLibrary:
-    short_term = Mock(spec=ShortTermMemoryStore)
-    short_term.check_health = AsyncMock(return_value=StorageHealthComponent("short_term", True))
     return MemoryLibrary(
         agent_profiles=Mock(),
-        short_term=short_term,
         mid_term=mid_term,
         artifact_store=artifact_store,
     )
@@ -43,7 +39,7 @@ def _library(mid_term, *, artifact_store=None) -> MemoryLibrary:
 
 @pytest.mark.asyncio
 async def test_check_storage_health_reports_record_store_and_vector_index(tmp_path):
-    """报告依次列出短期存储、记录系统、向量索引与 Artifact 仓库。"""
+    """报告依次列出记录系统、向量索引与 Artifact 仓库。"""
     artifact_store = Mock(spec=ArtifactStore)
     artifact_store.check_health = AsyncMock(
         return_value=StorageHealthComponent("artifact", True, required=False)
@@ -53,7 +49,6 @@ async def test_check_storage_health_reports_record_store_and_vector_index(tmp_pa
 
     assert report.healthy is True
     assert [component.name for component in report.components] == [
-        "short_term",
         "record_store",
         "vector_index",
         "artifact",
@@ -153,7 +148,6 @@ async def test_open_migrates_legacy_memories_before_checking_the_index_model(tmp
     index = InMemoryVectorIndex(model_id="Xenova/bge-m3")
     index.points[key] = (legacy, IndexSignature(vector_input_hash="", projection_hash=""))
     library = MemoryLibrary(
-        short_term=Mock(),
         mid_term=MidTermMemoryStore(records, index),
         agent_profiles=Mock(),
         storage=LibraryStorage(

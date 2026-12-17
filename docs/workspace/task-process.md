@@ -27,7 +27,7 @@ related_docs:
   - docs/system/application-services.md
   - docs/system/attachments.md
   - docs/system/import-bus.md
-last_reviewed: 2026-12-01
+last_reviewed: 2026-12-16
 ---
 
 # 任务进程
@@ -102,9 +102,9 @@ TaskProcessService.run_process(handle)：创建进程 task；流式交付订阅�
   -> decision: PREPARE（不可中断）
        -> 解析执行者的 Agent Profile（workspace 读取视图）  root 授权
        -> 以执行者与图纸派生主线程（读取操作快照、登记线程表）
-       -> 预检索：按 Gateway 的检索计划，经操作入口以主线程提交 RetrieveRequest  actor API 授权 memory.search
+       -> 预检索（开发线上的版本不执行，见下文）：按 Gateway 的检索计划，经操作入口以主线程提交 RetrieveRequest  actor API 授权 memory.search
           actor API 随检索为交付的记忆记录检索命中（尽力而为）
-       -> Gateway 指向已有话题：以主线程取得派发话题，root API 确认话题并冻结  root 授权
+       -> Gateway 指向已有话题：以主线程取得派发话题，root API 以本轮的交互标识确认话题并冻结  root 授权
           Gateway 指向新话题：此时不建立话题
        -> root API 读取存储健康  root 授权
        -> 列出已启用的 Profile（root 授权），线程表按子线程准入筛出可用 agent 列表
@@ -116,8 +116,8 @@ TaskProcessService.run_process(handle)：创建进程 task；流式交付订阅�
        -> Actor 阶段结束：同步结束全部线程，接受完成的历史压缩检查点
   -> 有输出的 completed/cancelled/failed：封口交互记录 -> 进入 FINALIZE -> 创建并持有提交 task
        -> 等待进行中的话题确定结束
-       -> root API 提交交互并等待应用（interaction_id 取 process_id 值，参与者为执行者）  root 授权
-       -> 写入会话（话题取交互实际所在的话题，没有应用成功时为空）
+       -> root API 提交交互并等待它写进话题时间线（interaction_id 取 process_id 值，参与者为执行者）  root 授权
+       -> 写入会话（话题取交互实际所在的话题，没有写成时为空）
   -> 无输出、异常、FINALIZE 前交付方离开：不提交、不写会话
   -> 终态产出写入输出通道
   -> 关闭：TaskProcessRunner.close(process)
@@ -126,9 +126,11 @@ TaskProcessService.run_process(handle)：创建进程 task；流式交付订阅�
   -> 注册入口在进程 task 的 finally 中从进程表注销、释放会话认领，最后结束输出通道
 ```
 
+开发线上的 Patchouli 只装配话题系统与 Agent Profile，不装配中期记忆与推理模型（[Patchouli](../patchouli/README.md)），任务进程随之有三处不同：PREPARE 不执行预检索，CPU 分配不带检索到的记忆，`memory_refs` 交付空列表；存储健康固定回答不可用，每轮的提示词都带离线提示；模型预取请求失败，只记录日志。预检索的判定与路径见第 5.2 节，执行器保留这段实现，PREPARE 不调用它。
+
 调用 Gateway 之前，进程请求 Patchouli 在后台预取推理模型：路由只开始加载、立即返回，模型加载与 Gateway 的 LLM 调用并行，空闲卸载之后的重新加载因此尽量不落在预检索的路径上（[Patchouli](../patchouli/README.md#41-模型驻留与空闲卸载)）。预取在 Gateway 的 root 授权之后发出，准入已失效的进程不触发加载；Gateway 判定为命令或不需要检索时模型同样会加载，这部分内存由空闲卸载回收。预取不涉及 Workspace 资源，不是阶段调用，不携带 scope；预取失败只记录日志，不影响进程。
 
-Gateway 阶段从会话取最近 `gateway.context_preparation.session_turn_limit` 轮的用户与助手文本，连同每轮在会话中记录的所在话题 `topic_id`（交互没有应用成功的轮次为空），随 `session_turns` 交给 Gateway（[Gateway 分析](../gateway/analysis.md)）。所在话题只在话题路由失败时使用：Gateway 续接上一轮的话题（该话题仍在本次的候选话题中时），否则新建话题；同一会话的相邻轮次大多仍在同一话题上，续接比每次失败都新建话题归错的代价小。
+Gateway 阶段从会话取最近 `gateway.context_preparation.session_turn_limit` 轮的用户与助手文本，连同每轮在会话中记录的所在话题 `topic_id`（交互没有写成的轮次为空），随 `session_turns` 交给 Gateway（[Gateway 分析](../gateway/analysis.md)）。所在话题只在话题路由失败时使用：Gateway 续接上一轮的话题（该话题仍在本次的候选话题中时），否则新建话题；同一会话的相邻轮次大多仍在同一话题上，续接比每次失败都新建话题归错的代价小。
 
 chat 请求可以用 `topic_id` 为这一轮指定话题（前端的 `#` 话题引用）。HTTP 入口把它作为注册参数 `designated_topic_id` 交给注册入口，记入任务参数 `ProcessRequest`，Gateway 阶段原样交给 Gateway 的同名参数。话题仍在候选话题中时，Gateway 直接取用、不调用话题路由模型，之后与 Gateway 指向已有话题相同，在 PREPARE 中确认（第 5.3 节）；已不在候选中时，Gateway 以 `DesignatedTopicUnavailableError`（`gateway.topic.designated_unavailable`）拒绝，进程在 Gateway 阶段按 Workspace 领域错误失败收口：不进入 PREPARE，不预检索、不调用 CPU、不提交、不写会话，流式交付的 `error` 事件与 `chat.run.failed` 都带这个错误码，由用户重新选择话题。进程不自行校验指定的话题，也不在被拒后改由话题路由决定：话题是否可用只由 Gateway 的候选话题判定（[Gateway 工作流](../gateway/workflow.md#22-decision-前缀)）。
 
@@ -143,7 +145,7 @@ chat 请求可以用 `topic_id` 为这一轮指定话题（前端的 `#` 话题�
 | 话题确认与建立、存储健康、交互提交 | 系统；交互提交时执行者作为参与者 | 经 root API（`RootTopicService.determine_topic`、`RootMemoryService.storage_available`、`RootInteractionService.submit_interaction`），由方法入口 `authorize_root(system_actor, 目标)` |
 | 预检索 | 执行者 | 经操作入口以主线程提交 `RetrieveRequest`，actor API 以 `authorize_agent(执行者, memory.search, 驻留 Workspace)` 授权；执行者没有 `memory.search`（`operation_not_allowed`）时不检索，其他授权失败（如准入已失效）照常使进程失败 |
 
-是否预检索由执行器判定：请求关闭了记忆检索（`enable_memory_retrieval`）、Gateway 的检索计划为跳过时不提交；否则按计划构造 `RetrieveRequest`（改写后的查询与关键词，条数由检索器配置决定），经操作入口以主线程提交，与 Alice 的 SEARCH 走同一条路。系统阶段不检查 actor 操作白名单，因此没有任何 actor 操作的 Agent 也能完成对话；它只是不预检索，对话照常进行。检索按执行者的可见性进行，结果经读取视图逐条做归属校验与交付授权，并预热读取缓存：预检索结果中不会出现其他 Agent 的 PRIVATE 记忆（[读取视图与写入意图](./read-view-and-write-intents.md#1-读取视图)）。actor API 随检索以执行者的 scope 为交付的记忆记录检索命中（[能力层](./capability.md#7-引用读取的副作用)），命中因此在 PREPARE 记录，本轮之后失败、停止或没有输出也不撤回。预检索以主线程提交而不由执行器自行授权，是为了让 `authorize_agent` 只在 actor API 一处调用；预检索也因此共用线程的存活判定，停止被接受后以 `ThreadEndedError` 被拒绝（第 12 节）。
+是否预检索由执行器判定（开发线上的 PREPARE 不调用预检索，见第 5.1 节）：请求关闭了记忆检索（`enable_memory_retrieval`）、Gateway 的检索计划为跳过时不提交；否则按计划构造 `RetrieveRequest`（改写后的查询与关键词，条数由检索器配置决定），经操作入口以主线程提交，与 Alice 的 SEARCH 走同一条路。系统阶段不检查 actor 操作白名单，因此没有任何 actor 操作的 Agent 也能完成对话；它只是不预检索，对话照常进行。检索按执行者的可见性进行，结果经读取视图逐条做归属校验与交付授权，并预热读取缓存：预检索结果中不会出现其他 Agent 的 PRIVATE 记忆（[读取视图与写入意图](./read-view-and-write-intents.md#1-读取视图)）。actor API 随检索以执行者的 scope 为交付的记忆记录检索命中（[能力层](./capability.md#7-引用读取的副作用)），命中因此在 PREPARE 记录，本轮之后失败、停止或没有输出也不撤回。预检索以主线程提交而不由执行器自行授权，是为了让 `authorize_agent` 只在 actor API 一处调用；预检索也因此共用线程的存活判定，停止被接受后以 `ThreadEndedError` 被拒绝（第 12 节）。
 
 scope 不保存在工作集中等待使用，也不进入 CPU 输入清单、线程描述或任何 CPU 可见的对象。经 root API 的阶段调用由执行器或线程表交出进程记录的系统 root 工作 actor 与目标 Workspace，root 方法在入口授权一次，方法内部依次调用的公开路由不再各自授权；Workspace 归属由资源 owner 校验，进程不另行比对自家子系统的返回值。授权失败沿异常路径按进程失败收口；提交任务中的授权失败不影响已接纳写入。两个授权方法在 `workspace.process` 中的调用位置由架构测试锁定：`authorize_root` 只在执行器（Gateway）、CPU 分配（Profile 与附件）与注册入口（取消）中调用，`authorize_agent` 不在任务进程中调用。
 
@@ -151,13 +153,13 @@ scope 不保存在工作集中等待使用，也不进入 CPU 输入清单、线
 
 进程这一轮只有一个话题，即工作集中的派发话题。它不在 PREPARE 预先建立，而是在需要时由线程表确定，同一进程只成功确定一次（[执行线程](./execution-threads.md#8-派发话题)）：
 
-- **Gateway 指向已有话题**：PREPARE 中，执行器在预检索之后以主线程向线程表取得派发话题，root API 确认话题存在并刷新驻留，派发话题随即冻结，此后的 `chat.run.*` 事件带这个话题；输入清单的 `topic_id` 取它。确认失败（例如话题在 Gateway 之后已被结算）时进程在 PREPARE 以失败收口。
-- **Gateway 指向新话题**：PREPARE 不建立话题，输入清单的 `topic_id` 为空。本轮第一次写入（主线程或 CALL 子线程的 WRITE、UPDATE）时，线程表以这一轮请求的消息建立话题并冻结；本轮没有写入时，提交携带 Gateway 的新话题决定（`NEW_TOPIC`），话题在交互应用时以这一轮的用户消息建立，与导入相同。Gateway 只做选择，新话题的标题与摘要由 Patchouli 在这一轮的交互应用之后命名（[短期记忆](../architecture/short-term-memory.md)第 4.7 节）。
-- 建立话题时话题池已满，先让最久没用的已有话题沉淀并退役（[短期记忆](../architecture/short-term-memory.md#41-建立)）；只有真正建立话题的轮次才会触发池满时的退役。
+- **Gateway 指向已有话题**：PREPARE 中，执行器在派生主线程之后以主线程向线程表取得派发话题，root API 以这一轮的交互标识（取 `process_id`）确认话题存在并刷新话题池，派发话题随即冻结，此后的 `chat.run.*` 事件带这个话题；输入清单的 `topic_id` 取它。确认失败（例如话题已不存在或话题存储不可用）时进程在 PREPARE 以失败收口。
+- **Gateway 指向新话题**：PREPARE 不建立话题，输入清单的 `topic_id` 为空。本轮第一次写入（主线程或 CALL 子线程的 WRITE、UPDATE）时，线程表以这一轮请求的消息建立话题并冻结；本轮没有写入时，提交携带 Gateway 的新话题决定（`NEW_TOPIC`），话题在这一轮写进话题时间线时建立，与导入相同。Gateway 只做选择，新话题的标题与摘要由 Patchouli 在首轮写成之后异步命名（[Patchouli](../patchouli/README.md#34-话题时间线上的交互归属与话题池)）。
+- 话题池已满时，一轮首次确认归属（包括建立话题）会把最久没有访问的话题移出话题池。移出只改变下一轮的候选话题：话题的原文留在时间线，已经确认归属它的轮次仍写进它（[Patchouli](../patchouli/README.md#34-话题时间线上的交互归属与话题池)）。
 
-这样安排的理由：写入派发需要一个已经存在的话题，而话题只有被写入或接收交互之后才有内容。预先建立话题会让没有写入也没有输出的轮次留下空话题，提交还要依赖准备阶段的结果去补偿它们；按需确定之后，进行中的一轮只有线程表一处确定话题，没有写入的新话题交给交互应用建立，交互提交不依赖准备阶段，任何路径都不补偿或清理话题。确定之后最终没有接收交互的话题（确定话题之后线程结束或进程收到停止、派发被拒、写入后 CPU 没有输出）留在话题池中，在停下超过沉淀阈值或池满时退役。
+这样安排的理由：写入派发需要一个已经存在的话题，而话题只有被写入或接收交互之后才有内容。预先建立话题会让没有写入也没有输出的轮次留下空话题，提交还要依赖准备阶段的结果去补偿它们；按需确定之后，进行中的一轮只有线程表一处确定话题，没有写入的新话题在交互写入时建立，交互提交不依赖准备阶段，任何路径都不补偿或清理话题。确定之后最终没有接收交互的话题（确定话题之后线程结束或进程收到停止、派发被拒、写入后 CPU 没有输出）作为空话题留在时间线，与其他话题一样只在池满时移出话题池。
 
-新话题的建立失败（例如池满腾位置时候选话题都被占用）随时点落在两处：第一次写入时，错误交回这次写入、不登记意图，Agent 在工具结果中看到它，下一次写入重新建立；交互应用时，回复已经交付，提交以失败结束（第 8 节），会话里这一轮的话题为空。
+新话题的建立失败（例如话题存储不可用）随时点落在两处：第一次写入时，错误交回这次写入、不登记意图，Agent 在工具结果中看到它，下一次写入重新建立；提交时，回复已经交付，提交以失败结束（第 8 节），会话里这一轮的话题为空。
 
 ## 6. CPU 分配
 
@@ -192,17 +194,17 @@ CPU 的三种结局只要有回复文本或执行事件就封口并进入 FINALI
 进入 FINALIZE 后，进程持有的提交任务依次：
 
 1. 等待进行中的话题确定结束（第一次写入启动的建立可能仍在进行）；
-2. 经 root API 提交交互并等待应用：交互标识取 `process_id`，来源为 `active_chat`，参与者为执行者，不设等待时限；有派发话题时提交到它，否则携带 Gateway 的新话题决定，话题在应用时建立。查重、提交与等待应用都在这一次调用之内，接纳、等待与结局的归类只在 Patchouli 做一次（[能力层](./capability.md#3-root-api)）；
-3. 写入会话，话题取交互实际所在的话题；提交被拒或应用没有成功时照样写入，话题为空（[会话资源](./sessions.md#4-写入会话的时机)）；
-4. 本轮话题在应用时才建立的，此时绑定 `chat.run.*` 事件的话题。
+2. 经 root API 提交交互并等待它写进话题时间线：交互标识取 `process_id`，来源会话取请求的 `session_id`，来源为 `active_chat`，参与者为执行者，不设等待时限；有派发话题时提交到它，否则携带 Gateway 的新话题决定，话题在写入时建立。确认归属、写入与核对重交都在这一次调用之内，由 Patchouli 的话题系统完成（[能力层](./capability.md#3-root-api)）；
+3. 写入会话，话题取交互实际所在的话题；提交被拒或没有写成时照样写入，话题为空（[会话资源](./sessions.md#4-写入会话的时机)）；
+4. 本轮话题在写入时才建立的，此时绑定 `chat.run.*` 事件的话题。
 
-提交被拒（提交队列容量已满或已停止）或应用没有成功时，进程以 Workspace 领域错误 `ActiveInteractionFinalizationError`（`patchouli.interaction.finalization_failed`）按失败收口：接纳被拒记为接纳阶段，应用失败或队列停止使等待停在应用之前，都记为应用阶段，阶段与原因码在错误的 `details` 中；流式交付的 `error` 事件带这个错误码。会话在提交之后才写入，是因为下一轮 Gateway 续接上一轮要用交互实际所在的话题；FINALIZE 期间会话里还没有这一轮，而进程仍持有会话认领，同一会话的下一轮不会在此期间开始。运行结果与 `done` 的 `topic_id` 都是交互实际所在的话题。
+交互没有写成时，进程以 Workspace 领域错误 `ActiveInteractionFinalizationError`（`patchouli.interaction.finalization_failed`）按失败收口，失败阶段、原因码与异常类名在错误的 `details` 中：这一轮没有交给话题线程时记为接纳阶段 `interaction_admission`，原因是线程上未完成的操作已满（`capacity_rejected`）或话题系统正在关闭（`shutting_down`）；交出之后没能确认写成（话题存储故障或写入结果不明，`storage_unavailable`），或写入被拒（同一交互标识已写成不同的内容、目标话题不存在，`apply_failed`），记为应用阶段 `interaction_apply`；流式交付的 `error` 事件带这个错误码。会话在提交之后才写入，是因为下一轮 Gateway 续接上一轮要用交互实际所在的话题；FINALIZE 期间会话里还没有这一轮，而进程仍持有会话认领，同一会话的下一轮不会在此期间开始。运行结果与 `done` 的 `topic_id` 都是交互实际所在的话题。
 
-已输出的取消或失败轮次仍是后续会话的事实，因此同时保存到会话和记忆材料，并标明结局。这样既保留“内容够了就停止”的回复，又维持一轮对应一个 process/interaction；不引入待用户下一轮确认的中间状态。后续若支持编辑重发，需单独处理已提交轮次的分叉，不能以停止代替撤回。
+已输出的取消或失败轮次仍是后续会话的事实，因此同时保存到会话和话题时间线，并标明结局。这样既保留“内容够了就停止”的回复，又维持一轮对应一个 process/interaction；不引入待用户下一轮确认的中间状态。后续若支持编辑重发，需单独处理已提交轮次的分叉，不能以停止代替撤回。
 
 用户停止仍只取消当前可中断 task，不引入取消 token、信号或轮询。CPU 收到原生取消后完成收尾，把已产生的输出与已完成的检查点作为 cancelled 结果返回；没有转换、直接传播取消的 CPU 按无输出处理。进程沿用 CPU 返回的结局：停止晚于 CPU 终态（CPU 已经返回 completed）时，本轮仍按 completed 结算，不把完整回复改记为中断。FINALIZE 前的交付方离开（客户端断连、交付流关闭）与 System 关闭都不是用户的停止，不保存部分轮次（`ProcessRecord.discards_output`）。
 
-封口、进入 FINALIZE 与创建提交任务之间没有 await；提交任务在写入 `finalizing` 之前创建，由进程以局部状态持有并以 `join_shielded` 等待。交付方离开只退订，进入 FINALIZE 后的停止请求被拒绝，打断不了提交；只有系统关闭的硬取消会遇到这次等待，而它也要等提交结束，提交成功时照常记录 CPU 的结局再传播取消。因此在 `finalizing` 事件处离开不会跳过提交。有输出的 cancelled/failed 的 `chat.run.*` 终态晚于提交。停止后要等交互应用完成才结束，这是当前契约而非后台脱离运行：会话与 `done` 需要交互实际所在的话题。
+封口、进入 FINALIZE 与创建提交任务之间没有 await；提交任务在写入 `finalizing` 之前创建，由进程以局部状态持有并以 `join_shielded` 等待。交付方离开只退订，进入 FINALIZE 后的停止请求被拒绝，打断不了提交；只有系统关闭的硬取消会遇到这次等待，而它也要等提交结束，提交成功时照常记录 CPU 的结局再传播取消。因此在 `finalizing` 事件处离开不会跳过提交。有输出的 cancelled/failed 的 `chat.run.*` 终态晚于提交。停止后要等交互写成才结束，这是当前契约而非后台脱离运行：会话与 `done` 需要交互实际所在的话题。
 
 ## 9. 工作集与唯一的退出路径
 
@@ -210,7 +212,7 @@ CPU 的三种结局只要有回复文本或执行事件就封口并进入 FINALI
 
 进程只有一条退出路径，无论以何种结局结束都在进程 task 中完成：执行器的 `close(process)` 在骨架收尾时执行一次，先于任何 await 同步结束仍登记的线程并释放全部租借，再等待进行中的话题确定结束（停止、无输出或丢弃本轮时没有提交任务，写入启动的确定可能仍在进行）；注册入口的驱动协程随后在 `finally` 中从进程表注销、释放会话认领，最后结束输出通道，因此即使关闭中的等待被硬取消打断，租借、进程登记与会话认领也不会泄漏。系统阶段都在执行器的运行与关闭流程之内，在注销之前结束；注销之后，仍指向本进程的线程句柄按线程已结束拒绝（[执行线程](./execution-threads.md#3-生命周期与唯一的存活判定)）。终态兜底只在进程仍无终态时执行，即进程 task 被硬取消、或进程从未运行就被关闭两种情形；工作集中的每项资源只取出一次，关闭即使重复执行也不会重复释放，但正确性不依赖重复关闭。
 
-关闭不补偿任何话题，也不回滚已提交的交互或已接纳的写入：话题只在写入或交互应用时建立，建立后没有接收交互的话题在停下超过沉淀阈值或池满时退役（第 5.3 节）。
+关闭不补偿任何话题，也不回滚已提交的交互或已接纳的写入：话题只在写入或交互写入时建立，建立后没有接收交互的话题作为空话题留在时间线（第 5.3 节）。
 
 ## 10. 命令终态
 
@@ -255,7 +257,7 @@ chat 路由订阅流式交付，不轮询断连，也不为每个事件创建 ta
 
 进程关闭只在进程 task 中完成（第 9 节）。`close_process(handle)` 关闭句柄对应的进程并等待进程 task 结束：进程从未运行时创建只执行关闭流程的进程 task，仍在运行时以 `client_disconnected` 请求停止；这次等待可以被调用方取消，取消不影响进程自身的收尾；句柄已失效时是空操作。进程关闭后从进程表注销，此后取消按 `not_found` 处理。
 
-当前进程表是进程内短期控制状态，不是可恢复的长期工作记录。进程重启后不能据此恢复进程；System 停止时 `TaskProcessService.shutdown()` 依次：直接关闭从未运行的进程，以 `system_shutdown` 停止已启动的进程，在 `workspace.process.shutdown_wait_seconds`（默认 10 秒）内等待全部进程 task 结束，超时仍未结束的进程 task 被取消（硬取消）并等待结束。硬取消时进程照常在自己的 task 中收尾，记录“终态前关闭”形态的 `chat.run.cancelled`；已进入 FINALIZE 的进程拒绝停止，仍等提交结束。返回之前全部进程都已关闭，之后才清空会话服务。System 的停止顺序中进程服务先于 Patchouli 停止（[System 组合根](../system/composition.md#3-停止顺序)），进程的提交因此在交互提交队列停止之前结束，Patchouli 不必另外等待任务进程。
+当前进程表是进程内短期控制状态，不是可恢复的长期工作记录。进程重启后不能据此恢复进程；System 停止时 `TaskProcessService.shutdown()` 依次：直接关闭从未运行的进程，以 `system_shutdown` 停止已启动的进程，在 `workspace.process.shutdown_wait_seconds`（默认 10 秒）内等待全部进程 task 结束，超时仍未结束的进程 task 被取消（硬取消）并等待结束。硬取消时进程照常在自己的 task 中收尾，记录“终态前关闭”形态的 `chat.run.cancelled`；已进入 FINALIZE 的进程拒绝停止，仍等提交结束。返回之前全部进程都已关闭，之后才清空会话服务。System 的停止顺序中进程服务先于 Patchouli 停止（[System 组合根](../system/composition.md#3-停止顺序)），进程的提交因此在话题线程关闭之前结束，Patchouli 不必另外等待任务进程。
 
 ## 14. 错误与观测
 
@@ -264,13 +266,13 @@ chat 路由订阅流式交付，不轮询断连，也不为每个事件创建 ta
 - failed done 保留 `reason=agent_run_failed`，CPU 有稳定原因时另带 `failure_reason`；失败原因在 done 与 `chat.run.failed` 中投影，字段见[事件契约](../contracts/routes-and-events.md#61-会话管理与-chat-sse)；
 - 捕获的错误保留原始因果，不能通过“空列表/空话题”掩盖 route 缺失或契约违约。
 
-新增入口或流程时，检查：是否绕过 root API 的提交交互另起一条提交路径；是否在写入与交互应用之外预先建立话题，或为话题补偿、清理；是否把 command outcome 继续送进普通 chat；是否在取消后仍提交；是否把进程表、memory task 或 topic 的临时状态写成另一个权威来源。
+新增入口或流程时，检查：是否绕过 root API 的提交交互另起一条提交路径；是否在写入与交互写入之外预先建立话题，或为话题补偿、清理；是否把 command outcome 继续送进普通 chat；是否在取消后仍提交；是否把进程表、memory task 或 topic 的临时状态写成另一个权威来源。
 
 ## 15. 已知限制
 
 - 取消只检查请求方在进程的 Workspace 是 `system`：同一 Workspace 下的请求方可以停止其他请求方的进程；
 - 断连后的 SSE 响应可能早于进程关闭结束，其间对同一会话的重发按会话忙碌规则拒绝；断连后继续运行、重连与多订阅者没有实现，也不再跟踪（候选设计见已归档的 [Chat Run 生命周期 Idea](../archive/ideas/chat-run-lifecycle-follow-ups.md)）；
-- 已有话题只在 PREPARE 确认时刷新驻留，话题停下够久时只沉淀、不离开话题池；单轮运行超过沉淀阈值（`patchouli.perception.settle_after_seconds`）时，本轮第一次写入时建立、还没有接收交互的话题仍可能在提交之前退役，交互应用随之失败，进程以 `patchouli.interaction.finalization_failed` 收口；
+- PREPARE 为已有话题确认了归属、这一轮却没有输出或输出被丢弃时，话题系统为这一轮留下的待交付登记保留到进程重启：它的 `process_id` 不会再被提交或查询，登记只是一对标识；
 - 唯一注册入口只接收主动 chat：命令只解析不执行，内置命令暂不可用；被动请求按[任务进程 Idea](../ideas/task-process-table-and-registration-entry.md) 2.6 节的决定暂不经注册入口；
 - 用户可见长期任务与后台 Agent workflow 当前未立项，需在真实负载和执行能力成立后独立设计。
 
@@ -280,7 +282,7 @@ chat 路由订阅流式交付，不轮询断连，也不为每个事件创建 ta
 - 封口：与 Import Bus 共用的 [`core/protocol/sealing.py`](../../src/hivememory/core/protocol/sealing.py)；
 - 公共契约：[`workspace/contracts/cpu.py`](../../src/hivememory/workspace/contracts/cpu.py)、[`workspace/contracts/process.py`](../../src/hivememory/workspace/contracts/process.py)；HTTP 入口：[`server/routers/chat.py`](../../src/hivememory/server/routers/chat.py)；
 - 测试：
-  - `tests/unit/workspace/process/test_gateway_chat_flow.py`（系统阶段以 root scope 执行、提交的参与者是执行者；预检索按 Gateway 的计划经读取视图交付，执行者没有 `memory.search` 或请求关闭检索时不检索；已有话题在 CPU 分配前确定，新话题且没有写入时由提交建立，CPU 返回时写入仍在建立话题则提交先等它结束、提交到同一话题；提交没有成功时会话仍有这一轮、话题为空；检索命中随预检索以执行者的 scope 记录；PREPARE 中停止拒绝预检索；Actor 中停止在等 CPU 与阻塞于通道写入时的响应，以及 Gateway 之前的模型预取；请求指定的话题交给 Gateway，被拒时以错误码失败、不提交）；
+  - `tests/unit/workspace/process/test_gateway_chat_flow.py`（系统阶段以 root scope 执行、提交的参与者是执行者；预检索按 Gateway 的计划经读取视图交付，执行者没有 `memory.search` 或请求关闭检索时不检索；已有话题在 CPU 分配前确定，新话题且没有写入时由提交建立，CPU 返回时写入仍在建立话题则提交先等它结束、提交到同一话题；提交没有成功时会话仍有这一轮、话题为空，失败阶段区分没有交给话题线程与交出后没能写成；检索命中随预检索以执行者的 scope 记录；PREPARE 中停止拒绝预检索；Actor 中停止在等 CPU 与阻塞于通道写入时的响应，以及 Gateway 之前的模型预取；请求指定的话题交给 Gateway，被拒时以错误码失败、不提交）；
   - `tests/unit/workspace/process/test_chat_run_control_contract.py`（注册的两次认证与失败时不登记、取消的 root 授权、输出通道的容量与离开语义、订阅者暂停时进程仍推进、五种结局的唯一退出路径、交付方离开不等待关闭）；
   - `tests/unit/workspace/process/test_cpu_allocation.py`（Profile 解析、可用 agent 列表与附件租借以 root scope 执行，列表只含已启用且有准入的 agent、准入失效或 Profile 解析失败时先于预检索与话题失败、租借释放与关闭顺序）；
   - `tests/unit/workspace/process/test_cpu_port.py`（经 CPU 端口执行：测试 CPU 跑通任务进程、自报结局与执行异常）；

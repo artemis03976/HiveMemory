@@ -21,7 +21,7 @@ related_docs:
   - docs/architecture/boundaries.md
 related_inventories:
   - docs/governance/baselines/data-model-phase-i-inventory.md
-last_reviewed: 2026-12-11
+last_reviewed: 2026-12-16
 ---
 
 # 数据模型与可变性边界
@@ -78,6 +78,7 @@ Memory type 是系统对“这份资产应如何被使用”的结构化提示�
 
 - `ActorIdentity` 与仅含两个字符串的 `ExecutionLabels`；
 - `TurnEvent`、`TurnRecord` 与 `LogicalBlock`（字段见第 4.9 节）；
+- 话题时间线的 `Interaction`、`Topic`、`TopicInteraction` 与 `TopicRecentInteractions`（第 4.3 节）；
 - `TopicData`、`TopicSnapshot` 与相关展示值对象；
 - Gateway 的公共 decision / command outcome 及多项私有分析结果；
 - PendingAtom 领域中的 `WriteFocus`、`UpdateFocus`、`RuntimeScope`、`PendingAtomSnapshot` 和 `PendingAtomMaterializeTask`。
@@ -88,7 +89,7 @@ Memory type 是系统对“这份资产应如何被使用”的结构化提示�
 
 ### 4.1 Workspace 坐标与资源键
 
-短期 Topic 按全局 `topic_id` 存放；公共 route 通过 `IdentityScope + topic_id` 访问，Patchouli 内部与 Store/Perception 契约使用 `belong_to: WorkspaceIdentity + topic_id`，存储在读取与写入时核对 Workspace 归属。
+Topic 以全局唯一的 `topic_id` 标识；公共 route 通过 `IdentityScope + topic_id` 访问，Patchouli 内部（话题使魔、话题线程与时间线 Store）使用 `belong_to: WorkspaceIdentity + topic_id`。每个 Workspace 的话题时间线在自己的目录中，Store 打开时以首条建立记录核对完整的 Workspace 归属，只访问这个 Workspace 的话题。
 
 `IdentityScope` 只表达一次操作中的 actor 和 Workspace 事实，不把请求、任务或 trace 状态塞入公共身份模型。Topic、Memory、Artifact 和 WorkspaceAsset 的资源访问在相应领域边界组合 WorkspaceIdentity 与资源 ID；其中 `topic_id` 仍按全局唯一身份生成和校验，Workspace 归属由底层存储边界校验。物理复合键本身不复制实体，也不改变由 Patchouli 或 System Store 负责的生命周期。
 
@@ -101,6 +102,10 @@ Memory type 是系统对“这份资产应如何被使用”的结构化提示�
 `GatewayStepResult.updates` 当前只以 `MappingProxyType` 冻结顶层 mapping，嵌套值是否只读依赖各 Step 自己的输出约束。它是私有提交信封，不是通用深度不可变容器。
 
 ### 4.3 Topic 实体与读取模型
+
+话题时间线（[MemoryLibrary](../patchouli/memory-library.md#16-话题时间线独立保存的交互原文)第 1.6 节）上的值都是冻结模型。`Interaction` 是一轮封口之后不可变的交互，时间线保存的单位（第 4.9 节）；`Topic` 只有话题的身份、Workspace 归属、建立时间与可以更新的标题、摘要，不持有交互集合、驻留状态或记忆加工进度；`TopicInteraction` 是时间线上的一轮，在交互之外带上时间线首次收下它时确定的话题、话题内位置与首次接收时间，重交不改变这三项。Gateway 查询分析读到的选中话题背景 `TopicRecentInteractions` 是话题当前的元信息与时间线上最近至多若干轮交互，只是话题的一段原文，不是完整的话题数据。话题池与话题列表使用 `TopicSnapshot`，其中由记忆加工提供的累计 token、未沉淀标志、进展记录与未整理轮次在没有记忆加工时为空，表示此刻不可用，不表示零条或已经处理完。追加、查重与元信息更新都由时间线 Store 执行，调用方只拿到新构造的值。
+
+下面描述的 `TopicData` 是短期记忆的读取值。开发线上的版本不装配短期记忆（见 [Patchouli](../patchouli/README.md)），代码保留，交互不再写进短期日志。
 
 每个话题是一条只追加的日志（一个 JSON Lines 文件），话题上发生的事各记一条；`TopicData` 是由日志依次套用每条记录组装出来的读取值，短期存储在内存中放池中话题的冻结 `TopicData`，读取方只拿到不可变的 `TopicData` 或 `TopicSnapshot`；执行占用不建模为记录字段，由 TopicWorkingSet 的 lease 表达。日志的记录与套用函数在 `memory_library.topic_log`，存储与 Port 契约见[短期记忆](short-term-memory.md#7-保存与重启)。
 
@@ -116,11 +121,11 @@ Memory type 是系统对“这份资产应如何被使用”的结构化提示�
 
 ### 4.5 可变累积后冻结
 
-Alice 在请求内用 `ExecutionProgress` 等对象累积事件，Perception 在交互完成后构造 tuple 化的 `TurnRecord` 与 `LogicalBlock`。Builder/Accumulator 在有限生命周期内可变，完成后产出稳定快照，是合理边界；累积器不应跨 run 传播，也不需要为了形式统一而冻结。
+Alice 在请求内用 `ExecutionProgress` 等对象累积事件，一轮结束、封口之后，root API 以封口载荷构造冻结的 `Interaction` 交给话题时间线。Builder/Accumulator 在有限生命周期内可变，完成后产出稳定快照，是合理边界；累积器不应跨 run 传播，也不需要为了形式统一而冻结。
 
 ### 4.6 身份收敛与读侧兼容投影收口
 
-领域模型中的 actor / owner 语义遵循统一约定：actor 语义使用 `ActorIdentity`，owner 语义使用 `WorkspaceIdentity.owner_user_id`。公开操作以 `IdentityScope` 进入资源 owner，Patchouli 在公共边界将其拆为 `belong_to` 与 `from_actor`，内部服务、五个引擎和存储不再接收或重建 scope；交互提交由系统执行，`from_actor` 取自显式的参与者而不是 scope 的 actor；`system` 是非 Agent 来源的保留 actor，不得成为 `MemoryAccessPolicy.target_agent_id`/`target_team_id`。
+领域模型中的 actor / owner 语义遵循统一约定：actor 语义使用 `ActorIdentity`，owner 语义使用 `WorkspaceIdentity.owner_user_id`。公开操作以 `IdentityScope` 进入资源 owner，Patchouli 在公共边界将其拆为 `belong_to` 与 `from_actor`，内部服务、五个引擎和存储不再接收或重建 scope；交互提交由系统执行，交互的参与者写在交互本身（`Interaction.identity`），不取 scope 的 actor，scope 只给出交互的归属；`system` 是非 Agent 来源的保留 actor，不得成为 `MemoryAccessPolicy.target_agent_id`/`target_team_id`。
 
 | 载体 | 保存的身份事实 | 寿命与用途 |
 |:---|:---|:---|
@@ -130,7 +135,7 @@ Alice 在请求内用 `ExecutionProgress` 等对象累积事件，Perception 在
 | `ExecutionLabels` | 只有 `agent_id` 与 `workspace_id` 两个观测字符串；拒绝额外字段 | 进程级标签在注册认证通过后创建一次，CPU 清单与运行事件共享；线程描述携带线程自己的标签（主线程与注册标签相同，CALL 子线程为被调用方与注册时的 workspace），frame 取所属线程的标签；不用于授权 |
 | 线程描述（`ThreadDescriptor`） | `thread_id`、观测标签、图纸 `AgentProfile` 与操作快照；不含工作 actor | 线程表在派生时生成并冻结，随执行线程交给 CPU；快照只供提示词与执行策略 |
 | 线程句柄（`ThreadHandle`） | 只有 `process_id` 与 `thread_id`（`main` 或 `child-N`），用于定位，不含身份 | 线程表登记线程时创建，按对象身份核对，标识相同的另一个句柄被拒；与线程描述一起作为执行线程交给 CPU 驱动。线程的工作 actor 留在线程表的线程记录中：主线程为进程的执行者，CALL 子线程为同一用户、经准入的被调用方 |
-| `InteractionSubmission` | 必需的 `belong_to`、`from_actor`（交互的参与者） | 交互提交与重试；内容由 payload 保存 |
+| `Interaction` | `identity`（这一轮的参与者）；不含归属 | 交给话题时间线的封口交互；归属由提交时授权的 scope 给出，时间线按 Workspace 分别保存 |
 | `MemoryGenerationTaskSpec` / `MemoryGenerationTask` | 必需的 `belong_to`、`from_actor` | 生成输入与对外任务快照；归属用于观察与取消检查 |
 | `PendingAtomMaterializeTask` | 必需的 `belong_to`、`from_actor` | Patchouli 意图服务根据 `MemoryIntent` 与当次授权身份构造的内部只读生成请求 |
 | `TopicSettleMaterial` / Topic lease | `belong_to` | 沉淀材料与占用；不保存最近访问者 |
@@ -141,7 +146,7 @@ Alice 在请求内用 `ExecutionProgress` 等对象累积事件，Perception 在
 
 - `InteractionTurnSnapshot` 的执行者身份由单一 `actor_identity: ActorIdentity` 承载，不再平铺 `user_id/agent_id/team_id` 三元组；旧平铺 JSON 的读取升级分支已随 V1 存量数据迁移完成而删除，缺 `actor_identity` 的记录反序列化 fail closed，历史记录只能通过迁移工具的 canonical replacement 访问。
 - `ActorIdentity.session_id` 已删除；历史 Artifact 中 actor 的额外 `session_id` 字段按 Pydantic 的额外字段忽略行为读取，重新输出时不保留。Chat 请求体使用 `session_id` 绑定会话资源；它仍不构造身份，交互提交使用进程关联。
-- Interaction submission codec 为 v9，generation codec 的 `schema_version` 为字符串 `"1.1"`，归属与发起者分别 round-trip；进程内队列只注册当前版本，不提供旧任务 scope payload 的兼容重放。
+- generation codec 的 `schema_version` 为字符串 `"1.1"`，归属与发起者分别 round-trip；进程内队列只注册当前版本，不提供旧任务 scope payload 的兼容重放。
 - V1 存储数据迁移与 legacy 兼容分支删除已完成：Memory payload 只接受 schema v2（`decode_memory_payload` 不再解释缺 `schema_version` 的记录），检索过滤只按 canonical owner/workspace 投影与 v2 actor read policy（`meta.user_id` OR 分支与 legacy visibility 分支已删除），ArtifactStore 不再把仅含 owner 字段的历史文件解释为 `main_workspace` 归属。迁移报告与旧新 ID 映射见归档 Plan（[v0.6.2 V1 Memory Legacy 迁移](../archive/plans/v0.6.2-v1-memory-legacy-migration.md)）。
 - 读侧兼容属性已收口：`TopicData.user_id`、沉淀材料的 `user_id`、`StreamMessage` 的 `user_id/agent_id/session_id` 兼容 property 与 `ActorIdentity.buffer_key` 已删除；`ExecutionFrame` 与 `MTPExecutionContext` 不再派生 `.identity` 或 `identity_scope`。`RuntimeScope` 与 `CPUInputManifest` 只保存 `labels: ExecutionLabels`，资源身份由线程记录的工作 actor 与逐次授权决定，CPU 只持有不透明的线程句柄。
 - Import Bus 的 `ImportConversationKey` 由认证通过的参与者平铺的 `user_id`、`agent_id` 与外部 `source`、外部会话标识组成，只作进程内串行门的稳定命名域，不解释 scope 对象、不参与授权；`MemoryAccessPolicy` 对 `PUBLIC/PRIVATE/TEAM` 的 target 组合校验在模型层完整执行，管理读取（owner-management 语义）跳过 actor 可见性过滤但保留 ownership hard boundary。
@@ -161,11 +166,11 @@ Memory 持久化契约已收敛到 schema `"2.1"`（codec 只解码 `"2.1"`，fa
 
 ### 4.8 ConversationSession 与轮次结局
 
-会话摘要包含 `session_id`、`belong_to`、标题、创建/更新时间、轮数和当前认领的 `active_process_id`；完整读取增加 `turns` 和可空的 `compaction_checkpoint`。`ConversationTurn` 位于 `core.protocol.models`，包含 `interaction_id`、`agent_id`（标签）、`payload`、`topic_id`（交互实际所在的话题，交互没有应用成功时为空）、`created_at`。服务仅在同步操作中更新内部记录，对外交付嵌套深复制的快照，防止 frozen 外壳中的可变 payload 泄漏。
+会话摘要包含 `session_id`、`belong_to`、标题、创建/更新时间、轮数和当前认领的 `active_process_id`；完整读取增加 `turns` 和可空的 `compaction_checkpoint`。`ConversationTurn` 位于 `core.protocol.models`，包含 `interaction_id`、`agent_id`（标签）、`payload`、`topic_id`（交互实际所在的话题，交互没有写成时为空）、`created_at`。服务仅在同步操作中更新内部记录，对外交付嵌套深复制的快照，防止 frozen 外壳中的可变 payload 泄漏。
 
-`InteractionPayload.outcome` 与 `TurnRecord.outcome` 均为 completed/cancelled/failed，默认 completed；`GenerationTurn` 继续传递结局以注明中断材料。交互提交队列只驻留于进程内，InteractionSubmission codec 只注册当前布局（v8），拒绝旧版本。会话保存完整交互，CPU 清单的 `session_history` 是本会话全量快照，Gateway 的 `GatewaySessionTurn` 只投影用户与助手文本以及该轮实际所在话题的 `topic_id`（只供话题路由失败时续接上一轮）；二者都不含工作 actor。资源生命周期见 [会话资源](../workspace/sessions.md)。
+`InteractionPayload.outcome` 与 `TurnRecord.outcome` 均为 completed/cancelled/failed，默认 completed；`GenerationTurn` 继续传递结局以注明中断材料。会话保存完整交互，CPU 清单的 `session_history` 是本会话全量快照，Gateway 的 `GatewaySessionTurn` 只投影用户与助手文本以及该轮实际所在话题的 `topic_id`（只供话题路由失败时续接上一轮）；二者都不含工作 actor。资源生命周期见 [会话资源](../workspace/sessions.md)。
 
-`SessionCompactionCheckpoint` 同置 `core.protocol.models`，冻结产生方、版本、两个覆盖游标、摘要、引用 tuple 与时间；字段规范见[子系统契约](../contracts/subsystem-contracts.md#421-会话压缩检查点)。它是会话旁挂的执行视图，不进入 `InteractionPayload` 或 submission codec；旧会话没有检查点时按原文重放。
+`SessionCompactionCheckpoint` 同置 `core.protocol.models`，冻结产生方、版本、两个覆盖游标、摘要、引用 tuple 与时间；字段规范见[子系统契约](../contracts/subsystem-contracts.md#421-会话压缩检查点)。它是会话旁挂的执行视图，不进入 `InteractionPayload` 或交给话题时间线的 `Interaction`；旧会话没有检查点时按原文重放。
 
 ### 4.9 交互记录：TurnEvent 与 InteractionPayload
 

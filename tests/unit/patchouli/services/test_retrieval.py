@@ -1,10 +1,10 @@
 """
-RetrievalFamiliar 单元测试 (Phase C — renderer 解耦后)
+RetrievalFamiliar 单元测试
 
 测试覆盖:
 - retrieve: 基础流程 / user_id 过滤 / MTP filter 合并
 - retrieve_by_aliases: 精确取回 / 去重 / 跳过缺失
-- update_access_stats, archive queries, topics
+- update_access_stats
 """
 
 from unittest.mock import AsyncMock, Mock
@@ -18,8 +18,6 @@ from hivememory.core.models import (
     MemoryAtom,
     MemoryType,
     PayloadLayer,
-    TopicData,
-    TopicFold,
 )
 from hivememory.core.models.query import QueryFilters
 from hivememory.engines.retrieval.models import (
@@ -31,7 +29,6 @@ from hivememory.patchouli.contracts.local_routes import PatchouliLocalRoutes
 from hivememory.patchouli.runtime.bus import PatchouliBus
 from hivememory.patchouli.services.retrieval import RetrievalFamiliar
 from tests.helpers.memory import make_memory_metadata
-from tests.helpers.sessions import make_logical_block
 from tests.helpers.workspace import make_identity_scope
 
 
@@ -72,24 +69,10 @@ def _make_request(query="测试查询", user_id="u1", filters=None):
 
 def _make_memory_library():
     library = Mock()
-    library.short_term = Mock()
     library.mid_term = Mock()
     library.mid_term.get_by_alias = AsyncMock()
     library.mid_term.patch_payload = AsyncMock()
     return library
-
-
-def _make_topic_data(topic_id="topic_1", user_id="u1", interactions=(), folds=(), last_update=1.0):
-    identity_scope = make_identity_scope(user_id=user_id)
-    return TopicData(
-        topic_id=topic_id,
-        workspace_identity=identity_scope.workspace_identity,
-        topic_title=f"title-{topic_id}",
-        topic_summary=f"summary-{topic_id}",
-        interactions=tuple(interactions),
-        folds=tuple(folds),
-        last_update=last_update,
-    )
 
 
 class TestRetrievalFamiliarRetrieve:
@@ -343,42 +326,3 @@ class TestRetrievalFamiliarAccessStats:
             make_identity_scope(user_id="u1").workspace_identity, []
         )
         self.mock_library.mid_term.patch_payload.assert_not_called()
-
-
-class TestRetrievalFamiliarShortTermTopics:
-    def setup_method(self):
-        self.mock_library = _make_memory_library()
-        self.familiar = RetrievalFamiliar(engine=Mock(), memory_library=self.mock_library)
-
-    def test_list_active_topics_excludes_empty_and_sorts_by_recency(self):
-        block = make_logical_block()
-        old_topic = _make_topic_data("old", interactions=[block], last_update=1.0)
-        empty_topic = _make_topic_data("empty", last_update=3.0)
-        folded = make_logical_block()
-        fully_folded = _make_topic_data(
-            "fully-folded",
-            interactions=[folded],
-            folds=[TopicFold(folded_block_ids=(folded.block_id,), summary="s", folded_at=4.0)],
-            last_update=4.0,
-        )
-        new_topic = _make_topic_data("new", interactions=[block], last_update=2.0)
-        self.mock_library.short_term.list_by_workspace.return_value = [
-            old_topic,
-            empty_topic,
-            fully_folded,
-            new_topic,
-        ]
-
-        identity_scope = make_identity_scope(user_id="u1")
-        snapshots = self.familiar.list_active_topics(belong_to=identity_scope.workspace_identity)
-
-        self.mock_library.short_term.list_by_workspace.assert_called_once_with(
-            identity_scope.workspace_identity, include_empty=False
-        )
-        # 没有接收过交互的 Topic 被排除；交互全部折叠的 Topic 与有 blocks 的 Topic 保留，
-        # 按最近写入排序，快照携带排序所依据的写入时间供话题池显示
-        assert [(s.topic_id, s.last_update) for s in snapshots] == [
-            ("fully-folded", 4.0),
-            ("new", 2.0),
-            ("old", 1.0),
-        ]

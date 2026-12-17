@@ -2,15 +2,15 @@
 
 被测对象：两个公开提交 API 的载荷语义（行为授权在 workspace 能力层完成，本层只接收
 调用方传入的 ``IdentityScope``）：
-- ``submit_interaction`` 经真实内存队列接纳并等待应用，返回结局：成功带实际所在的话题，
-  应用失败带异常类名，到时限或队列停止时仍未应用为等待中；同一交互再次提交只等待已有的
-  工作项；调用方取消等待不撤回已接纳的交互。交互由系统以 root scope 提交，归属取 scope，
-  发起者取显式的参与者；队列容量已满或已停止以可重试的
-  ``InteractionAdmissionUnavailableError`` 拒绝；
-- ``interaction_status`` 未接纳时为空，接纳后报告等待中、成功（附实际所在的话题）或失败，
-  同名交互归属其他 Workspace 时报冲突；``wait_interaction`` 等到终态或超时；
+- ``submit_interaction`` 经本地路由把一轮交给话题，归属取 scope，返回路由给出的结果；接收的语义
+  （归属、重交、建题、命名）由话题使魔负责，本层只把失败交给调用方：没有交给话题线程（已满或
+  正在停止接收）时以 ``InteractionAdmissionUnavailableError`` 拒绝，等待到期或话题存储没能确认
+  写成时以 ``InteractionApplyUnavailableError`` 交回（存储故障带异常类名），冲突与目标不存在
+  原样传出；
 - ``submit_memory_intent`` 把中立意图转换为内部生成任务（出站载荷契约），
   确定性 alias 支持重试幂等；接纳后只携带独立归属与发起者。
+
+本地总线是真实的 ``PatchouliBus``，话题路由由按场景构造的处理器回应。
 """
 
 from __future__ import annotations
@@ -19,16 +19,25 @@ import asyncio
 
 import pytest
 
-from hivememory.components.work_queue import QueuePolicy
 from hivememory.core.constants import SYSTEM_AGENT_ID
-from hivememory.core.errors import WorkspaceMismatchError
-from hivememory.core.models import ActorIdentity, IdentityScope
+from hivememory.core.errors import (
+    ResourceNotFoundError,
+    ResourceUnavailableError,
+    StorageReadError,
+    StorageWriteError,
+    TopicConflictError,
+)
+from hivememory.core.models import IdentityScope
 from hivememory.core.models.pending import UpdateFocus, WriteFocus
 from hivememory.patchouli.application import (
     InteractionSubmissionService,
     MemoryIntentSubmissionService,
 )
-from hivememory.patchouli.contracts.errors import InteractionAdmissionUnavailableError
+from hivememory.patchouli.contracts.errors import (
+    InteractionAdmissionUnavailableError,
+    InteractionApplyUnavailableError,
+)
+from hivememory.patchouli.contracts.interaction_submission import InteractionSubmitResult
 from hivememory.patchouli.contracts.local_routes import PatchouliLocalRoutes
 from hivememory.patchouli.contracts.memory_intent import MemoryIntent
 from hivememory.patchouli.contracts.memory_tasks import (
@@ -37,9 +46,8 @@ from hivememory.patchouli.contracts.memory_tasks import (
     MemoryGenerationSource,
     MemoryGenerationTask,
 )
-from hivememory.patchouli.control.interaction_submission import InteractionSubmissionQueue
 from hivememory.patchouli.runtime.bus import PatchouliBus
-from tests.helpers.sessions import make_interaction_payload
+from tests.helpers.sessions import make_interaction
 from tests.helpers.workspace import make_identity_scope
 
 
@@ -56,389 +64,101 @@ def _root_scope(workspace_id: str = "main_workspace") -> IdentityScope:
     return make_identity_scope(user_id="u1", agent_id=SYSTEM_AGENT_ID, workspace_id=workspace_id)
 
 
-# 交互中的 Agent：作为参与者显式传入，记为交互的发起者。
-PARTICIPANT = ActorIdentity(user_id="u1", agent_id="a1")
-
-
-def _payload():
-    return make_interaction_payload("integration question", "integration answer")
-
-
 # ---- 交互提交 ----
 
 
-async def _never_applied(_payload, **_kwargs):
-    raise AssertionError("接纳查询与拒绝路径不应用交互")
+def _service_answering(handler) -> InteractionSubmissionService:
+    bus = PatchouliBus()
+    bus.register(PatchouliLocalRoutes.TOPIC_RECEIVE_INTERACTION, handler)
+    return InteractionSubmissionService(bus=bus)
 
 
-async def _wait_until_accepted(queue: InteractionSubmissionQueue, interaction_id: str) -> None:
-    """有界轮询，直到队列接纳该交互。"""
-    async with asyncio.timeout(2):
-        while await queue.lookup(interaction_id) is None:
-            await asyncio.sleep(0)
-
-
-def _blocked_apply():
-    """返回在 ``release`` 置位前不结束的应用，以及标记它已开始与放行它的两个事件。"""
-    started = asyncio.Event()
-    release = asyncio.Event()
-
-    async def apply(_payload, **_kwargs):
-        started.set()
-        await release.wait()
-        return "topic-real"
-
-    return apply, started, release
-
-
-def test_submit_interaction_waits_for_apply_and_reports_real_topic():
-    """新接纳的交互等到应用完成才返回：结局为成功，带 NEW_TOPIC 解析后实际所在的话题。"""
-
-    async def apply(_payload, **_kwargs):
-        return "topic-real"
-
-    async def scenario():
-        queue = InteractionSubmissionQueue(apply)
-        service = InteractionSubmissionService(interaction_queue=queue)
-        await queue.start()
-        try:
-            return await service.submit_interaction(
-                identity_scope=_root_scope(),
-                participant=PARTICIPANT,
-                payload=_payload(),
-                requested_topic_id="NEW_TOPIC",
-                interaction_id="interaction_new",
-            )
-        finally:
-            await queue.stop()
-
-    result = _run(scenario())
-
-    assert (result.interaction_id, result.state, result.topic_id) == (
-        "interaction_new",
-        "succeeded",
-        "topic-real",
+async def _submit(service: InteractionSubmissionService, **kwargs):
+    return await service.submit_interaction(
+        identity_scope=_root_scope(kwargs.pop("workspace_id", "other_workspace")),
+        interaction=make_interaction("I1", "比较两套方案"),
+        target_topic_id="NEW_TOPIC",
+        origin="import_bus",
+        **kwargs,
     )
-    assert (result.error_class, result.new_topic) == (None, True)
 
 
-def test_resubmitting_an_applied_interaction_reports_its_outcome_without_applying_again():
-    """同一交互已应用后以同一标识再次提交：不重复应用，结局取已有工作项的成功与话题。"""
-    applied: list[str] = []
+def _raising(error: Exception):
+    async def receive(interaction, target_topic_id, *, belong_to):
+        raise error
 
-    async def apply(_payload, *, interaction_id, target_topic_id, **_kwargs):
-        applied.append(interaction_id)
-        return target_topic_id
-
-    async def scenario():
-        queue = InteractionSubmissionQueue(apply)
-        service = InteractionSubmissionService(interaction_queue=queue)
-        payload = _payload()
-        await queue.start()
-        try:
-            for _ in range(2):
-                result = await service.submit_interaction(
-                    identity_scope=_root_scope(),
-                    participant=PARTICIPANT,
-                    payload=payload,
-                    requested_topic_id="topic_1",
-                    interaction_id="interaction_repeated",
-                )
-            return result
-        finally:
-            await queue.stop()
-
-    second = _run(scenario())
-
-    assert (second.state, second.topic_id) == ("succeeded", "topic_1")
-    assert applied == ["interaction_repeated"]
+    return receive
 
 
-def test_submit_interaction_reports_apply_failure_with_error_class():
-    """应用失败以结局交回而不是抛出：结局为失败，不带话题，带应用异常的类名。"""
+def test_the_turn_is_handed_to_the_scope_workspace_and_the_route_result_returned():
+    received = []
 
-    async def failing_apply(_payload, **_kwargs):
-        raise RuntimeError("apply failed")
-
-    async def scenario():
-        queue = InteractionSubmissionQueue(failing_apply)
-        service = InteractionSubmissionService(interaction_queue=queue)
-        await queue.start()
-        try:
-            return await service.submit_interaction(
-                identity_scope=_root_scope(),
-                participant=PARTICIPANT,
-                payload=_payload(),
-                interaction_id="interaction_failing",
-            )
-        finally:
-            await queue.stop()
-
-    result = _run(scenario())
-
-    assert (result.state, result.topic_id, result.error_class) == ("failed", None, "RuntimeError")
-
-
-def test_submit_interaction_reports_pending_when_apply_outlasts_time_limit():
-    """到时限仍未应用完成时结局为等待中，不带话题。"""
-
-    async def scenario():
-        apply, _started, release = _blocked_apply()
-        queue = InteractionSubmissionQueue(apply)
-        service = InteractionSubmissionService(interaction_queue=queue)
-        await queue.start()
-        try:
-            return await service.submit_interaction(
-                identity_scope=_root_scope(),
-                participant=PARTICIPANT,
-                payload=_payload(),
-                interaction_id="interaction_slow",
-                timeout_seconds=0,
-            )
-        finally:
-            release.set()
-            await queue.stop()
-
-    result = _run(scenario())
-
-    assert (result.state, result.topic_id, result.error_class) == ("pending", None, None)
-
-
-def test_submit_without_time_limit_returns_pending_when_queue_stops():
-    """不设时限的等待在队列停止时以等待中返回，不会挂住系统关闭。"""
-
-    async def scenario():
-        # 队列不启动：交互停在已接纳、未应用的状态。
-        queue = InteractionSubmissionQueue(_never_applied)
-        service = InteractionSubmissionService(interaction_queue=queue)
-        submission = asyncio.create_task(
-            service.submit_interaction(
-                identity_scope=_root_scope(),
-                participant=PARTICIPANT,
-                payload=_payload(),
-                interaction_id="interaction_waiting",
-            )
+    async def receive(interaction, target_topic_id, *, belong_to):
+        received.append((interaction.interaction_id, target_topic_id, belong_to.workspace_id))
+        return InteractionSubmitResult(
+            interaction_id=interaction.interaction_id,
+            topic_id="topic-real",
+            appended=True,
+            new_topic=True,
         )
-        await _wait_until_accepted(queue, "interaction_waiting")
-        await queue.stop()
-        return await asyncio.wait_for(submission, timeout=2)
 
-    result = _run(scenario())
+    result = _run(_submit(_service_answering(receive)))
 
-    assert (result.state, result.topic_id) == ("pending", None)
+    assert received == [("I1", "NEW_TOPIC", "other_workspace")]
+    assert (result.topic_id, result.appended, result.new_topic) == ("topic-real", True, True)
 
 
-def test_cancelled_submitter_leaves_accepted_interaction_to_apply():
-    """调用方在应用期间取消等待：已接纳的交互不被撤回，应用照常完成。"""
+@pytest.mark.parametrize("reason", ["capacity_rejected", "shutting_down"])
+def test_a_refused_handoff_is_reported_as_admission_unavailable(reason):
+    refused = ResourceUnavailableError(details={"resource": "topic_thread", "reason": reason})
 
-    async def scenario():
-        apply, started, release = _blocked_apply()
-        queue = InteractionSubmissionQueue(apply)
-        service = InteractionSubmissionService(interaction_queue=queue)
-        await queue.start()
-        try:
-            submission = asyncio.create_task(
-                service.submit_interaction(
-                    identity_scope=_root_scope(),
-                    participant=PARTICIPANT,
-                    payload=_payload(),
-                    interaction_id="interaction_cancelled",
-                )
-            )
-            await asyncio.wait_for(started.wait(), timeout=2)
-            submission.cancel()
-            with pytest.raises(asyncio.CancelledError):
-                await submission
-            release.set()
-            return await service.wait_interaction(
-                identity_scope=_root_scope(),
-                interaction_id="interaction_cancelled",
-                timeout_seconds=2,
-            )
-        finally:
-            release.set()
-            await queue.stop()
+    with pytest.raises(InteractionAdmissionUnavailableError) as rejected:
+        _run(_submit(_service_answering(_raising(refused))))
 
-    status = _run(scenario())
-
-    assert (status.state, status.topic_id) == ("succeeded", "topic-real")
+    assert rejected.value.details["reason"] == reason
 
 
-def test_submitted_interaction_records_participant_as_initiator_within_scope_workspace():
-    """交互由 system 提交：应用时归属取 scope 的 Workspace，发起者是参与者而不是 system。"""
-    applied: list[dict] = []
+def test_a_wait_that_runs_out_is_reported_as_apply_unavailable():
+    async def receive(interaction, target_topic_id, *, belong_to):
+        await asyncio.Event().wait()
 
-    async def _apply(payload, *, belong_to, from_actor, target_topic_id, **_kwargs):
-        applied.append({"belong_to": belong_to, "from_actor": from_actor})
-        return target_topic_id
+    with pytest.raises(InteractionApplyUnavailableError) as unavailable:
+        _run(_submit(_service_answering(receive), timeout_seconds=0.01))
 
-    async def scenario():
-        queue = InteractionSubmissionQueue(_apply)
-        service = InteractionSubmissionService(interaction_queue=queue)
-        await queue.start()
-        try:
-            await service.submit_interaction(
-                identity_scope=_root_scope(),
-                participant=PARTICIPANT,
-                payload=_payload(),
-                requested_topic_id="topic_1",
-                interaction_id="interaction_participant",
-            )
-        finally:
-            await queue.stop()
-
-    _run(scenario())
-
-    assert applied == [
-        {"belong_to": _root_scope().workspace_identity, "from_actor": PARTICIPANT},
-    ]
+    assert unavailable.value.details["reason"] == "wait_timeout"
 
 
 @pytest.mark.parametrize(
-    ("stop_queue", "reason"),
-    [(False, "capacity_rejected"), (True, "queue_stopped")],
-    ids=["capacity", "stopped"],
+    "error",
+    [
+        StorageWriteError("disk full", details={"stage": "append"}),
+        StorageReadError("unreadable", details={"stage": "read"}),
+        OSError("device lost"),
+        ResourceUnavailableError(details={"resource": "topic_store", "reason": "busy"}),
+    ],
+    ids=["write", "read", "os", "store-busy"],
 )
-def test_submit_interaction_reports_unavailable_admission_as_retryable(stop_queue, reason):
-    """容量已满与队列已停止都没有接管提交，以可重试的稳定原因拒绝。"""
+def test_storage_failures_are_reported_as_apply_unavailable_with_their_class(error):
+    with pytest.raises(InteractionApplyUnavailableError) as unavailable:
+        _run(_submit(_service_answering(_raising(error))))
 
-    async def scenario():
-        # 队列不启动：第一份交互占住唯一容量，等待到时限即返回。
-        queue = InteractionSubmissionQueue(
-            _never_applied, policy=QueuePolicy(capacity=1, max_concurrency=1)
-        )
-        service = InteractionSubmissionService(interaction_queue=queue)
-        await service.submit_interaction(
-            identity_scope=_root_scope(),
-            participant=PARTICIPANT,
-            payload=_payload(),
-            interaction_id="interaction_first",
-            timeout_seconds=0,
-        )
-        if stop_queue:
-            await queue.stop()
-        with pytest.raises(InteractionAdmissionUnavailableError) as error:
-            await service.submit_interaction(
-                identity_scope=_root_scope(),
-                participant=PARTICIPANT,
-                payload=_payload(),
-                interaction_id="interaction_second",
-            )
-        await queue.stop()
-        return error.value
-
-    error = _run(scenario())
-
-    assert error.details == {"reason": reason}
+    assert unavailable.value.details["reason"] == "storage_unavailable"
+    assert unavailable.value.details["error_class"] == type(error).__name__
 
 
-def test_interaction_status_reports_progress_and_rejects_foreign_workspace():
-    """未接纳时为空；接纳后先为等待中；同名交互归属其他 Workspace 时报冲突。"""
+@pytest.mark.parametrize(
+    "error",
+    [
+        TopicConflictError(details={"reason": "interaction_differs"}),
+        ResourceNotFoundError(details={"resource": "topic"}),
+    ],
+    ids=["conflict", "missing-target"],
+)
+def test_conflicts_and_missing_targets_reach_the_caller_unchanged(error):
+    with pytest.raises(type(error)) as raised:
+        _run(_submit(_service_answering(_raising(error))))
 
-    async def scenario():
-        queue = InteractionSubmissionQueue(_never_applied)
-        service = InteractionSubmissionService(interaction_queue=queue)
-        before = await service.interaction_status(
-            identity_scope=_root_scope(), interaction_id="interaction_query"
-        )
-        await service.submit_interaction(
-            identity_scope=_root_scope(),
-            participant=PARTICIPANT,
-            payload=_payload(),
-            interaction_id="interaction_query",
-            timeout_seconds=0,
-        )
-        after = await service.interaction_status(
-            identity_scope=_root_scope(), interaction_id="interaction_query"
-        )
-        with pytest.raises(WorkspaceMismatchError):
-            await service.interaction_status(
-                identity_scope=_root_scope("isolation_workspace"),
-                interaction_id="interaction_query",
-            )
-        await queue.stop()
-        return before, after
-
-    before, after = _run(scenario())
-
-    assert before is None
-    assert (after.state, after.topic_id) == ("pending", None)
-
-
-def test_interaction_status_gives_real_topic_on_success_and_none_on_failure():
-    """应用成功的交互报告实际所在的话题；应用失败的交互报告失败、不给话题。"""
-
-    async def apply(_payload, *, interaction_id, **_kwargs):
-        if interaction_id == "interaction_failing":
-            raise RuntimeError("apply failed")
-        return "topic-real"
-
-    async def scenario():
-        queue = InteractionSubmissionQueue(apply)
-        service = InteractionSubmissionService(interaction_queue=queue)
-        await queue.start()
-        try:
-            for interaction_id in ("interaction_ok", "interaction_failing"):
-                await service.submit_interaction(
-                    identity_scope=_root_scope(),
-                    participant=PARTICIPANT,
-                    payload=_payload(),
-                    interaction_id=interaction_id,
-                )
-            return [
-                await service.interaction_status(
-                    identity_scope=_root_scope(), interaction_id=interaction_id
-                )
-                for interaction_id in ("interaction_ok", "interaction_failing")
-            ]
-        finally:
-            await queue.stop()
-
-    succeeded, failed = _run(scenario())
-
-    assert (succeeded.state, succeeded.topic_id) == ("succeeded", "topic-real")
-    assert (failed.state, failed.topic_id) == ("failed", None)
-
-
-def test_wait_interaction_reports_pending_on_timeout_and_success_once_applied():
-    """等待超时时仍为等待中；应用完成后报告成功与实际所在的话题；未接纳的交互为空。"""
-
-    async def scenario():
-        apply, started, release = _blocked_apply()
-        queue = InteractionSubmissionQueue(apply)
-        service = InteractionSubmissionService(interaction_queue=queue)
-        await queue.start()
-        try:
-            missing = await service.wait_interaction(
-                identity_scope=_root_scope(),
-                interaction_id="interaction_missing",
-                timeout_seconds=0,
-            )
-            await service.submit_interaction(
-                identity_scope=_root_scope(),
-                participant=PARTICIPANT,
-                payload=_payload(),
-                interaction_id="interaction_slow",
-                timeout_seconds=0,
-            )
-            await asyncio.wait_for(started.wait(), timeout=2)
-            timed_out = await service.wait_interaction(
-                identity_scope=_root_scope(), interaction_id="interaction_slow", timeout_seconds=0
-            )
-            release.set()
-            applied = await service.wait_interaction(
-                identity_scope=_root_scope(), interaction_id="interaction_slow", timeout_seconds=2
-            )
-            return missing, timed_out, applied
-        finally:
-            release.set()
-            await queue.stop()
-
-    missing, timed_out, applied = _run(scenario())
-
-    assert missing is None
-    assert timed_out.state == "pending"
-    assert (applied.state, applied.topic_id) == ("succeeded", "topic-real")
+    assert raised.value is error
 
 
 # ---- 意图提交 ----

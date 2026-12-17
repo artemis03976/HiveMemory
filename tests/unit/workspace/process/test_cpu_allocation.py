@@ -564,7 +564,7 @@ async def test_attachments_acquired_in_user_order_and_compiled_by_process() -> N
 
     assert done_data(events)["status"] == "completed"
     # 用户顺序：第二份在前；实际使用引用按编译顺序冻结，经封口载荷提交。
-    assert list(stub.submissions[0]["payload"].used_attachments) == [ref_b, ref_a]
+    assert list(stub.submissions[0]["interaction"].used_attachments) == [ref_b, ref_a]
     # 附件是用户的选择：系统以 root 授权之后租借，资产库只收到任务的目标 Workspace。
     assert reader.acquired_for == [composition.default_workspace] * 2
     assert store.close_and_clear().leases_cleared == 0
@@ -592,7 +592,7 @@ async def test_no_actor_operations_still_allocates_attachments_and_submits() -> 
 
     assert done_data(events)["status"] == "completed"
     assert "阶段附件正文" in cpu.calls[0].manifest.turn_context
-    assert tuple(stub.submissions[0]["payload"].used_attachments) == (ref_a,)
+    assert tuple(stub.submissions[0]["interaction"].used_attachments) == (ref_a,)
     assert store.close_and_clear().leases_cleared == 0
 
 
@@ -717,7 +717,7 @@ async def test_submission_receives_used_attachments_from_compile_result() -> Non
     manifest = cpu.calls[0].manifest
     assert "a" * 15 in manifest.turn_context
     assert "b" * 10 not in manifest.turn_context
-    assert list(stub.submissions[0]["payload"].used_attachments) == [ref_a]
+    assert list(stub.submissions[0]["interaction"].used_attachments) == [ref_a]
 
 
 # ========== 租借释放路径与取消位置 ==========

@@ -26,11 +26,7 @@ from hivememory.core.models import MemoryAtom
 from hivememory.core.ports.workspace_assets import WorkspaceAssetReaderPort
 from hivememory.core.protocol.models import RetrievalRequest
 from hivememory.patchouli.contracts import PatchouliRoutes
-from hivememory.patchouli.contracts.interaction_submission import (
-    InteractionProgress,
-    InteractionStatus,
-    InteractionSubmitResult,
-)
+from hivememory.patchouli.contracts.interaction_submission import InteractionSubmitResult
 from hivememory.system.access import LOCAL_ADAPTER, SYSTEM_PRINCIPAL_ID
 from hivememory.workspace.assets.store import InMemoryWorkspaceAssetStore
 from hivememory.workspace.authentication import ActorAuthenticationGateway
@@ -167,8 +163,8 @@ class PatchouliTurnStub:
       并对执行者可读，否则读取视图按真实规则丢弃；
     - 存储健康返回 ``storage_available``；
     - 话题准备：已有话题原样返回，``NEW_TOPIC`` 建立为 ``new_topic_id``；
-    - 交互提交：进度查询恒为未接纳；提交按 ``submit_state`` 给出结局，成功时
-      实际所在的话题是请求的话题（``NEW_TOPIC`` 解析为 ``new_topic_id``）；
+    - 交互提交：``submit_error`` 为空时写成，实际所在的话题是提交的目标（``NEW_TOPIC``
+      解析为 ``new_topic_id``），否则抛出它；
     - 检索命中只记录。
 
     需要不同回答的测试在 :meth:`install` 之后以 ``bus.register`` 覆盖单条路由
@@ -178,19 +174,18 @@ class PatchouliTurnStub:
     memories: list[MemoryAtom] = field(default_factory=list)
     storage_available: bool = True
     new_topic_id: str = "topic-new"
-    submit_state: InteractionProgress = "succeeded"
+    submit_error: Exception | None = None
     retrievals: list[RetrievalRequest] = field(default_factory=list)
     prepared_topics: list[dict[str, Any]] = field(default_factory=list)
     submissions: list[dict[str, Any]] = field(default_factory=list)
     hits: list[dict[str, Any]] = field(default_factory=list)
 
     def install(self, bus: GlobalSystemBus) -> PatchouliTurnStub:
-        """在总线上登记六条路由，返回自身便于链式使用。"""
+        """在总线上登记五条路由，返回自身便于链式使用。"""
         bus.register(PatchouliRoutes.MEMORY_RETRIEVE, self._retrieve)
         bus.register(PatchouliRoutes.STORAGE_AVAILABLE, self._storage_available)
         bus.register(PatchouliRoutes.PREPARE_TOPIC, self._prepare_topic)
         bus.register(PatchouliRoutes.RECORD_RETRIEVAL_HITS, self._record_hits)
-        bus.register(PatchouliRoutes.INTERACTION_STATUS, self._interaction_status)
         bus.register(PatchouliRoutes.INTERACTION_SUBMIT, self._submit)
         return self
 
@@ -211,19 +206,16 @@ class PatchouliTurnStub:
     async def _record_hits(self, memory_ids: Any, **kwargs: Any) -> None:
         self.hits.append({"memory_ids": tuple(memory_ids), **kwargs})
 
-    async def _interaction_status(self, **_kwargs: Any) -> InteractionStatus | None:
-        return None
-
     async def _submit(self, **kwargs: Any) -> InteractionSubmitResult:
         self.submissions.append(kwargs)
-        requested = kwargs["requested_topic_id"]
-        succeeded = self.submit_state == "succeeded"
+        if self.submit_error is not None:
+            raise self.submit_error
+        target = kwargs["target_topic_id"]
         return InteractionSubmitResult(
-            interaction_id=kwargs["interaction_id"],
-            state=self.submit_state,
-            topic_id=self._resolve_topic(requested) if succeeded else None,
-            error_class=None if succeeded else "RuntimeError",
-            new_topic=requested == _NEW_TOPIC,
+            interaction_id=kwargs["interaction"].interaction_id,
+            topic_id=self._resolve_topic(target),
+            appended=True,
+            new_topic=target == _NEW_TOPIC,
         )
 
 

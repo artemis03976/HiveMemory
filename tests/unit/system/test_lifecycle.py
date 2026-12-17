@@ -10,20 +10,15 @@ from hivememory.components.events.publisher import RuntimeEventPublisher
 from hivememory.components.scheduler.global_scheduler import GlobalMaintenanceScheduler
 from hivememory.config.workspace import WorkspaceSessionConfig
 from hivememory.core.constants import SYSTEM_AGENT_ID
-from hivememory.core.contracts.events import GlobalEvents
-from hivememory.core.models import (
-    ActorIdentity,
-    PendingAtomResolution,
-    PendingAtomSettlement,
-    PendingAtomStatus,
-    WriteFocus,
-)
 from hivememory.patchouli.application import InteractionSubmissionService
 from hivememory.patchouli.contracts.errors import InteractionAdmissionUnavailableError
 from hivememory.patchouli.contracts.local_routes import PatchouliLocalRoutes
-from hivememory.patchouli.control.interaction_submission import InteractionSubmissionQueue
 from hivememory.patchouli.runtime.bus import PatchouliBus
 from hivememory.patchouli.runtime.core import PatchouliRuntime
+from hivememory.patchouli.services.topic_naming import TopicNaming
+from hivememory.patchouli.services.topic_runtime import NEW_TOPIC
+from hivememory.patchouli.services.topic_thread import TopicThread
+from hivememory.patchouli.services.topics import TopicFamiliar
 from hivememory.patchouli.system import PatchouliSystem
 from hivememory.system.assembler import (
     _RegistriesBundle,
@@ -35,40 +30,21 @@ from hivememory.system.system import HiveMemorySystem
 from hivememory.workspace.assets.store import InMemoryWorkspaceAssetStore
 from hivememory.workspace.authentication import ActorAuthenticationGateway
 from hivememory.workspace.sessions import ConversationSessionService
-from tests.helpers.sessions import make_interaction_payload
-from tests.helpers.workspace import (
-    make_identity_scope,
-    make_workspace_read_view,
-    make_write_intent_registry,
-)
+from tests.helpers.sessions import make_interaction
+from tests.helpers.workspace import make_identity_scope, make_workspace_read_view
 
 
 def _build_runtime_with_local_bus():
     runtime = MagicMock()
     runtime._local_bus = PatchouliBus()
-    runtime._local_routes_registered = False
+    runtime._local_routes = []
     runtime.local_routes_registered = False
     runtime.local_bus = runtime._local_bus
-    runtime.perception_familiar = MagicMock()
-    runtime.perception_familiar.receive_interaction = AsyncMock()
-    runtime.perception_familiar.prepare_topic = AsyncMock()
-    runtime.topic_lifecycle = MagicMock()
-    runtime.topic_lifecycle.settle_and_retire_topic = AsyncMock()
-    runtime.topic_maintenance = MagicMock()
-    runtime.topic_maintenance.close = AsyncMock()
-    runtime.retrieval_familiar = MagicMock()
-    runtime.retrieval_familiar.list_active_topics = AsyncMock()
-    runtime.retrieval_familiar.get_topic = AsyncMock()
-    runtime.retrieval_familiar.retrieve = MagicMock()
-    runtime.retrieval_familiar.retrieve_async = AsyncMock()
-    runtime.retrieval_familiar.retrieve_by_aliases_async = AsyncMock()
-    runtime.storage = MagicMock()
+    runtime.topic_thread.start = AsyncMock()
+    runtime.topic_thread.close = AsyncMock()
+    runtime.topic_naming.close = AsyncMock()
+    runtime.topics.close = AsyncMock()
     runtime.ensure_storage_ready = AsyncMock()
-    runtime.restore_topic_pool = AsyncMock()
-    runtime.start_memory_generation_queue = AsyncMock()
-    runtime.resettle_retired_topics = AsyncMock()
-    runtime.restore_saved_generation = AsyncMock()
-    runtime.stop_memory_generation_queue = AsyncMock()
     runtime.stop_inference_workers = AsyncMock()
     runtime.close_storage = AsyncMock()
     runtime.memory_library.reconcile_index = AsyncMock()
@@ -81,7 +57,6 @@ def _build_runtime_with_local_bus():
     runtime.list_local_routes = PatchouliRuntime.list_local_routes.__get__(
         runtime, PatchouliRuntime
     )
-    runtime.shutdown_drain = AsyncMock(return_value={"success": True})
     return runtime
 
 
@@ -91,12 +66,11 @@ def mock_patchouli():
     runtime = MagicMock()
     runtime.is_models_ready.return_value = True
     runtime.local_routes_registered = False
+    runtime.topic_thread.start = AsyncMock()
+    runtime.topic_thread.close = AsyncMock()
+    runtime.topic_naming.close = AsyncMock()
+    runtime.topics.close = AsyncMock()
     runtime.ensure_storage_ready = AsyncMock()
-    runtime.restore_topic_pool = AsyncMock()
-    runtime.start_memory_generation_queue = AsyncMock()
-    runtime.resettle_retired_topics = AsyncMock()
-    runtime.restore_saved_generation = AsyncMock()
-    runtime.stop_memory_generation_queue = AsyncMock()
     runtime.stop_inference_workers = AsyncMock()
     runtime.close_storage = AsyncMock()
     runtime.memory_library.reconcile_index = AsyncMock()
@@ -106,8 +80,6 @@ def mock_patchouli():
     runtime.unmount_local_routes = MagicMock(
         side_effect=lambda: setattr(runtime, "local_routes_registered", False)
     )
-    runtime.shutdown_drain = AsyncMock(return_value={"success": True})
-    runtime.topic_maintenance.close = AsyncMock()
     p.runtime = runtime
     p.register_maintenance_tasks = MagicMock()
     p.unregister_maintenance_tasks = MagicMock(return_value=1)
@@ -116,10 +88,7 @@ def mock_patchouli():
     p._scheduler = None
     p._maintenance_registered = False
     p._bridge = MagicMock()
-    p._interaction_submission_queue = MagicMock()
-    p._interaction_submission_queue.start = AsyncMock()
-    p._interaction_submission_queue.drain_all = AsyncMock(return_value=0)
-    p._interaction_submission_queue.stop = AsyncMock()
+    p._index_reconcile_task = None
     p.service = MagicMock()
     p.start = PatchouliSystem.start.__get__(p, PatchouliSystem)
     p.stop = PatchouliSystem.stop.__get__(p, PatchouliSystem)
@@ -230,23 +199,31 @@ class TestHiveMemorySystemLifecycle:
         assert not scheduler.is_running
 
     @pytest.mark.asyncio
-    async def test_stop_applies_process_submissions_before_stopping_submission_queue(
-        self, system_factory, mock_patchouli
+    async def test_stop_writes_process_submissions_before_closing_topic_thread(
+        self, system_factory, mock_patchouli, tmp_path
     ):
-        """任务进程在关闭中提交的交互照常应用：提交队列在进程服务关闭之后才停止。"""
-        queue = InteractionSubmissionQueue(AsyncMock(return_value="topic-real"))
-        mock_patchouli._interaction_submission_queue = queue
-        submissions = InteractionSubmissionService(interaction_queue=queue)
+        """任务进程在关闭中提交的交互照常写成：话题线程在进程服务关闭之后才关闭。"""
+        thread = TopicThread(tmp_path / "topics", pool_capacity=4)
+        naming = TopicNaming(topic_thread=thread, topic_writer=None)
+        familiar = TopicFamiliar(topic_thread=thread, naming=naming)
+        runtime = mock_patchouli.runtime
+        runtime.topic_thread, runtime.topic_naming, runtime.topics = thread, naming, familiar
+        local_bus = PatchouliBus()
+        local_bus.register(
+            PatchouliLocalRoutes.TOPIC_RECEIVE_INTERACTION, familiar.receive_interaction
+        )
+        submissions = InteractionSubmissionService(bus=local_bus)
+        scope = make_identity_scope(user_id="u1", agent_id=SYSTEM_AGENT_ID)
         outcomes = []
 
         async def shutdown_process_service():
-            # 进程服务关闭时等待进程持有的提交结束；提交经交互提交 API 等待应用。
+            # 进程服务关闭时等待进程持有的提交结束；提交经交互提交 API 等待写成。
             outcomes.append(
                 await submissions.submit_interaction(
-                    identity_scope=make_identity_scope(user_id="u1", agent_id=SYSTEM_AGENT_ID),
-                    participant=ActorIdentity(user_id="u1", agent_id="a1"),
-                    payload=make_interaction_payload("问题", "回答"),
-                    interaction_id="process_in_shutdown",
+                    identity_scope=scope,
+                    interaction=make_interaction("process_in_shutdown", "问题", "回答"),
+                    target_topic_id=NEW_TOPIC,
+                    origin="active_chat",
                 )
             )
 
@@ -255,64 +232,22 @@ class TestHiveMemorySystemLifecycle:
         await system.start()
         await system.stop()
 
-        assert [(outcome.state, outcome.topic_id) for outcome in outcomes] == [
-            ("succeeded", "topic-real")
-        ]
-        # 系统停止之后提交队列已经停止，新的提交不再被接纳。
+        assert [(outcome.appended, outcome.new_topic) for outcome in outcomes] == [(True, True)]
+        # 系统停止之后话题线程已经关闭，新的提交不再被接纳。
         with pytest.raises(InteractionAdmissionUnavailableError) as rejected:
             await submissions.submit_interaction(
-                identity_scope=make_identity_scope(user_id="u1", agent_id=SYSTEM_AGENT_ID),
-                participant=ActorIdentity(user_id="u1", agent_id="a1"),
-                payload=make_interaction_payload("迟到的问题", "回答"),
-                interaction_id="after_stop",
+                identity_scope=scope,
+                interaction=make_interaction("after_stop", "迟到的问题", "回答"),
+                target_topic_id=NEW_TOPIC,
+                origin="active_chat",
             )
-        assert rejected.value.details["reason"] == "queue_stopped"
-
-    @pytest.mark.asyncio
-    async def test_write_settled_while_patchouli_stops_is_saved_settled(
-        self, system_factory, mock_patchouli, global_bus
-    ):
-        """关闭时正在写入的项在 Patchouli 停止期间结算：登记在此之后才写盘，下次启动读回结算后的句柄。"""
-        system = system_factory()
-        system.workspace_read_view.subscribe(global_bus)
-        scope = make_identity_scope()
-        pending = system.workspace_read_view.intents.register_write(
-            WriteFocus(content="写入正文"),
-            belong_to=scope.workspace_identity,
-            from_actor=scope.actor_identity,
-        )
-
-        async def settle_during_drain():
-            await global_bus.publish(
-                GlobalEvents.PENDING_ATOM_SETTLED,
-                settlement=PendingAtomSettlement(
-                    pending_alias=pending.pending_alias,
-                    intent_id=pending.intent_id,
-                    resolution=PendingAtomResolution.CREATED,
-                    canonical_alias="fact_written",
-                    canonical_uuid="uuid-written",
-                ),
-            )
-            return {"success": True}
-
-        mock_patchouli.runtime.shutdown_drain = AsyncMock(side_effect=settle_during_drain)
-
-        await system.start()
-        await system.stop()
-
-        restored = make_write_intent_registry()
-        restored.load()
-        handle = restored.get(pending.pending_alias, scope.workspace_identity)
-        assert (handle.status, handle.settlement.canonical_alias) == (
-            PendingAtomStatus.SETTLED,
-            "fact_written",
-        )
+        assert rejected.value.details["reason"] == "shutting_down"
 
     @pytest.mark.asyncio
     async def test_stop_without_start_is_noop(self, system_factory, mock_patchouli):
         system = system_factory()
         await system.stop()
-        mock_patchouli.runtime.shutdown_drain.assert_not_called()
+        mock_patchouli.runtime.topic_thread.close.assert_not_called()
 
 
 class TestPatchouliSystemLocalRoutes:
@@ -325,10 +260,7 @@ class TestPatchouliSystemLocalRoutes:
         patchouli._global_bus = None
         patchouli._maintenance_registered = False
         patchouli._bridge = MagicMock()
-        patchouli._interaction_submission_queue = MagicMock()
-        patchouli._interaction_submission_queue.start = AsyncMock()
-        patchouli._interaction_submission_queue.drain_all = AsyncMock(return_value=0)
-        patchouli._interaction_submission_queue.stop = AsyncMock()
+        patchouli._index_reconcile_task = None
         patchouli.service = MagicMock()
         patchouli.start = PatchouliSystem.start.__get__(patchouli, PatchouliSystem)
         patchouli.stop = PatchouliSystem.stop.__get__(patchouli, PatchouliSystem)
@@ -338,16 +270,10 @@ class TestPatchouliSystemLocalRoutes:
         await patchouli.start()
 
         routes = set(runtime.local_bus.list_routes())
-        assert set(PatchouliLocalRoutes.ALL).issubset(routes)
+        assert PatchouliLocalRoutes.RUNTIME_STORAGE_HEALTH in routes
 
         await patchouli.stop()
 
         routes = set(runtime.local_bus.list_routes())
         assert not set(PatchouliLocalRoutes.ALL).intersection(routes)
-        runtime.shutdown_drain.assert_awaited_once()
-        runtime.start_memory_generation_queue.assert_awaited_once()
-        runtime.stop_memory_generation_queue.assert_awaited_once()
-        runtime.stop_inference_workers.assert_awaited_once()
-        patchouli._interaction_submission_queue.start.assert_awaited_once()
-        patchouli._interaction_submission_queue.drain_all.assert_awaited_once_with(timeout=None)
-        patchouli._interaction_submission_queue.stop.assert_awaited_once()
+        runtime.topic_thread.close.assert_awaited_once()

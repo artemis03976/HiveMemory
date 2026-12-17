@@ -30,7 +30,7 @@ related_docs:
   - docs/workspace/authentication.md
   - docs/workspace/read-view-and-write-intents.md
   - docs/system/import-bus.md
-last_reviewed: 2026-12-01
+last_reviewed: 2026-12-16
 ---
 
 # MCP 记忆访问
@@ -100,7 +100,7 @@ plugin 模式下，外部 harness 的任务对 HiveMemory 不可见，没有任�
 
 MCP 入口与 Alice 的 MTP 适配器形态相同：都把协议调用归一为 `OperationRequest`，交给同一个操作入口，由入口分派到同一组 actor API 方法。写入、更新与带轮次信息的读取多给出一个确定话题的回调，三者共用同一个构造它的函数。
 
-- **确定话题**：回调以同一个工作 actor 调用门面取得的 `ImportBusService.place_turn(turn, actor, target_workspace)`。确定话题是系统级操作：服务以系统自身的 principal 认证参与者驻留 Workspace 的 `system`，编排器以它调用一次 root API 的为一轮确定话题（查进度、路由与确认或建立话题都在这个方法内，入口 root 授权一次），不检查参与 Agent 的操作白名单，在这一轮所属外部会话的串行门内返回这一轮的话题：已确定话题时直接返回；这一轮已经回流并应用时返回它实际所在的话题；已提交仍在应用时以 `apply_pending` 拒绝；否则路由、确认或建立话题并登记已确定的话题。规则见 [Import Bus](../system/import-bus.md#47-写入与读当前话题时确定话题) 第 4.7 节。目标 Workspace 取工作 actor 驻留的 Workspace，与导入入口相同。这时建立的新话题以轮次信息中的用户消息作摘要、标题为“新建话题”，要到这一轮回流应用之后才由 Patchouli 命名（[短期记忆](../architecture/short-term-memory.md)第 4.7 节）：在那之前，这一轮读 `topic:current` 看到的标题是“新建话题”，别的会话的路由与这条写入的生成材料读到的是这条用户消息。
+- **确定话题**：回调以同一个工作 actor 调用门面取得的 `ImportBusService.place_turn(turn, actor, target_workspace)`。确定话题是系统级操作：服务以系统自身的 principal 认证参与者驻留 Workspace 的 `system`，编排器以它调用一次 root API 的为一轮确定话题（查询归属、路由与确认或建立话题都在这个方法内，入口 root 授权一次），不检查参与 Agent 的操作白名单，在这一轮所属外部会话的串行门内返回这一轮的话题：这一轮已有归属（此前已经确定，或已经写进话题时间线）时直接返回它；否则路由，再由 Patchouli 确认或建立话题并记下这一轮的归属。规则见 [Import Bus](../system/import-bus.md#47-写入与读当前话题时确定话题) 第 4.7 节。目标 Workspace 取工作 actor 驻留的 Workspace，与导入入口相同。这时建立的新话题以轮次信息中的用户消息作摘要、标题为“新建话题”，要到这一轮回流写进话题时间线之后才由 Patchouli 命名（[Patchouli](../patchouli/README.md#34-话题时间线上的交互归属与话题池)）：在那之前，这一轮读 `topic:current` 看到的标题是“新建话题”，别的会话的路由与这条写入的生成材料读到的是这条用户消息。
 - **请求级提交**：操作入口 `WorkspaceOperationEntry` 的 `execute_request(request, actor, dispatch_topic=None)` 与线程提交的 `execute` 共用同一分派表。`dispatch_topic` 是返回这一轮话题的异步回调：写入与更新必须给出；读取可以给出，actor API 只在引用含 `topic:current` 时调用；检索不得给出；其余请求类型、或回调与请求类型不符时，在分派前以 `TypeError` 拒绝，没有副作用。它不做存活判定：工作 actor 是入口调用链内的局部值，没有线程可判定。
 - **actor API**：以 `authorize_agent` 授权，目标取工作 actor 驻留的 Workspace，白名单照常逐次检查。写入与更新接收线程句柄或派发话题的回调，二者恰有其一：线程提交给出句柄，向线程表取得派发话题；请求级提交给出回调。两种提交的顺序相同：授权，UPDATE 解析可读的正式基础原子，取得派发话题，再在无挂起点的同步段登记意图（线程提交在这里再解析一次线程），然后派发。CPU 一侧只持有不透明的线程句柄，取不到工作 actor，因此无法经请求级提交绕过线程的存活判定与派发话题（架构测试守护）。给出回调时不解析线程，意图登记的进程与线程关联为空；派发、ACK、拒绝与结果未知的语义与线程路径相同，派发开始后调用方断开或取消不撤回写入（[读取视图与写入意图](../workspace/read-view-and-write-intents.md)）。读取不登记意图：给出回调时，`resolve_references` 在 `memory.read` 授权之后、引用含 `topic:current` 时调用它一次，换成真实句柄再解析（[短期记忆](../architecture/short-term-memory.md#61-拉取按句柄读话题)第 6.1 节）。请求级提交到不了 RUN 与 CALL：`execute_request` 的类型表拒绝它们，`execute` 只接收线程句柄。
 - **门面**：以 `operation_entry` 交出组合根装配的同一个操作入口，只供 MCP 入口调用 `execute_request`；以 `import_bus_service` 交出 Import Bus 服务。门面不暴露 actor API。
@@ -123,7 +123,7 @@ MCP 入口复用 HTTP 出口的 `project_error` 投影，不另建映射；投�
 | 更新的基础仍是在途句柄 | `PendingUpdateNotAllowedError` | `workspace.memory.intent.pending_update_not_allowed`（409） |
 | 生成队列拒绝接纳 | `IntentDispatchRejectedError`，句柄已标记 FAILED | `workspace.memory.intent.dispatch_rejected`（503） |
 | 派发结果未知（以同一意图重试后仍然不明） | `IntentDispatchUnknownError`，句柄保留 MATERIALIZING | `workspace.memory.intent.dispatch_unknown`（500） |
-| 确定话题暂时无法完成 | `ImportBusUnavailableError`：Gateway 暂不可用（`gateway_unavailable`）、这一轮已提交仍在应用（`apply_pending`）、服务正在关闭（`shutting_down`） | `import_bus.unavailable`，带 reason，可稍后重试 |
+| 确定话题暂时无法完成 | `ImportBusUnavailableError`：Gateway 暂不可用（`gateway_unavailable`）、话题线程上未完成的操作已达上限（`capacity_rejected`）、话题存储故障（`topic_storage_unavailable`）、服务正在关闭（`shutting_down`） | `import_bus.unavailable`，带 reason，可稍后重试 |
 | 建立新话题时活跃池已满且 LRU 候选都被占用 | `TopicBusyError` | `patchouli.topic.busy`（409），可稍后重试 |
 | 存储不可用 | `StorageOfflineError`、`StorageReadError` | `storage.offline`、`storage.read_failed` |
 | 其他异常 | —— | `server.internal_error`，异常正文不公开；在本次调用边界记录一次完整异常栈 |
@@ -183,7 +183,7 @@ Claude Code 改变命名规则时识别会静默失效，回声恢复，表现�
 - Codex 的 hook 未信任、被禁用或出错时同样不会覆盖模型填写的 `turn`；每次更新 Codex 插件都要重新信任 hook。Codex 的代码执行模式中间接调用的记忆工具不做回声标记。
 - pi 的记忆工具不对 codemode 开放，由 codemode 编排的任务不能在脚本中访问记忆。
 - 后台运行的子代理在用户发出下一条消息之后才写入时，写入落在那时的当前一轮，而不是启动它的那一轮：hook 输入只给出会话当时的当前一轮。dsh 的子 Agent 同样落在顶层会话那时最近的一轮。
-- 一轮中第一次写入或读 `topic:current` 要等一次 Gateway 路由，写入还要等生成队列接纳；同一外部会话的上一轮仍在应用时，还要等它完成。
+- 一轮中第一次写入或读 `topic:current` 要等一次 Gateway 路由，写入还要等生成队列接纳；同一外部会话正在导入上一轮时，还要等那次导入结束。
 - 话题句柄只读得到话题池中的话题：话题退役之后、日志删除之前（最后一次沉淀完成之前）同样按已过期交付。压缩之后注入的指针只保证交到模型手里，不保证模型会去读它；agent 也不一定按 skill 在回到之前的工作时读 `topic:current`。
 - 写入经过查重：与已有记忆相似时，内容先保存为一条新记忆，之后由合并任务并入已有记忆，`memory_write` 返回的句柄随之改指到保留的记忆；合并完成之前读取句柄得到新建的那条（[记忆生成](../patchouli/generation.md#41-合并任务)）。改指事件丢失时句柄指向已删除的记忆，读不到正式目标。
 

@@ -1,28 +1,18 @@
 """
 帕秋莉子系统 (The Patchouli System / The Facility)
 
-定位：记忆存储、检索与感知子系统 (v4 Phase B/C)
+定位：话题与记忆的子系统外壳，负责装配、公共路由与启停。
 职责：
-    - 持有 PatchouliRuntime: 记忆运行时，管理感知 (Perception)、检索 (Retrieval)、生成 (Generation) 与生命周期 (Lifecycle)
-    - 消费 System Gateway 注入的 gaze 能力
-    - 提供记忆能力公开路由 (memory.retrieve, memory.retrieve_by_aliases)
+    - 持有 PatchouliRuntime：话题线程与命名、Agent Profile 存储；中期记忆的装配保留在运行时中，
+      不调用
+    - 提供 Patchouli 的公开路由；中期记忆与记忆加工没有装配，它们的路由背后没有实现
     - 实现 SubsystemProtocol 契约
 
 数据流:
-    Active: 任务进程 -> 预检索 (memory.retrieve) -> CPU 端口 (Alice) -> root API 提交交互
-            -> interaction.submit (公开路由) -> InteractionSubmissionQueue -> receive_interaction
+    Active: 任务进程 -> 预检索 (memory.retrieve) -> CPU 端口 (Alice)
+            -> root API 提交交互 -> interaction.submit (公开路由) -> 话题线程写入时间线
     Import: ImportBusService -> root API 提交交互 -> interaction.submit (公开路由)
-            -> InteractionSubmissionQueue -> receive_interaction
-
-    ┌─────────────────────────────────────────┐
-    │  PatchouliSystem (The Facility)         │
-    │                                         │
-    │  System Gateway gaze ─→ PatchouliRuntime│
-    │                         ├── Perception  │
-    │                         ├── Retrieval   │
-    │                         ├── Generation  │
-    │                         └── Lifecycle   │
-    └─────────────────────────────────────────┘
+            -> 话题线程写入时间线
 """
 
 from __future__ import annotations
@@ -50,9 +40,6 @@ from hivememory.patchouli.application import (
     ModelReadinessService,
     TopicManagementService,
 )
-from hivememory.patchouli.control.interaction_submission import (
-    InteractionSubmissionQueue,
-)
 from hivememory.patchouli.runtime import PatchouliRuntime
 from hivememory.patchouli.runtime.bridge import PatchouliBridge, PatchouliPublicApi
 from hivememory.patchouli.service import PatchouliService
@@ -68,17 +55,12 @@ class PatchouliSystem(SubsystemProtocol):
     """
     帕秋莉体系 (The Facility) - HiveMemory 的完整封装 v4.0
 
-    外层容器，持有 PatchouliRuntime (运行时宿主)，并消费 System Gateway
-    注入的 gaze callable。入口分析完成后，标准化请求传入 Runtime / Service
-    进行后续记忆处理。
+    外层容器，持有 PatchouliRuntime (运行时宿主) 与对外的应用服务。
 
     架构:
-        - PatchouliRuntime (帕秋莉运行时): 记忆域运行时宿主
-            - PerceptionFamiliar (感知使魔): 话题的接入与读取、话题扫描
-            - TopicLifecycle / TopicMaintenance: 话题的沉淀与退役；写进展记录与命名
-            - RetrievalFamiliar (检索使魔): 上下文检索 (Hot)
-            - MemoryGenerationFamiliar / Coordinator: 记忆生成执行与编排
-            - LifecycleFamiliar (生命周期使魔): 活力维护与园艺任务
+        - PatchouliRuntime (帕秋莉运行时)
+            - TopicFamiliar / TopicThread / TopicNaming: 话题时间线的读写与话题命名
+            - AgentProfileStore: Agent Profile 文件
     """
 
     def __init__(
@@ -102,7 +84,10 @@ class PatchouliSystem(SubsystemProtocol):
         self._global_bus = global_bus
         self._runtime_events = runtime_events or RuntimeEventPublisher(NullRuntimeEventSink())
 
-        # 1. 初始化 Runtime（运行时负责组装感知、检索、生成、生命周期组件图）
+        # 1. 初始化 Runtime（运行时负责组装话题系统与 Agent Profile 存储）
+
+        # 启动后在后台执行的向量索引对账；关闭时取消。中期记忆没有装配时不启动。
+        self._index_reconcile_task: asyncio.Task[None] | None = None
         self.runtime = PatchouliRuntime(
             patchouli_config=self.config,
             shared_config=self._shared_config,
@@ -110,17 +95,6 @@ class PatchouliSystem(SubsystemProtocol):
             workspace_asset_reader=workspace_asset_reader,
             llm_service=llm_service,
             llm_params=llm_params,
-        )
-
-        # 启动后在后台执行的向量索引对账；关闭时取消。
-        self._index_reconcile_task: asyncio.Task[None] | None = None
-
-        self._interaction_submission_queue = InteractionSubmissionQueue(
-            self.runtime.perception_familiar.receive_interaction,
-            runtime_events=self._runtime_events.scoped(
-                subsystem="patchouli",
-                component="interaction_submission_queue",
-            ),
         )
 
         # 2. Patchouli 对外能力门面。访问边界：Patchouli 是授权点以下的
@@ -134,14 +108,13 @@ class PatchouliSystem(SubsystemProtocol):
             bus=self.runtime.local_bus,
         )
         self._agent_profile_management_service = AgentProfileManagementService(
-            store=self.runtime.memory_library.agent_profiles,
+            store=self.runtime.agent_profiles,
             bus=self.runtime.local_bus,
         )
-        # 公开交互提交/意图提交用例：封装内部 queue 与生成提交链。任务进程与
-        # Import Bus 共用同一条 interaction lane，都经 root API 调用这里，不直接
-        # 持有内部协作者。
+        # 公开交互提交/意图提交用例：经本地路由交给话题与生成提交链。任务进程与
+        # Import Bus 都经 root API 调用这里，不直接持有话题线程。
         self._interaction_submission_service = InteractionSubmissionService(
-            interaction_queue=self._interaction_submission_queue,
+            bus=self.runtime.local_bus,
         )
         self._memory_intent_submission_service = MemoryIntentSubmissionService(
             bus=self.runtime.local_bus,
@@ -186,19 +159,8 @@ class PatchouliSystem(SubsystemProtocol):
     _MAINTENANCE_OWNER = "patchouli"
 
     def register_maintenance_tasks(self, scheduler: AsyncMaintenanceScheduler) -> None:
-        """向全局维护器注册 Patchouli 子系统的维护任务，各任务按自己的开关启停。"""
+        """向全局维护器注册中期记忆的维护任务，各任务按自己的开关启停。"""
         tasks_config = self._scheduler_config.tasks
-        # 话题扫描开始该写的进展记录（作为话题的维护，扫描不等它写完），沉淀在扫描中直接交给
-        # 生成队列。
-        scheduler.register(
-            MaintenanceTaskSpec(
-                owner=self._MAINTENANCE_OWNER,
-                name="perception_scan",
-                interval_seconds=tasks_config.perception_scan_interval_seconds,
-                enabled=tasks_config.enable_perception_scan,
-            ),
-            self.runtime.perception_familiar.scan_topics_once,
-        )
         scheduler.register(
             MaintenanceTaskSpec(
                 owner=self._MAINTENANCE_OWNER,
@@ -223,35 +185,23 @@ class PatchouliSystem(SubsystemProtocol):
         return scheduler.unregister_owner(self._MAINTENANCE_OWNER)
 
     async def start(self) -> None:
-        await self.runtime.ensure_storage_ready()
+        """开启话题线程（根目录留有旧版本的话题日志时失败），再挂载路由。
+
+        中期记忆没有装配：不开馆、不注册维护任务、不对账向量索引。
+        """
+        await self.runtime.topic_thread.start()
 
         if not self.runtime.local_routes_registered:
             self.runtime.mount_local_routes(self.service)
-
-        # 话题池先于公开路由与交互提交从日志读回：交互与 Gateway 看到的是上次运行留下的
-        # 话题池。
-        await self.runtime.restore_topic_pool()
         self._bridge.mount()
-        await self._interaction_submission_queue.start()
-        # 已结束任务的历史先于保存的工作读回：任务列表合并两者时，同一 ID 以本进程的为准。
-        self.runtime.restore_task_history()
-        await self.runtime.start_memory_generation_queue()
-        # 退役话题没有完成的最后一次沉淀与上次关闭时保存的生成工作只入队、在后台执行，
-        # 不拖慢启动。
-        await self.runtime.resettle_retired_topics()
-        await self.runtime.restore_saved_generation()
-
-        if self._scheduler and not self._maintenance_registered:
-            self.register_maintenance_tasks(self._scheduler)
-            self._maintenance_registered = True
-
-        # 向量索引的对账与记忆条数成正比，放到对外服务之后在后台执行，不拖慢启动。
-        self._index_reconcile_task = asyncio.create_task(
-            self.runtime.memory_library.reconcile_index(),
-            name="patchouli-index-reconcile",
-        )
 
     async def stop(self) -> None:
+        """等已交出的话题操作写完，停止命名与话题线程，再卸下路由。
+
+        任务进程与外部导入的收尾由系统在此之前完成。先等调用方已经离开的接收与确认结束，它们的建题
+        事件与命名随之发出；命名再取消：它只在模型返回之后才写回，取消时什么也没写。话题线程关闭时
+        等全部已交出的操作结束，再关闭各话题库。
+        """
         if self._scheduler and self._maintenance_registered:
             self.unregister_maintenance_tasks(self._scheduler)
             self._maintenance_registered = False
@@ -262,21 +212,9 @@ class PatchouliSystem(SubsystemProtocol):
                 await self._index_reconcile_task
             self._index_reconcile_task = None
 
-        # interaction work 不可取消；先等待所有已接纳 work 完成，交互在关闭之前写进话题
-        # 的日志。任务进程的提交由进程持有，系统关闭时进程服务先于 Patchouli 停止，等待
-        # 已经在那里完成。话题维护（写进展记录与命名）先行关闭：进行中的取消，排空期间写进话题的
-        # 交互不再开始新的维护、不再等模型。话题随时落盘，关闭时不沉淀、也不为停下的话题写进展
-        # 记录；排队中的生成工作保存到下次启动继续，还没执行的沉淀不保存，重启后重新沉淀。
-        await self.runtime.topic_maintenance.close()
-        await self._interaction_submission_queue.drain_all(timeout=None)
-        await self._interaction_submission_queue.stop()
-        await self.runtime.shutdown_drain()
-        await self.runtime.stop_memory_generation_queue()
-        # 队列停止后任务都已有终态；关闭时保存的工作不写进历史，下次启动后继续执行。
-        self.runtime.save_task_history()
-        await self.runtime.stop_inference_workers()
-        # 生成队列已停止，之后不再有写入记录系统的工作。
-        await self.runtime.close_storage()
+        await self.runtime.topics.close()
+        await self.runtime.topic_naming.close()
+        await self.runtime.topic_thread.close()
 
         self._bridge.unmount()
 

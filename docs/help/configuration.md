@@ -21,7 +21,7 @@ related_contracts:
   - docs/architecture/boundaries.md
 related_docs:
   - docs/system/import-bus.md
-last_reviewed: 2026-12-02
+last_reviewed: 2026-12-16
 ---
 
 # HiveMemory 配置指南
@@ -167,7 +167,7 @@ Claude Code、DeepSeek Harness 等外部工具的对话经 `POST /api/v1/import/
 | 键 | 默认值 | 说明 |
 |:---|---:|:---|
 | `import_bus.max_request_bytes` | `8388608`（8 MiB） | 单次导入请求体的上限；超出的那一轮被拒绝（413），连接器记录后跳过 |
-| `import_bus.apply_wait_seconds` | `30` | 提交后等待记忆系统应用这一轮的秒数；超时返回 503，连接器稍后重发 |
+| `import_bus.apply_wait_seconds` | `30` | 等待这一轮写进话题时间线的秒数，从交给话题线程时算起，包括排队等候执行的时间；超时返回 503（原因 `apply_pending`），交出的这一轮仍会写完，连接器稍后重发，这一轮已经写成时得到 `duplicate` |
 
 连接器等待一次导入的上限是 60 秒，调大 `apply_wait_seconds` 或 Gateway 请求时限（`gateway.workflow.default_request_timeout_ms`，默认 8 秒）时，两者之和应保持在这个范围内。
 

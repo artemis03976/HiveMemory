@@ -13,33 +13,26 @@ from hivememory.core.models import (
     PayloadLayer,
     PendingAtomResolution,
     PendingAtomSettlement,
+    WriteFocus,
 )
 from tests.helpers.memory import make_memory_metadata
 from tests.helpers.operations import OperationsHarness
-from tests.helpers.workspace import make_identity_scope, make_runtime_scope, make_workspace_identity
+from tests.helpers.workspace import make_identity_scope, make_runtime_scope
 
 
 @pytest.mark.asyncio
-async def test_write_ack_can_be_read_in_next_process_and_redirect_after_settlement():
-    """Alice 不持有登记，另一进程可回读 MATERIALIZING 句柄与其结算结果。"""
+async def test_registered_handle_can_be_read_in_another_process_and_redirect_after_settlement():
+    """Alice 不持有登记：一个进程登记的 MATERIALIZING 句柄，另一进程可回读它与它的结算结果。"""
     harness = OperationsHarness()
     koakuma = KoakumaRuntime()
-    first_scope = make_runtime_scope(run_id="first")
-    first = MTPExecutionContext(
-        execution_policy=FrameExecutionPolicy.from_verbs(
-            {"SEARCH", "READ", "RUN", "WRITE", "UPDATE", "CALL"}
-        ),
-        runtime_scope=first_scope,
-        submit_operation=await harness.submitter(make_identity_scope(), "first"),
-        language="zh",
+    task = harness.registry.register_write(
+        WriteFocus(content="共享的待定内容", title="跨轮草稿"),
+        belong_to=make_identity_scope().workspace_identity,
+        from_actor=make_identity_scope().actor_identity,
+        process_id="first",
+        thread_id="main",
     )
-    write = await koakuma.execute_mtp(
-        '⟪ WRITE | * | title="跨轮草稿" content="共享的待定内容" ⟫', first
-    )
-    assert write.response_status == "ack"
-    alias = write.pending_alias
-    task = harness.registry.get(alias, make_identity_scope().workspace_identity)
-    assert task.pending_alias == alias
+    alias = task.pending_alias
 
     next_scope = make_runtime_scope(run_id="second", agent_id="another_agent")
     next_context = MTPExecutionContext(
@@ -99,29 +92,6 @@ async def test_ended_thread_returns_mtp_system_fault_without_registering():
     assert result.response_status == "error"
     assert 'code="mtp.system.fault"' in result.formatted_response
     assert harness.registry.size == 0
-
-
-@pytest.mark.asyncio
-async def test_update_pending_base_returns_existing_mtp_argument_error():
-    """能力层的 pending 基础拒绝映射为既有 MTP 参数错误。"""
-    harness = OperationsHarness()
-    scope = make_runtime_scope()
-    context = MTPExecutionContext(
-        execution_policy=FrameExecutionPolicy.from_verbs(
-            {"SEARCH", "READ", "RUN", "WRITE", "UPDATE", "CALL"}
-        ),
-        runtime_scope=scope,
-        submit_operation=await harness.submitter(make_identity_scope()),
-        language="zh",
-    )
-    koakuma = KoakumaRuntime()
-    write = await koakuma.execute_mtp('⟪ WRITE | * | content="待定草稿" ⟫', context)
-    update = await koakuma.execute_mtp(
-        f'⟪ UPDATE | {write.pending_alias} | instruction="修改" ⟫', context
-    )
-    assert update.response_status == "error"
-    assert 'code="mtp.argument.invalid"' in update.formatted_response
-    assert harness.registry.size == 1
 
 
 @pytest.mark.asyncio
@@ -296,10 +266,22 @@ async def test_memory_run_without_actor_grant_is_denied_despite_frame_run():
 
 
 @pytest.mark.asyncio
-async def test_write_observation_labels_cannot_replace_thread_context_actor_or_workspace():
-    """伪造观测标签只改变展示，不能切换 WRITE 的授权主体或资源归属。"""
+async def test_observation_labels_cannot_replace_thread_actor_or_workspace():
+    """伪造观测标签只改变展示，不能切换读取的授权主体或资源归属。
+
+    记忆只对线程的工作 actor 可见：标签声称是另一个 Agent 与 Workspace，读取仍以线程的
+    工作 actor 在它的驻留 Workspace 中交付，引用也记在它名下。
+    """
     harness = OperationsHarness()
     scope = make_identity_scope()
+    atom = MemoryAtom(
+        meta=make_memory_metadata(
+            user_id="test_user", source_agent_id="test_agent", visibility="PRIVATE"
+        ),
+        index=IndexLayer(title="私有记忆", alias="fact_private", memory_type=MemoryType.FACT),
+        payload=PayloadLayer(content="只有线程的工作 actor 能读"),
+    )
+    harness.memories[atom.get_alias()] = atom
     context = MTPExecutionContext(
         execution_policy=FrameExecutionPolicy.from_verbs(
             {"SEARCH", "READ", "RUN", "WRITE", "UPDATE", "CALL"}
@@ -311,18 +293,8 @@ async def test_write_observation_labels_cannot_replace_thread_context_actor_or_w
         language="zh",
     )
 
-    result = await KoakumaRuntime().execute_mtp(
-        '⟪ WRITE | * | content="线程的工作 actor 确定写入主体" ⟫', context
-    )
+    result = await KoakumaRuntime().execute_mtp("⟪ READ | fact_private | ⟫", context)
 
-    assert result.response_status == "ack"
-    pending = harness.registry.get(result.pending_alias, scope.workspace_identity)
-    assert pending.focus.content == "线程的工作 actor 确定写入主体"
-    assert pending.belong_to == scope.workspace_identity
-    assert pending.from_actor == scope.actor_identity
-    assert (
-        harness.registry.get(
-            result.pending_alias, make_workspace_identity(workspace_id="observed_other_workspace")
-        )
-        is None
-    )
+    assert result.response_status == "success"
+    assert "只有线程的工作 actor 能读" in result.response_content
+    assert [citation["identity_scope"] for citation in harness.citations] == [scope]

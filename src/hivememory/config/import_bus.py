@@ -19,7 +19,7 @@ class ImportBusConfig(BaseModel):
     apply_wait_seconds: float = Field(
         default=30.0,
         gt=0,
-        description="提交后等待感知应用完成的时限；超时以可重试错误交回，连接器稍后重发",
+        description="交给话题线程后等待写进话题时间线的时限；超时以可重试错误交回，交出的写入照常完成，连接器稍后重发",
     )
 
     model_config = ConfigDict(extra="forbid")

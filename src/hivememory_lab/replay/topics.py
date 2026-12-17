@@ -26,8 +26,8 @@
 
 输出每行一个 JSON 对象。失败时在 stderr 写明原因并以非零状态退出；回放在出错的一行停止，报告行号、
 能取得的标识与原因，此前已经确认的轮次保留。诊断信息不含交互正文、初始请求与附件令牌。修正输入后从头
-重交即可：已经收下的轮次按原标识核对，不另设回放进度。``runtime`` 的归属登记与话题池只在这一次运行内，
-重新运行时从空池开始，已经收下的轮次仍由时间线回答。
+重交即可：已经收下的轮次按原标识核对，不另设回放进度。``runtime`` 的归属登记只在这一次运行内，
+重新运行时话题池从近期话题表接续，已经收下的轮次仍由时间线回答。
 """
 
 from __future__ import annotations
@@ -138,7 +138,7 @@ def replay(store: TopicStore, args: argparse.Namespace) -> None:
                     raise ValueError("each line holds exactly topic_id and interaction")
                 if not isinstance(body["topic_id"], str):
                     raise ValueError("topic_id must be a string")
-                placed = store.append(
+                placed, _appended = store.append(
                     body["topic_id"], Interaction.model_validate(body["interaction"])
                 )
             except (DomainError, ValueError) as exc:
@@ -201,16 +201,16 @@ def _run_operation(topics: TopicRuntime, body: Any) -> dict[str, Any]:
             raise ValueError(f"{key} must be a string")
     if op == "determine":
         interaction_id = body["interaction_id"]
-        determined = topics.determine(
+        topic_id, _created = topics.determine(
             interaction_id, body["target"], body.get("initial_request", "")
         )
-        return {"op": op, "interaction_id": interaction_id, "topic_id": determined}
+        return {"op": op, "interaction_id": interaction_id, "topic_id": topic_id}
     if op == "query":
         interaction_id = body["interaction_id"]
         known = topics.topic_of_interaction(interaction_id)
         return {"op": op, "interaction_id": interaction_id, "topic_id": known}
     interaction = Interaction.model_validate(body["interaction"])
-    return {"op": op, **_placement_row(topics.receive(interaction, body.get("target")))}
+    return {"op": op, **_placement_row(topics.receive(interaction, body.get("target")).placed)}
 
 
 def _operation_ids(body: Any) -> dict[str, str]:

@@ -30,7 +30,7 @@ related_contracts:
 related_docs:
   - docs/workspace/README.md
   - docs/system/import-bus.md
-last_reviewed: 2026-12-11
+last_reviewed: 2026-12-16
 ---
 
 # 公开路由与事件
@@ -75,6 +75,8 @@ Pub/Sub 是通知语义，不能用于要求调用方获得确定返回值的工
 
 一个公开调用的契约由三部分共同构成：route 字符串确定能力身份，handler 参数名和调用形式确定交接方式，公共模型确定输入输出语义。只同步其中一项仍可能让注册方与调用方在运行时分叉，因此参数重命名、模型字段变化和 route 重命名都属于契约变更。
 
+开发线上的 Patchouli 只装配话题系统与 Agent Profile 存储。下列 Patchouli 路由全部注册，哪些依赖没有装配的内部能力、调用时报错，见[子系统公共契约](./subsystem-contracts.md#34-其他公开能力)。
+
 ### 2.1 Gateway
 
 | Route | Handler | 输入摘要 | 输出 |
@@ -90,20 +92,18 @@ Pub/Sub 是通知语义，不能用于要求调用方获得确定返回值的工
 | `patchouli.public.memory.read` | `read_memory` | memory id、`identity_scope`、refresh | `MemoryAtom \| None`（未知或不可见均为 `None`） |
 | `patchouli.public.record_memory_citation` | `PatchouliService.record_memory_citation` | memory id、`IdentityScope`、source | 记录结果 |
 | `patchouli.public.memory.record_retrieval_hits` | `PatchouliService.record_retrieval_hits` | memory ids、`IdentityScope`、source | `None`；逐条记录 HIT，同一批去重，单条失败只记日志 |
-| `patchouli.public.storage.available` | `PatchouliService.storage_available` | 无 | `bool`：记忆存储是否可用，供提示词的离线提示 |
+| `patchouli.public.storage.available` | `PatchouliService.storage_available` | 无 | `bool`：记忆存储是否可用，供提示词的离线提示；开发线上的版本不装配中期记忆，固定为 `false` |
 
 交互与主动意图提交：
 
 | Route | Handler | 输入摘要 | 输出 |
 |:---|:---|:---|:---|
-| `patchouli.public.interaction.submit` | `submit_interaction` | `identity_scope`（归属）、`participant`（交互的发起者）、`InteractionPayload`、可选 requested topic / interaction id / origin、可选 `timeout_seconds`（为空时等到终态）；不携带话题的标题与摘要，`NEW_TOPIC` 以载荷中这一轮的用户消息建立 | 接纳后等待应用，返回结局 `InteractionSubmitResult`（进度、成功时实际所在的话题、失败时的异常类名、此前是否已接纳、是否请求新话题）；队列容量已满或已停止抛 `InteractionAdmissionUnavailableError` |
-| `patchouli.public.interaction.status` | `interaction_status` | `identity_scope`、interaction id | `InteractionStatus \| None`（`pending` / `succeeded` 附实际所在的话题 / `failed` / `unknown`；未接纳为 `None`）；同名交互属于其他 Workspace 抛 `WorkspaceMismatchError` |
-| `patchouli.public.interaction.wait` | `wait_interaction` | `identity_scope`、interaction id、`timeout_seconds`（为空时等到终态） | 应用到终态或超时时的 `InteractionStatus \| None`；归属校验同 status |
+| `patchouli.public.interaction.submit` | `InteractionSubmissionService.submit_interaction` | `identity_scope`（归属）、一份不可变的 `Interaction`（交互标识、来源会话、参与者与封口内容）、`target_topic_id`（这一轮还没有归属时的首次确认目标：已有话题或 `NEW_TOPIC`）、`origin`（观测标签）、可选 `timeout_seconds`（从交给话题线程时起算，为空时等到结束） | 写成时返回 `InteractionSubmitResult`（`interaction_id`、实际所在的话题、这次是否新增 `appended`、这次是否实际建立了话题 `new_topic`）；没有交给话题线程抛 `InteractionAdmissionUnavailableError`，交出后等待到期或存储没能确认写成抛 `InteractionApplyUnavailableError`，同一标识内容不同抛 `TopicConflictError`，目标话题不存在抛 `ResourceNotFoundError` |
 | `patchouli.public.memory_intent.submit` | `submit_memory_intent` | `identity_scope`、`MemoryIntent` | `MemoryIntentSubmissionResult`（accepted / rejected / unknown；仅 accepted 带任务坐标） |
 
 上表路由只接收调用方授权点组装的 `IdentityScope`，本身不做操作授权。`memory_intent.submit` 的生产调用方是 workspace actor API 的 WRITE/UPDATE：`MemoryIntent.intent_id` 与 `pending_alias` 必填，沿用登记值；话题是 actor API 为这次写入取得的派发话题。Patchouli 在内部构造物化任务，唯一调用 local `GENERATION_SUBMIT_ACTIVE`，每次一个意图，返回接纳、明确拒绝或未知结果。明确拒绝结算 FAILED；未知结果不提前结算，既有任务保留结算权。
 
-交互路由、话题准备（第 2.4 节）与存储健康的生产调用方都是 root API，由任务进程与 Import Bus 以系统的 root 工作 actor 调用，每个 root 方法在入口 root 授权一次，方法内依次调用的路由沿用同一个 scope：提交交互（`RootInteractionService.submit_interaction`）先以 `interaction.status` 查重、对仍在应用的交互以 `interaction.wait` 等待，只有未接纳或应用失败的交互才以 `interaction.submit` 提交并等待应用；为一轮确定话题（`RootTopicService.determine_topic`）以 `topic.prepare` 确认或建立话题，为外部交互确定话题前同样先查进度；`RootMemoryService.storage_available` 调用 `storage.available`。`memory.record_retrieval_hits` 的生产调用方是 actor API 的检索：`memory.search` 授权、交付结果之后，以同一 scope 为这一批记忆记录命中。进度、重发与幂等规则见[子系统公共契约](./subsystem-contracts.md#36-交互提交进度与等待)第 3.6 节。提交 handler 调用 `PerceptionFamiliar.receive_interaction()`。`InteractionPayload` 不携带物化任务；submission 的 `belong_to/from_actor` 分别取自 scope 与显式的参与者：交互提交由系统执行，scope 的 actor 是 `system`，交互记录的发起者仍是参与的 Agent；调用方不能从 payload 或 topic id 反推作用域。`chat.run.completed` 和 SSE `done` 都不携带记忆任务 ID；任务通过 `memory.task.*` 事件及 list/get 查询观察。
+交互提交、话题准备与交互归属查询（第 2.4 节）、存储健康的生产调用方都是 root API，由任务进程与 Import Bus 以系统的 root 工作 actor 调用，每个 root 方法在入口 root 授权一次，方法内依次调用的路由沿用同一个 scope：提交交互（`RootInteractionService.submit_interaction`）对外部交互先以 `topic.of_interaction` 查这一轮的归属，未知时才经 Gateway 路由，再以 `interaction.submit` 提交一次并等待写成；为一轮确定话题（`RootTopicService.determine_topic`）以 `topic.prepare` 确认或建立话题，为外部交互确定话题前同样先查归属；`RootMemoryService.storage_available` 调用 `storage.available`。`memory.record_retrieval_hits` 的生产调用方是 actor API 的检索：`memory.search` 授权、交付结果之后，以同一 scope 为这一批记忆记录命中。重发与幂等规则见[子系统公共契约](./subsystem-contracts.md#36-交互提交与重发)第 3.6 节。提交 handler 经 Patchouli 本地路由把这一轮交给话题线程，写进话题时间线（[Patchouli](../patchouli/README.md#34-话题时间线上的交互归属与话题池)）。交互不携带物化任务；归属取自 scope，参与者写在交互本身：交互提交由系统执行，scope 的 actor 是 `system`，交互记录的发起者仍是参与的 Agent；调用方不能从交互或 topic id 反推作用域。`chat.run.completed` 和 SSE `done` 都不携带记忆任务 ID；任务通过 `memory.task.*` 事件及 list/get 查询观察。
 
 Patchouli 公共 handler 验证 scope 后拆分身份，内部服务、引擎与存储只接收 `belong_to` 和需要的 `from_actor`。scope 不跨 root 方法调用保存：任务进程的确定话题、存储健康与交互提交各自在 root API 入口以系统的 root 工作 actor 授权，交互的参与者（本轮的执行 Agent）显式传入。
 
@@ -133,10 +133,10 @@ Patchouli 公共 handler 验证 scope 后拆分身份，内部服务、引擎与
 | `patchouli.public.agent_profile.list` | `list_agent_profiles` | 无 | 按 `agent_id` 排序的 `StoredAgentProfile` 列表，含停用的；不合格的文件不在其中 |
 | `patchouli.public.agent_profile.seed_presets` | `seed_preset_agent_profiles` | 无 | 写入的 `agent_id` 列表；写入缺少的预设 Profile 文件，已有同名文件的跳过，不经授权；只供初次部署 |
 | `patchouli.public.get_agent_profile` | `get_agent_profile` | agent alias | 可以执行的 `AgentProfile`；缺失抛 `ResourceNotFoundError`，文件不合格或已停用抛 `ProfileResolutionError`（[错误模型](./error-model.md#45-memory-输入校验与存储错误)） |
-| `patchouli.public.topic.list_active` | `list_active_topics` | `identity_scope`、`include_empty` | `tuple[TopicSnapshot, ...]` |
-| `patchouli.public.topic.get_data` | `get_topic_data` | `identity_scope`、topic id | `TopicData | None`：只交出话题池中的话题，越域、已退役与已删除的都为 `None`；调用方是 Gateway 与 workspace 读取视图（agent 读话题句柄） |
-| `patchouli.public.topic.of_interaction` | `topic_of_interaction` | `identity_scope`、interaction id | `str | None`：收下这一轮交互的话题标识，只认目标 Workspace 中日志还在的话题（池中的，与等最后一次沉淀的退役话题），找不到时为 `None`；由话题日志回答，进程重启之后同样查得到；调用方是 root API 为外部交互路由时查上一轮所在的话题 |
-| `patchouli.public.topic.prepare` | `TopicManagementService.prepare_topic` | `identity_scope`、`target_topic_id`、这一轮的 `user_message` | 真实话题标识；已有话题确认存在并刷新驻留（不存在抛 `ResourceNotFoundError`），`NEW_TOPIC` 以标题“新建话题”、摘要为 `user_message`（压成一行、截到 200 字）建立新话题，池满时先按 LRU 结算（候选都被占用抛 `TopicBusyError`）；不检索 |
+| `patchouli.public.topic.list_active` | `list_active_topics` | `identity_scope`、`include_empty` | `tuple[TopicSnapshot, ...]`：目标 Workspace 话题池中的话题，最近访问的在前；每个话题只读元信息、轮数与至多最后一轮，来自记忆加工的累计 token、未沉淀标志与进展为空值 |
+| `patchouli.public.topic.get_data` | `get_topic_data` | `identity_scope`、topic id、`recent_limit` | `TopicRecentInteractions \| None`：话题元信息与按时间线顺序的最近至多 `recent_limit` 轮交互，空话题或上限为零时不读正文；只要话题在目标 Workspace 的时间线中就交出，换出不影响，越域与不存在的为 `None`；纯读，不算访问；调用方是 Gateway 的查询分析。工作区读话题句柄仍按旧的签名请求它，缺少 `recent_limit`，请求失败 |
+| `patchouli.public.topic.of_interaction` | `topic_of_interaction` | `identity_scope`、interaction id | `str \| None`：这一轮已经确认或已经写成的话题标识，归属未知时为 `None`；已写成的由话题时间线回答，进程重启之后同样查得到，只确认过的只在进程内；不路由、不建题、不算访问；调用方是 root API：提交或确定话题前查外部交互这一轮的归属，以及路由前查上一轮所在的话题 |
+| `patchouli.public.topic.prepare` | `TopicManagementService.prepare_topic` | `identity_scope`、interaction id、`target_topic_id`、这一轮的 `user_message` | 真实话题标识：这一轮已有归属时沿用；否则已有话题须存在（不存在抛 `ResourceNotFoundError`，换出不影响），`NEW_TOPIC` 取由交互标识推出的话题，还不存在时以标题“新建话题”、摘要为 `user_message`（合并空白、截到 200 字）建立；只有首次确认刷新话题池，池满时换出最久没有访问的话题；不检索 |
 | `patchouli.public.topic.settle_and_retire` | `settle_and_retire_topic` | `identity_scope`、`topic_id` | `TopicSettleResult` |
 | `patchouli.public.topic.delete` | `delete_topic` | `identity_scope`、topic id | `TopicDeleteResult` |
 | `patchouli.public.models.warmup` | `warmup_models` | 无 | `None`；依次加载启用的推理模型，失败只记录日志 |
@@ -187,12 +187,12 @@ RuntimeEvent 不通过 `GlobalSystemBus` 发布，而通过独立 `RuntimeEventS
 
 | 事件族 | 类型 | 生产方 | 分组键 | 终态 |
 |:---|:---|:---|:---|:---|
-| Chat | `chat.run.created`、`status`、`cancel_requested`、`cancelled`、`completed`、`failed`（信封 `topic_id` 在本轮话题确定之后才带上：已有话题在 PREPARE 确认，新话题在第一次写入时建立或在交互应用之后） | 任务进程 | 进程的 `trace_id`；另带 `process_id` | `completed`、`cancelled`、`failed` |
+| Chat | `chat.run.created`、`status`、`cancel_requested`、`cancelled`、`completed`、`failed`（信封 `topic_id` 在本轮话题确定之后才带上：已有话题在 PREPARE 确认，新话题在第一次写入时建立或在交互写成之后） | 任务进程 | 进程的 `trace_id`；另带 `process_id` | `completed`、`cancelled`、`failed` |
 | Agent | `agent.run.started`、`completed`、`cancelled`、`failed`（信封 `topic_id` 取输入清单的话题，Gateway 指向新话题时为空），`agent.context.compaction`、`agent.context.budget_exceeded` | Alice | 所在进程的 `trace_id`；另带 `process_id`、`agent_run_id` | `completed`、`cancelled`、`failed` |
 | Gateway | `gateway.workflow.started`、`completed`、`failed`（逐步结果汇总在终态事件中，不逐步发事件），`gateway.analysis.capability.completed` | Gateway workflow 与查询分析 | 所在运行的 `trace_id` | `completed`、`failed`；取消直接离开 Gateway，不发终态 |
-| Import Bus | `import.turn.accepted`、`duplicate`、`skipped`、`deferred`；提交生命周期复用 `work.*` | Import Bus | 这一轮导入的 `trace_id` | 每轮一个结局 |
+| Import Bus | `import.turn.accepted`、`duplicate`、`skipped`、`deferred` | Import Bus | 这一轮导入的 `trace_id` | 每轮一个结局 |
 | Actor 操作 | `actor.operation` | 操作入口 | 所在运行的 `trace_id`；线程提交另带 `process_id` | 一次操作一个事件，`status` 为 `completed`、`rejected` 或 `failed` |
-| 话题 | `topic.created`、`topic.settled`、`topic.deleted`、`topic.folded`、`topic.progress_recorded`、`topic.named` | Patchouli 感知层 | `topic_id`；在运行内发生时带所在运行的 `trace_id` | `settled`、`deleted`；写进展记录与命名开始时一个 `started`，写下或失败时一个结局；一次性沉淀写回折叠时只有结局；结局的 `status` 为 `completed` 或 `failed` |
+| 话题 | `topic.created`、`topic.named`；`topic.settled`、`topic.deleted`、`topic.folded`、`topic.progress_recorded` | 话题系统发布前两种；其余由 Patchouli 感知层发布，开发线上的版本不装配感知，不发布 | `topic_id`；在运行内发生时带所在运行的 `trace_id` | `settled`、`deleted`；写进展记录与命名开始时一个 `started`，写下或失败时一个结局；一次性沉淀写回折叠时只有结局；结局的 `status` 为 `completed` 或 `failed` |
 | Memory Task | `memory.task.*` | 生成任务 controller | `task_id` | `completed`、`cancelled`、`failed` |
 | Work Queue | `work.*` | Work Queue Runtime | `task_id`（work id） | `succeeded`、`cancelled`、`dead_lettered`；`rejected` 单独出现 |
 | Maintenance | `maintenance.task.completed`、`failed` | 维护调度器 | 单条 | — |
@@ -204,11 +204,13 @@ RuntimeEvent 不通过 `GlobalSystemBus` 发布，而通过独立 `RuntimeEventS
 
 `gateway.workflow.completed` 与 `failed` 的 `data` 带各步耗时 `step_durations_ms` 与降级 `fallbacks`（第 4.4 节）。话题路由由模型选出话题时另带 `topic_routing_usage`：`prompt_tokens`（输入 token 数）、`cached_prompt_tokens`（其中命中提供商上下文缓存、按缓存价计费的部分，提供商没有报告时为 0）与 `total_tokens`；没有调用模型（规则续接、指定话题、路由禁用、命令）或路由降级（包括模型的回复没有通过校验）时没有这一项。事件不带提示词与模型输出。
 
-`import.turn.*` 由 Import Bus 在一次导入的结局处发布，`task_type` 为 `background`（导入没有用户在 HiveMemory 一侧等待），`agent_id` 与 `workspace_id` 取交互的参与者与目标 Workspace，只作观测标签。`data` 只携带 `source`、`external_conversation_id`、`external_turn_id`、`interaction_id` 与事件数量 `event_count`，不携带用户消息、回复、思考、工具参数或工具结果的正文：`accepted` 在交互应用完成后发布，信封 `topic_id` 是实际所在的话题，`data` 另带 `outcome` 与 `is_new_topic`（写入时已确定话题的轮次取该话题是否为这一轮新建，其余取本次提交是否请求建立新话题）；`deferred` 是可重试或应用失败的推迟，`severity=warning`。关闭中拒绝（`shutting_down`）、认证与授权失败以及原样传播的契约错误与程序错误不发布 `import.turn.*`。
+`import.turn.*` 由 Import Bus 在一次导入的结局处发布，`task_type` 为 `background`（导入没有用户在 HiveMemory 一侧等待），`agent_id` 与 `workspace_id` 取交互的参与者与目标 Workspace，只作观测标签。`data` 只携带 `source`、`external_conversation_id`、`external_turn_id`、`interaction_id` 与事件数量 `event_count`，不携带用户消息、回复、思考、工具参数或工具结果的正文：`accepted` 在这一轮新增进话题时间线之后发布，信封 `topic_id` 是实际所在的话题，`data` 另带 `outcome` 与 `is_new_topic`（这次接收是否实际建立了话题；话题已在经 MCP 写入时为这一轮建立的，为 false）；`duplicate` 是核实过的原样重交；`deferred` 是可重试失败或与环境无关的写入失败，`severity=warning`。编排器关闭中在串行门处的拒绝（`shutting_down`）、认证与授权失败、已经证实的内容冲突（`interaction_differs`），以及原样传播的契约错误与程序错误不发布 `import.turn.*`。
 
 `actor.operation` 由操作入口在一次 actor 操作结束时发布，`subsystem=workspace`、`component=operation_entry`；`agent_id` 与 `workspace_id` 是工作 actor 的 Agent 与驻留 Workspace，只作标签，执行线程的提交另带 `process_id`，MCP 的请求级提交没有。`data` 带 `operation`（`WorkspaceOperation` 的值）、`entry`（`thread` 或 `request`）、`duration_ms` 与按操作的摘要：检索为 `result_count`；读取为 `requested_count` 与 `delivered_count`（解析为正式记忆、重定向或读到话题的数量）；RUN 为 `resolution`（解析结果的 kind）；写入与更新为 `pending_alias`；CALL 为 `callee_agent_id`。`rejected` 的领域错误带受约束的 `details.reason` 时另带 `error_reason`（如同为 `workspace.operation_denied` 的 `operation_not_allowed` 与 `root_required`），`details` 的其余字段不进入事件；`failed` 另带 `error_class`。事件不带检索文本、记忆正文或请求参数。
 
-`topic.*` 由 Patchouli 感知层发布，`subsystem=patchouli`、`component=perception`，信封带 `topic_id` 与 `workspace_id`。`topic.created` 的 `data.created_by` 为 `interaction`（应用交互时建立）或 `prepare`（为写入预先确定话题时建立）；`topic.settled` 在沉淀被生成队列接纳或话题退役时发布（不是生成完成时），`data` 带 `reason`（结算原因：`idle_timeout` 停下、`volume_threshold` 按量、`manual_settle`、`lru_eviction`）、`generation_submitted`（已完成与在途的沉淀之后没有新交互、不提交生成时为 false）与 `retired`（这次是否随之退役、离开话题池；停下或按量的沉淀为 false，LRU、手动结算，以及空话题在空闲时的退役为 true）；`topic.deleted` 是不经结算的删除，`data` 为空。`topic.progress_recorded` 与 `topic.named` 在一次写进展记录或命名开始时先发布一次，`status` 为 `started`，`data` 为空；接收交互时开始的命名，开始事件先于这一轮的提交结果发出。写下或失败时再发布一次，结局在信封的 `status`：`completed`，或 `failed`（`severity=warning`，`reason` 为 `progress_record_failed` 或 `topic_naming_failed`，`data.error_class` 为异常类名）；`data.duration_ms` 为耗时。没有写下东西的维护只有开始事件，不发结局，例如话题已经命名、维护期间话题退役或被删除，以及关闭时被取消：没写下就不发结局，免得发出无意义的事件。外面据开始事件与结局知道一件维护是否还在做（历史导入据此等维护做完），事件不决定任何业务结果。`topic.folded` 只在一次性生成沉淀、生成任务请感知折叠并把这一次的折叠写回话题时发布，它不是话题的维护，没有开始事件：写下为 `completed`，磁盘写不下、写回失败为 `failed`（`severity=warning`，`reason` 为 `topic_fold_failed`，`data.error_class` 为异常类名）；`data.duration_ms` 是写这一次摘要的耗时；话题已经删除、不写回时不发布，退役话题在日志删除之前照常写回。`topic.named` 的 `data` 不带标题与摘要。
+`topic.created` 与 `topic.named` 由话题系统发布，`subsystem=patchouli`，`component` 分别为 `topics` 与 `topic_naming`，信封带 `topic_id` 与 `workspace_id`。`topic.created` 只在一次确认或接收实际建立话题时发布一次，`data.created_by` 为 `interaction`（接收交互时建立）或 `prepare`（为一轮确认话题时建立）；沿用已有归属、确认已有话题与原样重交都不发布。接收与确认在调用方离开之后照常完成，事件随之发出。`topic.named` 在话题第一轮交互写成后异步命名开始时先发布一次，`status` 为 `started`，`data` 为空，它在这一轮写成之后发出，与提交结果没有先后保证；写下或失败时再发布一次，结局在信封的 `status`：`completed`，或 `failed`（`severity=warning`，`reason` 为 `topic_naming_failed`，`data.error_class` 为异常类名）；`data.duration_ms` 为耗时。没有写下东西的命名只有开始事件、不发结局：命名期间元信息已被改动、模型给出的与原值相同，以及关闭时被取消。外面据开始事件与结局知道一件维护是否还在做（历史导入据此等维护做完），事件不决定任何业务结果。`topic.named` 的 `data` 不带标题与摘要。
+
+`topic.settled`、`topic.deleted`、`topic.folded` 与 `topic.progress_recorded` 由 Patchouli 感知层发布，`component=perception`，开发线上的版本不装配感知、不发布它们。`topic.settled` 在沉淀被生成队列接纳或话题退役时发布（不是生成完成时），`data` 带 `reason`（结算原因：`idle_timeout` 停下、`volume_threshold` 按量、`manual_settle`、`lru_eviction`）、`generation_submitted`（已完成与在途的沉淀之后没有新交互、不提交生成时为 false）与 `retired`（这次是否随之退役、离开话题池；停下或按量的沉淀为 false，LRU、手动结算，以及空话题在空闲时的退役为 true）；`topic.deleted` 是不经结算的删除，`data` 为空。`topic.progress_recorded` 与命名一样先有开始事件、再有结局（失败的 `reason` 为 `progress_record_failed`）。`topic.folded` 只在一次性生成沉淀、生成任务请感知折叠并把这一次的折叠写回话题时发布，它不是话题的维护，没有开始事件：写下为 `completed`，磁盘写不下、写回失败为 `failed`（`severity=warning`，`reason` 为 `topic_fold_failed`，`data.error_class` 为异常类名）；`data.duration_ms` 是写这一次摘要的耗时；话题已经删除、不写回时不发布，退役话题在日志删除之前照常写回。
 
 生成任务与话题维护的终态事件带上这项工作调用模型的用量 `model_usage`：`memory.task.completed`、`cancelled` 与 `failed`，以及 `topic.progress_recorded`、`topic.named` 的 `completed` 与 `failed`。它按模型标识（请求参数中的模型，如 `deepseek/deepseek-flash`）分开，每个模型一项：`calls`（提供商报告了用量的完整调用次数）、`prompt_tokens`、`cached_prompt_tokens`（其中命中提供商上下文缓存、按缓存价计费的部分，提供商没有报告时为 0）与 `total_tokens`。生成任务的用量包括准备材料时的折叠、提取输出不合格后带着错误的重试，以及提供商失败后重试成功的那次调用；失败、超时与取消时是中断之前已经完成的调用。没有调用模型时没有这一项。提供商失败的调用与流式调用拿不到用量，不计入，所以它是这项工作花费的下界，精确的花费以提供商的账单为准。用量只在事件中，不进入任务快照与任务查询接口；怎样汇总见 [System 装配](../system/composition.md#13-llm-bundle)第 1.3 节。
 
@@ -239,8 +241,8 @@ Alice CPU 端口的交互输出与 `/runtime-events/stream` 是两条独立通�
 
 | 事件/字段 | 公开值与含义 |
 |:---|:---|
-| `import.turn.deferred.reason` | `gateway_unavailable`（Gateway 整体抛出可恢复异常）、`queue_unavailable`（提交队列容量已满或已停止）、`apply_pending`（等待应用超时）或 `apply_failed`（应用失败）；`data.error_class` 为异常类型名，等待类原因为 None |
-| `import.turn.duplicate.reason` / `import.turn.skipped.reason` | 分别为 `interaction_already_accepted` 与 `no_output` |
+| `import.turn.deferred.reason` | `gateway_unavailable`（Gateway 整体抛出可恢复异常）、`capacity_rejected`（话题线程上未完成的操作已达上限，这一轮没有交出）、`topic_storage_unavailable`（话题存储读写失败、目录被占用或写入结果不明）、`apply_pending`（交给话题线程后等待到期）、`shutting_down`（提交时 Patchouli 已停止接收）或 `apply_failed`（与环境无关的写入失败，例如目标话题不存在）；`data.error_class` 为引发推迟的异常类型名 |
+| `import.turn.duplicate.reason` / `import.turn.skipped.reason` | 分别为 `interaction_already_accepted`（这一轮此前已经写成）与 `no_output` |
 | Gateway workflow failed 的 `reason` | `gateway_timeout`、`dependency_unavailable` 或 `workflow_failed`；message 为固定失败说明 |
 | Gateway workflow 终态事件的 `data.fallbacks` | 发生过的降级，每项为 `step_id` 与 `reason`，`reason` 为 `request_deadline_exceeded`、`step_timeout` 或 `dependency_unavailable`；没有降级时为空列表。同一 `data` 中的 `step_durations_ms` 是按执行顺序的各步耗时 |
 | 查询分析 capability 的 `data.error` | 失败为 `query_understanding_failed`，成功为 None |
@@ -282,11 +284,11 @@ API 请求错误共用 `ErrorResponse`，校验 422 的 detail 是字符串、�
 
 ### 6.1 会话管理与 Chat SSE
 
-会话 HTTP 由 `server/routers/sessions.py` 经门面取得 `RootSessionService`，沿用请求认证与 root 授权。POST/GET `/api/v1/sessions` 创建（201）/列出摘要；GET/PATCH/DELETE `/api/v1/sessions/{session_id}` 读取全量历史/以 `{title}` 重命名/删除（204）。创建体同为 `{title}`，允许空标题，首轮写入时自动取用户消息前 80 字。标题最多 200 字。会话不属于 Agent，不增加 actor 操作。响应是 `server/models/session.py` 的投影，不含 Workspace 归属：摘要为 `session_id`、`title`、`created_at`、`updated_at`、`turn_count` 与 `active_process_id`（非空表示正被任务进程占用）；完整读取另含 `turns` 与可空的 `compaction_checkpoint`（结构见[子系统契约](./subsystem-contracts.md#421-会话压缩检查点)）。每轮只返回 `interaction_id`、`agent_id`（仅用于历史展示）、`topic_id`（交互实际所在的话题，没有应用成功时为 `null`）、`created_at` 与载荷中的 `outcome`、`user_message`、`assistant_final_text`、`turn_events`；用户消息与回复正文从轮次事件读取（`assistant_final_text` 为全部助手正文按序号以空行拼接，没有时为空串）。轮次事件取 `TurnEvent` 的这些字段：`kind`、`sequence`、`content`、`action_id`、`tool_name`、`verb`、`targets`、`tool_args`、`status`、`result`、`produced_aliases`，不含只供记忆生成使用的响应序号 `response_index`；一次工具调用与它的结局在同一个 `tool_call` 事件上，没有结局时三个结局字段缺省（[数据模型](../architecture/data-model.md#49-交互记录turnevent-与-interactionpayload)）。列表摘要不含轮次或检查点。
+会话 HTTP 由 `server/routers/sessions.py` 经门面取得 `RootSessionService`，沿用请求认证与 root 授权。POST/GET `/api/v1/sessions` 创建（201）/列出摘要；GET/PATCH/DELETE `/api/v1/sessions/{session_id}` 读取全量历史/以 `{title}` 重命名/删除（204）。创建体同为 `{title}`，允许空标题，首轮写入时自动取用户消息前 80 字。标题最多 200 字。会话不属于 Agent，不增加 actor 操作。响应是 `server/models/session.py` 的投影，不含 Workspace 归属：摘要为 `session_id`、`title`、`created_at`、`updated_at`、`turn_count` 与 `active_process_id`（非空表示正被任务进程占用）；完整读取另含 `turns` 与可空的 `compaction_checkpoint`（结构见[子系统契约](./subsystem-contracts.md#421-会话压缩检查点)）。每轮只返回 `interaction_id`、`agent_id`（仅用于历史展示）、`topic_id`（交互实际所在的话题，没有写成时为 `null`）、`created_at` 与载荷中的 `outcome`、`user_message`、`assistant_final_text`、`turn_events`；用户消息与回复正文从轮次事件读取（`assistant_final_text` 为全部助手正文按序号以空行拼接，没有时为空串）。轮次事件取 `TurnEvent` 的这些字段：`kind`、`sequence`、`content`、`action_id`、`tool_name`、`verb`、`targets`、`tool_args`、`status`、`result`、`produced_aliases`，不含只供记忆生成使用的响应序号 `response_index`；一次工具调用与它的结局在同一个 `tool_call` 事件上，没有结局时三个结局字段缺省（[数据模型](../architecture/data-model.md#49-交互记录turnevent-与-interactionpayload)）。列表摘要不含轮次或检查点。
 
 Chat SSE 订阅任务进程的输出通道：进程在自己的 task 中运行，客户端断连时交付以 `client_disconnected` 退订并请求停止，与用户停止走同一条路径，发布 `chat.run.cancel_requested` 与带生效阶段的 `chat.run.cancelled`，本轮输出被丢弃；进入 FINALIZE 后的断连不影响提交。响应不等待进程关闭，详见[任务进程](../workspace/task-process.md#111-流式交付)。
 
-Chat 首个 `process_id` SSE 事件携带 `{process_id, session_id}`。`memory_refs` 保留；不再发布 `topic_info`。有输出的 completed/cancelled/failed 的 done 包含 `topic_id`：交互应用后实际所在的话题，与会话本轮标注相同；没有 `pool_topics`。无输出的 done 不含 `final_text` 与 `topic_id`；交互没有应用成功时进程按失败收口，交付 `error` 事件而不是 done。前端通过独立 Topic 列表接口管理短期话题。取消、失败有输出时先提交交互、等待应用再交付终态，详见[任务进程](../workspace/task-process.md#8-封口部分输出与结算)。
+Chat 首个 `process_id` SSE 事件携带 `{process_id, session_id}`。`memory_refs` 保留；不再发布 `topic_info`。有输出的 completed/cancelled/failed 的 done 包含 `topic_id`：交互写成后实际所在的话题，与会话本轮标注相同；没有 `pool_topics`。无输出的 done 不含 `final_text` 与 `topic_id`；交互没有写成时进程按失败收口，交付 `error` 事件而不是 done。前端通过独立 Topic 列表接口管理短期话题。取消、失败有输出时先提交交互、等待写成再交付终态，详见[任务进程](../workspace/task-process.md#8-封口部分输出与结算)。
 
 failed done 保留 `reason=agent_run_failed`，CPU 有稳定原因时另带 `failure_reason`；`chat.run.failed` 的 `reason` 与 `message` 使用该码（第 4.4 节），不下发异常正文。四类预算原因见[错误模型](./error-model.md#22-agent-run)。done 不包含 `turn_events` 或 `compaction_checkpoint`；检查点以会话读取结果为准，压缩结束事件不代表会话已接受。
 
@@ -323,7 +325,7 @@ Alice 在创建根 frame 前可推送 `context_compaction`，经 CPU 事件 sink
 
 请求体上限 `import_bus.max_request_bytes`（默认 8 MiB）在框架读取并解析请求体之前判定：声明的 Content-Length 超出时不读取请求体，没有声明时边读边计数，超出即以 413 拒绝，过大且不是合法 JSON 的请求也是 413 而不是 422。
 
-响应为 200，`status` 为 `accepted`（本次提交且已应用）、`duplicate`（此前已应用）或 `skipped`（用户消息之外没有输出，不提交），并带推导出的 `interaction_id` 与这一轮所在的话题 `topic_id`（跳过时为空）；话题标识只是句柄，不暴露 Gateway 决定或记忆上下文，读话题仍要经 MCP 授权。确认只在交互应用完成之后给出（等待时限 `import_bus.apply_wait_seconds`，默认 30 秒）。失败经错误信封区分是否可重试：
+响应为 200，`status` 为 `accepted`（这一轮这次新增进话题时间线）、`duplicate`（此前已经写成，这次是核实过的原样重交）或 `skipped`（用户消息之外没有输出，不提交），并带推导出的 `interaction_id` 与这一轮所在的话题 `topic_id`（跳过时为空）；话题标识只是句柄，不暴露 Gateway 决定或记忆上下文，读话题仍要经 MCP 授权。确认只在交互写成之后给出（等待时限 `import_bus.apply_wait_seconds`，默认 30 秒，从交给话题线程时起算）。失败经错误信封区分是否可重试：
 
 | 情况 | 状态码 | `error` / `reason` | 可重试 |
 |:---|:---:|:---|:---:|
@@ -334,8 +336,9 @@ Alice 在创建根 frame 前可推送 `context_compaction`，经 CPU 事件 sink
 | 请求体超过上限 | 413 | `request.body_too_large` | 否 |
 | 请求校验失败 | 422 | `request.validation_failed` | 否 |
 | 认证网关已关闭（服务关闭中） | 503 | `workspace.admission_denied` / `authentication_gateway_closed` | 是 |
-| Gateway 暂不可用、提交队列拥塞、等待应用超时、导入服务关闭中 | 503 | `import_bus.unavailable` / `gateway_unavailable`、`queue_unavailable`、`apply_pending`、`shutting_down` | 是；`apply_pending` 重发时只继续等待，不重复提交 |
-| 已提交的交互在应用时失败 | 500 | `import_bus.apply_failed` | 有限次；重发时重新路由并以同一 `interaction_id` 再次提交 |
+| Gateway 暂不可用、话题线程满额、话题存储故障或无法核实写入、交出后等待到期、导入服务关闭中 | 503 | `import_bus.unavailable` / `gateway_unavailable`、`capacity_rejected`、`topic_storage_unavailable`、`apply_pending`、`shutting_down` | 是；重发以同一 `interaction_id` 由时间线核对，此前写成的返回 `duplicate`，不会写成两份 |
+| 同一 `interaction_id` 已对应内容不同的交互 | 422 | `workspace.topic.conflict` / `interaction_differs` | 否；首次收下的一轮保留，连接器记下拒绝后继续 |
+| 与环境无关的写入失败，例如目标话题不存在 | 500 | `import_bus.apply_failed` | 有限次 |
 | 其他未分类错误 | 500 | `server.internal_error` | 有限次 |
 
 分类与原因码的归属见[错误模型](./error-model.md#43-import-bus)，编排见 [Import Bus](../system/import-bus.md)。

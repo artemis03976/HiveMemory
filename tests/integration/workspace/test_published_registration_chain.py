@@ -454,7 +454,7 @@ async def test_chat_full_chain_succeeds_through_published_registration(published
     (submitted,) = stack.patchouli.submissions
     (retrieval,) = stack.patchouli.retrievals
     assert prepared["identity_scope"].actor_identity == system
-    assert (submitted["identity_scope"].actor_identity, submitted["participant"]) == (
+    assert (submitted["identity_scope"].actor_identity, submitted["interaction"].identity) == (
         system,
         executor,
     )

@@ -1,7 +1,5 @@
 """root Topic 列表、沉淀与驱逐的公共路由和业务结果，以及为一轮确定话题的测试。"""
 
-import asyncio
-from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from unittest.mock import AsyncMock
 
@@ -14,13 +12,10 @@ from hivememory.core.constants import SYSTEM_AGENT_ID
 from hivememory.core.models import ActorIdentity, IdentityScope
 from hivememory.core.protocol.gateway import GatewayDecisionOutcome, GatewayIngressMode
 from hivememory.gateway.contracts import GatewayPublicRoutes
-from hivememory.patchouli.application import InteractionSubmissionService
 from hivememory.patchouli.contracts import PatchouliRoutes
-from hivememory.patchouli.control.interaction_submission import InteractionSubmissionQueue
 from hivememory.workspace.capability.root.passive_routing import PassiveTurnRouting
-from hivememory.workspace.capability.root.topic import DeterminedTopic, RootTopicService
+from hivememory.workspace.capability.root.topic import RootTopicService
 from tests.helpers.chat_handoff import make_gateway_decision
-from tests.helpers.sessions import make_interaction_payload
 from tests.helpers.workspace import (
     AccessTestComposition,
     make_access_composition,
@@ -150,20 +145,17 @@ _ROUTING = PassiveTurnRouting(message="测试挂了")
 
 @dataclass
 class _DetermineHarness:
-    """被测 root 话题 API、提供这一轮进度的提交服务，以及 Gateway 与话题准备替身收到的请求。
+    """被测 root 话题 API，以及归属查询、Gateway 与话题确认替身收到的请求。
 
-    应用函数把交互应用到请求的话题；``apply_failures`` 中的异常依次让应用失败，
-    ``apply_gate`` 清除时应用等它放行。话题准备把 ``NEW_TOPIC`` 建立为
-    ``topic-new``，已有话题原样返回。
+    ``known`` 是各轮已有的归属（按交互标识）。话题确认把 ``NEW_TOPIC`` 建立为 ``topic-new``，
+    已有话题原样返回。
     """
 
     service: RootTopicService
-    submissions: InteractionSubmissionService
     actor: WorkingActor
+    known: dict[str, str] = field(default_factory=dict)
     gateway_calls: list[dict] = field(default_factory=list)
     prepared: list[dict] = field(default_factory=list)
-    apply_failures: list[Exception] = field(default_factory=list)
-    apply_gate: asyncio.Event = field(default_factory=asyncio.Event)
 
     async def determine(self, topic_source, **kwargs):
         return await self.service.determine_topic(
@@ -174,136 +166,91 @@ class _DetermineHarness:
             **kwargs,
         )
 
-    async def submit(self, requested_topic_id, *, timeout_seconds=2.0):
-        """这一轮已由导入提交：经 Patchouli 的公开提交服务提交并等待应用。"""
-        return await self.submissions.submit_interaction(
-            identity_scope=_SYSTEM_SCOPE,
-            participant=ActorIdentity(user_id="u1", agent_id="claude_code"),
-            payload=make_interaction_payload("导入的一轮", "回复"),
-            requested_topic_id=requested_topic_id,
-            interaction_id="import_1",
-            origin="import_bus",
-            timeout_seconds=timeout_seconds,
-        )
-
 
 @pytest_asyncio.fixture
-async def determine_harness() -> AsyncIterator[_DetermineHarness]:
-    """真实 root 话题 API、操作授权者与内存提交队列；Gateway 与话题准备在边界之外。"""
+async def determine_harness() -> _DetermineHarness:
+    """真实 root 话题 API 与操作授权者；归属查询、Gateway 与话题确认在边界之外。"""
     composition = make_access_composition(
         [make_actor_access_record(owner_user_id="u1", agent_id=SYSTEM_AGENT_ID)],
         default_workspace=_SYSTEM_SCOPE.workspace_identity,
     )
     bus = GlobalSystemBus()
-    ref: list[_DetermineHarness] = []
+    harness = _DetermineHarness(
+        service=RootTopicService(
+            bus, operation_authorizer=composition.authorizer, gateway_request_timeout_ms=1234
+        ),
+        actor=await composition.authenticate_system(),
+    )
 
-    async def apply(payload, **kwargs):
-        await ref[0].apply_gate.wait()
-        if ref[0].apply_failures:
-            raise ref[0].apply_failures.pop(0)
-        return kwargs["target_topic_id"]
-
-    queue = InteractionSubmissionQueue(apply)
-    submissions = InteractionSubmissionService(interaction_queue=queue)
-    bus.register(PatchouliRoutes.INTERACTION_STATUS, submissions.interaction_status)
+    async def topic_of_interaction(*, identity_scope, interaction_id):
+        return harness.known.get(interaction_id)
 
     async def gateway(message, **kwargs):
-        ref[0].gateway_calls.append({"message": message, **kwargs})
+        harness.gateway_calls.append({"message": message, **kwargs})
         return GatewayDecisionOutcome(decision=_NEW_TOPIC_DECISION)
 
     async def prepare_topic(**kwargs):
-        ref[0].prepared.append(kwargs)
+        harness.prepared.append(kwargs)
         target = kwargs["target_topic_id"]
         return "topic-new" if target == "NEW_TOPIC" else target
 
+    bus.register(PatchouliRoutes.TOPIC_OF_INTERACTION, topic_of_interaction)
     bus.register(GatewayPublicRoutes.PROCESS, gateway)
     bus.register(PatchouliRoutes.PREPARE_TOPIC, prepare_topic)
-    ref.append(
-        _DetermineHarness(
-            service=RootTopicService(
-                bus, operation_authorizer=composition.authorizer, gateway_request_timeout_ms=1234
-            ),
-            submissions=submissions,
-            actor=await composition.authenticate_system(),
-        )
-    )
-    ref[0].apply_gate.set()
-    await queue.start()
-    try:
-        yield ref[0]
-    finally:
-        ref[0].apply_gate.set()
-        await queue.stop()
+    return harness
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("decision", "expected"),
     [
-        (
-            make_gateway_decision(target_topic_id="topic-1"),
-            DeterminedTopic(topic_id="topic-1", is_new=False),
-        ),
-        (_NEW_TOPIC_DECISION, DeterminedTopic(topic_id="topic-new", is_new=True)),
+        (make_gateway_decision(target_topic_id="topic-1"), "topic-1"),
+        (_NEW_TOPIC_DECISION, "topic-new"),
     ],
     ids=["existing-topic", "new-topic"],
 )
 async def test_gateway_decision_confirms_or_creates_its_topic_without_routing(
     determine_harness, decision, expected
 ):
-    """任务进程给出的决定直接交给话题准备，连同调用方给出的这一轮用户消息：已有话题确认，
-    新话题以这条消息建立；不路由。"""
+    """任务进程给出的决定直接交给话题确认，带上这一轮的交互标识与调用方给出的用户消息：
+    已有话题确认，新话题以这条消息建立；不路由。"""
     determined = await determine_harness.determine(decision, user_message="部署到服务器")
 
     assert determined == expected
     [prepared] = determine_harness.prepared
     assert prepared["identity_scope"] == _SYSTEM_SCOPE
-    assert (prepared["target_topic_id"], prepared["user_message"]) == (
-        decision.target_topic_id,
-        "部署到服务器",
-    )
+    assert (
+        prepared["interaction_id"],
+        prepared["target_topic_id"],
+        prepared["user_message"],
+    ) == ("import_1", decision.target_topic_id, "部署到服务器")
     assert determine_harness.gateway_calls == []
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("apply_failed", [False, True], ids=["not-submitted", "apply-failed"])
-async def test_unsubmitted_or_failed_turn_is_routed_then_prepared(determine_harness, apply_failed):
-    """未提交或应用失败的一轮以 PASSIVE_MEMORY 路由，再按路由结果以这一轮的用户消息建立话题。"""
-    if apply_failed:
-        determine_harness.apply_failures.append(RuntimeError("topic evicted"))
-        assert (await determine_harness.submit("topic-old")).state == "failed"
-
+async def test_turn_without_known_topic_is_routed_then_prepared(determine_harness):
+    """归属未知的外部一轮以 PASSIVE_MEMORY 路由，再按路由结果以这一轮的用户消息确认话题。"""
     determined = await determine_harness.determine(_ROUTING)
 
-    assert determined == DeterminedTopic(topic_id="topic-new", is_new=True)
+    assert determined == "topic-new"
     [call] = determine_harness.gateway_calls
     assert call["ingress_mode"] is GatewayIngressMode.PASSIVE_MEMORY
     assert call["identity_scope"] == _SYSTEM_SCOPE
     [prepared] = determine_harness.prepared
-    assert (prepared["target_topic_id"], prepared["user_message"]) == ("NEW_TOPIC", "测试挂了")
+    assert (
+        prepared["interaction_id"],
+        prepared["target_topic_id"],
+        prepared["user_message"],
+    ) == ("import_1", "NEW_TOPIC", "测试挂了")
 
 
 @pytest.mark.asyncio
-async def test_applied_turn_returns_its_actual_topic_without_routing(determine_harness):
-    """这一轮已经应用：返回它实际所在的话题，不是新建；不路由、不准备话题。"""
-    await determine_harness.submit("topic-applied")
+async def test_turn_with_known_topic_returns_it_without_routing(determine_harness):
+    """这一轮已有归属：直接返回它所在的话题，不路由、不再确认话题。"""
+    determine_harness.known["import_1"] = "topic-applied"
 
     determined = await determine_harness.determine(_ROUTING)
 
-    assert determined == DeterminedTopic(topic_id="topic-applied", is_new=False)
-    assert determine_harness.gateway_calls == []
-    assert determine_harness.prepared == []
-
-
-@pytest.mark.asyncio
-async def test_turn_still_applying_has_no_topic_yet(determine_harness):
-    """这一轮已经提交、仍在应用：所在的话题尚未确定，不返回话题，也不路由或准备话题。"""
-    determine_harness.apply_gate.clear()
-    pending = await determine_harness.submit("topic-applied", timeout_seconds=0.05)
-
-    determined = await determine_harness.determine(_ROUTING)
-
-    assert pending.state == "pending"
-    assert determined is None
+    assert determined == "topic-applied"
     assert determine_harness.gateway_calls == []
     assert determine_harness.prepared == []

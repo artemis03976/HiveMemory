@@ -5,8 +5,10 @@
 Store 是两者唯一的读写入口，核对重交、分配位置、确认写入、恢复与重建都在这里协调。
 
 时间线保证每轮交互只收下一次、只归入一个话题、位置一经确定不再变化，这些保证不依赖调用方先查重
-或计算位置。重交按交互标识找到已经保存的一轮：内容相同时返回原来的归属、位置与首次接收时间，
-内容不同时报告冲突，保留首次交付的记录。
+或计算位置。重交按交互标识找到已经保存的一轮：内容相同时返回原来的归属、位置与首次接收时间，并
+说明这次没有新增，内容不同时报告冲突，保留首次交付的记录。
+
+索引中另有一张近期话题表，供话题池在重启后接着使用；它不是原始记录的一部分，索引重建时清空。
 
 一次写入依次完成三步，每一步成功才进行下一步：
 
@@ -81,12 +83,13 @@ _R = TypeVar("_R", Topic, TopicInteraction)
 class TopicOverview:
     """查阅话题的结果：当前的话题，以及从时间线末轮取得的轮数与末轮的首次接收时间。
 
-    空话题的轮数为 0，末轮接收时间为空。
+    空话题的轮数为 0，末轮接收时间为空。``named`` 表示写过元信息更新，标题与摘要不再是建立时的。
     """
 
     topic: Topic
     interaction_count: int
     last_received_at: float | None
+    named: bool
 
 
 class _IndexMismatchError(Exception):
@@ -285,12 +288,12 @@ class TopicStore:
 
     # ========== 时间线 ==========
 
-    def append(self, topic_id: str, interaction: Interaction) -> TopicInteraction:
-        """把一轮交互追加到给定话题，返回它实际的归属、位置与首次接收时间。
+    def append(self, topic_id: str, interaction: Interaction) -> tuple[TopicInteraction, bool]:
+        """把一轮交互追加到给定话题，返回它实际的归属、位置与首次接收时间，以及这次是否新增。
 
-        先按交互标识核对已经收下的一轮：内容相同时返回原来的结果，不再追加，这次指定的话题不参与
-        比较；内容不同时报告冲突。只有首次交付才要求目标话题存在，并分配该话题的下一位置。追加
-        不会隐式建立话题。
+        先按交互标识核对已经收下的一轮：内容相同时返回原来的结果与 ``False``，不再追加，这次指定的
+        话题不参与比较；内容不同时报告冲突。只有首次交付才要求目标话题存在，并分配该话题的下一
+        位置，写成后返回 ``True``。追加不会隐式建立话题。
         """
         stored = self._read(
             lambda index: self._stored_interaction(index, interaction.interaction_id)
@@ -304,7 +307,7 @@ class TopicStore:
                         "topic_id": stored.topic_id,
                     }
                 )
-            return stored
+            return stored, False
         row = self._read(lambda index: index.topic(topic_id))
         if row is None:
             raise ResourceNotFoundError(details={"resource": "topic", "topic_id": topic_id})
@@ -315,7 +318,7 @@ class TopicStore:
             interaction=interaction,
         )
         self._write(placed)
-        return placed
+        return placed, True
 
     def lookup(self, interaction_id: str) -> TopicInteraction | None:
         """按交互标识反查它所在的话题、位置与首次接收时间；没有收下时返回 ``None``。"""
@@ -341,6 +344,20 @@ class TopicStore:
         当作原范围；话题不存在时抛出 ``ResourceNotFoundError``。
         """
         return self._read(lambda index: self._read_range(index, topic_id, first, last))
+
+    def recent_topic_ids(self) -> list[str]:
+        """近期话题表中的话题标识，从最久未访问到最近访问；不核对它们是否还在。"""
+        return self._read(lambda index: index.recent_topic_ids())
+
+    def save_recent_topic_ids(self, topic_ids: list[str]) -> None:
+        """整体替换近期话题表。它与原始记录无关，失败时以 ``StorageWriteError`` 报告，原文不受影响。"""
+        index = self._ready_index()
+        try:
+            index.replace_recent_topic_ids(topic_ids)
+        except (sqlite3.Error, OSError) as exc:
+            raise StorageWriteError(
+                details={"stage": "recent_topics", "record_may_be_written": False}
+            ) from exc
 
     @property
     def indexed_bytes(self) -> int:
@@ -443,6 +460,7 @@ class TopicStore:
             topic=topic,
             interaction_count=row.interaction_count,
             last_received_at=row.last_received_at,
+            named=row.named,
         )
 
     # ========== 写入 ==========
