@@ -3,7 +3,7 @@ title: Todo
 status: current
 owner: project
 scope: small-defects-and-technical-debt-rules-and-index
-last_reviewed: 2026-12-16
+last_reviewed: 2026-12-17
 ---
 
 # Todo
@@ -30,6 +30,7 @@ last_reviewed: 2026-12-16
 - [Work Queue Runtime 多 lane 拓扑技术债](./work-queue-runtime-lane-topology.md)：唯一的业务队列（记忆生成）自己一套 Runtime 与 Store 的拓扑；
 - [补齐 Alice Runtime 健康探针](./alice-health-probes.md)：健康检查只返回装配状态，不验证模型端点与运行中的 frame；
 - [UPDATE 登记的基础版本与“基础已变”的提示](./update-base-version-and-base-changed-hint.md)：登记时的基础版本只作记录却仍是意图模型的必填字段，读取句柄的失败提示与实际条件不符；
+- [话题库首次建库失败后留下打不开的目录](./topic-store-atomic-first-build.md)：首条建立记录写完之前失败，这个 Workspace 的话题要等维护者删除目录才能恢复；
 
 已完成的事项，以及升级为计划、并入计划或删除的事项，登记在 [Archived Todo](../archive/todo/README.md)。
 

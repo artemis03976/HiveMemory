@@ -30,8 +30,10 @@
    慢时也等它们写完。
 
 Workspace 只用作分区键：目录名取完整归属的摘要，目录存在就在第一次访问时打开它的话题库；还没有建立过
-话题时没有自己的目录，话题状态按空回答，第一次真正新开时由确认本身随首条建立记录建库。话题根目录下直接
-留有旧版本按话题保存的日志时，启动失败，不把它当作空库，也不读取、移动或改写这些文件。
+话题时没有自己的目录，话题状态按空回答，第一次真正新开时由确认本身随首条建立记录建库。首次建库失败而
+留下目录时，下一次访问按已有目录打开：首条建立记录已经写成就接着用，没有写成就以存储错误报告，不再尝试
+建库，也不覆盖这个目录。话题根目录下直接留有旧版本按话题保存的日志时，启动失败，不把它当作空库，也不
+读取、移动或改写这些文件。
 """
 
 from __future__ import annotations
@@ -197,15 +199,17 @@ class TopicRuntime:
             task.exception()
 
     def _execute[T](self, workspace: WorkspaceIdentity, operation: Callable[[TopicState], T]) -> T:
+        directory = self._root / workspace_directory_name(workspace)
         state = self._states.get(workspace)
-        if state is None:
-            state = self._open(workspace)
+        # 还没有库的状态在首次建库失败、留下目录之后就过时了，改按已有目录打开。这样的状态没有待交付
+        # 登记，话题池也是空的，替换它不丢东西；打开失败时保留它，下一次访问再打开。
+        if state is None or (state.store is None and directory.exists()):
+            state = self._open(workspace, directory)
             self._states[workspace] = state
         return operation(state)
 
-    def _open(self, workspace: WorkspaceIdentity) -> TopicState:
+    def _open(self, workspace: WorkspaceIdentity, directory: Path) -> TopicState:
         """一个 Workspace 的话题状态：目录存在就打开它的话题库，否则留给第一次新开时建库。"""
-        directory = self._root / workspace_directory_name(workspace)
         store = None
         if directory.exists():
             # 目录残缺或归属不符时 open 明确失败，不覆盖原目录，下次访问再试。

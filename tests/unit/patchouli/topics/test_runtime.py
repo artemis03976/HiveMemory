@@ -5,6 +5,8 @@
 保护的契约：
 - 每个 Workspace 只用由完整归属得出的自己的目录：查询与失败的确认不建目录，第一次新开时在这个目录中
   建库；不同 Workspace 互不可见；
+- 首次建库失败而留下目录时，同一进程的下一次访问按已有目录打开：首条建立记录已经写成就接着用，没有写成
+  就以存储读取错误报告，不再尝试建库；
 - 话题线程被占住时事件循环照常运行；未完成的操作（等待执行与执行中的）达到上限时立即拒绝，不排队；
   操作结束才归还名额；
 - 调用方取消或离开只结束自己的等待：已交出、甚至还没开始执行的操作照常执行到底，名额在它结束后归还；
@@ -21,8 +23,15 @@ import threading
 import pytest
 import pytest_asyncio
 
-from hivememory.core.errors import ResourceNotFoundError, ResourceUnavailableError, StorageReadError
+from hivememory.core.errors import (
+    ResourceNotFoundError,
+    ResourceUnavailableError,
+    StorageReadError,
+    StorageWriteError,
+)
+from hivememory.memory_library.topics.records import RecordFile
 from hivememory.patchouli.topics.runtime import TopicRuntime, workspace_directory_name
+from hivememory.patchouli.topics.state import new_topic_id
 from tests.helpers.sessions import make_interaction
 from tests.helpers.workspace import make_identity_scope
 
@@ -73,6 +82,59 @@ async def test_the_first_new_topic_builds_the_library_in_the_workspace_directory
     overview = await runtime.run(_WORKSPACE, lambda state: state.get_topic(topic_id))
     assert (overview.topic.topic_summary, overview.interaction_count) == ("比较两套方案", 1)
     assert await runtime.run(_OTHER, lambda state: state.topic_of_interaction("I")) is None
+
+
+def _fail_first_record_once(monkeypatch, *, written: bool) -> None:
+    """让首条建立记录失败一次：``written`` 时已经写下、同步落盘时失败，否则写到一半失败、没有写成。"""
+    method = "sync" if written else "append"
+    original = getattr(RecordFile, method)
+    failed: list[bool] = []
+
+    def failing_once(self, *args):
+        if not failed:
+            failed.append(True)
+            if written:
+                original(self, *args)
+            raise OSError("injected")
+        return original(self, *args)
+
+    monkeypatch.setattr(RecordFile, method, failing_once)
+
+
+async def _receive_new(runtime: TopicRuntime, interaction_id: str):
+    return await runtime.run(
+        _WORKSPACE, lambda state: state.receive(make_interaction(interaction_id), "NEW_TOPIC")
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_failed_first_build_with_its_record_written_is_used_on_the_next_access(
+    runtime, monkeypatch
+):
+    _fail_first_record_once(monkeypatch, written=True)
+    with pytest.raises(StorageWriteError):
+        await _receive_new(runtime, "I")
+
+    retried = await _receive_new(runtime, "I")
+
+    placed = retried.placed
+    assert (placed.topic_id, placed.position, retried.appended) == (new_topic_id("I"), 1, True)
+    topics = await runtime.run(_WORKSPACE, lambda state: state.store.list_topics())
+    assert [overview.topic.topic_id for overview in topics] == [new_topic_id("I")]
+
+
+@pytest.mark.asyncio
+async def test_a_failed_first_build_without_its_record_reports_a_storage_error_next(
+    runtime, monkeypatch
+):
+    _fail_first_record_once(monkeypatch, written=False)
+    with pytest.raises(StorageWriteError):
+        await _receive_new(runtime, "I")
+
+    with pytest.raises(StorageReadError) as error:
+        await _receive_new(runtime, "I")
+
+    assert error.value.details["reason"] == "first_record_incomplete"
 
 
 @pytest.mark.asyncio
