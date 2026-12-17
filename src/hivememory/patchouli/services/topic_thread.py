@@ -1,8 +1,8 @@
 """话题线程：Patchouli 读写话题时间线的唯一线程。
 
-话题时间线的 Store 与运行时都是同步的，并且只能在打开它们的线程上使用（SQLite 连接属于这个线程）。
-Patchouli 为全部 Workspace 只开一个话题线程：每个 Workspace 在第一次被访问时打开自己的 Store 并
-绑定一个话题运行时，之后的打开、读取、确认、追加、恢复与关闭都在这个线程上依次执行。一次确认或接收
+话题时间线的 Store 与话题状态都是同步的，并且只能在打开它们的线程上使用（SQLite 连接属于这个线程）。
+Patchouli 为全部 Workspace 只开一个话题线程：每个 Workspace 在第一次被访问时取得自己的话题状态
+（``TopicState``），之后的打开、读取、确认、追加、恢复与关闭都在这个线程上依次执行。一次确认或接收
 作为一个完整操作交给线程，不把查询、建题与刷新拆到不同的时刻，所以同一轮的请求总是依次进入。
 
 事件循环只负责交接与等待：
@@ -16,9 +16,9 @@ Patchouli 为全部 Workspace 只开一个话题线程：每个 Workspace 在第
 - **关闭。** 先拒绝新的交接，等全部已交出的操作结束（包括调用方已经离开的），再在线程上关闭各
   Store、释放目录锁，最后退出线程。关闭本身不占用名额。
 
-一个 Workspace 还没有建立过话题时没有自己的目录：查询按空回答，第一次真正新开时才随首条建立
-记录建库（见 ``WorkspaceTopics``）。话题根目录下直接留有旧版本按话题保存的日志时，启动失败，
-不把它当作空库，也不读取、移动或改写这些文件。
+Workspace 只用作分区键：目录名取完整归属的摘要，目录存在就在第一次访问时打开它的话题库；还没有
+建立过话题时没有自己的目录，话题状态按空回答，第一次真正新开时由确认本身随首条建立记录建库。话题根
+目录下直接留有旧版本按话题保存的日志时，启动失败，不把它当作空库，也不读取、移动或改写这些文件。
 """
 
 from __future__ import annotations
@@ -32,20 +32,10 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, TypeVar
 
-from hivememory.core.errors import (
-    ResourceNotFoundError,
-    ResourceUnavailableError,
-    StorageReadError,
-)
-from hivememory.core.models import Interaction, TopicInteraction, WorkspaceIdentity
-from hivememory.memory_library.topics import TopicOverview, TopicStore
-from hivememory.patchouli.services.topic_runtime import (
-    NEW_TOPIC,
-    ReceivedInteraction,
-    TopicRuntime,
-    initial_request,
-    new_topic_id,
-)
+from hivememory.core.errors import ResourceUnavailableError, StorageReadError
+from hivememory.core.models import WorkspaceIdentity
+from hivememory.memory_library.topics import TopicStore
+from hivememory.patchouli.topics.state import TopicState
 
 logger = logging.getLogger(__name__)
 
@@ -61,103 +51,6 @@ def workspace_directory_name(workspace: WorkspaceIdentity) -> str:
     """一个 Workspace 的话题目录名：完整归属的摘要，打开时再以首条建立记录核对归属。"""
     identity = "\0".join((workspace.owner_user_id, workspace.workspace_key, workspace.workspace_id))
     return hashlib.sha256(identity.encode("utf-8")).hexdigest()[:32]
-
-
-class WorkspaceTopics:
-    """一个 Workspace 在话题线程上的话题：还没有建库时按空回答，第一次新开时建库。
-
-    只在话题线程上使用。库存在时所有操作转给话题运行时与 Store；不存在时，查询返回空，确认已有话题
-    报告话题不存在，新开则以由交互标识推出的话题建库，再照常确认，这次建立算作新建了话题。
-    """
-
-    def __init__(
-        self,
-        directory: Path,
-        workspace: WorkspaceIdentity,
-        *,
-        pool_capacity: int,
-        clock: Callable[[], float],
-    ) -> None:
-        self._directory = directory
-        self._workspace = workspace
-        self._pool_capacity = pool_capacity
-        self._clock = clock
-        self._runtime: TopicRuntime | None = None
-        if directory.exists():
-            # 目录残缺或归属不符时 open 明确失败，不覆盖原目录。
-            store = TopicStore.open(directory, workspace, clock=clock)
-            self._runtime = TopicRuntime(store, capacity=pool_capacity)
-
-    @property
-    def store(self) -> TopicStore | None:
-        return None if self._runtime is None else self._runtime.store
-
-    def topic_of_interaction(self, interaction_id: str) -> str | None:
-        if self._runtime is None:
-            return None
-        return self._runtime.topic_of_interaction(interaction_id)
-
-    def recent_topic_ids(self) -> tuple[str, ...]:
-        if self._runtime is None:
-            return ()
-        return self._runtime.recent_topic_ids()
-
-    def get_topic(self, topic_id: str) -> TopicOverview | None:
-        store = self.store
-        return None if store is None else store.get_topic(topic_id)
-
-    def read(self, topic_id: str, first: int, last: int) -> list[TopicInteraction]:
-        store = self.store
-        if store is None:
-            raise ResourceNotFoundError(details={"resource": "topic", "topic_id": topic_id})
-        return store.read(topic_id, first, last)
-
-    def determine(self, interaction_id: str, target: str, initial: str = "") -> tuple[str, bool]:
-        """为一轮确认归属，返回话题标识与这次是否建立了话题；规则同 ``TopicRuntime.determine``。"""
-        runtime, created = self._runtime_for(interaction_id, target, initial)
-        topic_id, confirmed_created = runtime.determine(interaction_id, target, initial)
-        return topic_id, created or confirmed_created
-
-    def receive(self, interaction: Interaction, target: str | None) -> ReceivedInteraction:
-        """把一轮交给它的话题；规则同 ``TopicRuntime.receive``。"""
-        if target is None and self._runtime is None:
-            raise ValueError("the first determination of an interaction needs a target")
-        runtime, created = self._runtime_for(
-            interaction.interaction_id, target or "", initial_request(interaction)
-        )
-        received = runtime.receive(interaction, target)
-        if not created:
-            return received
-        return ReceivedInteraction(
-            placed=received.placed, appended=received.appended, topic_created=True
-        )
-
-    def close(self) -> None:
-        if self._runtime is not None:
-            self._runtime.store.close()
-            self._runtime = None
-
-    def _runtime_for(
-        self, interaction_id: str, target: str, initial: str
-    ) -> tuple[TopicRuntime, bool]:
-        """取得运行时；还没有库时，只有新开才随首条建立记录建库，返回是否因此建立了话题。
-
-        建库与运行时共用由交互标识推出话题标识的规则，建库之后的正常确认找到这个话题，不再建立。
-        已有话题的确认在没有库时报告话题不存在。
-        """
-        if self._runtime is not None:
-            return self._runtime, False
-        if target != NEW_TOPIC:
-            raise ResourceNotFoundError(details={"resource": "topic", "topic_id": target})
-        store = TopicStore.initialize(
-            self._directory,
-            self._workspace,
-            topic_id=new_topic_id(interaction_id),
-            initial_request=initial,
-            clock=self._clock,
-        )
-        self._runtime = TopicRuntime(store, capacity=self._pool_capacity)
-        return self._runtime, True
 
 
 class TopicThread:
@@ -179,7 +72,7 @@ class TopicThread:
         self._clock = clock
         self._executor: ThreadPoolExecutor | None = None
         # 只在话题线程上读写。
-        self._workspaces: dict[WorkspaceIdentity, WorkspaceTopics] = {}
+        self._states: dict[WorkspaceIdentity, TopicState] = {}
         # 以下只在事件循环上读写。
         self._outstanding = 0
         self._idle = asyncio.Event()
@@ -197,9 +90,7 @@ class TopicThread:
             self._closed = True
             raise
 
-    async def run(
-        self, workspace: WorkspaceIdentity, operation: Callable[[WorkspaceTopics], _T]
-    ) -> _T:
+    async def run(self, workspace: WorkspaceIdentity, operation: Callable[[TopicState], _T]) -> _T:
         """把一个操作交给话题线程并等待它的结果；拒绝、等待与取消的规则见模块说明。"""
         if self._closed or self._executor is None:
             raise ResourceUnavailableError(
@@ -236,19 +127,31 @@ class TopicThread:
         if self._outstanding == 0:
             self._idle.set()
 
-    def _execute(
-        self, workspace: WorkspaceIdentity, operation: Callable[[WorkspaceTopics], _T]
-    ) -> _T:
-        topics = self._workspaces.get(workspace)
-        if topics is None:
-            topics = WorkspaceTopics(
-                self._root / workspace_directory_name(workspace),
+    def _execute(self, workspace: WorkspaceIdentity, operation: Callable[[TopicState], _T]) -> _T:
+        state = self._states.get(workspace)
+        if state is None:
+            state = self._open(workspace)
+            self._states[workspace] = state
+        return operation(state)
+
+    def _open(self, workspace: WorkspaceIdentity) -> TopicState:
+        """一个 Workspace 的话题状态：目录存在就打开它的话题库，否则留给第一次新开时建库。"""
+        directory = self._root / workspace_directory_name(workspace)
+        store = None
+        if directory.exists():
+            # 目录残缺或归属不符时 open 明确失败，不覆盖原目录，下次访问再试。
+            store = TopicStore.open(directory, workspace, clock=self._clock)
+
+        def create_store(topic_id: str, initial_request: str) -> TopicStore:
+            return TopicStore.initialize(
+                directory,
                 workspace,
-                pool_capacity=self._pool_capacity,
+                topic_id=topic_id,
+                initial_request=initial_request,
                 clock=self._clock,
             )
-            self._workspaces[workspace] = topics
-        return operation(topics)
+
+        return TopicState(store, capacity=self._pool_capacity, create_store=create_store)
 
     def _check_legacy_logs(self) -> None:
         if not self._root.is_dir():
@@ -274,10 +177,10 @@ class TopicThread:
             )
 
     def _close_all(self) -> None:
-        workspaces, self._workspaces = self._workspaces, {}
-        for topics in workspaces.values():
+        states, self._states = self._states, {}
+        for state in states.values():
             try:
-                topics.close()
+                state.close()
             except Exception:
                 logger.warning("关闭话题库失败", exc_info=True)
 
@@ -285,6 +188,5 @@ class TopicThread:
 __all__ = [
     "DEFAULT_OPERATION_LIMIT",
     "TopicThread",
-    "WorkspaceTopics",
     "workspace_directory_name",
 ]

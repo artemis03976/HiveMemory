@@ -30,7 +30,8 @@ from hivememory.infrastructure.llm.base import ModelUsageTally, tally_model_usag
 if TYPE_CHECKING:
     from hivememory.core.models import TurnEvent, WorkspaceIdentity
     from hivememory.engines.perception.topic_writer import TopicWriter
-    from hivememory.patchouli.services.topic_thread import TopicThread, WorkspaceTopics
+    from hivememory.patchouli.services.topic_thread import TopicThread
+    from hivememory.patchouli.topics.state import TopicState
 
 logger = logging.getLogger(__name__)
 
@@ -81,7 +82,7 @@ class TopicNaming:
         assert writer is not None
         try:
             material = await self._thread.run(
-                workspace, lambda topics: _naming_material(topics, topic_id)
+                workspace, lambda state: _naming_material(state, topic_id)
             )
         except Exception as error:
             logger.warning(
@@ -103,8 +104,8 @@ class TopicNaming:
                 title, summary = await writer.write_name(turns)
             written = await self._thread.run(
                 workspace,
-                lambda topics: _write_name(
-                    topics, topic_id, seen_title, seen_summary, title, summary
+                lambda state: _write_name(
+                    state, topic_id, seen_title, seen_summary, title, summary
                 ),
             )
         except Exception as error:
@@ -135,19 +136,19 @@ class TopicNaming:
 
 
 def _naming_material(
-    topics: WorkspaceTopics, topic_id: str
+    state: TopicState, topic_id: str
 ) -> tuple[str, str, list[tuple[TurnEvent, ...]]] | None:
     """在话题线程上读命名的材料：当前标题、摘要与最初几轮的事件；话题不在、空或已命名时为空。"""
-    overview = topics.get_topic(topic_id)
+    overview = state.get_topic(topic_id)
     if overview is None or overview.named or overview.interaction_count == 0:
         return None
     last = min(overview.interaction_count, NAMING_TURN_LIMIT)
-    turns = [placed.interaction.turn_events for placed in topics.read(topic_id, 1, last)]
+    turns = [placed.interaction.turn_events for placed in state.read(topic_id, 1, last)]
     return overview.topic.topic_title, overview.topic.topic_summary, turns
 
 
 def _write_name(
-    topics: WorkspaceTopics,
+    state: TopicState,
     topic_id: str,
     seen_title: str,
     seen_summary: str,
@@ -155,7 +156,7 @@ def _write_name(
     summary: str,
 ) -> bool:
     """在话题线程上成组写入标题与摘要，返回是否写成；读到之后元信息被改过时作废，不覆盖新值。"""
-    store = topics.store
+    store = state.store
     if store is None or (title, summary) == (seen_title, seen_summary):
         return False
     try:

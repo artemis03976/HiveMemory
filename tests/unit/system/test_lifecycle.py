@@ -16,10 +16,10 @@ from hivememory.patchouli.contracts.local_routes import PatchouliLocalRoutes
 from hivememory.patchouli.runtime.bus import PatchouliBus
 from hivememory.patchouli.runtime.core import PatchouliRuntime
 from hivememory.patchouli.services.topic_naming import TopicNaming
-from hivememory.patchouli.services.topic_runtime import NEW_TOPIC
 from hivememory.patchouli.services.topic_thread import TopicThread
 from hivememory.patchouli.services.topics import TopicFamiliar
 from hivememory.patchouli.system import PatchouliSystem
+from hivememory.patchouli.topics.state import NEW_TOPIC
 from hivememory.system.assembler import (
     _RegistriesBundle,
     _RuntimeBundle,

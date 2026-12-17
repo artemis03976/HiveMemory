@@ -18,7 +18,7 @@ from hivememory.patchouli.application import (
     InteractionSubmissionService,
     TopicManagementService,
 )
-from hivememory.patchouli.services.topic_runtime import NEW_TOPIC
+from hivememory.patchouli.topics.state import NEW_TOPIC
 from tests.helpers.sessions import make_interaction
 from tests.helpers.topics import open_topic_services
 from tests.helpers.workspace import make_identity_scope

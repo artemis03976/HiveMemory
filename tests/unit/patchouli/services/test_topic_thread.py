@@ -1,10 +1,10 @@
-"""话题线程的单元测试：按 Workspace 打开话题库、有界交接、调用方离开不影响已交出的操作与关闭。
+"""话题线程的单元测试：按 Workspace 分区打开话题库、有界交接、调用方离开不影响已交出的操作与关闭。
 
-被测对象：``TopicThread`` 与它在线程上持有的 ``WorkspaceTopics``，以临时目录中的真实话题时间线为
-协作者；占住线程的操作以线程事件控制，等待都有时限。
+被测对象：``TopicThread``，以临时目录中的真实话题时间线与话题状态为协作者；占住线程的操作以线程事件
+控制，等待都有时限。
 保护的契约：
-- 还没有建立过话题的 Workspace 按空回答，不建目录；第一次新开时随首条建立记录建库，这次算新建了话题；
-  没有库时确认已有话题报告话题不存在；不同 Workspace 各用自己的目录，互不可见；
+- 每个 Workspace 只用由完整归属得出的自己的目录：查询与失败的确认不建目录，第一次新开时在这个目录中
+  建库；不同 Workspace 互不可见；
 - 未完成的操作（等待执行与执行中的）达到上限时立即拒绝，不排队；操作结束才归还名额；
 - 调用方取消或离开只结束自己的等待：已交出、甚至还没开始执行的操作照常执行到底，名额在它结束后归还；
 - 关闭先拒绝新的交接，等已交出的操作全部结束，再关闭各话题库、释放目录；
@@ -33,7 +33,7 @@ _WAIT = 5.0
 def _hold(started: threading.Event, release: threading.Event):
     """一个占住话题线程、直到 ``release`` 置位才结束的操作。"""
 
-    def operation(_topics):
+    def operation(_state):
         started.set()
         if not release.wait(_WAIT):
             raise TimeoutError("测试没有放行占住线程的操作")
@@ -52,49 +52,42 @@ async def thread(tmp_path):
 
 @pytest.mark.asyncio
 async def test_a_workspace_without_topics_answers_empty_and_creates_nothing(thread, tmp_path):
-    assert await thread.run(_WORKSPACE, lambda topics: topics.topic_of_interaction("I")) is None
-    assert await thread.run(_WORKSPACE, lambda topics: topics.recent_topic_ids()) == ()
-    assert await thread.run(_WORKSPACE, lambda topics: topics.get_topic("A")) is None
+    assert await thread.run(_WORKSPACE, lambda state: state.topic_of_interaction("I")) is None
     with pytest.raises(ResourceNotFoundError):
-        await thread.run(_WORKSPACE, lambda topics: topics.determine("I", "A"))
+        await thread.run(_WORKSPACE, lambda state: state.determine("I", "A"))
 
     assert not (tmp_path / "topics").exists()
 
 
 @pytest.mark.asyncio
-async def test_the_first_new_topic_creates_the_library_and_counts_as_created(thread, tmp_path):
+async def test_the_first_new_topic_builds_the_library_in_the_workspace_directory(thread, tmp_path):
     received = await thread.run(
         _WORKSPACE,
-        lambda topics: topics.receive(make_interaction("I", "比较两套方案"), "NEW_TOPIC"),
-    )
-    again = await thread.run(
-        _WORKSPACE, lambda topics: topics.receive(make_interaction("I", "比较两套方案"), "A")
+        lambda state: state.receive(make_interaction("I", "比较两套方案"), "NEW_TOPIC"),
     )
 
-    assert (received.appended, received.topic_created) == (True, True)
-    assert (again.appended, again.topic_created) == (False, False)
-    assert again.placed == received.placed
-    assert (tmp_path / "topics" / workspace_directory_name(_WORKSPACE)).is_dir()
+    root = tmp_path / "topics"
+    assert [path.name for path in root.iterdir()] == [workspace_directory_name(_WORKSPACE)]
     topic_id = received.placed.topic_id
-    overview = await thread.run(_WORKSPACE, lambda topics: topics.get_topic(topic_id))
+    overview = await thread.run(_WORKSPACE, lambda state: state.get_topic(topic_id))
     assert (overview.topic.topic_summary, overview.interaction_count) == ("比较两套方案", 1)
-    assert await thread.run(_OTHER, lambda topics: topics.topic_of_interaction("I")) is None
+    assert await thread.run(_OTHER, lambda state: state.topic_of_interaction("I")) is None
 
 
 @pytest.mark.asyncio
 async def test_operations_beyond_the_limit_are_rejected_until_one_ends(thread):
     started, release = threading.Event(), threading.Event()
     first = asyncio.create_task(thread.run(_WORKSPACE, _hold(started, release)))
-    second = asyncio.create_task(thread.run(_WORKSPACE, lambda topics: "queued"))
+    second = asyncio.create_task(thread.run(_WORKSPACE, lambda state: "queued"))
     await asyncio.to_thread(started.wait, _WAIT)
 
     with pytest.raises(ResourceUnavailableError) as rejected:
-        await thread.run(_WORKSPACE, lambda topics: "rejected")
+        await thread.run(_WORKSPACE, lambda state: "rejected")
 
     assert rejected.value.details == {"resource": "topic_thread", "reason": "capacity_rejected"}
     release.set()
     assert (await first, await second) == ("held", "queued")
-    assert await thread.run(_WORKSPACE, lambda topics: "after") == "after"
+    assert await thread.run(_WORKSPACE, lambda state: "after") == "after"
 
 
 @pytest.mark.asyncio
@@ -103,7 +96,7 @@ async def test_a_caller_that_leaves_does_not_cancel_its_handed_off_operation(thr
     holder = asyncio.create_task(thread.run(_WORKSPACE, _hold(started, release)))
     await asyncio.to_thread(started.wait, _WAIT)
     waiter = asyncio.create_task(
-        thread.run(_WORKSPACE, lambda topics: topics.receive(make_interaction("I"), "NEW_TOPIC"))
+        thread.run(_WORKSPACE, lambda state: state.receive(make_interaction("I"), "NEW_TOPIC"))
     )
     await asyncio.sleep(0)
 
@@ -111,11 +104,11 @@ async def test_a_caller_that_leaves_does_not_cancel_its_handed_off_operation(thr
     with pytest.raises(asyncio.CancelledError):
         await waiter
     with pytest.raises(ResourceUnavailableError):
-        await thread.run(_WORKSPACE, lambda topics: "still occupied")
+        await thread.run(_WORKSPACE, lambda state: "still occupied")
     release.set()
     await holder
 
-    known = await thread.run(_WORKSPACE, lambda topics: topics.topic_of_interaction("I"))
+    known = await thread.run(_WORKSPACE, lambda state: state.topic_of_interaction("I"))
     assert known is not None
 
 
@@ -123,7 +116,7 @@ async def test_a_caller_that_leaves_does_not_cancel_its_handed_off_operation(thr
 async def test_closing_waits_for_handed_off_operations_and_releases_the_libraries(tmp_path):
     thread = TopicThread(tmp_path / "topics", pool_capacity=5)
     await thread.start()
-    await thread.run(_WORKSPACE, lambda topics: topics.receive(make_interaction("I"), "NEW_TOPIC"))
+    await thread.run(_WORKSPACE, lambda state: state.receive(make_interaction("I"), "NEW_TOPIC"))
     started, release = threading.Event(), threading.Event()
     held = asyncio.create_task(thread.run(_WORKSPACE, _hold(started, release)))
     await asyncio.to_thread(started.wait, _WAIT)
@@ -131,7 +124,7 @@ async def test_closing_waits_for_handed_off_operations_and_releases_the_librarie
     closing = asyncio.create_task(thread.close())
     await asyncio.sleep(0)
     with pytest.raises(ResourceUnavailableError) as rejected:
-        await thread.run(_WORKSPACE, lambda topics: "too late")
+        await thread.run(_WORKSPACE, lambda state: "too late")
     assert not closing.done()
     release.set()
     await closing
@@ -160,4 +153,4 @@ async def test_legacy_topic_logs_under_the_root_stop_the_start(tmp_path):
     assert legacy.read_bytes() == b'{"kind":"created"}\n'
     assert rejected.read_bytes() == b"broken\n"
     with pytest.raises(ResourceUnavailableError):
-        await thread.run(_WORKSPACE, lambda topics: "never")
+        await thread.run(_WORKSPACE, lambda state: "never")

@@ -61,13 +61,13 @@ async def _receive(
     thread: TopicThread, interaction_id: str, message: str, target: str = "NEW_TOPIC"
 ):
     received = await thread.run(
-        _WORKSPACE, lambda topics: topics.receive(make_interaction(interaction_id, message), target)
+        _WORKSPACE, lambda state: state.receive(make_interaction(interaction_id, message), target)
     )
     return received.placed.topic_id
 
 
 async def _overview(thread: TopicThread, topic_id: str):
-    return await thread.run(_WORKSPACE, lambda topics: topics.get_topic(topic_id))
+    return await thread.run(_WORKSPACE, lambda state: state.get_topic(topic_id))
 
 
 async def _settled(naming: TopicNaming) -> None:
@@ -115,7 +115,7 @@ async def test_a_stale_name_does_not_overwrite_metadata_changed_meanwhile(thread
     await asyncio.wait_for(writer.started.wait(), 5)
     await thread.run(
         _WORKSPACE,
-        lambda topics: topics.store.update_metadata(
+        lambda state: state.store.update_metadata(
             topic_id,
             seen_title="新建话题",
             seen_summary="比较两套部署方案",

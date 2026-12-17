@@ -33,7 +33,8 @@ from hivememory.patchouli.contracts.interaction_submission import InteractionSub
 
 if TYPE_CHECKING:
     from hivememory.patchouli.services.topic_naming import TopicNaming
-    from hivememory.patchouli.services.topic_thread import TopicThread, WorkspaceTopics
+    from hivememory.patchouli.services.topic_thread import TopicThread
+    from hivememory.patchouli.topics.state import TopicState
 
 
 class TopicFamiliar:
@@ -90,7 +91,7 @@ class TopicFamiliar:
     ) -> str | None:
         """这一轮已经确认或已经写成的话题；归属未知时为空。不路由、不建题、不算访问。"""
         return await self._thread.run(
-            belong_to, lambda topics: topics.topic_of_interaction(interaction_id)
+            belong_to, lambda state: state.topic_of_interaction(interaction_id)
         )
 
     async def get_recent_interactions(
@@ -101,7 +102,7 @@ class TopicFamiliar:
         空话题或上限为零时不读正文。只读这个话题，不改变话题池。
         """
         return await self._thread.run(
-            belong_to, lambda topics: _recent_interactions(topics, topic_id, recent_limit)
+            belong_to, lambda state: _recent_interactions(state, topic_id, recent_limit)
         )
 
     async def list_active_topics(
@@ -118,7 +119,7 @@ class TopicFamiliar:
         """
         return await self._thread.run(
             belong_to,
-            lambda topics: _pool_snapshots(topics, belong_to, include_empty, sort_by_recency),
+            lambda state: _pool_snapshots(state, belong_to, include_empty, sort_by_recency),
         )
 
     async def close(self) -> None:
@@ -129,7 +130,7 @@ class TopicFamiliar:
         self, interaction: Interaction, target_topic_id: str | None, workspace: WorkspaceIdentity
     ) -> InteractionSubmitResult:
         received = await self._thread.run(
-            workspace, lambda topics: topics.receive(interaction, target_topic_id)
+            workspace, lambda state: state.receive(interaction, target_topic_id)
         )
         topic_id = received.placed.topic_id
         if received.topic_created:
@@ -152,7 +153,7 @@ class TopicFamiliar:
     ) -> str:
         topic_id, created = await self._thread.run(
             workspace,
-            lambda topics: topics.determine(interaction_id, target_topic_id, user_message),
+            lambda state: state.determine(interaction_id, target_topic_id, user_message),
         )
         if created:
             self._emit_created(workspace, topic_id, created_by="prepare")
@@ -180,29 +181,29 @@ class TopicFamiliar:
 
 
 def _pool_snapshots(
-    topics: WorkspaceTopics,
+    state: TopicState,
     workspace: WorkspaceIdentity,
     include_empty: bool,
     sort_by_recency: bool,
 ) -> tuple[TopicSnapshot, ...]:
-    pool = topics.recent_topic_ids()
+    pool = state.recent_topic_ids()
     snapshots = []
     for topic_id in reversed(pool) if sort_by_recency else pool:
-        snapshot = _snapshot(topics, workspace, topic_id)
+        snapshot = _snapshot(state, workspace, topic_id)
         if snapshot is not None and (include_empty or snapshot.block_count > 0):
             snapshots.append(snapshot)
     return tuple(snapshots)
 
 
 def _snapshot(
-    topics: WorkspaceTopics, workspace: WorkspaceIdentity, topic_id: str
+    state: TopicState, workspace: WorkspaceIdentity, topic_id: str
 ) -> TopicSnapshot | None:
     """一个话题的快照：元信息、轮数与末轮节选；记忆加工提供的几项留空。"""
-    overview = topics.get_topic(topic_id)
+    overview = state.get_topic(topic_id)
     if overview is None:
         return None
     count = overview.interaction_count
-    last: TopicInteraction | None = topics.read(topic_id, count, count)[0] if count else None
+    last: TopicInteraction | None = state.read(topic_id, count, count)[0] if count else None
     last_turn = last_turn_excerpt = None
     model_used = ""
     if last is not None:
@@ -230,9 +231,9 @@ def _snapshot(
 
 
 def _recent_interactions(
-    topics: WorkspaceTopics, topic_id: str, recent_limit: int
+    state: TopicState, topic_id: str, recent_limit: int
 ) -> TopicRecentInteractions | None:
-    overview = topics.get_topic(topic_id)
+    overview = state.get_topic(topic_id)
     if overview is None:
         return None
     count = overview.interaction_count
@@ -240,7 +241,7 @@ def _recent_interactions(
         return TopicRecentInteractions(topic=overview.topic)
     first = max(1, count - recent_limit + 1)
     return TopicRecentInteractions(
-        topic=overview.topic, interactions=tuple(topics.read(topic_id, first, count))
+        topic=overview.topic, interactions=tuple(state.read(topic_id, first, count))
     )
 
 

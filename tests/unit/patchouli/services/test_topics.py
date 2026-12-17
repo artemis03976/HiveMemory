@@ -108,7 +108,7 @@ async def test_changed_content_under_the_same_id_conflicts_and_keeps_the_first(t
         await _receive(familiar, make_interaction("I", "改过的话"))
 
     assert conflict.value.details["reason"] == "interaction_differs"
-    stored = await thread.run(_WORKSPACE, lambda topics: topics.read(first.topic_id, 1, 1))
+    stored = await thread.run(_WORKSPACE, lambda state: state.read(first.topic_id, 1, 1))
     assert stored[0].interaction == make_interaction("I", "原话")
 
 
@@ -156,7 +156,7 @@ async def test_preparing_a_turn_confirms_once_and_can_reach_a_swapped_out_topic(
     a = await familiar.prepare_topic("IA", "NEW_TOPIC", "评测 A", _WORKSPACE)
     for n in range(3):
         await familiar.prepare_topic(f"other-{n}", "NEW_TOPIC", f"其他 {n}", _WORKSPACE)
-    swapped_pool = await thread.run(_WORKSPACE, lambda topics: topics.recent_topic_ids())
+    swapped_pool = await thread.run(_WORKSPACE, lambda state: state.recent_topic_ids())
 
     continued = await familiar.prepare_topic("I13", a, "接着做", _WORKSPACE)
     again = await familiar.prepare_topic("I13", "NEW_TOPIC", "", _WORKSPACE)
@@ -164,7 +164,7 @@ async def test_preparing_a_turn_confirms_once_and_can_reach_a_swapped_out_topic(
     assert a not in swapped_pool
     assert continued == again == a
     assert await familiar.topic_of_interaction("I13", belong_to=_WORKSPACE) == a
-    overview = await thread.run(_WORKSPACE, lambda topics: topics.get_topic(a))
+    overview = await thread.run(_WORKSPACE, lambda state: state.get_topic(a))
     assert overview.topic.topic_summary == "评测 A"
     created = _created(sink)
     assert len(created) == 4
@@ -253,7 +253,7 @@ async def test_the_routed_topic_gives_its_recent_turns_without_touching_the_pool
     for n in (2, 3, 4):
         await _receive(familiar, make_interaction(f"I{n}", f"第{n}轮"), topic_id)
     empty = await familiar.prepare_topic("E", "NEW_TOPIC", "", _WORKSPACE)
-    pool = await thread.run(_WORKSPACE, lambda topics: topics.recent_topic_ids())
+    pool = await thread.run(_WORKSPACE, lambda state: state.recent_topic_ids())
 
     async def recent(target: str, limit: int):
         return await familiar.get_recent_interactions(
@@ -270,4 +270,4 @@ async def test_the_routed_topic_gives_its_recent_turns_without_touching_the_pool
     assert [p.position for p in two.interactions] == [3, 4]
     assert two.topic.topic_id == topic_id
     assert (nothing.interactions, blank.interactions, missing) == ((), (), None)
-    assert await thread.run(_WORKSPACE, lambda topics: topics.recent_topic_ids()) == pool
+    assert await thread.run(_WORKSPACE, lambda state: state.recent_topic_ids()) == pool

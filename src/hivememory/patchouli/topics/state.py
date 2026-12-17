@@ -1,8 +1,12 @@
-"""话题系统自己的运行时：为一轮交互确认归属、回答归属，并维护近期的注意范围（话题池）。
+"""话题状态：一个 Workspace 的话题库，以及为它的交互确认归属、回答归属与维护话题池（近期的注意范围）。
 
-一个运行时绑定一个已经按完整 Workspace 打开的 ``TopicStore``，和它一样只在打开 Store 的线程上同步
-使用，同一轮的多次请求因此总是依次进入。运行时不签发轮次标识，也不靠会话、正文或时间猜测是否同一轮：
+一份状态属于一个 Workspace，持有按完整 Workspace 打开的 ``TopicStore``，和它一样只在打开 Store 的线程上
+同步使用，同一轮的多次请求因此总是依次进入。状态不签发轮次标识，也不靠会话、正文或时间猜测是否同一轮：
 入口认出的交互标识就是这一轮的身份。路由选择（已有话题的标识，或 ``NEW_TOPIC``）由调用方事先给出。
+
+一个 Workspace 还没有建立过话题时没有自己的话题库：查询按空回答，确认已有话题报告话题不存在，都不建库。
+第一次新开时，确认本身经给定的建库入口建库，首条建立记录就是这一轮新开的话题；建库与建题在同一次确认中
+判断，这次确认算新建了话题。
 
 内存中只有两样东西：
 
@@ -23,11 +27,12 @@ from __future__ import annotations
 import logging
 import uuid
 from collections import OrderedDict
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from hivememory.core.errors import ResourceNotFoundError, StorageReadError, StorageWriteError
 from hivememory.core.models import Interaction, TopicInteraction
-from hivememory.memory_library.topics import TopicStore
+from hivememory.memory_library.topics import TopicOverview, TopicStore
 
 logger = logging.getLogger(__name__)
 
@@ -54,13 +59,24 @@ class ReceivedInteraction:
     topic_created: bool
 
 
-class TopicRuntime:
-    """一个 Workspace 的话题运行时：确认与回答交互的归属，维护容量为 ``capacity`` 的话题池。"""
+class TopicState:
+    """一个 Workspace 的话题状态：确认与回答交互的归属，维护容量为 ``capacity`` 的话题池。
 
-    def __init__(self, store: TopicStore, *, capacity: int) -> None:
+    ``store`` 是已经打开的话题库。还没有库时为空，同时给出 ``create_store``：以话题标识与初始请求
+    建库，写下这个话题的首条建立记录。
+    """
+
+    def __init__(
+        self,
+        store: TopicStore | None,
+        *,
+        capacity: int,
+        create_store: Callable[[str, str], TopicStore] | None = None,
+    ) -> None:
         if capacity < 1:
             raise ValueError("topic pool capacity must be >= 1")
         self._store = store
+        self._create_store = create_store
         self._capacity = capacity
         # 已经确认归属、尚未写成的轮次：交互标识 -> 话题标识。
         self._pending: dict[str, str] = {}
@@ -70,7 +86,7 @@ class TopicRuntime:
         )
 
     @property
-    def store(self) -> TopicStore:
+    def store(self) -> TopicStore | None:
         return self._store
 
     def topic_of_interaction(self, interaction_id: str) -> str | None:
@@ -82,7 +98,23 @@ class TopicRuntime:
         pending = self._pending.get(interaction_id)
         if pending is not None:
             return pending
+        if self._store is None:
+            return None
         return self._store.topic_of_interaction(interaction_id)
+
+    def recent_topic_ids(self) -> tuple[str, ...]:
+        """话题池中的话题，从最久未访问到最近访问；不算访问。"""
+        return tuple(self._recent)
+
+    def get_topic(self, topic_id: str) -> TopicOverview | None:
+        """一个话题的元信息与轮数；话题不在或还没有库时为空。不算访问。"""
+        return None if self._store is None else self._store.get_topic(topic_id)
+
+    def read(self, topic_id: str, first: int, last: int) -> list[TopicInteraction]:
+        """话题中 ``first`` 到 ``last`` 的交互；话题不在或还没有库时 ``ResourceNotFoundError``。"""
+        if self._store is None:
+            raise ResourceNotFoundError(details={"resource": "topic", "topic_id": topic_id})
+        return self._store.read(topic_id, first, last)
 
     def determine(
         self, interaction_id: str, target: str, initial_request: str = ""
@@ -91,8 +123,8 @@ class TopicRuntime:
 
         这一轮已有归属时直接沿用，即使这次的选择不同或要求新开。否则按 ``target`` 确认：已有话题
         必须在本库中，不存在时抛出 ``ResourceNotFoundError``，不自动新开；``NEW_TOPIC`` 取由交互
-        标识推出的话题，不存在就以 ``initial_request`` 建立。确认成功才登记归属并算一次访问；失败
-        时不登记、不改池，可以重试。
+        标识推出的话题，不存在就以 ``initial_request`` 建立，还没有库时随它建库。确认成功才登记归属
+        并算一次访问；失败时不登记、不改池，可以重试。
         """
         if not interaction_id:
             raise ValueError("interaction_id must not be empty")
@@ -116,38 +148,47 @@ class TopicRuntime:
             if target is None:
                 raise ValueError("the first determination of an interaction needs a target")
             topic_id, created = self._confirm(interaction_id, target, initial_request(interaction))
+        # 归属只在库打开之后登记，时间线也只在库中：这一轮有了归属，库就一定已经打开。
+        assert self._store is not None
         placed, appended = self._store.append(topic_id, interaction)
         # 收下之后改由时间线回答这一轮的归属；与追加之间没有交出控制权的步骤。
         self._pending.pop(interaction_id, None)
         return ReceivedInteraction(placed=placed, appended=appended, topic_created=created)
 
-    def recent_topic_ids(self) -> tuple[str, ...]:
-        """话题池中的话题，从最久未访问到最近访问；不算访问。"""
-        return tuple(self._recent)
+    def close(self) -> None:
+        """关闭话题库并释放目录的独占访问；还没有库时什么也不做。"""
+        if self._store is not None:
+            self._store.close()
 
     def _confirm(self, interaction_id: str, target: str, initial: str) -> tuple[str, bool]:
         """首次确认归属：确认或建立目标话题，成功之后才登记并算一次访问。"""
+        store = self._store
         created = False
         if target == NEW_TOPIC:
             topic_id = new_topic_id(interaction_id)
-            if self._store.get_topic(topic_id) is None:
-                self._store.create_topic(topic_id, initial)
+            if store is None:
+                # 还没有库：建库时写下的首条建立记录就是这个话题。没有库的状态总带着建库入口。
+                assert self._create_store is not None
+                store = self._store = self._create_store(topic_id, initial)
+                created = True
+            elif store.get_topic(topic_id) is None:
+                store.create_topic(topic_id, initial)
                 created = True
         else:
-            if self._store.get_topic(target) is None:
+            if store is None or store.get_topic(target) is None:
                 raise ResourceNotFoundError(details={"resource": "topic", "topic_id": target})
             topic_id = target
         self._pending[interaction_id] = topic_id
-        self._visit(topic_id)
+        self._visit(store, topic_id)
         return topic_id, created
 
-    def _visit(self, topic_id: str) -> None:
+    def _visit(self, store: TopicStore, topic_id: str) -> None:
         self._recent[topic_id] = None
         self._recent.move_to_end(topic_id)
         if len(self._recent) > self._capacity:
             self._recent.popitem(last=False)
         try:
-            self._store.save_recent_topic_ids(list(self._recent))
+            store.save_recent_topic_ids(list(self._recent))
         except (StorageReadError, StorageWriteError) as error:
             # 话题池的缓存只帮重启后接着用，写不进不改变这次确认。
             logger.warning(
@@ -156,7 +197,9 @@ class TopicRuntime:
             )
 
     def _restore_recent(self) -> list[str]:
-        """读回近期话题表，只留仍然存在的话题，至多池容量个；读不到时从空池开始。"""
+        """读回近期话题表，只留仍然存在的话题，至多池容量个；读不到或还没有库时从空池开始。"""
+        if self._store is None:
+            return []
         try:
             saved = self._store.recent_topic_ids()
             existing = [topic_id for topic_id in saved if self._store.get_topic(topic_id)]
@@ -177,4 +220,4 @@ def initial_request(interaction: Interaction) -> str:
     )
 
 
-__all__ = ["NEW_TOPIC", "ReceivedInteraction", "TopicRuntime", "initial_request", "new_topic_id"]
+__all__ = ["NEW_TOPIC", "ReceivedInteraction", "TopicState", "initial_request", "new_topic_id"]
