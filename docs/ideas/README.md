@@ -3,7 +3,7 @@ title: Ideas
 status: current
 owner: project
 scope: unimplemented-design-rules-and-index
-last_reviewed: 2026-12-16
+last_reviewed: 2026-12-17
 ---
 
 # Ideas
@@ -19,6 +19,7 @@ last_reviewed: 2026-12-16
 | Idea | 简述 |
 |:---|:---|
 | [原始资料保存：交互、话题归属与生成来源](./PatchouliPageFoldingRawEvidenceDesign.md) | 接收交互时保全原文，生成时固定来源范围，区分历史保留和读取授权 |
+| [Artifact 如何为各层记忆保存证据](./cross-layer-artifact-evidence.md) | 从进展和记忆版本回查同一份证据，区分附件来源校验、记录完整性与原文保全 |
 | [身份与访问体系](./identity-and-access-model.md) | 身份、认证与授权的单独主线 |
 | [长时间运行 Agent 的 Turn 内上下文折叠](./long-running-agent-intra-turn-context-folding.md) | 长 turn 内的原子事件流、分段、封口与恢复 |
 | [轻量化：模型依赖、运行内存与包体](./lightweight-footprint.md) | 减少模型依赖、常驻内存、安装包体积与启动耗时 |
