@@ -17,8 +17,8 @@
 - ``lookup``：按交互标识输出它所在的话题、位置与首次接收时间，不输出正文；没有收下时报告未找到。
 - ``read``：输出话题中首末位置（``--first``、``--last``，可以省略）之间的完整记录，包括交互正文。
 - ``rebuild``：从原始记录重建索引，输出话题数、交互数与已索引的字节数。
-- ``runtime``：在一次运行中把输入文件逐行交给一个话题运行时（``TopicRuntime``，池容量由
-  ``--capacity`` 给出），观察同一轮的归属与话题池。每行是一条操作：``determine`` 以 ``interaction_id``、
+- ``runtime``：在一次运行中把输入文件逐行交给一份话题状态（``TopicState``，与线上用同一套确认、查询
+  与接收逻辑，池容量由 ``--capacity`` 给出），观察同一轮的归属与话题池。每行是一条操作：``determine`` 以 ``interaction_id``、
   ``target``（已有话题标识或 ``NEW_TOPIC``）与可选的 ``initial_request`` 确认归属；``query`` 只查
   ``interaction_id`` 的归属；``receive`` 交付一轮完整的 ``interaction``，首次确认时带 ``target``。
   每条成功的操作输出一行：行号、操作、交互标识、话题标识（未知时为 ``null``）与操作之后的话题池，
@@ -44,7 +44,7 @@ from pydantic import ValidationError
 from hivememory.core.errors import DomainError
 from hivememory.core.models import Interaction, Topic, TopicInteraction, WorkspaceIdentity
 from hivememory.memory_library.topics import TopicOverview, TopicStore
-from hivememory.patchouli.services.topic_runtime import TopicRuntime
+from hivememory.patchouli.topics.state import TopicState
 
 # 回放输入的一行恰好含这两个键：归属由维护者给定，位置与接收时间由时间线确定。
 REPLAY_LINE_KEYS = {"topic_id", "interaction"}
@@ -173,23 +173,23 @@ def read(store: TopicStore, args: argparse.Namespace) -> None:
 
 
 def runtime(store: TopicStore, args: argparse.Namespace) -> None:
-    """逐行交给同一个话题运行时，每条操作输出一行；出错的一行停止，报告行号、能取得的标识与原因。"""
-    topics = TopicRuntime(store, capacity=args.capacity)
+    """逐行交给同一份话题状态，每条操作输出一行；出错的一行停止，报告行号、能取得的标识与原因。"""
+    state = TopicState(store, capacity=args.capacity)
     with args.input.open("rb") as file:
         for number, raw in enumerate(file, start=1):
             ids: dict[str, str] = {}
             try:
                 body = json.loads(raw)
                 ids = _operation_ids(body)
-                row = _run_operation(topics, body)
+                row = _run_operation(state, body)
             except (DomainError, ValueError) as exc:
                 labels = "".join(f" {key}={value}" for key, value in ids.items())
                 _fail(f"line {number}{labels}: {_reason(exc)}")
-            _emit({"line": number, **row, "pool": list(topics.recent_topic_ids())})
+            _emit({"line": number, **row, "pool": list(state.recent_topic_ids())})
 
 
-def _run_operation(topics: TopicRuntime, body: Any) -> dict[str, Any]:
-    """校验一条操作的键与取值类型，交给运行时执行，返回这条操作的结果。"""
+def _run_operation(state: TopicState, body: Any) -> dict[str, Any]:
+    """校验一条操作的键与取值类型，交给话题状态执行，返回这条操作的结果。"""
     op = body.get("op") if isinstance(body, dict) else None
     if not isinstance(op, str) or op not in RUNTIME_OPERATION_KEYS:
         raise ValueError(f"op must be one of {sorted(RUNTIME_OPERATION_KEYS)}")
@@ -201,16 +201,16 @@ def _run_operation(topics: TopicRuntime, body: Any) -> dict[str, Any]:
             raise ValueError(f"{key} must be a string")
     if op == "determine":
         interaction_id = body["interaction_id"]
-        topic_id, _created = topics.determine(
+        topic_id, _created = state.determine(
             interaction_id, body["target"], body.get("initial_request", "")
         )
         return {"op": op, "interaction_id": interaction_id, "topic_id": topic_id}
     if op == "query":
         interaction_id = body["interaction_id"]
-        known = topics.topic_of_interaction(interaction_id)
+        known = state.topic_of_interaction(interaction_id)
         return {"op": op, "interaction_id": interaction_id, "topic_id": known}
     interaction = Interaction.model_validate(body["interaction"])
-    return {"op": op, **_placement_row(topics.receive(interaction, body.get("target")).placed)}
+    return {"op": op, **_placement_row(state.receive(interaction, body.get("target")).placed)}
 
 
 def _operation_ids(body: Any) -> dict[str, str]:

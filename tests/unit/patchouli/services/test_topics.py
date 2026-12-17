@@ -1,7 +1,7 @@
 """TopicFamiliar 的单元测试：接收一轮交互、为一轮确认话题、交互归属、话题池列表与选中话题的背景。
 
-被测对象：话题使魔，以真实的话题线程、话题命名与临时目录中的话题时间线为协作者；占住线程的操作以线程
-事件控制，原始记录的读取量在文件读取的边界计数，命名模型以计数替身代替。
+被测对象：话题使魔，以真实的话题运行时（含话题命名）与临时目录中的话题时间线为协作者；占住话题线程的
+操作以线程事件控制，原始记录的读取量在文件读取的边界计数，命名模型以计数替身代替。
 保护的契约：
 - 首次收下一轮时新增并建立话题，发布一次建题事件并命名一次；原样重交返回原话题、不再新增，即使给了
   不同的目标；同一标识的内容不同时报告冲突，保留首次的记录；一轮只写进给出的 Workspace；
@@ -26,9 +26,8 @@ from hivememory.components.events.publisher import RuntimeEventPublisher
 from hivememory.core.errors import TopicConflictError
 from hivememory.core.models import TurnEvent
 from hivememory.memory_library.topics.records import RecordFile
-from hivememory.patchouli.services.topic_naming import TopicNaming
-from hivememory.patchouli.services.topic_thread import TopicThread
 from hivememory.patchouli.services.topics import TopicFamiliar
+from hivememory.patchouli.topics.runtime import TopicRuntime
 from tests.helpers.sessions import make_interaction
 from tests.helpers.workspace import make_workspace_identity
 
@@ -47,18 +46,26 @@ class _CountingWriter:
         return "标题", "摘要"
 
 
-@pytest_asyncio.fixture
-async def thread(tmp_path):
-    topic_thread = TopicThread(tmp_path / "topics", pool_capacity=3)
-    await topic_thread.start()
-    yield topic_thread
-    await topic_thread.close()
-
-
-def _familiar(thread: TopicThread, *, sink=None, writer=None) -> TopicFamiliar:
+def _open(root, *, sink=None, writer=None) -> tuple[TopicRuntime, TopicFamiliar]:
     events = RuntimeEventPublisher(sink) if sink is not None else None
-    naming = TopicNaming(topic_thread=thread, topic_writer=writer, runtime_events=events)
-    return TopicFamiliar(topic_thread=thread, naming=naming, runtime_events=events)
+    runtime = TopicRuntime(root, pool_capacity=3, topic_writer=writer, runtime_events=events)
+    return runtime, TopicFamiliar(runtime=runtime, runtime_events=events)
+
+
+@pytest_asyncio.fixture
+async def start_topics(tmp_path):
+    """开启 ``tmp_path / "topics"`` 上的话题运行时与话题使魔；测试结束时关闭运行时。"""
+    opened: list[TopicRuntime] = []
+
+    async def start(*, sink=None, writer=None) -> tuple[TopicRuntime, TopicFamiliar]:
+        runtime, familiar = _open(tmp_path / "topics", sink=sink, writer=writer)
+        await runtime.start()
+        opened.append(runtime)
+        return runtime, familiar
+
+    yield start
+    for runtime in opened:
+        await runtime.close()
 
 
 async def _receive(familiar: TopicFamiliar, interaction, target="NEW_TOPIC", workspace=_WORKSPACE):
@@ -70,7 +77,7 @@ def _created(sink: RecordingRuntimeEventSink) -> list:
 
 
 def _hold(started: threading.Event, release: threading.Event):
-    def operation(_topics):
+    def operation(_state):
         started.set()
         if not release.wait(_WAIT):
             raise TimeoutError("测试没有放行占住线程的操作")
@@ -82,9 +89,11 @@ def _hold(started: threading.Event, release: threading.Event):
 
 
 @pytest.mark.asyncio
-async def test_the_first_receipt_creates_and_names_the_topic_and_a_resend_adds_nothing(thread):
+async def test_the_first_receipt_creates_and_names_the_topic_and_a_resend_adds_nothing(
+    start_topics,
+):
     sink, writer = RecordingRuntimeEventSink(), _CountingWriter()
-    familiar = _familiar(thread, sink=sink, writer=writer)
+    runtime, familiar = await start_topics(sink=sink, writer=writer)
 
     first = await _receive(familiar, make_interaction("I", "比较两套方案"))
     await asyncio.wait_for(writer.called.wait(), _WAIT)
@@ -100,21 +109,21 @@ async def test_the_first_receipt_creates_and_names_the_topic_and_a_resend_adds_n
 
 
 @pytest.mark.asyncio
-async def test_changed_content_under_the_same_id_conflicts_and_keeps_the_first(thread):
-    familiar = _familiar(thread)
+async def test_changed_content_under_the_same_id_conflicts_and_keeps_the_first(start_topics):
+    runtime, familiar = await start_topics()
     first = await _receive(familiar, make_interaction("I", "原话"))
 
     with pytest.raises(TopicConflictError) as conflict:
         await _receive(familiar, make_interaction("I", "改过的话"))
 
     assert conflict.value.details["reason"] == "interaction_differs"
-    stored = await thread.run(_WORKSPACE, lambda topics: topics.read(first.topic_id, 1, 1))
+    stored = await runtime.run(_WORKSPACE, lambda state: state.read(first.topic_id, 1, 1))
     assert stored[0].interaction == make_interaction("I", "原话")
 
 
 @pytest.mark.asyncio
-async def test_a_turn_lands_only_in_the_workspace_it_was_given(thread):
-    familiar = _familiar(thread)
+async def test_a_turn_lands_only_in_the_workspace_it_was_given(start_topics):
+    runtime, familiar = await start_topics()
     other = make_workspace_identity(owner_user_id="u1", workspace_id="other_workspace")
 
     await _receive(familiar, make_interaction("I"))
@@ -124,11 +133,11 @@ async def test_a_turn_lands_only_in_the_workspace_it_was_given(thread):
 
 
 @pytest.mark.asyncio
-async def test_a_caller_that_leaves_still_gets_the_topic_announced_and_named(thread):
+async def test_a_caller_that_leaves_still_gets_the_topic_announced_and_named(start_topics):
     sink, writer = RecordingRuntimeEventSink(), _CountingWriter()
-    familiar = _familiar(thread, sink=sink, writer=writer)
+    runtime, familiar = await start_topics(sink=sink, writer=writer)
     started, release = threading.Event(), threading.Event()
-    held = asyncio.create_task(thread.run(_WORKSPACE, _hold(started, release)))
+    held = asyncio.create_task(runtime.run(_WORKSPACE, _hold(started, release)))
     await asyncio.to_thread(started.wait, _WAIT)
 
     caller = asyncio.create_task(_receive(familiar, make_interaction("I", "比较两套方案")))
@@ -139,7 +148,6 @@ async def test_a_caller_that_leaves_still_gets_the_topic_announced_and_named(thr
     release.set()
     await held
     await asyncio.wait_for(writer.called.wait(), _WAIT)
-    await familiar.close()
     resent = await _receive(familiar, make_interaction("I", "比较两套方案"))
 
     assert [e.topic_id for e in _created(sink)] == [resent.topic_id]
@@ -150,13 +158,13 @@ async def test_a_caller_that_leaves_still_gets_the_topic_announced_and_named(thr
 
 
 @pytest.mark.asyncio
-async def test_preparing_a_turn_confirms_once_and_can_reach_a_swapped_out_topic(thread):
+async def test_preparing_a_turn_confirms_once_and_can_reach_a_swapped_out_topic(start_topics):
     sink = RecordingRuntimeEventSink()
-    familiar = _familiar(thread, sink=sink)
+    runtime, familiar = await start_topics(sink=sink)
     a = await familiar.prepare_topic("IA", "NEW_TOPIC", "评测 A", _WORKSPACE)
     for n in range(3):
         await familiar.prepare_topic(f"other-{n}", "NEW_TOPIC", f"其他 {n}", _WORKSPACE)
-    swapped_pool = await thread.run(_WORKSPACE, lambda topics: topics.recent_topic_ids())
+    swapped_pool = await runtime.run(_WORKSPACE, lambda state: state.recent_topic_ids())
 
     continued = await familiar.prepare_topic("I13", a, "接着做", _WORKSPACE)
     again = await familiar.prepare_topic("I13", "NEW_TOPIC", "", _WORKSPACE)
@@ -164,7 +172,7 @@ async def test_preparing_a_turn_confirms_once_and_can_reach_a_swapped_out_topic(
     assert a not in swapped_pool
     assert continued == again == a
     assert await familiar.topic_of_interaction("I13", belong_to=_WORKSPACE) == a
-    overview = await thread.run(_WORKSPACE, lambda topics: topics.get_topic(a))
+    overview = await runtime.run(_WORKSPACE, lambda state: state.get_topic(a))
     assert overview.topic.topic_summary == "评测 A"
     created = _created(sink)
     assert len(created) == 4
@@ -175,8 +183,8 @@ async def test_preparing_a_turn_confirms_once_and_can_reach_a_swapped_out_topic(
 
 
 @pytest.mark.asyncio
-async def test_the_pool_list_shows_recent_topics_from_the_timeline(thread):
-    familiar = _familiar(thread)
+async def test_the_pool_list_shows_recent_topics_from_the_timeline(start_topics):
+    runtime, familiar = await start_topics()
     old = (
         await _receive(familiar, make_interaction("I1", "第一件事", model_used="glm-5"))
     ).topic_id
@@ -223,10 +231,9 @@ async def test_listing_reads_the_same_bytes_however_long_the_history(tmp_path, m
         return data
 
     async def measure(directory, unrelated: int) -> int:
-        topic_thread = TopicThread(directory, pool_capacity=3)
-        await topic_thread.start()
+        runtime, familiar = _open(directory)
+        await runtime.start()
         try:
-            familiar = _familiar(topic_thread)
             for n in range(unrelated):
                 await _receive(familiar, make_interaction(f"old-{n}", "旧的讨论" * 200))
             for n in range(3):
@@ -237,7 +244,7 @@ async def test_listing_reads_the_same_bytes_however_long_the_history(tmp_path, m
             monkeypatch.setattr(RecordFile, "read_at", original)
             return sum(read)
         finally:
-            await topic_thread.close()
+            await runtime.close()
 
     small = await measure(tmp_path / "small", 0)
     large = await measure(tmp_path / "large", 40)
@@ -247,13 +254,13 @@ async def test_listing_reads_the_same_bytes_however_long_the_history(tmp_path, m
 
 
 @pytest.mark.asyncio
-async def test_the_routed_topic_gives_its_recent_turns_without_touching_the_pool(thread):
-    familiar = _familiar(thread)
+async def test_the_routed_topic_gives_its_recent_turns_without_touching_the_pool(start_topics):
+    runtime, familiar = await start_topics()
     topic_id = (await _receive(familiar, make_interaction("I1", "第一轮"))).topic_id
     for n in (2, 3, 4):
         await _receive(familiar, make_interaction(f"I{n}", f"第{n}轮"), topic_id)
     empty = await familiar.prepare_topic("E", "NEW_TOPIC", "", _WORKSPACE)
-    pool = await thread.run(_WORKSPACE, lambda topics: topics.recent_topic_ids())
+    pool = await runtime.run(_WORKSPACE, lambda state: state.recent_topic_ids())
 
     async def recent(target: str, limit: int):
         return await familiar.get_recent_interactions(
@@ -270,4 +277,4 @@ async def test_the_routed_topic_gives_its_recent_turns_without_touching_the_pool
     assert [p.position for p in two.interactions] == [3, 4]
     assert two.topic.topic_id == topic_id
     assert (nothing.interactions, blank.interactions, missing) == ((), (), None)
-    assert await thread.run(_WORKSPACE, lambda topics: topics.recent_topic_ids()) == pool
+    assert await runtime.run(_WORKSPACE, lambda state: state.recent_topic_ids()) == pool

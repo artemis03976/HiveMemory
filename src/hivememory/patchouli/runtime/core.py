@@ -3,7 +3,7 @@
 
 定位：记忆域 Runtime 宿主 与 State Manager (状态管理器)
 职责：
-    - 装配话题系统（话题线程、话题命名与话题使魔）与 Agent Profile 存储
+    - 装配话题系统（话题运行时与话题使魔）与 Agent Profile 存储
     - 管理 Retrieval/Generation/Lifecycle 使魔与生成协调器
     - 基础设施初始化（存储、Reranker），持有组合根注入的 Librarian LLM
     - 引擎构建（Generation、Lifecycle、Retrieval）
@@ -68,9 +68,8 @@ from hivememory.patchouli.runtime.shutdown_drain import (
     summarize_shutdown_drain_failure,
     summarize_shutdown_drain_result,
 )
-from hivememory.patchouli.services.topic_naming import TopicNaming
-from hivememory.patchouli.services.topic_thread import TopicThread
 from hivememory.patchouli.services.topics import TopicFamiliar
+from hivememory.patchouli.topics.runtime import TopicRuntime
 
 if TYPE_CHECKING:
     from hivememory.infrastructure.llm.base import BaseLLMService, LLMRequestParams
@@ -152,21 +151,15 @@ class PatchouliRuntime:
 
         self.agent_profiles = AgentProfileStore(Path(patchouli_config.agent_profiles.root_dir))
 
-        # 话题系统：全部 Workspace 的话题读写交给同一个话题线程，话题使魔经本地路由提供话题用例。
-        self.topic_thread = TopicThread(
+        # 话题系统：话题运行时以一个话题线程执行全部 Workspace 的话题读写，并管理命名与启停；
+        # 话题使魔只持有运行时，经本地路由提供话题用例。
+        self.topic_runtime = TopicRuntime(
             self.topic_dir,
             pool_capacity=self._patchouli_config.perception.max_resident_topics,
-        )
-        self.topic_naming = TopicNaming(
-            topic_thread=self.topic_thread,
             topic_writer=self._build_topic_writer(),
             runtime_events=self._runtime_events,
         )
-        self.topics = TopicFamiliar(
-            topic_thread=self.topic_thread,
-            naming=self.topic_naming,
-            runtime_events=self._runtime_events,
-        )
+        self.topics = TopicFamiliar(runtime=self.topic_runtime, runtime_events=self._runtime_events)
 
         logger.info("PatchouliRuntime 帕秋莉运行时初始化完成")
 

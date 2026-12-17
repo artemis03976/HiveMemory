@@ -3,7 +3,7 @@
 
 定位：话题与记忆的子系统外壳，负责装配、公共路由与启停。
 职责：
-    - 持有 PatchouliRuntime：话题线程与命名、Agent Profile 存储；中期记忆的装配保留在运行时中，
+    - 持有 PatchouliRuntime：话题运行时与话题使魔、Agent Profile 存储；中期记忆的装配保留在运行时中，
       不调用
     - 提供 Patchouli 的公开路由；中期记忆与记忆加工没有装配，它们的路由背后没有实现
     - 实现 SubsystemProtocol 契约
@@ -59,7 +59,7 @@ class PatchouliSystem(SubsystemProtocol):
 
     架构:
         - PatchouliRuntime (帕秋莉运行时)
-            - TopicFamiliar / TopicThread / TopicNaming: 话题时间线的读写与话题命名
+            - TopicRuntime / TopicFamiliar: 话题时间线的读写、话题命名与它们的启停
             - AgentProfileStore: Agent Profile 文件
     """
 
@@ -185,22 +185,22 @@ class PatchouliSystem(SubsystemProtocol):
         return scheduler.unregister_owner(self._MAINTENANCE_OWNER)
 
     async def start(self) -> None:
-        """开启话题线程（根目录留有旧版本的话题日志时失败），再挂载路由。
+        """开启话题运行时（根目录留有旧版本的话题日志时失败），再挂载路由。
 
         中期记忆没有装配：不开馆、不注册维护任务、不对账向量索引。
         """
-        await self.runtime.topic_thread.start()
+        await self.runtime.topic_runtime.start()
 
         if not self.runtime.local_routes_registered:
             self.runtime.mount_local_routes(self.service)
         self._bridge.mount()
 
     async def stop(self) -> None:
-        """等已交出的话题操作写完，停止命名与话题线程，再卸下路由。
+        """关闭话题运行时，再卸下路由。
 
-        任务进程与外部导入的收尾由系统在此之前完成。先等调用方已经离开的接收与确认结束，它们的建题
-        事件与命名随之发出；命名再取消：它只在模型返回之后才写回，取消时什么也没写。话题线程关闭时
-        等全部已交出的操作结束，再关闭各话题库。
+        任务进程与外部导入的收尾由系统在此之前完成。话题运行时自己决定收尾的次序：先让已接纳的接收与
+        确认处理完结果（包括调用方已经离开的），再停止并取消命名，最后等已交出的存储操作结束、关闭各
+        话题库。
         """
         if self._scheduler and self._maintenance_registered:
             self.unregister_maintenance_tasks(self._scheduler)
@@ -212,9 +212,7 @@ class PatchouliSystem(SubsystemProtocol):
                 await self._index_reconcile_task
             self._index_reconcile_task = None
 
-        await self.runtime.topics.close()
-        await self.runtime.topic_naming.close()
-        await self.runtime.topic_thread.close()
+        await self.runtime.topic_runtime.close()
 
         self._bridge.unmount()
 

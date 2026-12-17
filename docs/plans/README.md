@@ -16,7 +16,7 @@ last_reviewed: 2026-12-16
 
 ## 已成型（`planned`）
 
-- [Patchouli 内部系统的组织与话题运行时](./patchouli-internal-systems.md) | 话题系统统一管理单库状态、存储执行与启停，Familiar 经局部总线提供话题操作
+当前没有。
 
 ## 未成型（`draft`）
 

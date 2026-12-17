@@ -14,7 +14,7 @@ code_paths:
   - src/hivememory/system/services/import_bus/events.py
   - src/hivememory/workspace/capability/operation_events.py
   - src/hivememory/patchouli/services/topics.py
-  - src/hivememory/patchouli/services/topic_naming.py
+  - src/hivememory/patchouli/topics/naming.py
   - src/hivememory/mcp_server/server.py
 related_contracts:
   - docs/contracts/routes-and-events.md
@@ -165,7 +165,7 @@ Agent token/MTP/CALL 交互输出不属于 RuntimeEvent。它由 Alice 的 `Fram
 - `tests/unit/components/test_trace_context.py`
 - `tests/unit/system/test_lifecycle.py`
 - `tests/integration/workspace/test_operation_requests.py`（actor 操作事件）
-- `tests/unit/patchouli/services/test_topics.py`、`tests/unit/patchouli/services/test_topic_naming.py`（话题事件）
+- `tests/unit/patchouli/services/test_topics.py`、`tests/unit/patchouli/topics/test_naming.py`（话题事件）
 - `tests/unit/system/services/import_bus/test_ingestor.py`、`tests/integration/system/test_mcp_memory_access.py`（导入与 MCP 的 trace）
 - `tests/unit/architecture/test_package_layers.py`（只有 `components.events` 构造信封）
 - `tests/unit/system/services/import_bus/test_ingestor.py`

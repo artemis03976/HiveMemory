@@ -1,18 +1,17 @@
 """TopicFamiliar：话题系统的领域用例，经 Patchouli 本地路由提供给应用服务。
 
-所有读写都交给话题线程，只访问调用方给出的 Workspace 的话题：接收一轮交互、为一轮确认话题、查询
-交互归属、读取话题池与选中话题的最近交互。实际建立话题时发布建题事件，一轮交互实际新增时开始
-异步命名。
+所有读写都交给话题运行时，只访问调用方给出的 Workspace 的话题：接收一轮交互、为一轮确认话题、查询
+交互归属、读取话题池与选中话题的最近交互。使魔解释一次操作的业务结果：实际建立话题时发布建题事件，
+一轮交互实际新增时请运行时开始异步命名，并决定交回什么。
 
-接收与确认在单独的任务中执行，调用方的等待到期或离开都不取消它：交给话题线程的操作照常执行到底，
-建题事件与命名随操作写成发出，不随调用方的等待丢失。
+接收与确认交给运行时在它持有的任务中完成，调用方的等待到期或离开都不取消它：交出的操作照常执行到底，
+建题事件与命名判断随操作写成发生，不随调用方的等待丢失；Patchouli 停止时运行时等它们处理完结果。
+使魔不持有话题库、线程或任务集合。
 """
 
 from __future__ import annotations
 
-import asyncio
-from collections.abc import Coroutine
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 from hivememory.components.events.bus import NullRuntimeEventSink
 from hivememory.components.events.publisher import RuntimeEventPublisher
@@ -32,26 +31,23 @@ from hivememory.core.models import (
 from hivememory.patchouli.contracts.interaction_submission import InteractionSubmitResult
 
 if TYPE_CHECKING:
-    from hivememory.patchouli.services.topic_naming import TopicNaming
-    from hivememory.patchouli.services.topic_thread import TopicThread, WorkspaceTopics
+    from hivememory.patchouli.topics.runtime import TopicRuntime
+    from hivememory.patchouli.topics.state import ReceivedInteraction, TopicState
 
 
 class TopicFamiliar:
-    """话题的接收、确认与只读查询，全部经话题线程执行。"""
+    """话题的接收、确认与只读查询，全部经话题运行时执行。"""
 
     def __init__(
         self,
         *,
-        topic_thread: TopicThread,
-        naming: TopicNaming,
+        runtime: TopicRuntime,
         runtime_events: RuntimeEventPublisher | None = None,
     ) -> None:
-        self._thread = topic_thread
-        self._naming = naming
+        self._runtime = runtime
         self._events = (runtime_events or RuntimeEventPublisher(NullRuntimeEventSink())).scoped(
             subsystem="patchouli", component="topics"
         )
-        self._in_flight: set[asyncio.Task[Any]] = set()
 
     async def receive_interaction(
         self,
@@ -67,7 +63,11 @@ class TopicFamiliar:
         同一标识的内容不同（``TopicConflictError``）或目标不存在（``ResourceNotFoundError``）时
         原样传出。
         """
-        return await self._detached(self._receive(interaction, target_topic_id, belong_to))
+        return await self._runtime.run_detached(
+            belong_to,
+            lambda state: state.receive(interaction, target_topic_id),
+            lambda received: self._received(interaction.interaction_id, belong_to, received),
+        )
 
     async def prepare_topic(
         self,
@@ -81,16 +81,18 @@ class TopicFamiliar:
         ``target_topic_id`` 为已有话题时它必须存在，换出不影响确认；为 ``NEW_TOPIC`` 时建立由交互
         标识推出的话题，``user_message`` 作为它的初始请求。只有首次确认算一次访问。
         """
-        return await self._detached(
-            self._prepare(interaction_id, target_topic_id, user_message, belong_to)
+        return await self._runtime.run_detached(
+            belong_to,
+            lambda state: state.determine(interaction_id, target_topic_id, user_message),
+            lambda determined: self._prepared(belong_to, *determined),
         )
 
     async def topic_of_interaction(
         self, interaction_id: str, *, belong_to: WorkspaceIdentity
     ) -> str | None:
         """这一轮已经确认或已经写成的话题；归属未知时为空。不路由、不建题、不算访问。"""
-        return await self._thread.run(
-            belong_to, lambda topics: topics.topic_of_interaction(interaction_id)
+        return await self._runtime.run(
+            belong_to, lambda state: state.topic_of_interaction(interaction_id)
         )
 
     async def get_recent_interactions(
@@ -100,8 +102,8 @@ class TopicFamiliar:
 
         空话题或上限为零时不读正文。只读这个话题，不改变话题池。
         """
-        return await self._thread.run(
-            belong_to, lambda topics: _recent_interactions(topics, topic_id, recent_limit)
+        return await self._runtime.run(
+            belong_to, lambda state: _recent_interactions(state, topic_id, recent_limit)
         )
 
     async def list_active_topics(
@@ -116,60 +118,32 @@ class TopicFamiliar:
         ``sort_by_recency`` 为真时最近访问的在前，否则按池中从久到近的顺序。只读池中的话题和每个
         话题至多最后一轮，不读其他历史。
         """
-        return await self._thread.run(
+        return await self._runtime.run(
             belong_to,
-            lambda topics: _pool_snapshots(topics, belong_to, include_empty, sort_by_recency),
+            lambda state: _pool_snapshots(state, belong_to, include_empty, sort_by_recency),
         )
 
-    async def close(self) -> None:
-        """等调用方已经离开的接收与确认结束；系统停止时在关闭命名与话题线程之前调用。"""
-        await asyncio.gather(*self._in_flight, return_exceptions=True)
-
-    async def _receive(
-        self, interaction: Interaction, target_topic_id: str | None, workspace: WorkspaceIdentity
+    def _received(
+        self, interaction_id: str, workspace: WorkspaceIdentity, received: ReceivedInteraction
     ) -> InteractionSubmitResult:
-        received = await self._thread.run(
-            workspace, lambda topics: topics.receive(interaction, target_topic_id)
-        )
+        """一轮写成之后：实际建题时发布建题事件，实际新增时请运行时开始命名，交回接收结果。"""
         topic_id = received.placed.topic_id
         if received.topic_created:
             self._emit_created(workspace, topic_id, created_by="interaction")
         if received.appended:
-            self._naming.start_if_needed(workspace, topic_id)
+            self._runtime.start_naming(workspace, topic_id)
         return InteractionSubmitResult(
-            interaction_id=interaction.interaction_id,
+            interaction_id=interaction_id,
             topic_id=topic_id,
             appended=received.appended,
             new_topic=received.topic_created,
         )
 
-    async def _prepare(
-        self,
-        interaction_id: str,
-        target_topic_id: str,
-        user_message: str,
-        workspace: WorkspaceIdentity,
-    ) -> str:
-        topic_id, created = await self._thread.run(
-            workspace,
-            lambda topics: topics.determine(interaction_id, target_topic_id, user_message),
-        )
+    def _prepared(self, workspace: WorkspaceIdentity, topic_id: str, created: bool) -> str:
+        """一轮确认之后：实际建题时发布建题事件，交回话题标识。"""
         if created:
             self._emit_created(workspace, topic_id, created_by="prepare")
         return topic_id
-
-    async def _detached[T](self, operation: Coroutine[Any, Any, T]) -> T:
-        """在单独的任务中执行，调用方取消时只停止等待；任务的结果与异常照常交给仍在等待的调用方。"""
-        task = asyncio.create_task(operation)
-        self._in_flight.add(task)
-        task.add_done_callback(self._forget)
-        return await asyncio.shield(task)
-
-    def _forget(self, task: asyncio.Task[Any]) -> None:
-        self._in_flight.discard(task)
-        if not task.cancelled():
-            # 调用方已经离开时，异常不再有人取走；在这里取走，免得事件循环报告“从未取走的异常”。
-            task.exception()
 
     def _emit_created(
         self, workspace: WorkspaceIdentity, topic_id: str, *, created_by: str
@@ -180,29 +154,29 @@ class TopicFamiliar:
 
 
 def _pool_snapshots(
-    topics: WorkspaceTopics,
+    state: TopicState,
     workspace: WorkspaceIdentity,
     include_empty: bool,
     sort_by_recency: bool,
 ) -> tuple[TopicSnapshot, ...]:
-    pool = topics.recent_topic_ids()
+    pool = state.recent_topic_ids()
     snapshots = []
     for topic_id in reversed(pool) if sort_by_recency else pool:
-        snapshot = _snapshot(topics, workspace, topic_id)
+        snapshot = _snapshot(state, workspace, topic_id)
         if snapshot is not None and (include_empty or snapshot.block_count > 0):
             snapshots.append(snapshot)
     return tuple(snapshots)
 
 
 def _snapshot(
-    topics: WorkspaceTopics, workspace: WorkspaceIdentity, topic_id: str
+    state: TopicState, workspace: WorkspaceIdentity, topic_id: str
 ) -> TopicSnapshot | None:
     """一个话题的快照：元信息、轮数与末轮节选；记忆加工提供的几项留空。"""
-    overview = topics.get_topic(topic_id)
+    overview = state.get_topic(topic_id)
     if overview is None:
         return None
     count = overview.interaction_count
-    last: TopicInteraction | None = topics.read(topic_id, count, count)[0] if count else None
+    last: TopicInteraction | None = state.read(topic_id, count, count)[0] if count else None
     last_turn = last_turn_excerpt = None
     model_used = ""
     if last is not None:
@@ -230,9 +204,9 @@ def _snapshot(
 
 
 def _recent_interactions(
-    topics: WorkspaceTopics, topic_id: str, recent_limit: int
+    state: TopicState, topic_id: str, recent_limit: int
 ) -> TopicRecentInteractions | None:
-    overview = topics.get_topic(topic_id)
+    overview = state.get_topic(topic_id)
     if overview is None:
         return None
     count = overview.interaction_count
@@ -240,7 +214,7 @@ def _recent_interactions(
         return TopicRecentInteractions(topic=overview.topic)
     first = max(1, count - recent_limit + 1)
     return TopicRecentInteractions(
-        topic=overview.topic, interactions=tuple(topics.read(topic_id, first, count))
+        topic=overview.topic, interactions=tuple(state.read(topic_id, first, count))
     )
 
 
