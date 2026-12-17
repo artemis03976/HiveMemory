@@ -1,6 +1,6 @@
 ---
 title: Patchouli 内部系统的组织与话题运行时
-status: planned
+status: active
 owner: patchouli
 scope: patchouli-internal-systems
 depends_on: []
@@ -232,3 +232,12 @@ git diff --check
 - 在 [Patchouli](../patchouli/README.md) 说明使魔与内部系统的边界、单库状态和统一启停，更新话题机制与代码入口。[记忆库](../patchouli/memory-library.md)只同步谁打开和使用话题库。[回查话题时间线](../help/topic-timeline-replay.md)更新隔离回放与线上共用的同步入口。[系统架构概览](../architecture/overview.md)与[运行时事件与可观测性](../components/observability.md)只更新随模块迁移的代码与测试入口。
 - 对照 `related_contracts` 复核归属校验、交互结果、错误原因与事件。保持外部行为不变，内部模块搬迁不修改公共契约或新增 ADR。
 - 按[收尾规则](./README.md#离开本目录)清理本计划、索引和入链，登记归档索引，更新[近期工作](../ROADMAP.md#近期工作)。
+
+## 实施与收尾记录
+
+2026-12-16 在分支 `refactor/patchouli-internal-systems` 上开始实施，起点为 `4d018065`。实施前在起点上运行第 6.3 节的两组定向测试，分别 417 项与 62 项全部通过。
+
+各阶段进度：
+
+- 阶段一（统一单库状态与归属判断）：实施中。
+- 阶段二（统一交接、命名与启停）：未开始。
