@@ -4,17 +4,17 @@ status: draft
 owner: patchouli
 scope: topic-history-preservation
 depends_on:
-  - docs/plans/topic-short-term-separation.md
+  - docs/plans/short-term-memory-processing.md
 code_paths:
   - src/hivememory/patchouli/services/topic_lifecycle.py
   - src/hivememory/patchouli/runtime/core.py
   - src/hivememory/patchouli/application/interaction_submission_service.py
-  - src/hivememory/patchouli/control/interaction_submission.py
+  - src/hivememory/memory_library/topics/store.py
   - src/hivememory/workspace/capability/root/interaction.py
   - src/hivememory/workspace/capability/root/topic.py
   - src/hivememory/system/services/import_bus/ingestor.py
   - frontend/src/components/memory/TopicPool.tsx
-last_reviewed: 2026-12-16
+last_reviewed: 2026-12-17
 ---
 
 # 话题历史的持续保存
@@ -33,7 +33,7 @@ last_reviewed: 2026-12-16
 
 **退役或丢弃以后，Patchouli 仍能按话题查回全部原文和已写成的进展。队列记录过期或后端重启以后，重发仍能查回首次归属。** 保存不以产生中期记忆为条件，回查也不使话题重新参与路由。
 
-本计划以原始交互与短期进展已分文件保存、存量话题已迁移为前提。只调整离池后的保留、启动恢复和提交查重，沿用各自的存储职责、文件格式、追加和读回方式。
+本计划以话题原文与短期进展已独立保存、可按范围核对为前提。由 Patchouli 内部回查，验收不依赖前台句柄的可见范围。只调整退役或丢弃后的保留、启动恢复和提交查重，沿用各自的存储职责、文件格式、追加和读回方式。涉及存量话题的样本使用已迁移的资料。
 
 本次不改变生成任务与 `InteractionArtifact` 的取材和保存方式，不消除三份快照中的重复原文。不增加前台历史检索，不改进展与沉淀的交接顺序、主动写入时机或生成任务的恢复。话题拆分与改派、显式擦除和受损轮次隔离均不在范围内。
 
@@ -61,18 +61,18 @@ last_reviewed: 2026-12-16
 
 ## 4. 目标设计
 
-### 4.1 离池结束日常维护，保留工作经过
+### 4.1 退役或丢弃后保留工作经过
 
-有交互的话题离池时记下原因，释放驻留和用完的工作状态。全量保留原文、已写成的进展和折叠、已有记忆与来源。时间、话题池容量、生成失败、取消或没有产出都不触发原文清理。
+普通换出只改变近期候选范围，不中断进展写作。下表只涉及退役和主动丢弃。有交互的话题在处置时记下原因，释放用完的工作状态。全量保留原文、已写成的进展和折叠、已有记忆与来源。时间、话题池容量、生成失败、取消或没有产出都不触发原文清理。
 
-| 离池原因 | 尚未交接的交互 | 已接纳的生成 | 重启后 |
+| 处置 | 尚未交接的交互 | 已接纳的生成 | 重启后 |
 |---|---|---|---|
 | 正常退役 | 按[退役规则](../architecture/short-term-memory.md#46-退役与删除)交接最后一批，已覆盖的范围不重复派发 | 按原范围完成，照常记录结果 | 只有仍需最后一次沉淀的退役话题进入收尾 |
 | 用户主动丢弃 | 停止发起整理和沉淀，不再主动召回 | 可按原范围完成，结果不再写回已丢弃话题 | 不恢复日常维护，不补做沉淀 |
 
 例如，已接收 15 轮，前 8 轮已沉淀，覆盖到第 12 轮的任务已接纳。此时丢弃，历史仍有 15 轮。原任务可以完成，第 13～15 轮不能因丢弃、回查或重启被送去生成。[丢弃确认](../../frontend/src/components/memory/TopicPool.tsx)应说明保留哪些资料、哪些工作仍会继续。已生成记忆的展示见[独立 Todo](../todo/topic-discard-shows-generated-memories.md)。
 
-从未接收交互的空话题离池时可直接清理，已经发生的主动写入不撤销。回查只在 Patchouli 内核对已知话题，仍要校验 Workspace 归属，不扩大[前台句柄](../architecture/short-term-memory.md#61-拉取按句柄读话题)的读取范围。
+从未接收交互的空话题在退役或丢弃时可直接清理，已经发生的主动写入不撤销。回查只在 Patchouli 内核对已知话题，仍要校验 Workspace 归属，不扩大[前台句柄](../architecture/short-term-memory.md#61-拉取按句柄读话题)的读取范围。
 
 ### 4.2 用已接收的交互核对首次归属
 
