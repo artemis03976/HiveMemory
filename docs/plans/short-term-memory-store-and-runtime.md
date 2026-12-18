@@ -1,27 +1,46 @@
 ---
 title: 短期记忆库与独立运行时
-status: draft
+status: planned
 owner: patchouli
 scope: short-term-memory-store-and-runtime
 depends_on: []
+updates:
+  - README.md
+  - docs/PROJECT.md
+  - docs/patchouli/README.md
+  - docs/patchouli/memory-library.md
+  - docs/patchouli/perception.md
+  - docs/architecture/short-term-memory.md
+  - docs/system/configuration.md
+  - docs/help/setup.md
+  - docs/frontend/desktop-client.md
 code_paths:
   - src/hivememory/memory_library/short_term/
   - src/hivememory/core/models/identity.py
+  - src/hivememory/core/models/interaction.py
   - src/hivememory/core/models/topic.py
   - src/hivememory/patchouli/services/topic_maintenance.py
+  - src/hivememory/patchouli/services/topics.py
   - src/hivememory/patchouli/contracts/local_routes.py
   - src/hivememory/patchouli/runtime/core.py
   - src/hivememory/patchouli/runtime/route_bindings.py
   - src/hivememory/patchouli/system.py
+  - src/hivememory/components/cancellation.py
   - src/hivememory/engines/perception/topic_writer.py
   - src/hivememory/engines/perception/material.py
+  - src/hivememory/system/assembler.py
+  - src/hivememory_lab/replay/short_term.py
   - src/hivememory/config/patchouli.py
   - src/hivememory/config/runtime.py
+  - src/hivememory/system/running_config.py
+  - src/hivememory/server/__main__.py
+  - configs/config.yaml
 related_contracts:
   - docs/patchouli/README.md
   - docs/patchouli/memory-library.md
   - docs/architecture/short-term-memory.md
-last_reviewed: 2026-12-17
+  - docs/system/configuration.md
+last_reviewed: 2026-12-18
 ---
 
 # 短期记忆库与独立运行时
@@ -30,85 +49,186 @@ last_reviewed: 2026-12-17
 
 评测 A 已整理到第 8 轮。用户换去处理别的工作，A 离开了话题池。现在已经知道要整理 A 的第 9～13 轮。即使中期记忆和自动扫描都关闭，Patchouli 也应能取回这五轮，结合已有进展写成一条新记录。重启后，单凭话题和条目编号就能核对它当时的依据。
 
-**短期记忆可以按配置独立启停。给定一个确定的整轮范围，一次写作只追加一条完整进展。** 停用期间话题照常接收、命名与回读。重新启用后能按已有进度明确指定下一段，无须依赖话题池的驻留记录。
+**短期记忆可以按配置独立启停。给定一个确定的整轮范围，一次写作只追加一条完整进展。** 即使启用的短期库损坏，话题系统也能独立启动，继续接收、命名与回读。短期库恢复后能从已有进度显式接续，无须依赖话题池的驻留记录。
 
 ## 2. 现有进展为什么不能独立写成
 
-按 2026-12-17 的开发分支提交 `666f83fb` 核对。[话题系统](../patchouli/README.md#43-开发线上装配的能力)已独立接收交互，旧感知与短期存储没有装配。[旧进展维护](../../src/hivememory/patchouli/services/topic_maintenance.py)从完整的 `TopicData` 取得上次末端之后的全部材料，写成时还要找得到驻留话题。[旧日志](../../src/hivememory/memory_library/short_term/topic_log.py)把进展和原文保存在一起。恢复这条路径会重新让话题池决定哪里能写进展。
+按 2026-12-18 的开发分支提交 `0d304b3f` 核对。Patchouli 已能[按 Workspace、话题及首末位置回读整轮交互](../patchouli/README.md#35-读取话题概况增量与按位置回读)，包括池外话题。[开发线](../patchouli/README.md#43-开发线上装配的能力)没有装配旧感知与短期存储。[旧进展维护](../../src/hivememory/patchouli/services/topic_maintenance.py)从完整的 `TopicData` 取得上次末端之后的全部材料，写成时还要找得到驻留话题。[旧日志](../../src/hivememory/memory_library/short_term/topic_log.py)把进展和原文保存在一起。恢复这条路径会重新让话题池决定哪里能写进展。
 
-本计划以 Patchouli 能按 Workspace、话题及首末位置取得完整交互为前提。原文由话题系统保管，短期记忆只保存它对这段工作的判断和依据。何时开始写、一次取几轮均由调用方决定。
+原文由话题系统保管，短期记忆只保存它对这段工作的判断和指向原文的依据。何时开始写、一次取几轮均由调用方决定。
 
-## 3. 保存进展及其依据
+同一 PR 按第 3～5 节依次实施。各阶段独立验证、提交，按[阶段验收规则](./README.md#分阶段实施与验收)等 owner 验收后再继续。
+
+## 3. 独立保存进展及其依据（第一阶段）
 
 **短期库以一条进展为存储单位。** 评测 A 的第 2 条写到第 8 轮，记着“两组实验初步显示提升”。第 3 条覆盖第 9～13 轮，写下“发现两组实验读了旧缓存，需要重跑”。第 2 条仍然保留，读者可以核对当时为什么得出了那个判断。第 14 轮即使已经到达，也只在话题时间线上，短期库不为它预写一条待办。
 
 ### 3.1 一条进展保存什么
 
-沿用[进展条目](../../src/hivememory/core/models/topic.py)记录工作变化、[指回原文](../ideas/short-term-memory-and-context-compaction.md#2-进展如何接上原文)的语义。独立的 `ProgressEntry` 在给定 Workspace 下平铺保存，每一条都能单独定位和核对。
+沿用[进展条目](../../src/hivememory/core/models/topic.py)记录工作变化、[指回原文](../ideas/short-term-memory-and-context-compaction.md#2-进展如何接上原文)的语义。**短期库唯一需要持久化的业务实体是 `ProgressEntry`。** 条目平铺保存，以 Workspace、话题和条目编号共同定位，无须另分配 UUID。同一话题标识在不同 Workspace 下可以各有一份进展目录，每次存取都显式限定 [Workspace 归属](../../src/hivememory/core/models/identity.py)。
 
 | 内容 | 字段 | 约束 |
 |---|---|---|
 | 所属话题与编号 | `topic_id`、`entry_number` | 在同一 Workspace 的同一话题内从 1 连续追加。编号稳定，读目录的一部分时也不重排 |
-| 正文与写成时间 | `text`、`written_at` | 记录这一段发生的变化，非空。写成时间用 Unix 秒，区别于交互的首次接收时间 |
+| 正文与写成时间 | `text`、`written_at` | 正文去除首尾空白后非空。写成时间用 Unix 秒，区别于交互发生时间和话题首次接收时间。条目按编号排序 |
 | 覆盖的整轮范围 | `first_position`、`last_position` | 话题内从 1 起的非空闭区间。单独读第 3 条就能取第 9～13 轮，无须先读第 2 条 |
-| 原文依据 | `from_interaction_id`、`to_interaction_id`、`to_event_seq` | 从实际取回的首末交互及末轮最后一个事件取得，用于核对位置所指的材料。起点为首轮实际的第一个事件，保留来源序号的起点和间隔 |
+| 原文依据 | `from_interaction_id`、`to_interaction_id`、`to_event_seq` | 取实际首末交互的标识和末轮最后一个事件的原始序号，保留来源序号的起点和间隔 |
 
-最后一条的 `last_position` 就是已写成的覆盖位置。没有条目时覆盖位置为 0，新话题从第 1 轮开始。当前工作状态可由已有进展与此后尚未整理的原文组合得到。短期库不再组装完整的 `TopicData`，不复制原文、话题元信息或中期加工状态，也不为每条进展另写 Artifact。
+位置用于直接回读，交互标识与事件序号用于核对回读的两端。[交互](../../src/hivememory/core/models/interaction.py)可以没有用户消息，首个事件的序号也允许非零。整轮覆盖从首轮实际的第一个事件开始，无须另存起始序号。覆盖表示整理过这段材料，允许省略不影响进展的细节。
 
 **已写成的条目是当时认识的历史记录。** 在另有明确的记忆维护策略之前，只追加、不改写、不自动删除。换出、后来推翻结论或移出某个读者的窗口，都不改变旧条目、编号和原文范围。目录和活跃窗口可以从条目重新组织，从原文重新调用模型却不能还原当时的判断。本次不实现滑动窗口。
 
-### 3.2 存储语义独立于存储介质
+### 3.2 怎样从末条进展接续
 
-保留 [ShortTermMemoryStore 与 ShortTermStoragePort](../../src/hivememory/memory_library/short_term/store.py) 的分工。现有端口要求按话题追加编码后的字节行、启动时读回全部日志，换一种介质也要模拟文件。新的端口直接约定进展的存取行为。Store 负责核对归属、从实际材料构造条目和检查范围，介质实现负责原子地检查已有末端并提交。更换介质时，写作者和感知仍使用相同的编号、范围、冲突和失败语义。
+**每次成功整理都产生一条非空进展，每条进展都紧接上一条。** 即使结论没变，“又复测三次，结果与上次一致”也能交代这段工作。空白输出算失败，不写空条目，也不允许只推进位置。这样就能沿用 [`recorded_until` 的计算方式](../../src/hivememory/core/models/topic.py)，从末条直接取得连续整理到的位置。
+
+| 需要知道什么 | 从哪里取得 |
+|---|---|
+| 下一条编号、已整理位置、最近写成时间 | 末条编号加 1、末条的 `last_position` 与 `written_at`。没有条目时从编号 1、位置 1 开始，已整理位置为 0，尚无写成时间 |
+| 哪些交互还没有整理 | 从已整理位置的下一轮到话题概况给出的末轮。两边进度相等就没有缺口。短期覆盖超过话题末轮时报告不一致，不能截掉已有进展或继续追加 |
+| 当前工作到了哪里 | 依次读已有进展，再补读末条之后的交互。单条只写变化，不能用末条正文代替整份工作状态 |
+
+例如 A 已收到第 28 轮，正在整理第 9～13 轮。若提交前退出，重开后仍从第 9 轮接续。若提交成功、尚未更新内存就退出，重开后从第 14 轮接续。两次都能找出余下的范围。模型可能再次被调用，已提交的范围不能重复写成。
+
+短期库不保存整份 `TopicData`、当前摘要、原文副本、话题元信息、折叠与中期沉淀状态，也不为每条进展另写 Artifact。发现位置、脏话题集合、积量估算、排队、在途和失败位置只服务于运行期间的调度。重启时可以重新核对缺口，无须恢复这些状态。
+
+这一推导只适用于连续整理。用户明确排除某段材料、首次启用时选择跳过历史，或对中期承诺必须交付到某一轮，都无法从末条推出。相应决定由处置或交接机制负责，本阶段不引入这些能力，也不用虚构的进展表示它们。
+
+### 3.3 存储语义独立于存储介质
+
+沿用 [Store 与存储端口](../../src/hivememory/memory_library/short_term/store.py) 的分工。现有端口要求按话题追加编码后的字节行、启动时读回全部日志，换一种介质也要模拟文件。新的端口直接约定进展的存取行为。**更换介质时，编号、范围、冲突和失败语义保持一致。**
+
+Store 在指定的 Workspace 下接收正文和按该归属取回的 `TopicInteraction`，核对材料恰好覆盖指定话题的连续整轮范围。它从实际材料取得位置、交互标识和末事件序号，以取材时已有的目录确定下一条编号，写入时记录时间。介质实现负责原子地核对已存末条并提交。
 
 | 端口操作 | 各种介质都须保证的结果 |
 |---|---|
 | `list_coverage(workspace)` | 按话题批量返回已有进展的末条覆盖位置，供启动核对。无需加载全部正文。读取失败不能当作没有进展 |
 | `list_entries(workspace, topic_id)` | 只读指定话题，按条目编号递增返回，尚无条目时返回空序列 |
 | `get_entry(workspace, topic_id, entry_number)` | 可直接取回指定条目及其完整来源范围。未命中与存储故障可区分 |
-| `append_entry(workspace, entry, expected_covered_until)` | 仅当原覆盖位置仍与预期一致、编号与范围都紧接上一条时追加。冲突或写入失败不得覆盖旧条目、留下半条或单独推进进度 |
+| `append_entry(workspace, entry)` | 首条编号和起始位置均为 1。此后编号比末条大 1，且已存末条的结束位置必须等于 `entry.first_position - 1`。任一条件不满足就拒绝追加 |
 
-首个实现 `SQLiteShortTermStorage` 每个实例使用一份独立的 `.hivememory/short_term.db`，与话题原文目录和中期记录库分开。沿用[现有 Workspace 归属约束](../../src/hivememory/core/models/identity.py)，每次访问都限定归属。`progress_entries` 是唯一的业务表，以 `(owner_user_id, workspace_id, topic_id, entry_number)` 为主键，其余列来自条目。在同一写事务中核对末条并插入新条目。没有条目的话题无需建行，不设话题表、进度表或持久化的候选集合。
+起始位置已经表达了预期的旧末端，无须调用方再传一次。两个写作者从第 8 轮之后开始时，至多一个能写下第 3 条。冲突时保留已存结果，不能把过期正文换个编号接到后面。明确失败时不留下半条。提交结果不明时按原编号回读，核对范围、原文依据和正文，不能仅凭覆盖位置已前进就确认本次写成。
 
-短期库保存正式记录，应独立备份。重建话题索引不触碰它，短期库出错也不能自动清空后重写历史。旧话题日志保持原样，本次不导入其中的进展。
+首个实现 `SQLiteShortTermStorage` 每个实例使用一份独立的数据库，默认路径为 `.hivememory/short_term.db`，与话题原文目录和中期记录库分开。`progress_entries` 是唯一的业务表，以 `(owner_user_id, workspace_id, topic_id, entry_number)` 为主键，其余列来自条目。在同一写事务中核对末条并插入新条目。没有条目的话题无需建行，不设话题表、进度表或持久化的候选集合。
 
-## 4. 从启用到提交
+短期库保存正式记录，应独立备份。重建话题索引不触碰它，短期库出错也不能自动清空后重写历史。分别恢复两库后，即使话题标识和轮数相同，交互顺序也可能不同。继续写作前按第 4.1 节核对上一条进展的末轮。
 
-### 4.1 短期运行时与开关（候选）
+**新旧存储分开过渡。** 新 Store 只服务于进展条目。[旧 JSONL 实现](../../src/hivememory/memory_library/short_term/jsonl_storage.py)依赖原有的字节行端口，旧感知、日志回放和相应测试仍沿用原有契约。保留这些调用方所需的旧实现，必要的模块移动与导入调整在本阶段一起完成。新 Store 不提供 `TopicData` 接口，不按介质切换业务语义。旧日志保持原样，本次不迁入或双写进展。
 
-沿用 [Patchouli 的内部系统分工](../patchouli/README.md#2-为什么不再保留一个-librariancore)。在 `patchouli/short_term/` 下由 `ShortTermRuntime` 统一管理短期库的打开与关闭、同一话题的在途写作和收尾。所有写作共用这份状态，同一话题同时只写一条，关库时能等到全部写作结束。
+### 3.4 第一阶段的交付与验收
 
-`PatchouliRuntime` 负责装配，`PatchouliSystem` 只编排启停。短期进展的业务入口放在 `services/` 的 Familiar 中，其他 Familiar 只经局部总线请求核对进度或加工，不持有短期运行时、任务或 Store。材料渲染、估算和模型调用留在 `engines/perception/`。短期写作在现有事件循环上异步执行，无须复制话题专用线程，也不与话题命名共用同一话题的写作名额。
+只交付进展模型、存储契约及其 SQLite 实现。用已确定的正文和整轮材料直接验证存取，无须模型、感知扫描或运行时装配。核对[旧日志回放](../../tests/unit/memory_library/short_term/test_topic_log.py)仍能还原原有记录，开发线上的话题接收、命名和回读照常工作。
 
-开关在实例启动时生效。候选默认值为开发分支关闭，按实例显式启用。配置决定是否装配、打开和关闭短期库。仅关闭[定时扫描](../../src/hivememory/config/runtime.py)仍允许显式写作。短期运行时不负责启动中期生成，不依赖 Qdrant、预检索或 Artifact 仓库。
+- 在[短期存储测试](../../tests/unit/memory_library/short_term/test_store.py)中从空库开始，追加到第 3 条，关闭并重新打开。按编号核对第 2 条原样保留、第 3 条独立指向第 9～13 轮，以及批量查询得到的覆盖位置为 13。用不同归属下相同的话题标识和编号验证隔离。
+- 拒绝空白正文、夹杂其他话题或位置不连续的材料、跳号的条目和断档或重叠的范围。两个写作者竞争同一末端只写成一条。提交失败后重开仍能读到原末条，已提交但丢失确认时能按编号核对。读库故障不能当作空目录。
+- 运行 `pytest tests/unit/memory_library/short_term -q`。单独回退本阶段时撤销实现提交，保留独立短期库文件，不改动话题时间线与旧日志。
 
-| 场景 | 应能观察到的结果 |
+## 4. 按指定范围写成一条进展（第二阶段）
+
+评测 A 在池外，第 2 条进展止于第 8 轮。调用方指定第 9～13 轮，等到短期库确认追加后直接拿到第 3 条。**一次写作只向话题系统取一次原文。** 交互提交和话题命名照常进行，话题系统无须知道这段材料何时整理、写成了什么。
+
+### 4.1 从局部请求到提交
+
+在 `patchouli/services/` 中由 `ShortTermFamiliar` 提供写作入口。[Patchouli 局部总线](../../src/hivememory/patchouli/contracts/local_routes.py)增加一条 `short_term.write_progress_entry(topic_id, first_position, last_position, *, belong_to)`，返回已提交的 `ProgressEntry`。`belong_to` 为 `WorkspaceIdentity`。调用方只指定归属和整轮闭区间，无须传递进展、原文、模型参数或任务标识。话题系统的六条局部路由和对外契约保持不变。
+
+1. **读已有进展。** 在指定 Workspace 下按编号读取 A 的全部进展。先检查范围非空且从上一条末轮之后开始。已有进展止于 8 时，请求从 8 或 10 开始都应在取材和调用模型之前拒绝，并在错误中带回当前覆盖位置 `recorded_until=8`。
+2. **一次取材，核对接续位置。** 经局部总线调用 [`topic.read_interactions`](../../src/hivememory/patchouli/services/topics.py)，在同一归属下请求 `((A, 8, 8), (A, 9, 13))`。用第 8 轮的交互标识和最后一个事件的原始序号核对第 2 条的 `to_interaction_id` 与 `to_event_seq`。首条进展只请求从第 1 轮开始的本段原文。无需查概况、查池或等待命名，也不刷新话题访问时间。
+3. **写正文。** 核对通过后，只把已有进展和第 9～13 轮的五个 `TopicInteraction` 交给写作者。第 8 轮原文只用于核对。模型调用期间不占用话题线程或短期库事务。此时追加第 14 轮、更新标题或换出 A 都不改变已经取到的材料。
+4. **提交并交回条目。** 用第 9～13 轮、取材时的进展末条和生成的正文，按第 3.3 节追加。写回只核对短期库的末端，无须向话题系统再次取材或确认驻留。第 3 条止于 13，第 14 轮留待下一次整理。
+
+话题不存在、任一段无法完整取回或上一条末轮的依据不符时，明确报告失败，不调用模型、不改动已有进展。末轮核对只能发现接续处的错位，不能证明更早的全部历史一致。
+
+模型超窗、超时或输出不合格时保留缺口，不截短、拆批或跳过。写作者沿用[现有的提供商失败重试](../../src/hivememory/infrastructure/llm/base.py)，业务入口不重跑整次写作。取消按第 5.3 节处理。
+
+**提交结果核对只限于本次写作。** 本次提交有冲突或结果不明时按原编号核对。若第 3 条已提交而调用方没收到结果，之后重发第 9～13 轮属于新的追加请求。按第 1 步拒绝已失效的范围，带回当前覆盖位置（若仍止于第 3 条则为 13），不重调模型，也不把旧条目作为这次写作的成功结果。原任务仍在途时按第 5.3 节先拒绝并发请求。
+
+普通换出不表达放弃整理的意愿。开发线[未装配退役与丢弃的处理逻辑](../../src/hivememory/patchouli/runtime/route_bindings.py)，本阶段不以驻留状态代替处置判断。恢复用户处置能力时再按实际处置核对写作请求。
+
+### 4.2 写作者只根据进展和本段原文生成正文
+
+保留 [`TopicWriter`](../../src/hivememory/engines/perception/topic_writer.py) 的无状态写作能力和[增量写作提示词](../../src/hivememory/i18n/prompts.py)。进展写作接收按编号排列的 `ProgressEntry` 序列和按位置排列的 `TopicInteraction` 序列。轮号直接取 `position`，调用方不再提供 `first_turn_number`，不拼回 `TopicData` 或 `LogicalBlock`。
+
+- **旧进展记录**按顺序提供全部已有正文，首条沿用空目录提示。旧进展只作上下文，不重复整理它们覆盖的原文。
+- **新交互记录原文**只呈现指定范围。标题与摘要用于辨认话题，可能仍描述早期工作，不加入写作材料。写作者只输出本段变化，编号、范围、原文依据与写成时间由短期库确定。
+
+[现有渲染](../../src/hivememory/engines/perception/material.py)先提取一条用户消息放在轮首。没有用户消息时会报错，用户在助手之后发言时会打乱先后。进展材料按 `interaction.turn_events` 的原顺序逐项呈现，用户消息在实际出现处渲染，缺席时不补空行或虚构请求。保留原轮号和非正常结局标记、工具结果截断、能力调用过滤、思考与子 Agent 消息的呈现规则。模型看到的节选不改变整轮覆盖范围。
+
+调整共享代码时一并核对[折叠摘要](../../src/hivememory/engines/perception/fold_summary.py)、[旧进展维护](../../src/hivememory/patchouli/services/topic_maintenance.py)和 [Lab 回放](../../src/hivememory_lab/replay/short_term.py)的调用。旧材料仍按原有轮号、结局和过滤规则呈现，不把旧日志格式带入新写作契约。
+
+### 4.3 Patchouli 共用一份生成模型配置
+
+**话题系统和三层记忆的生成任务统一使用 `patchouli.llm`。** [组合根](../../src/hivememory/system/assembler.py)解析一次模型选择，向 Patchouli 注入共享的模型服务与基础请求参数。各项能力自行决定提示词、材料组织、输出格式与业务校验，无须为每层单设模型选择或模型管理组件。
+
+话题命名和进展写作共用一个无状态的 `TopicWriter`，各自管理在途工作。模型可用时话题可以命名，短期启用且模型可用时可以写进展。中期折叠策略只决定折叠摘要的写法。[现有装配](../../src/hivememory/patchouli/runtime/core.py)还用 `perception.engine.summary_writer.type` 同时控制命名和进展写作，解除这一依赖随第三阶段装配处理。本阶段不接回中期生成。
+
+### 4.4 第二阶段的交付与验收
+
+在隔离实例中组合[真实话题服务](../../tests/helpers/topics.py)、短期库和写作入口，使用可控的模型输出。无需启动感知扫描、队列或中期存储。
+
+- 写作路由的声明与绑定一起交付，隔离实例挂载这份绑定并经局部总线完成写作。[路由覆盖检查](../../tests/unit/patchouli/runtime/test_route_bindings.py)计入短期绑定，[正式实例的挂载检查](../../tests/unit/patchouli/runtime/test_core.py)仍验证本阶段原有的能力集合。第三阶段再把同一份绑定接入正式启停，同步更新挂载检查。
+- 在[材料渲染](../../tests/unit/engines/perception/test_material.py)和[写作者](../../tests/unit/engines/perception/test_topic_writer.py)核对已有进展与指定原文的边界。覆盖无用户消息、助手先发言、来源序号有间隔和中断的交互。核对普通交互的既有呈现与话题命名不变。
+- 在[加工链路](../../tests/integration/patchouli/test_topic_maintenance.py)中让 A 在池外开始写作，另在写作中换出 A 并交回第 14 轮。两种情况都能只写成第 9～13 轮。重启并重建话题索引后，第 2 条原样保留，第 3 条能独立核对五轮原文。取材失败、模型失败或正文为空时，覆盖仍止于 8。
+- 用同一话题标识、相同轮数且第 9～13 轮相同的两份时间线核对恢复行为。第 8 轮标识或末事件序号不符时拒绝接续。匹配时第 8 轮原文不进入提示词或新条目的覆盖范围。成功后重交原范围，核对返回的实际覆盖位置，目录仍只有三条。
+- 运行 `pytest tests/unit/engines/perception tests/unit/patchouli/runtime/test_route_bindings.py tests/unit/patchouli/runtime/test_core.py tests/integration/patchouli/test_topic_access_chain.py tests/integration/patchouli/test_topic_maintenance.py -q`。回退本阶段撤销写作入口、绑定与引擎改动，保留第一阶段的读写能力、已提交的进展和话题原文。
+
+## 5. 短期运行时与开关（第三阶段）
+
+评测 A 整理到第 8 轮后重启，短期库打不开。**话题系统仍应收下第 9～13 轮，短期写作明确报告存储故障。** 恢复原库并重启后，仍能读到第 2 条进展，从第 9 轮接着写。故障期间收到的原文无需重交，已有进展也无需重新生成。
+
+### 5.1 一个实例怎样装配短期记忆
+
+在 [Patchouli 配置](../../src/hivememory/config/patchouli.py)和[随附配置](../../configs/config.yaml)中增加以下两项。沿用[运行配置](../../src/hivememory/system/running_config.py)的重启生效规则，路径相对于实例数据根解析。更改路径只选择下次打开的库，不搬迁数据。
+
+```yaml
+patchouli:
+  short_term:
+    enabled: false
+    db_path: ".hivememory/short_term.db"
+```
+
+沿用 [Patchouli 的内部系统分工](../patchouli/README.md#2-为什么不再保留一个-librariancore)。启用时，`PatchouliRuntime` 为整个实例装配一个 `ShortTermRuntime`，实现在 `patchouli/short_term/runtime.py`。它管理短期库、按 `(WorkspaceIdentity, topic_id)` 登记的在途写作和关闭标记。无需为每个 Workspace 建运行时或维护一份 `ShortTermState`。写作在现有事件循环上执行，阻塞读写由存储实现移出事件循环，不另设短期专用线程。
+
+`ShortTermFamiliar` 在运行时保护下执行第 4 节的业务流程。其他 Familiar 只经局部总线请求写作，不持有短期运行时、任务或 Store。[定时扫描开关](../../src/hivememory/config/runtime.py)不影响显式写作，本次也不注册扫描。启用短期不启动中期生成、Qdrant、预检索或 Artifact 仓库，不改变中期存储的可用性返回值。
+
+按第 4.3 节构造一次 `TopicWriter`，分别交给话题命名和短期写作。解除 `summary_writer.type` 对写作者创建的限制，移除 `PatchouliConfig` 中馆长模式必须选择模型折叠的校验。保留已有的显式调用时限，未指定时沿用 60 秒。选择 `simple` 且配置了生成模型的实例也会开始调用模型命名话题，停用短期不会阻止命名。中期仍断开，不增加馆长对短期开关的校验。
+
+### 5.2 启动与故障隔离
+
+[`PatchouliSystem.start()`](../../src/hivememory/patchouli/system.py) 先启动话题运行时，再按配置尝试打开短期库，最后挂载[局部路由](../../src/hivememory/patchouli/runtime/route_bindings.py)和公共入口。写作路由始终有绑定，不可用时以 [`ResourceUnavailableError`](../../src/hivememory/core/errors/resources.py) 的 `details.reason` 说明原因，调用方无须探测路由或读取配置。
+
+| 启动条件 | 短期库与写作请求 |
 |---|---|
-| 启用短期，中期关闭 | 能给定范围写成进展，不把中期存储标为可用 |
-| 停用短期后重新启动 | 不打开短期库、不安排短期加工，保留已有条目与进度。话题继续接收交互 |
-| 重新启用 | 能读回原末端，从下一轮继续显式写作。停用期间新增的交互仍待整理 |
-| 启用后暂时无法读写 | 能区分停用、故障和正常但尚无条目。故障不推进覆盖位置，不改变原文接收结果 |
+| 关闭或未配置短期记忆 | 不构造短期运行时，不创建、打开或清理库文件。写作返回 `short_term_disabled` |
+| 已启用，短期库打开失败 | 释放部分打开的资源，保留故障文件，记录带原因和异常类型的启动错误。实例继续启动，本次运行拒绝短期操作，返回 `short_term_storage_unavailable` |
+| 已启用，库正常，`patchouli.llm` 显式设为 `null` | 短期库照常打开，已有条目可由 Store 核对。写作返回 `short_term_writer_unavailable`，新话题保留初始元信息 |
+| 已启用，库与写作者均可用 | 允许显式写作。正常空库从第 1 轮开始，已有条目的话题从其末条之后继续 |
 
-关闭时拒绝新工作，取消还在等待模型的写作并等待退出。已开始的存储提交等到有结果再关库，最后才关闭话题运行时。
+只隔离短期库打开时可识别的[存储错误](../../src/hivememory/core/errors/storage.py)，包括文件不可访问和数据库损坏。不得把原库清空、改名后重建或当作没有进展，也不自动修改开关、循环重试或触发补写。修复或恢复库后重启再核对。运行中单次读写失败按第 3、4 节处理，不能影响话题接收。话题库自身无法启动、装配错误和取消仍向上传播，退出前收好已打开的资源。
 
-### 4.2 给定范围写一条进展
+### 5.3 同题互斥与取消
 
-1. Patchouli 经局部总线显式提交 Workspace、话题、首末位置。短期运行时登记在途写作，读已有进展，确认起点紧接上次末端，再经话题局部路由取指定原文，核对归属、位置和连续性。
-2. 沿用[增量写作](../architecture/short-term-memory.md#43-写进展记录)的提示词和 [TopicWriter](../../src/hivememory/engines/perception/topic_writer.py)。把已有进展和本段 `TopicInteraction` 交给写作者。[材料渲染](../../src/hivememory/engines/perception/material.py)保留话题内原轮号、事件顺序与结局，允许首个事件并非用户请求。无须还原 `LogicalBlock`。模型只生成正文，调用期间不占用话题线程或数据库事务。
-3. 写回前复核用户处置，普通换出不阻止写回。用取材时固定的范围和原文标识构造新条目，以读取时的末端为预期值追加。即使写作期间追加了第 14 轮，第 3 条仍止于第 13 轮。只有提交成功才算写成。
-4. 指定范围无法完整处理、模型失败或正文不合格时，明确返回失败并保留原缺口。不自行缩短、拆成多条、跳过或重试。并发冲突或提交结果不明时先重读已写成的末条，不能把过期结果接到新的末端，也不盲目重调模型。失败和在途状态都不写入进展表。
+Store 能防止重复追加，两个请求仍可能为同一段材料各付一次模型费用。运行时在第一次异步等待前完成检查和登记，持有本次写作的任务直到退出。相同归属、相同话题已有写作时，无论范围是否相同都立即以 `short_term_busy` 拒绝后来的请求，不排队、不合并、不等待。不同话题、不同归属下的同名话题可以并行，话题命名不占用写作名额。成功、失败和取消都要解除登记。
 
-## 5. 独立验收与边界
+**以开始提交为界处理调用方取消和系统关闭。**
 
-在隔离实例中显式给定范围，使用可控的写作结果验证从局部取材到真实落库的链路。
+- 取材或等待模型期间可以取消。话题读取由话题运行时收尾。若短期库已把读写交给线程，取消异步等待后线程仍可能使用连接。存储实现须等实际操作结束才释放连接，不能只凭在途任务表已空就关库。尚未提交的正文可以放弃，不推进进度。
+- 开始提交后用 [`join_shielded`](../../src/hivememory/components/cancellation.py) 等提交及必要的结果核对结束，再解除同题登记并传播取消。调用方离开不撤回提交，后续重发按第 4.1 节处理。
 
-- 在[短期存储](../../tests/unit/memory_library/short_term/test_store.py)按端口契约核对空目录、同名话题跨 Workspace 隔离、按编号回查与批量覆盖位置。两个写入竞争同一末端时只允许一条成功。拒绝跳号、重叠和断档，失败后旧条目与进度一致。
-- 在[进展写作](../../tests/unit/engines/perception/test_topic_writer.py)和[加工链路](../../tests/integration/patchouli/test_topic_maintenance.py)核对 A 的第 3 条。写作期间换出 A 并交回第 14 轮，完成后重启并重建话题索引，第 2 条仍可读，第 3 条能独立查回第 9～13 轮，第 14 轮仍待整理。另让写作失败，确认覆盖位置仍为 8。
-- 分别在等待模型和已经开始落库时关闭运行时，核对重新打开后的末条与原文。单独回退时停用写作并保留短期库文件。话题的发现与取材仍可使用，原文无需回滚。
-- 依次启用、停用、重新启用。停用前整理到第 8 轮，停用期间收下第 9～13 轮。重启后直接核对覆盖位置仍为 8，显式指定第 9～13 轮，只新增一条进展。
+`PatchouliSystem.stop()` 先让短期运行时拒绝新工作（`shutting_down`），取消并等候在途写作按上述规则退出，确认没有存储操作仍在使用短期库后关库。随后关闭话题运行时，最后卸载路由。停用或开库失败的实例也能正常关闭。无需保存写作任务或提供任务查询。
 
-本次不决定历史积压的划批方式和自动触发时机，不实现候选追踪、等待队列或自动补写。前台句柄、Gateway 展示、进展滑窗、轮内切分、中期沉淀、运行中热切换、跨层开关和只暂停加工而保留阅读均在范围外。
+### 5.4 第三阶段的交付与验收
 
-## 阻塞问题
+- 在[配置](../../tests/unit/system/test_patchouli_config.py)与[装配](../../tests/unit/patchouli/runtime/test_core.py)中核对默认关闭、重启生效、共享模型与折叠选项解耦。分别验证短期停用时仍能命名、无模型时仍能打开短期库、短期可写时中期仍不可用。
+- 在[系统启停测试](../../tests/unit/patchouli/test_patchouli_system.py)中使用隔离目录和损坏的短期库，核对启动错误、局部拒绝原因、故障文件保留，以及话题仍能接收、回读、重启后核对重交。恢复原库后显式补齐缺口。另保留话题库启动失败会传出的验证。
+- 用可控的存储和模型等待点验证同题立即拒绝、跨题可并行、任务退出后能再次写作。取消正在等待读库的请求后立即关闭，核对底层操作结束前连接仍可用。分别在等待模型和已开始提交时关闭，重开后前者保留缺口，后者按实际提交结果接续。
+- 运行 `pytest tests/unit/system/test_patchouli_config.py tests/unit/system/test_running_config.py tests/unit/patchouli tests/integration/patchouli/test_topic_maintenance.py tests/unit/server/test_main.py -q`。停用并重启即可停止使用短期库。回退第三阶段提交时同时撤销新增配置及实例覆盖，保留库文件和前两阶段的成果，话题原文无需回退。
 
-没有。
+## 6. 整体验收与收尾
+
+在隔离实例中按配置启用短期，保持中期与扫描关闭。先写到第 8 轮，停用短期并重启，收下第 9～13 轮并换出 A。重新启用后，即使没有新交互，也能显式请求写第 3 条。等待模型期间交回第 14 轮，重启后核对前两条原样保留、第 3 条只覆盖 9～13、第 14 轮仍待整理。再以第 5 节的开库故障替代主动停用，核对同样的原文接收和恢复结果，以及两种不同的拒绝原因。
+
+**兼容与风险。** 旧话题日志不迁移。新库不能从原文等价重建，停用、开库失败和版本回退都须保留。独立存放后要防止用户明确清空所有记忆时只删掉原文却留下进展。第三阶段按既有[桌面端删除范围](../frontend/desktop-client.md#6-删除记忆数据)，仅在[已确认的离线清理入口](../../src/hivememory/server/__main__.py)纳入配置指定的短期数据库文件及其伴生文件，即使短期已停用也一样。用[临时目录测试](../../tests/unit/server/test_main.py)核对保留其他文件，不能递归删除数据库所在目录。
+
+**范围。** 启用短期后，只有 Patchouli 内部显式请求才会写进展。普通对话和 Import Bus 交回交互时不会自动生成进展。交互提交结果、公共路由、MTP 和 MCP 保持不变。本次不做历史积压划批、输入预算、候选追踪、自动触发、等待队列或自动补写。前台句柄、Gateway 展示、进展滑窗、轮内切分、中期沉淀、热切换、跨层开关和单独暂停加工也在范围外。
+
+**文档收尾。** 按[晋升门禁](../DOCUMENTATION.md#27-开发分支设计稿晋升门禁)核对 `updates` 中的文档。短期记忆说明进展与写作，记忆存储层说明条目与恢复，Patchouli 说明运行时与局部能力。同步感知边界、配置与启停说明，注明命名行为变化及故障时仍可用的能力。核对开发线入口和桌面清理说明，按实际交付调整路线图、索引与依赖，删除计划。
