@@ -12,11 +12,11 @@ last_reviewed: 2026-12-17
 
 ## 实施中（`active`）
 
-当前没有。
+- [话题系统读取契约的收束与增量发现](./topic-timeline-incremental-read.md) | 按范围查话题概况、按位置读原文。前台组合候选与近期上下文，后台可发现池外新增
 
 ## 已成型（`planned`）
 
-- [话题系统读取契约的收束与增量发现](./topic-timeline-incremental-read.md) | 按范围查话题概况、按位置读原文。前台组合候选与近期上下文，后台可发现池外新增
+当前没有。
 
 ## 未成型（`draft`）
 
