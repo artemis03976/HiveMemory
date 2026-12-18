@@ -1,5 +1,5 @@
 ---
-title: 话题时间线的增量发现与范围读取
+title: 话题系统读取契约的收束与增量发现
 status: planned
 owner: patchouli
 scope: topic-timeline-incremental-read
@@ -15,65 +15,129 @@ code_paths:
   - src/hivememory/patchouli/services/topics.py
   - src/hivememory/patchouli/contracts/local_routes.py
   - src/hivememory/patchouli/runtime/route_bindings.py
+  - src/hivememory/patchouli/application/topic_management_service.py
+  - src/hivememory/patchouli/contracts/public_routes.py
+  - src/hivememory/gateway/context.py
+  - src/hivememory_lab/replay/topics.py
 related_contracts:
   - docs/patchouli/README.md
   - docs/patchouli/memory-library.md
+  - docs/contracts/routes-and-events.md
   - docs/components/runtime-and-bus.md
 last_reviewed: 2026-12-17
 ---
 
-# 话题时间线的增量发现与范围读取
+# 话题系统读取契约的收束与增量发现
 
-## 1. 池外话题又收到一轮，怎样找到它
+## 1. 同一份话题历史，几个读者各取哪一段
 
-评测 A 的第 13 轮已经确定归属。用户转去处理 B～F，A 被换出话题池，这时第 13 轮才交回。重启后用户没有再访问这个 Workspace。后台需要知道 A 收到了哪些新交互，还要能核对第 9～13 轮的工具输出。等到真正取材时，A 可能已有第 14 轮。
+评测 A 的第 13 轮已经确认归属。用户转去处理 B～F，A 被换出话题池，第 13 轮才交回。重启后用户没有再访问这个 Workspace。几种读取都要能成立。
 
-**按 Workspace 内的追加顺序发现变化，按话题内的固定位置回读原文。** 第一次检查可以找到从未访问过的库和池外话题。随后只看新增交互的索引，确定要读哪一段后再取原文。两种读取都不改变话题池。
+| 读者 | 想知道什么 | 取材范围 |
+|---|---|---|
+| Gateway 准备路由 | 此刻有哪些候选，分别在谈什么 | 话题池中的概况，以及每个非空候选的最后一轮 |
+| Gateway 已选中话题 | 最近几轮说了什么 | 指定话题的元信息与最近 N 轮 |
+| 后台检查新增材料 | 即使 A 一直在池外，它是否又收到交互 | 首次核对全部概况，随后只取有交互追加的话题概况 |
+| 已知 A 整理到第 8 轮的读者 | 第 9～13 轮的工具输出是什么 | 固定回读这五轮，即使读取前又收到了第 14 轮 |
+
+**话题系统回答归属、话题概况和指定范围的原文。使用方决定查哪些话题、取哪几轮、怎样组织结果。** 枚举已有话题库另属运行时管理。只开话题系统就能完成以上读取，查询不改变话题池。
 
 ### 1.1 当前状态与缺口
 
-按 2026-12-17 的开发分支提交 `666f83fb` 核对。
+按 2026-12-17 的开发分支提交 `3b8a953e` 核对。
 
-- [话题运行时](../../src/hivememory/patchouli/topics/runtime.py)按完整 Workspace 归属定位目录，首次访问才打开。仅列出内存中的状态会漏掉重启后无人访问的库，还可能把只查询过、从未建库的 Workspace 算进去。
-- [话题库](../../src/hivememory/memory_library/topics/store.py)已有 `list_topics()` 和按位置读取的 `read()`。[索引](../../src/hivememory/memory_library/topics/index.py)能查已知交互和话题内的连续位置，保存了每条交互在原始文件中的偏移。还缺从某一条交互之后按全库追加顺序取下一页的查询。
-- [已装配的局部路由](../../src/hivememory/patchouli/runtime/route_bindings.py)可以查归属、列出池内候选、读最近若干轮。A 不在候选中。即使知道它的标识，追加第 14 轮后再取最近五轮也只能拿到第 10～14 轮。
+- [TopicStore](../../src/hivememory/memory_library/topics/store.py) 已有 `get_topic`、`list_topics` 和按位置读取的 `read`。[索引](../../src/hivememory/memory_library/topics/index.py)保存每轮在文件中的偏移，尚不能从某一轮之后分页找出有新增的话题。[运行时](../../src/hivememory/patchouli/topics/runtime.py)按需打开库，仅查看已打开的状态会漏掉重启后无人访问的库。
+- [TopicFamiliar](../../src/hivememory/patchouli/services/topics.py) 的 `list_active_topics` 负责过滤空话题、提取末轮节选和组装 `TopicSnapshot`，`get_recent_interactions` 负责从末轮倒推最近 N 轮、组装 `TopicRecentInteractions`。[应用服务](../../src/hivememory/patchouli/application/topic_management_service.py)再经局部总线请求这两种成品。
+- 现有局部读取已经限定了用途。候选列表里没有 A，最近五轮在 A14 追加后变成 A10～A14。给每一种新读法再加专用路由，会让话题使魔持续承担各个调用方的取材和展示规则。
 
 ### 1.2 交付边界
 
-交付 Patchouli 内部的四项查询。以真实话题库和局部总线完成验收，短期、中期及长期记忆均可关闭。沿用[交互归属与话题池](../patchouli/README.md#34-话题时间线上的交互归属与话题池)和[话题时间线](../patchouli/memory-library.md#16-话题时间线独立保存的交互原文)的写入契约。
+在一个 PR 内收束 Patchouli 的话题局部路由，补齐库枚举、增量发现和固定范围回读。保留[公开话题契约](../contracts/routes-and-events.md#24-patchouli-tasks--profiles--topics--readiness)、[交互归属与话题池](../patchouli/README.md#34-话题时间线上的交互归属与话题池)、原文格式、异步命名及交互提交的成功条件。
 
-不改变交互提交的成功条件、路由、命名、换入换出或 Gateway 的最近若干轮读取。不新增公共路由、事件、前台历史查询或句柄权限。不实现感知扫描、加工进度、短期库、写作、历史导入、分卷或坏轮次隔离。
+不开放新的 HTTP、MCP 或跨子系统读取权限，不改变前台句柄的可见范围。不接入感知扫描、短期库、进展写作或中期生成。历史导入、语义检索、分卷、坏轮次隔离和旧记忆路由的整体清理均在范围外。
 
-## 2. 一次完整的回查
+## 2. 话题系统提供六项局部能力
 
-第一次检查时，后台枚举话题库，逐库取得各话题的末轮和本库最后追加的交互标识。如果重启前已经收下 A 的第 13 轮，第一次核对概况就能发现它，无须再等一轮交互。
+[PatchouliLocalRoutes](../../src/hivememory/patchouli/contracts/local_routes.py) 中实际装配的话题路由如下。两个写入入口和归属查询保持原样。其余三项分别负责枚举库、查概况和读原文。
 
-再看重启和追加交错的情形。假设取得概况时 A 只到第 10 轮，后台手里的工作做到第 8 轮。第 9、10 轮已经包含在概况里，不能只等下一页新增。
+| 局部路由 | 路由常量 | `TopicFamiliar` 方法 | 结果 |
+|---|---|---|---|
+| `topic.prepare` | `TOPIC_PREPARE` | `prepare_topic` | 确认归属，必要时建立空话题，返回真实话题标识 |
+| `topic.receive_interaction` | `TOPIC_RECEIVE_INTERACTION` | `receive_interaction` | 追加或核对重交，返回 `InteractionSubmitResult` |
+| `topic.of_interaction` | `TOPIC_OF_INTERACTION` | `topic_of_interaction` | 已确认或已写成的归属，未知时为空 |
+| `topic.list_workspaces` | `TOPIC_LIST_WORKSPACES` | `list_workspaces` | 本实例已建话题库的完整 `WorkspaceIdentity` 元组 |
+| `topic.list_overviews` | `TOPIC_LIST_OVERVIEWS` | `list_topic_overviews` | 一组 `TopicOverview` 和本次检查到的交互标识 |
+| `topic.read_interactions` | `TOPIC_READ_INTERACTIONS` | `read_interactions` | 指定范围内完整的 `TopicInteraction` 序列 |
 
-核对期间依次追加 A11、A12、B4、A13。以取得概况时的末端为起点，每页读两条。
+只有枚举库不带目标 Workspace。其余操作均显式接收 `belong_to: WorkspaceIdentity`，所有标识只在目标库内解析。局部总线交付不可变的领域值，索引行、文件偏移、可变状态和存储句柄都留在话题系统内部。归属查询还要查本进程中已确认、尚未交付的登记。这时能查到所属话题，时间线上还没有这轮的位置，增量也不会提前出现。
 
-| 读取 | 返回 | 下一次从哪里继续 |
-|---|---|---|
-| 第一页 | A11、A12 | A12 的交互标识 |
-| 第二页 | B4、A13 | A13 的交互标识 |
-| 第三页 | 空 | 仍从 A13 之后检查 |
+[局部绑定表](../../src/hivememory/patchouli/runtime/route_bindings.py)、`PatchouliLocalRoutes.ALL`、实际处理方法及调用方一起切换。撤下局部 `topic.list_active` 和 `topic.get_recent_interactions`，不保留兼容别名，不挂回读取旧 `TopicData` 的 `topic.get`。公开的 `patchouli.public.topic.list_active` 和 `patchouli.public.topic.get_data` 继续提供服务。
 
-这里用 A11 表示 A 的第 11 轮。真实起点用交互标识，话题内的位置不能跨话题比较。后台由此知道 A 到了第 13 轮、B 到了第 4 轮。现在明确指定 A 的第 9～13 轮，即使回读之前又追加了 A14，也只返回原定的五轮。A14 留在下一次增量中。
+## 3. 按范围查概况，用位置读原文
 
-## 3. 局部读取契约
+### 3.1 `topic.list_overviews` 的四种范围
 
-在 [PatchouliLocalRoutes](../../src/hivememory/patchouli/contracts/local_routes.py) 声明下列类型化路由并加入 `ALL`，由 `build_patchouli_route_bindings` 绑定到 [TopicFamiliar](../../src/hivememory/patchouli/services/topics.py)。局部调用方经 `PatchouliBus` 请求。除枚举外，每次都显式传入 `belong_to: WorkspaceIdentity`，所有标识只在该库内解析。查询不接收工作 actor、授权快照或观测标签。
+复用现有不可变的 `TopicOverview`。它包含 `topic`（身份、归属、建立时间、标题和摘要）、`interaction_count`、`last_received_at` 和已有的命名标记 `named`。将这一个值类型移到[话题模型](../../src/hivememory/core/models/topic.py)，存储、话题状态、局部契约和[回放工具](../../src/hivememory_lab/replay/topics.py)共用同一定义。无需另建概况摘要或逐条变化的传输模型。
 
-| 局部路由 | 其余输入 | 一次成功的返回值 |
-|---|---|---|
-| `TOPIC_LIST_WORKSPACES` · `topic.list_workspaces` | 无 | 已建话题库的完整 `WorkspaceIdentity` 元组，每库一次，不承诺顺序 |
-| `TOPIC_GET_WORKSPACE_OVERVIEW` · `topic.get_workspace_overview` | 无 | 一对值，依次为最后追加的交互标识（可为空）、按建题顺序排列的全部话题概况元组 |
-| `TOPIC_LIST_INTERACTION_CHANGES` · `topic.list_interaction_changes` | `after_interaction_id: str \| None`、`limit: int` | 起点之后至多 `limit` 条新增交互的元组，按本库追加顺序排列 |
-| `TOPIC_READ_INTERACTIONS` · `topic.read_interactions` | `topic_id: str`、`first: int`、`last: int` | 从 `first` 到 `last` 的完整 `TopicInteraction` 元组，按话题内位置递增，含两端 |
+调用方通过 `selection` 显式选择一个范围，随范围提供所需参数。返回值统一为 `(overviews, cursor)`，前者是概况元组，后者是用于接续发现的本库交互标识或 `None`。游标属于整次查询，与各话题的位置分开。
 
-概况只交付 `topic_id`、`interaction_count` 和 `last_received_at`。增量每条只交付 `interaction_id`、`topic_id`、`position` 和 `received_at`。在[话题模型](../../src/hivememory/core/models/topic.py)中用两个不可变的值 `TopicHead` 和 `TopicInteractionChange` 表达这两种结果。完整原文直接沿用 `TopicInteraction`，保留来源会话、参与者、事件原序号、结局和附件引用。存储行、文件偏移、可变话题状态和完整 `TopicData` 均不穿过总线。
+| 范围 | 从哪里取 | 概况顺序 | 游标 |
+|---|---|---|---|
+| `pool` | 按话题池中的标识取概况，包含空话题 | 最近访问在前 | `None` |
+| `by_id` | 给定 `topic_id`，直接查指定话题，池外也可查 | 零条或一条 | `None` |
+| `all` | 全部已建立的话题，包含空话题 | 建立顺序 | 同一次读取时全库最后追加的交互标识，无交互时为 `None` |
+| `changed` | 给定 `after_interaction_id` 和正整数 `limit`，只查本页内收到新交互的话题 | 各话题在本页最后一次追加的先后 | 本页最后一条实际追加的交互标识，空页沿用起点 |
 
-### 3.1 找到实际建过库的 Workspace
+范围互斥，缺少必需参数、混用其他范围的条件或 `limit` 非正均按 `ValueError` 拒绝。池内和指定标识读取直接使用 [TopicState](../../src/hivememory/patchouli/topics/state.py) 的 `recent_topic_ids`、`get_topic`，不先列全库。全部概况在同一次话题线程操作中先取交互末端，再调 `TopicStore.list_topics()`。取完概况后新追加的内容从该末端之后接续。
+
+空话题的轮数为 0，末轮时间为 `None`。无库时查询不建库，通常返回空概况。指定话题不存在时也返回空概况。增量指定了非空起点却找不到该交互时，按下节报错。
+
+### 3.2 增量先按交互分页，再按话题合并
+
+假设全库核对时 A 到了第 10 轮，随后依次追加 A11、A12、B4、A13。这里用 A11 表示 A 的第 11 轮，实际游标使用该轮交互标识。每页最多检查三条追加记录。
+
+| 请求 | 本页覆盖的追加 | 交付的概况 | 返回游标 |
+|---|---|---|---|
+| 从全库核对的末端开始 | A11、A12、B4 | A 到 12，B 到 4 | B4 的交互标识 |
+| 从 B4 之后继续 | A13 | A 到 13 | A13 的交互标识 |
+| 从 A13 之后继续，暂无新增 | 无 | 空 | 仍为 A13 的交互标识 |
+
+**第一页只有两个话题，仍然需要翻页。即使 A13 已经在库里，第一页的 A 也只到第 12 轮。** 返回整库最新轮数会提前越过本页边界。用合并后的话题数判断结束则会漏掉第二页。
+
+1. 起点为 `None` 时从本库第一条交互开始。否则用 `TopicIndex.interaction` 查起点行。未知标识、仅在别库出现、只确认而未写成时均返回 `ResourceNotFoundError`。调用方可以重新核对全库概况和自身进度。
+2. 按 `record_offset` 严格大于起点、偏移量升序取至多 `limit` 条交互索引行。固定本页最后一行的交互标识，再按话题保留页内最后一行。`interaction_count` 取这行的 `position`，`last_received_at` 取**这行**的首次接收时间。时钟相同或回拨不改变顺序。
+3. 只为本页命中的话题取当前元信息。标题、摘要和命名标记反映查询时的状态，不承诺还原游标时刻的旧标题。建空话题、确认归属、重交、改名、换入换出和回查都不产生交互增量。
+4. 调用方登记完整页后才能用返回游标继续。一直读到空页，失败从原起点重读。重读可再次见到同一话题，按位置核对即可。话题库不保存读者进度。`indexed_offset` 还包括建题和元信息更新，只服务于存储恢复。
+
+### 3.3 `topic.read_interactions` 只读明确指定的整轮范围
+
+每段由 `(topic_id, first, last)` 给出，位置从 1 起，两端都包含。局部方法接收同一 Workspace 下的非空范围元组 `ranges`。单段用 `(("A", 9, 13),)`，多个候选的末轮用 `(("A", 13, 13), ("B", 4, 4))`。一次请求只交给话题线程一次，按输入段顺序、段内位置递增返回扁平的 `tuple[TopicInteraction, ...]`。每轮自带话题和位置，无须再包装一层快照。
+
+逐段经 `TopicState.read` 复用 `TopicStore.read` 的连续性与原文校验，保留原始标识、来源会话、参与者、事件序号、结局和附件引用。未知话题返回 `ResourceNotFoundError`，空请求、倒序、零起点和越界按 `ValueError` 拒绝。空话题没有合法的非空范围。索引不符时沿用重建后重读一次的规则，仍失败则报告存储错误。任一段失败都不交付部分结果，不自动截短或追到最新。
+
+## 4. 使用方怎样组合结果
+
+[TopicManagementService](../../src/hivememory/patchouli/application/topic_management_service.py) 保留 `IdentityScope` 检查，取出目标归属后只经 `PatchouliBus` 请求。应用服务负责现有公开返回值的组装，不持有使魔、运行时或 Store。后台读者可经同一组局部查询自行取材，不经过前台快照。
+
+### 4.1 池内候选与管理页
+
+公开 `patchouli.public.topic.list_active` 先查 `pool`，按 `include_empty` 过滤并保持最近访问在前。为每个非空话题取概况中的末轮位置 `n`，把全部 `(topic_id, n, n)` 合成一次范围读取。无须取原文时省去第二次请求。池里有五个候选也至多交给话题线程两次。
+
+应用服务沿用当前 `TopicSnapshot` 的组装规则。保留末轮用户消息、助手回复、展示节选、原轮号、所用模型和更新时间，兼容没有用户请求的首轮。空话题没有末轮，展示时间取建立时间。来自记忆加工的字段继续为 `None`。局部查询固定按最近访问排序，原有的 `include_empty` 由应用服务处理，移除仅在局部使用的 `sort_by_recency`。
+
+### 4.2 选中话题的近期上下文
+
+公开 `patchouli.public.topic.get_data` 先查 `by_id`。不存在或返回归属不符时仍返回 `None`，不读原文。空话题或 `recent_limit ≤ 0` 时只交付元信息和空交互序列。否则以概况中的 `n` 为末端，读取 `max(1, n - recent_limit + 1)` 至 `n`，组装原有的 `TopicRecentInteractions`。池外话题仍可按已知标识读取。[Gateway 的两次公开调用](../../src/hivememory/gateway/context.py)及管理页的数据结构都保持不变。
+
+**一次公开读取以取得概况时的事实为准。** 两次请求之间即使有换出、命名或追加，也保留第一次返回的成员、顺序、标题和位置。原文只追加，按固定位置读取就能与概况对齐。第二次请求被拒或取材失败时按现有错误语义失败，不返回缺少末轮的快照，也不重新查询后扩大范围。
+
+### 4.3 后台核对
+
+重启后枚举已有话题库，逐库取 `all`。即使没有新请求，也能从概况发现池外的 A 已经到了第 13 轮。若核对时 A 只到第 10 轮，随后按 `changed` 接续第 3.2 节的两页即可。读者自己知道只整理到第 8 轮，所以还要取回初次核对时就已存在的第 9、10 轮。最终取 A9～A13，后来追加的 A14 留给下一次检查。这里验证查询可以组合，不启动定时任务，也不要求有短期库。
+
+## 5. 运行、存储与兼容
+
+### 5.1 `topic.list_workspaces` 只列实际建过的库
 
 [TopicRuntime](../../src/hivememory/patchouli/topics/runtime.py) 在本次启动后第一次收到枚举请求时，在话题线程上检查话题根目录。根目录尚不存在时返回空。检查目录名为 32 位小写十六进制摘要或含有 `records.jsonl` 的直接子目录，避免把缺失原文或被错误改名的库漏掉。沿用启动时对旧版根目录日志的拒绝规则。
 
@@ -83,64 +147,49 @@ last_reviewed: 2026-12-17
 
 目录残缺、首条记录无效或读取失败时报告 `StorageReadError`，归属不符时报告 `WorkspaceMismatchError`，锁被占用时沿用 `ResourceUnavailableError`。本次枚举失败，不缓存残缺的清单，不以空库覆盖。已经知道归属的其他库仍能单独查询。诊断只含目录标识、阶段和原因，不记录原文。
 
-### 3.2 在同一个时刻取得末端和概况
+### 5.2 并发与成本
 
-每个 Workspace 只交给话题线程一次操作。先按 `record_offset` 倒序取最后一条交互的标识，再用 `TopicStore.list_topics()` 读全部概况。两步之间没有其他确认或追加。调用方拿到结果再做核对，期间发生的追加可从这个末端继续发现。不同 Workspace 各有自己的末端。
-
-末端只计已写成的交互。尚未建库时返回空末端和空概况，不建库。只有空话题时末端仍为空，每个空话题的轮数为 0、末轮时间为空。有交互时取位置最大的那轮的首次接收时间，时钟回拨也不改用最大时间。`indexed_offset` 包含建题和元信息更新，只服务于索引恢复。
-
-### 3.3 按追加顺序翻页
-
-在 `TopicStore` 的现有读取与恢复路径里，先用 `TopicIndex.interaction` 查起点行，按 `record_offset > 起点偏移`、偏移量升序和 `LIMIT` 取下一页。`None` 从本库第一条交互开始。`limit` 必须为正，非正值按 `ValueError` 拒绝。指定的标识在本库不存在时返回 `ResourceNotFoundError`，包括尚未建库、只有归属确认或标识只在别处存在的情形。不得静默从头开始或返回空页。
-
-- 追加顺序取自文件，同一时刻的交互也能严格排序。建空话题、确认归属、重交、改名、换入换出和回查都不会产生增量。
-- 健康库打开后，概况和翻页只读索引，不经会加载正文的 `TopicStore.lookup`。空页或不足一页只表示这次查询已经到达当时的末尾。
-- 调用方处理完整页后才用末条交互标识接续。空页保持原位，失败可以从同一起点重读。找不到起点时重新核对该库的概况与自身进度。话题系统不保存读者进度，也不对多次调用承诺同一快照。
-
-### 3.4 按位置回读
-
-经 [TopicState.read](../../src/hivememory/patchouli/topics/state.py) 调用 `TopicStore.read`。两端必填且满足 `1 ≤ first ≤ last ≤ 话题轮数`。未知话题返回 `ResourceNotFoundError`，空话题没有合法非空范围，倒序、零起点或越界按 `ValueError` 拒绝。沿用逐轮连续性与原文核对，校验交互标识、话题、位置和首次接收时间。索引不符时按现有机制重建后重读一次，仍失败则报告存储错误。整段成功才交付，不截短、不跳轮、不自动追到最新。
-
-## 4. 运行和存储边界
-
-**线程与关闭。** 三项单库查询都走 `TopicRuntime.run`。枚举没有目标 Workspace，复用同一线程的有界交接与完成登记，直接提交根目录操作，不制造占位身份。四项都遵守外部查询的准入规则。满额或关闭时按 `ResourceUnavailableError` 拒绝，分别沿用 `capacity_rejected` 和 `shutting_down`。调用方超时或取消只结束等待，取消照常向上传播。操作结束才释放名额，关库前等待已交出的操作。纯读不调用确认、访问刷新、命名或建题通知。
+**线程与关闭。** 单库读取走 `TopicRuntime.run`。枚举复用同一线程的有界交接与完成登记，直接提交根目录操作，不制造占位身份。所有查询遵守外部查询的准入规则。满额或关闭时按 `ResourceUnavailableError` 拒绝，沿用 `capacity_rejected` 和 `shutting_down`。调用方取消或超时只结束等待，取消照常传播。操作结束才释放名额，关库前等已交出的操作。纯读不确认归属、不刷新访问、不换入、不触发命名或建题通知。
 
 **索引兼容。** 在 `topics.db` 的 `interactions(record_offset)` 上增加普通索引，服务末端定位与顺序翻页。新建和重建时一并创建。已有可信的第 2 版索引打开时以 `CREATE INDEX IF NOT EXISTS` 原地补齐，不升格式版本，不因缺少辅助索引触发重建。补建出错走已有存储错误路径，不吞掉 I/O 错误。`records.jsonl` 的记录、顺序和格式不变，偏移量只在存储内部使用。真正丢失或重建索引时，仍按原规则从原文恢复，近期话题表可能为空。原标识和范围仍然有效。
 
-**成本与限制。** 首次枚举需逐库读首条记录，首次概况要遍历本库话题，旧库补索引也有一次性成本。这些操作和大段回读会占用话题线程。逐库分别请求，增量按页取，日常轮询不反复扫盘或重列全库。验收时区分冷启动和健康库的日常读取，检查查询路径与实际读取的原文字节，避免用耗时阈值替代正确性验证。
+**成本与限制。** 首次枚举需逐库读首条记录，首次概况要遍历本库话题，旧库补索引也有一次性成本。这些操作和大段回读会占用话题线程。逐库分别请求，增量按页取，日常轮询不反复扫盘或重列全库。验收时区分冷启动和健康库的日常读取，核对查询路径与实际读取的原文字节。
 
-## 5. 分阶段实施与验收
+健康库打开后，各范围的概况都只查索引。固定范围只读所指原文。公开读取从一次线程交接变为至多两次，第二次也可能遇到容量限制。通过批量回读控制交接次数，不为每个候选单独发请求，也不为拼装前台结果长期占用线程。
 
-两阶段在同一 PR 内独立提交。每阶段验证后交 owner 验收，通过再继续。测试扩展各自归属层的现有文件。
+## 6. 分阶段实施与验收
 
-### 阶段一，话题库可从交互标识接续读取
+两阶段在同一 PR 内独立提交。每阶段验证后交 owner 验收，通过再继续。测试扩展归属层的现有文件。
 
-改动限于话题库、读取结果模型与对应测试。交付首条归属读取、末端与增量查询、索引创建和兼容。复用已有概况与闭区间回读。此时生产路由和接收链路保持原状。
+### 阶段一，话题库能按追加位置返回增量概况
 
-- 在[索引与存储单测](../../tests/unit/memory_library/topics/)验证交错追加、同秒和时钟回拨、缺失起点、空库与页边界。核对稳定读取只查索引，范围读取只取指定的记录。
-- 在[真实库集成测试](../../tests/integration/memory_library/topics/test_store.py)用已有近期顺序的旧索引打开并补建，核对顺序和原文不变。另行重建索引，再从同一标识继续，得到相同后缀与范围。核对错误目录不被初始化或覆盖。
-- 运行 `pytest -q tests/unit/memory_library/topics tests/integration/memory_library/topics`。撤销本阶段提交即可退回旧读取。新增辅助索引可原样保留，旧代码仍能打开，无须还原数据。
+交付共用的概况模型、首条建题记录的归属读取、全库交互末端、分页合并及索引兼容。同步概况类型的现有引用与回放工具。复用现有单题、全库和闭区间回读。此时仍由原有局部路由服务前台。
 
-### 阶段二，Patchouli 可经局部总线完成回查
+- 在[索引与存储单测](../../tests/unit/memory_library/topics/)核对跨页重复话题、同秒与时钟回拨、空库、起点失效、元信息更新。重点验证同页多轮合为一条概况、早一页不借用后一页的末轮、合并后不足页长仍可继续。
+- 在[真实库集成测试](../../tests/integration/memory_library/topics/test_store.py)验证补建索引不改变原文与池顺序。另行重建后从原标识取得相同的分页位置和原文。核对正常概况查询不读正文、范围回读只读指定记录，残缺目录不被覆盖。
+- 运行 `pytest -q tests/unit/memory_library/topics tests/integration/memory_library/topics tests/integration/hivememory_lab/replay/test_topics.py`。撤销本阶段提交即可退回旧读取。多出的辅助索引可留在原处，旧代码仍能打开，无须还原数据。
 
-接入运行时枚举、单库操作、话题使魔和四条局部路由，同步声明、绑定、装配检查与测试。中期、短期、命名模型和外部服务都不作为验收前提。
+### 阶段二，局部读取收束，公开读法保持兼容
 
-- 在[运行时](../../tests/unit/patchouli/topics/test_runtime.py)核对未访问库、空状态、首轮建库、枚举失败后重查、并发追加、满额拒绝、调用方离开和关库。用可控的线程交接验证先后，不靠固定等待。
-- 在[话题使魔](../../tests/unit/patchouli/services/test_topics.py)与[路由装配](../../tests/unit/patchouli/runtime/)核对读前读后池成员、访问顺序与新交互归属均不变。让两个 Workspace 使用同一交互标识，验证各自只读到自己的材料。
-- 在[话题访问链路](../../tests/integration/patchouli/test_topic_access_chain.py)中用 [`open_topic_services`](../../tests/helpers/topics.py) 和真实局部总线走完第 2 节。包括重启后无前台请求、概况返回后追加、翻页中重交与改名、原定范围之外又有新交互。核对末端、具体标识、事件顺序及附件引用。用[交互重发场景](../../tests/integration/patchouli/test_workspace_interaction_retry.py)复查首次归属和接收结果。
+在同一阶段完成运行时枚举、使魔、局部声明与绑定、应用服务组装、所有局部调用方及测试迁移。公开路由及调用方继续按原签名读取。验收不依赖命名模型、短期库、中期记忆或外部服务。
+
+- [运行时](../../tests/unit/patchouli/topics/test_runtime.py)与[话题使魔](../../tests/unit/patchouli/services/test_topics.py)核对冷启动、运行中新库、空状态、枚举失败后重查、单库隔离、拒绝、取消与关闭。用可控交接制造并发，不靠固定等待。
+- 将旧使魔测试中关于候选、节选、空话题和最近 N 轮的断言移到[应用服务](../../tests/unit/patchouli/application/test_topic_management_service.py)及[真实话题访问链路](../../tests/integration/patchouli/test_topic_access_chain.py)。用 [`open_topic_services`](../../tests/helpers/topics.py) 走通第 4 节，核对两次读取之间出现追加、换出和改名时的结果，以及批中一段失败、越域、缺失、读取不改变池顺序等边界。
+- [装配测试](../../tests/unit/patchouli/runtime/)覆盖实际挂载的六项话题能力。同步[访问边界测试的局部绑定](../../tests/integration/workspace/test_application_access_boundary.py)，清理[系统验收夹具](../../tests/e2e/system/conftest.py)里对旧局部列表的引用。用[交互重发场景](../../tests/integration/patchouli/test_workspace_interaction_retry.py)复查首次归属和接收结果。
 
 ```bash
-pytest -q tests/unit/patchouli/topics tests/unit/patchouli/services/test_topics.py tests/unit/patchouli/runtime
+pytest -q tests/unit/patchouli/topics tests/unit/patchouli/services/test_topics.py tests/unit/patchouli/runtime tests/unit/patchouli/application/test_topic_management_service.py tests/unit/patchouli/test_patchouli_system.py
 pytest -q tests/integration/patchouli/test_topic_access_chain.py tests/integration/patchouli/test_bus_route_arguments.py tests/integration/patchouli/test_workspace_interaction_retry.py
+pytest -q tests/unit/gateway/test_context_provider.py tests/unit/server/routers/test_topics.py tests/integration/workspace/test_application_access_boundary.py tests/integration/system/test_import_bus_submission.py
 uv run --no-sync mypy --warn-unused-ignores src scripts/typecheck_bus_routes.py
 ```
 
-提交 `666f83fb` 的全量类型检查已有两处报错。[Workspace 前台读取](../../src/hivememory/workspace/capability/backing.py)调用[公开话题路由](../../src/hivememory/patchouli/contracts/public_routes.py)时缺少 `recent_limit`，返回类型仍按 `TopicData` 声明。实施前后都运行上面的检查，单列既有报错，新增的局部路由、绑定与调用必须通过类型检查。不为消除前台报错扩大本次读取范围或放宽类型。
+提交 `3b8a953e` 有两项既有检查缺口。全量类型检查在 [Workspace 话题句柄读取](../../src/hivememory/workspace/capability/backing.py)报告缺少 `recent_limit` 和返回类型仍为 `TopicData` 两处错误。`pytest --collect-only tests/e2e/system` 因夹具导入已移除的 `InteractionSubmissionQueue` 而失败。实施前后单列基线差异，局部读取与应用服务迁移不得新增错误，不借此恢复交互队列或扩大前台权限。
 
-撤销本阶段提交可回到仅有存储能力的验收点。已写成的交互、话题归属和原存储接口保留。无需删除索引或重写原文。
+整体撤销本阶段提交即可恢复原局部路由、使魔和应用服务。已验收的存储能力保留，原文与话题归属无需回滚。
 
-## 6. 整体验收与收尾
+## 7. 整体验收与收尾
 
-组合后重跑两阶段检查。只给定话题根目录，能从冷启动发现池外的 A，按交互标识读完四条增量，在 A14 到来后仍精确读出 A9～A13。再重启，重发 A13 仍只得到首次归属，既有读取与本次查询都不改变池顺序。
+组合后重跑两阶段检查。用同一隔离库验证前台候选、选中话题近期上下文、重启后发现池外 A、按页发现变化和 A14 到来后精确回读 A9～A13。再重启，重发 A13 仍只得到首次归属。增加无关历史时，池内读取量只随候选和末轮材料变化，日常增量只检查起点之后的索引。
 
-通过[晋升门禁](../DOCUMENTATION.md#27-开发分支设计稿晋升门禁)后，在 [Patchouli](../patchouli/README.md) 补齐局部读取、线程交接和实际装配的能力，在[记忆存储层](../patchouli/memory-library.md)说明增量顺序、范围核对及旧索引兼容。复查公开契约与调用方保持不变。按 [Plans 规则](./README.md#离开本目录)更新依赖、索引和路线图，登记收尾并移除本计划。
+通过[晋升门禁](../DOCUMENTATION.md#27-开发分支设计稿晋升门禁)后，在 [Patchouli](../patchouli/README.md) 说明六项局部能力、应用服务的组合读取与线程交接，在[记忆存储层](../patchouli/memory-library.md)说明概况、游标、批量取材依据与旧索引兼容。复查公开契约及帮助文档保持有效。按 [Plans 规则](./README.md#离开本目录)更新依赖、索引和路线图，登记收尾并移除本计划。

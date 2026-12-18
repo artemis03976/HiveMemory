@@ -16,7 +16,7 @@ last_reviewed: 2026-12-17
 
 ## 已成型（`planned`）
 
-- [话题时间线的增量发现与范围读取](./topic-timeline-incremental-read.md) | 重启后找到池外话题，按追加顺序发现新交互，按固定位置核对原文
+- [话题系统读取契约的收束与增量发现](./topic-timeline-incremental-read.md) | 按范围查话题概况、按位置读原文。前台组合候选与近期上下文，后台可发现池外新增
 
 ## 未成型（`draft`）
 
