@@ -6,19 +6,19 @@ scope: topic-store-first-build-leaves-unopenable-directory
 code_paths:
   - src/hivememory/memory_library/topics/store.py
   - src/hivememory/memory_library/topics/records.py
-  - src/hivememory/patchouli/topics/runtime.py
+  - src/hivememory/memory_library/topics/stores.py
 related_docs:
   - docs/patchouli/README.md
   - docs/patchouli/memory-library.md
   - docs/help/topic-timeline-replay.md
-last_reviewed: 2026-12-17
+last_reviewed: 2026-12-18
 ---
 
 # 话题库首次建库失败后留下打不开的目录
 
 ## 问题与证据
 
-一个 Workspace 第一次新开话题时，话题时间线存储先建目录，再取得目录锁、建原始记录文件、写下首条建立记录并同步落盘，最后建立索引（`TopicStore.initialize`）。首条建立记录写完之前任何一步失败，目录都会留下，而这个目录永远打不开：打开时先核对首条建立记录的 Workspace 归属，记录缺失或没有写完就拒绝打开，也不凭目录名初始化空库（[MemoryLibrary 与存储层](../patchouli/memory-library.md#16-话题时间线独立保存的交互原文)第 1.6 节）。存储原本的设想是“换一个新目录重试”，但话题运行时为一个 Workspace 只用一个由完整归属推出的固定目录名，没有新目录可换。
+一个 Workspace 第一次新开话题时，话题时间线存储先建目录，再取得目录锁、建原始记录文件、写下首条建立记录并同步落盘，最后建立索引（`TopicStore.initialize`）。首条建立记录写完之前任何一步失败，目录都会留下，而这个目录永远打不开：打开时先核对首条建立记录的 Workspace 归属，记录缺失或没有写完就拒绝打开，也不凭目录名初始化空库（[MemoryLibrary 与存储层](../patchouli/memory-library.md#16-话题时间线独立保存的交互原文)第 1.6 节）。存储原本的设想是“换一个新目录重试”，但话题库管理为一个 Workspace 只用一个由完整归属推出的固定目录名，没有新目录可换。
 
 2026-12-17 在分支 `refactor/patchouli-internal-systems` 上，以真实的话题运行时与交互提交服务复现（注入一次失败）：
 
@@ -47,9 +47,9 @@ last_reviewed: 2026-12-17
 - 首次建库在任一步骤失败之后，这个 Workspace 在同一进程内与重启之后都能直接重试成功，不需要人工处理；
 - 已经写成的首条建立记录不会被删除或覆盖，同一轮重试新开不会多建话题；
 - 存储层按建目录、取得目录锁、建原始记录文件、写首条记录、同步落盘与建立索引各补一项失败注入的测试；
-- 同步更新 MemoryLibrary 的“打开与恢复”、Patchouli 第 3.4 节的限制条款与回放帮助。
+- 同步更新 MemoryLibrary 的“打开与恢复”“按 Workspace 分库”、Patchouli 第 3.4 节的限制条款与回放帮助。
 
 ## 追踪
 
 - 现状与限制：[Patchouli](../patchouli/README.md#34-话题时间线上的交互归属与话题池)第 3.4 节“限制”；
-- 首次建库：`TopicStore.initialize`（`src/hivememory/memory_library/topics/store.py`）；按已有目录打开：`TopicRuntime._execute`（`src/hivememory/patchouli/topics/runtime.py`）。
+- 首次建库：`TopicStore.initialize`（`src/hivememory/memory_library/topics/store.py`）；按已有目录打开：`TopicStores.open`（`src/hivememory/memory_library/topics/stores.py`）。

@@ -3,8 +3,7 @@ title: 短期记忆库与独立运行时
 status: draft
 owner: patchouli
 scope: short-term-memory-store-and-runtime
-depends_on:
-  - docs/plans/topic-timeline-incremental-read.md
+depends_on: []
 code_paths:
   - src/hivememory/memory_library/short_term/
   - src/hivememory/core/models/identity.py

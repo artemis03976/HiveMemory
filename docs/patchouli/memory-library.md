@@ -12,7 +12,7 @@ related_contracts:
   - docs/contracts/subsystem-contracts.md
 related_docs:
   - docs/workspace/README.md
-last_reviewed: 2026-12-17
+last_reviewed: 2026-12-18
 ---
 
 # MemoryLibrary 与存储层
@@ -157,10 +157,10 @@ Profile 是全局的，不属于任何 Workspace，也没有可见性：agent �
 
 **一个例子**。同一 Workspace 中有 X、Y 两个话题。会话甲交付 I₁ 到 X、I₂ 到 Y，会话乙交付 I₃ 到 X，甲再交付 I₄ 到 X：I₁、I₃、I₄ 依次是 X 的第 1～3 轮，I₂ 是 Y 的第 1 轮。乙没有收到回执，再次交付 I₃，这次指定了 Y：存储按交互标识找到已经收下的 I₃，内容相同，于是返回 X 的第 2 轮与第一次的接收时间，不再追加。之后有人只补上 I₃ 原先未知的结束时间再交一次：同一标识下内容不同，报告冲突，读回的仍是第一次的记录。读取 X 的第 2～3 轮，得到 I₃ 与 I₄，来源会话分别是乙和甲。
 
-**两份文件**。每个 Workspace 一个目录，位于话题根目录（`patchouli.perception.topic_dir`）之下，目录名取完整 Workspace 归属的摘要；目录名只用来定位，打开时仍以首条建立记录核对归属。目录中有两份文件：
+**两份文件**。每个 Workspace 一份话题库，各占一个目录（怎样分库见后文“按 Workspace 分库”）。目录中有两份文件：
 
 - **原始记录**：一份只追加的 JSON Lines 文件，是唯一的事实来源。建立话题、追加交互与更新元信息各写一行：一个 UTF-8 JSON 对象，以一个换行结束，带原文的格式版本与记录种类，正文中的换行转义在行内。不同话题的记录交错出现，交互的那一行同时写着它的时间线位置；话题内的位置不是文件行号，重建时也不按来源时间重排。读取方式改变时调整索引与解析，不改写已有的行。
-- **索引**：一个 SQLite 数据库，由原始记录派生，删掉也能从原始记录完整重建。话题行记着建立记录在文件中的位置、建立时间、当前的标题和摘要，以及是否写过元信息更新（命名据此判断话题是否已经命名过）；交互行记着交互标识、话题、位置、首次接收时间，以及这一行在文件中的起始字节与长度，交互标识与（话题，位置）各自唯一。索引进度记着已经连续索引到文件的哪个字节，以及判断它还能否接着使用的几项核对值。正文只在原始记录中：读取 X 的第 2～3 轮时，按这两行各自的位置去文件里读，不读中间其他话题的内容。索引中另有一张近期话题表，按访问先后保存话题池中的话题标识，供重启后接着使用；它不来自原始记录，索引从原始记录重建时随之清空，它的读写也不参与判断索引能否接着使用，写不进时不影响原文。
+- **索引**：一个 SQLite 数据库，由原始记录派生，删掉也能从原始记录完整重建。话题行记着建立记录在文件中的位置、建立时间、当前的标题和摘要，以及是否写过元信息更新（命名据此判断话题是否已经命名过）；交互行记着交互标识、话题、位置、首次接收时间，以及这一行在文件中的起始字节与长度，交互标识与（话题，位置）各自唯一。交互行另按起始字节建有一个辅助索引，用来找出最后追加的一轮和某一轮之后追加的交互；它只加快查找，缺少时结果不变，因此不参与判断索引能否接着使用，较早建立的索引没有它，从原始记录重建时自然带上。索引进度记着已经连续索引到文件的哪个字节，以及判断它还能否接着使用的几项核对值。正文只在原始记录中：读取 X 的第 2～3 轮时，按这两行各自的位置去文件里读，不读中间其他话题的内容。索引中另有一张近期话题表，按访问先后保存话题池中的话题标识，供重启后接着使用；它不来自原始记录，索引从原始记录重建时随之清空，它的读写也不参与判断索引能否接着使用，写不进时不影响原文。
 
 **写入与确认**。建立、追加与更新元信息都依次完成三步，每步成功才进行下一步：向原始文件追加完整的一行并同步落盘；在同一个数据库事务中写入索引项与新的进度；事务提交之后才向调用方确认。原始记录同步落盘之后，即使索引没有更新，这条记录仍然有效。任何一步失败，都报告失败的是哪一步、记录是否可能已经写成，存储在下一次读写之前先恢复索引；调用方以原来的标识重试即可核对。例如同步落盘失败的一轮，恢复后重交得到第一次的位置与接收时间，文件中只有这一行。
 
@@ -168,7 +168,7 @@ Profile 是全局的，不属于任何 Workspace，也没有可见性：agent �
 
 同一目录同一时间只能由一个存储实例打开，已被占用时报忙。实例只在打开它的线程中使用，读写因此依次进行。
 
-**打开与恢复**。首次建库要求目录尚不存在，随第一个话题写下首条建立记录；首条记录写完之前中断时保留现场。话题线程为一个 Workspace 只用一个固定的目录名，没有新目录可换，这种残缺目录的处理见[话题系统](./README.md#34-话题时间线上的交互归属与话题池)的限制。话题根目录下直接留有旧版本按话题保存的日志时，Patchouli 拒绝启动，不把根目录当作空库。打开已有目录时依次：
+**打开与恢复**。首次建库要求目录尚不存在，随第一个话题写下首条建立记录；首条记录写完之前中断时保留现场。一个 Workspace 只用一个固定的目录名，没有新目录可换，之后怎样接着用见下文“按 Workspace 分库”。打开已有目录时依次：
 
 1. 从首条建立记录核对完整的 Workspace 归属。不符时拒绝打开，不修复、不返回内容；原始文件缺失或没有完整的首条记录时报告无法打开，不凭索引或目录名建立空库。
 2. 判断索引能否接着使用。索引的格式版本与表结构要与当前版本一致，例如索引格式从版本 1 升到 2 之后，第一次打开就从原始记录重建；此外以下几项都要相符：首条记录的哈希（首条记录含 Workspace，哈希相同即说明索引出自同一份原文）；进度落在文件内、紧跟一个换行，且它之前至多 4 KiB 原始字节的哈希相同；话题行数与交互行数等于进度记下的数目。只比较文件长度不够，另一份长度恰好相同的原始记录也能对上。行数要核对，是因为写入凭索引判断话题或交互是否已经写过、下一轮排在哪里：进度与数据行不是同一次提交的结果时（例如提交中断之后，数据库的日志文件没有随它一起保留），缺行的索引会把重交写成新的一轮、把已有话题再建立一次，或让新一轮占用已有的位置，原文从此无法重建。两种行都只插入、不修改，被撕开的提交必然让行数对不上。
@@ -180,6 +180,23 @@ Profile 是全局的，不属于任何 Workspace，也没有可见性：agent �
 
 **只取归属与完整回读**。按交互标识反查一轮有两种读法。完整回读按索引读出原文中的那一行，核对之后交回话题、位置、首次接收时间与原话。只问这一轮归入了哪个话题时，只读索引中的交互行，不读原文：无论命中与否，从原始文件读取的字节都是零，一轮再长也一样。它与写入时判断“是否已经写过”信任同一份通过打开核对的索引，能区分“没有收下”与读取失败（索引需要恢复而恢复失败时报告读取失败）；但它不核对原文，不能证明重交的内容与收下的一轮相同，那由追加时的完整比较负责。例如上面的 I₃，只取归属得到 X；要知道它排在第 2 轮、原话是什么，用完整回读。
 
+**概况与增量**。读者常常只想知道话题现在什么样，或者某一轮之后哪些话题又收到了交互，不需要原话。话题的**概况**是当前的话题（标识、归属、建立时间、标题与摘要），加上轮数、末轮的首次接收时间与是否已经命名，只查索引：空话题的轮数为零、末轮时间为空。可以按标识查一个话题的概况，也可以按建立顺序列出全部话题。
+
+**增量**回答“某一轮之后有哪些话题收到了交互”。给出一个已经收下的交互标识作起点，存储在索引中找出原始文件里排在它之后的交互，按话题合并，每个话题交回一条当前概况，按各话题最后一次追加在文件中的先后排列；不给起点时从第一轮算起。同一次读取还交回本库最后追加的一轮的交互标识，作为下一次查询的起点，没有新增时它就是这次的起点。一次查询覆盖起点之后的全部追加，不分页：合并之后结果至多与话题数相同，扫描量只随两次查询之间的追加增长，不读原文。还用上面的例子：以 I₂ 为起点，得到 X（3 轮）与末端 I₄；从头查，得到 Y（1 轮）、X（3 轮），Y 在前，因为它最后一次追加更早。先后按交互写进文件的顺序，不按接收时间，时钟回拨不改变它。
+
+起点不是本库收下的交互时报告不存在，例如只在别的 Workspace 出现过的标识，读者应重新核对全部概况。建立话题、更新元信息与原样重交都不算新交互。存储不保存读者读到了哪里，读者登记完结果再用交回的末端接着查，失败时从原起点重查，可能再次见到同一个话题，按位置核对即可。索引进度覆盖的字节还包括建立话题与元信息更新，只服务于恢复，不能代替增量的起点。
+
+**按 Workspace 分库**。一个话题根目录（`patchouli.perception.topic_dir`）下，每个 Workspace 一份话题库，由话题库管理统一负责，调用方只按完整的 Workspace 归属要库，不知道目录在哪里：
+
+- 每个库一个目录，目录名取完整 Workspace 归属的摘要。目录名只用来定位，打开时仍以首条建立记录核对归属。
+- 还没有建立过话题的 Workspace 没有自己的目录：要它的库时回答没有，不建目录、锁文件或索引。第一次新开话题时，以这个话题为首条建立记录建库。
+- 首次建库中途失败而留下目录时，之后要库都按已有目录打开，不再尝试建库：首条建立记录已经写成就照常接着用；没有写完的目录无法打开，每次都报告存储读取失败，不覆盖目录，要由维护者处理（话题系统怎样对外报告见[话题系统](./README.md#34-话题时间线上的交互归属与话题池)的限制）。
+- 根目录下直接留有旧版本按话题保存的日志时拒绝使用这个根目录，Patchouli 因此启动失败；不把它当作空库，也不读取、移动或改写这些文件。
+- 列出建过话题库的 Workspace 时，每次都重新检查根目录，不缓存结果。名字形如归属摘要的子目录，以及其中有原始记录的子目录（被改过名的库也不漏掉）都算话题库。已经打开的库用打开时核实的归属；其余目录不打开索引，只在独占目录期间读出首条建立记录取得归属，读完即释放，再核对目录名正是这个归属的摘要。任何一个目录核对不了（原始记录残缺、目录名对不上、目录正被占用）时整次失败，不交出缺了它的清单；已经打开的库照常可用，目录修好之后下一次列出即可成功。只要过库、从没建过库的 Workspace 不计入。
+- 关闭时逐库关闭索引与原始文件、释放目录锁；某个库关闭失败时记下，继续关闭其余的库。
+
+话题库管理与它打开的每份库一样，只在一个线程上使用；Patchouli 中这个线程就是话题系统的话题线程。
+
 **必须守住的规则**。
 
 - 原始记录只经存储追加，不改写、不截掉完整的行；索引只经存储写入，数据行与进度在同一个事务中提交。
@@ -189,6 +206,7 @@ Profile 是全局的，不属于任何 Workspace，也没有可见性：agent �
 **限制**。
 
 - 每个 Workspace 只有一份追加文件，不分卷，也没有段级或事件级的索引；特别长的一轮要整轮解析。
+- 增量不分页，一次查询的扫描量随两次查询之间的追加增长；列出话题库时要为尚未打开的库各读一条首条记录，一个残缺目录会让列出一直失败，直到维护者处理。
 - 每次写入都同步落盘，批量回放较慢；重建要顺序读完原始文件，并为临时索引留出空间。
 - 正常打开只做局部核对，前提是两份文件只经存储写入：它发现不了文件中部被手工改写的行，也发现不了行数不变而取值被外部改写的索引行，例如被改写的当前标题会让一次元信息更新报告成功却没有写入。移动或替换资料之后应从原始记录重建。
 - 建库时同步新文件，不同步目录：在需要同步目录才能保住新建文件的文件系统上，建库后立即断电，新文件可能不在目录中。
@@ -312,14 +330,16 @@ Runtime 经书库的装配函数构造唯一的书库。Engine、Familiar 和应
 | 记录系统的表 | `memories`（含活跃 alias 的部分唯一索引）、`schema_meta`（`schema_version`、`legacy_migration_done`、`vector_index_model`）、`deleted_memories` |
 | 索引重建中的检索错误 | `StorageOfflineError`，`details.reason=vector_index_rebuilding` |
 | 同步与对账失败的日志原因码 | `vector_index_sync_failed`、`vector_index_reconcile_failed`、`legacy_point_rewrite_failed` |
-| 话题时间线的话题、交互与时间线位置 | `Topic`、`TopicInteraction`（`core/models/topic.py`）；`Interaction`，事件的共同规则 `validate_event_order`（`core/models/interaction.py`） |
-| 话题时间线存储 | `TopicStore`、`TopicOverview`（含 `named`）（`memory_library/topics/store.py`）；目录中的 `records.jsonl`、`topics.db` 与独占访问用的 `store.lock`；目录名由 `workspace_directory_name`（`patchouli/topics/runtime.py`）取完整归属的 SHA-256 前 32 个十六进制字符 |
+| 话题时间线的话题、交互、时间线位置与概况 | `Topic`、`TopicInteraction`、`TopicOverview`（含 `named`）（`core/models/topic.py`）；`Interaction`，事件的共同规则 `validate_event_order`（`core/models/interaction.py`） |
+| 话题时间线存储 | `TopicStore`（`memory_library/topics/store.py`）；目录中的 `records.jsonl`、`topics.db` 与独占访问用的 `store.lock` |
+| 按 Workspace 分库 | `TopicStores`（`open`、`create`、`list_workspaces`、`close`）、`workspace_directory_name`（`memory_library/topics/stores.py`）：目录名取 `owner_user_id`、`workspace_key`、`workspace_id` 以零字节连接后 SHA-256 的前 32 个十六进制字符；不打开索引读归属为 `TopicStore.read_workspace` |
+| 概况与增量 | `TopicStore.get_topic`、`list_topics`、`list_topics_changed_after`、`last_interaction_id` |
 | 追加的结果与近期话题表 | `TopicStore.append` 返回（时间线位置，是否新增）；`TopicStore.recent_topic_ids`、`save_recent_topic_ids` |
 | 只取归属与完整回读 | `TopicStore.topic_of_interaction`（只读索引）、`TopicStore.lookup`（核对原文） |
 | 原始记录 | `encode_record`、`decode_record`、`RecordFile`、`TopicMetadataUpdate`（`topics/records.py`）；`format_version` 为 1，`kind` 为 `created`、`interaction`、`metadata` |
-| 索引 | `TopicIndex`（`topics/index.py`）；表 `topics`（含 `named`）、`interactions`、`progress`（`first_record_sha256`、`indexed_offset`、`tail_sha256`、`topic_count`、`interaction_count`）与 `recent_topics`（`rank`、`topic_id`），格式版本 `INDEX_VERSION` 为 2，写在 `user_version` |
-| 话题时间线的错误 | `TopicConflictError`（`initial_metadata_differs`、`metadata_changed`、`interaction_differs`）、`ResourceUnavailableError`（`reason=busy`）、`WorkspaceMismatchError`、`StorageWriteError`（`stage` 为 `append`、`sync` 或 `index`，`record_may_be_written`；近期话题表写不进时 `stage=recent_topics`）、`StorageReadError`（`stage=recover`、`reason=invalid_record`、`offset`；旧日志拒绝启动时 `stage=open`、`reason=legacy_topic_logs`） |
-| 话题时间线的日志原因码 | `topic_index_untrusted`、`topic_index_mismatch`、`topic_records_partial_line` |
+| 索引 | `TopicIndex`（`topics/index.py`）；表 `topics`（含 `named`）、`interactions`（辅助索引 `interactions_by_offset`）、`progress`（`first_record_sha256`、`indexed_offset`、`tail_sha256`、`topic_count`、`interaction_count`）与 `recent_topics`（`rank`、`topic_id`），格式版本 `INDEX_VERSION` 为 2，写在 `user_version` |
+| 话题时间线的错误 | `TopicConflictError`（`initial_metadata_differs`、`metadata_changed`、`interaction_differs`）、`ResourceUnavailableError`（`reason=busy`）、`ResourceNotFoundError`（增量的起点不在本库，`resource=interaction`）、`WorkspaceMismatchError`（列出时目录名对不上为 `reason=directory_name_mismatch`）、`StorageWriteError`（`stage` 为 `append`、`sync` 或 `index`，`record_may_be_written`；近期话题表写不进时 `stage=recent_topics`）、`StorageReadError`（`stage=recover`、`reason=invalid_record`、`offset`；打开或读归属时 `stage=open`、`reason` 为 `records_missing` 或 `first_record_incomplete`；旧日志拒绝时 `reason=legacy_topic_logs`） |
+| 话题时间线的日志原因码 | `topic_index_untrusted`、`topic_index_mismatch`、`topic_records_partial_line`；分库的 `legacy_topic_logs`、`topic_directory_unverified`（列出时目录核对不了）、`topic_store_close_failed` |
 
 测试入口：
 
@@ -329,5 +349,6 @@ Runtime 经书库的装配函数构造唯一的书库。Engine、Familiar 和应
 - [向量索引](../../tests/unit/memory_library/mid_term/test_qdrant_vector_index.py)（投影与哈希）
 - [存量迁移](../../tests/unit/memory_library/mid_term/test_migration.py)
 - [真实 Qdrant 下的索引写入与检索](../../tests/integration/patchouli/test_qdrant_real_infra_local_mutation.py)（`real_infra`）
-- [话题时间线存储](../../tests/unit/memory_library/topics/test_store.py)（重交与冲突、位置、只取归属、元信息更新、读取范围、独占访问）
-- [话题时间线的恢复与重建](../../tests/integration/memory_library/topics/test_store.py)（同步失败、补读尾部、重建、残行与坏行、被撕开的索引、读取的字节量）
+- [话题时间线存储](../../tests/unit/memory_library/topics/test_store.py)（重交与冲突、位置、只取归属、元信息更新、读取范围、增量与末端、独占访问与读归属）与[索引](../../tests/unit/memory_library/topics/test_index.py)（打开判定、加入记录的核对、增量的合并与先后）
+- [按 Workspace 分库](../../tests/unit/memory_library/topics/test_stores.py)（目录、首次建库与重开、旧版日志、列出与关闭）
+- [话题时间线的恢复与重建](../../tests/integration/memory_library/topics/test_store.py)（同步失败、补读尾部、重建后增量不变、残行与坏行、被撕开的索引、读取的字节量）
