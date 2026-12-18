@@ -64,8 +64,8 @@ last_reviewed: 2026-12-15
 |:---|:---|:---|
 | Session | [ConversationSessionService](../../src/hivememory/workspace/sessions/service.py)按封口顺序保存 `ConversationTurn` 与 payload 深拷贝；有容量限制，同会话只允许一个进程认领；删除不级联 Topic/Memory，关闭时清空（[会话资源](../workspace/sessions.md)） | 进程内记录，没有编辑、回退、分支或会话持久化；保存范围受 payload 与生产者实际输出约束 |
 | 主动交接 | [交互封口](../../src/hivememory/core/protocol/sealing.py)组装 `InteractionPayload`。任务进程对有输出的 completed/cancelled/failed 轮次封口，提交交互后写入会话 | 只在轮次封口时交接。Session 写入与 Patchouli 应用没有跨系统原子事务 |
-| Topic | [PerceptionFamiliar](../../src/hivememory/patchouli/services/perception.py)按顺序保存全部交互记录与折叠记录，折叠只推进折叠位置；一次性生成的材料在沉淀任务里由二者推出 | 每个话题一条只追加的日志，发生时落盘，正常关闭与进程崩溃之后都读回（不 fsync，断电可能丢失最后几行）；退役前保存全部记录，没有容量上限以外的背压（[短期记忆](../architecture/short-term-memory.md#7-保存与重启)） |
-| 沉淀与生成 | [沉淀材料](../../src/hivememory/engines/perception/models.py)冻结全部原文、已有折叠与进展。模型视图由[请求准备](../../src/hivememory/patchouli/control/memory_generation/request_preparer.py)按沉淀方式构建，主动写入另取进展与最近几轮 | [话题扫描](../../src/hivememory/patchouli/services/perception.py)启动写进展后即可触发沉淀，冻结时可能还没有这批交互的进展 |
+| Topic | PerceptionFamiliar（`patchouli/services/perception.py`，删除前最后版本见 `0d304b3f`）按顺序保存全部交互记录与折叠记录，折叠只推进折叠位置；一次性生成的材料在沉淀任务里由二者推出 | 每个话题一条只追加的日志，发生时落盘，正常关闭与进程崩溃之后都读回（不 fsync，断电可能丢失最后几行）；退役前保存全部记录，没有容量上限以外的背压（[短期记忆](../architecture/short-term-memory.md#7-保存与重启)） |
+| 沉淀与生成 | [沉淀材料](../../src/hivememory/engines/perception/models.py)冻结全部原文、已有折叠与进展。模型视图由[请求准备](../../src/hivememory/patchouli/control/memory_generation/request_preparer.py)按沉淀方式构建，主动写入另取进展与最近几轮 | 话题扫描（`patchouli/services/perception.py`，删除前最后版本见 `0d304b3f`）启动写进展后即可触发沉淀，冻结时可能还没有这批交互的进展 |
 | 来源 Artifact | [生成协调器](../../src/hivememory/patchouli/control/memory_generation/coordinator.py)把进展交给生成请求。[交互快照](../../src/hivememory/engines/artifacts/interaction.py)保存交互与折叠，未保存进展 | 捕获失败时生成仍能继续，版本记录成功也无法证明原文已保全 |
 
 Session 是进程内资源，不跨重启恢复；Topic 的日志跨重启读回，Artifact 已有文件保存能力。
@@ -124,7 +124,7 @@ Memory 关联来源 Artifact，不把原始对话嵌入每条知识正文。一�
 
 ### 5.4 导入轮次的原始时间（候选）
 
-[当前导入模型](../../src/hivememory/system/services/import_bus/models.py)没有传递外部轮次的开始和结束时间。[话题交互记录](../../src/hivememory/memory_library/short_term/topic_log.py)中的时间记录这一轮何时被接收。集中导入时，几周的交谈可能在几十分钟内送达。仅凭接收间隔无法复原用户当时的停顿。
+[当前导入模型](../../src/hivememory/system/services/import_bus/models.py)没有传递外部轮次的开始和结束时间。[话题交互记录](../../src/hivememory_lab/legacy/topic_log.py)中的时间记录这一轮何时被接收。集中导入时，几周的交谈可能在几十分钟内送达。仅凭接收间隔无法复原用户当时的停顿。
 
 按[话题时间线](./topic-system.md#25-事情何时发生系统何时知道)区分来源时间与接收时间。候选做法是导入时随原文保留来源确实提供的开始、结束或事件时间，缺失时明确为未知。接收时间另记。同一话题的稳定位置由成功追加的顺序确定，不按任一时间戳重排。
 

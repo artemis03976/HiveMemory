@@ -34,13 +34,25 @@ MemoryLibrary
   └─ AgentProfileStore（每个 Agent Profile 一个 Markdown 文件）
 ```
 
-短期与中期是两层记忆存储，记忆从短期沉淀到中期（第 2.1 节）。低活跃的中期记忆不搬到别的存储，而是在记录系统中转为休眠（第 1.3 节）。ArtifactStore 与 AgentProfileStore 属于 MemoryLibrary，但不在记忆的层次之中，不参与状态转移。存储层的包中另有短期存储（第 1.1 节）与话题时间线存储（第 1.6 节），两者都不在书库之中：话题时间线由 Patchouli 运行时的话题线程按 Workspace 打开，短期存储在开发线上的版本没有装配方。
+短期与中期是两层记忆存储，记忆从短期沉淀到中期（第 2.1 节）。低活跃的中期记忆不搬到别的存储，而是在记录系统中转为休眠（第 1.3 节）。ArtifactStore 与 AgentProfileStore 属于 MemoryLibrary，但不在记忆的层次之中，不参与状态转移。存储层的包中另有短期库（第 1.1 节）与话题时间线存储（第 1.6 节），两者都不在书库之中：话题时间线由 Patchouli 运行时的话题线程按 Workspace 打开，短期库在启用短期记忆时由 Patchouli 的短期运行时打开与关闭。
 
 开发线上的版本不调用书库的装配：不开馆、不闭馆、不对账，中期记忆的读写与检索都不可用（[Patchouli](./README.md)）。运行时为 Profile 的解析与管理直接持有一份 AgentProfileStore，读写的是同一个目录（第 1.5 节）。
 
-### 1.1 短期：话题工作台
+### 1.1 短期：进展条目
 
-短期存储保存话题：每个话题是一条只追加的日志，话题上发生的事各记一条，发生时即落盘；`TopicData` 是由日志依次套用每条记录组装出来的读取值，不是存储的单位。它保存记忆生成的接入材料，可混合多个会话的交互；对话连续性由 workspace 的 ConversationSession 提供，Topic 不是 Alice 的历史源。Store 只维护存储事实与 Workspace 归属检查，话题的编排、驻留容量与池满时的退役由感知（`PerceptionFamiliar`、`TopicLifecycle` 与 `TopicMaintenance`）与 `TopicWorkingSet` 负责。日志的记录、`ShortTermMemoryStore` 的写入方法、`ShortTermStoragePort` 契约、关闭与启动时读回见[短期记忆](../architecture/short-term-memory.md#7-保存与重启)第 7 节。书库不持有短期存储，开发线上的版本也没有装配它：交互原文由话题时间线保存（第 1.6 节）。
+短期库保存话题的进展：每条进展写一段连续整轮上话题的变化，并指回这段原文。交互原文不在这里，由话题时间线保存（第 1.6 节）；短期库只保存对这段工作的判断与指向原文的依据，原文随时可以按位置回读核对。
+
+**以一条进展为存储单位**。评测 A 的第 2 条写到第 8 轮，记着“两组实验初步显示提升”；第 3 条覆盖第 9～13 轮，写下“发现两组实验读了旧缓存，需要重跑”。第 3 条追加之后第 2 条原样保留，读者仍能核对当时为什么那样判断。第 14 轮即使已经到达，也只在话题时间线上，短期库不为它预写待办。
+
+每条进展以 Workspace、话题与编号共同定位，不另分配标识；同一话题标识在不同 Workspace 下各有一份进展，每次存取都显式给出 Workspace 归属。一条记着编号、正文、写成时间、覆盖的首末位置、首末两轮的交互标识与末轮最后一个事件的原始序号：位置用于直接回读，交互标识与事件序号用于核对回读的两端。
+
+**接续**。同一话题的条目从 1 起连续编号，覆盖的范围首尾相接：首条的编号与起始位置都是 1，此后每条的编号比末条大 1，起始位置紧接末条的末轮。追加在同一个写事务中核对已存的末条，任一条件不满足就以冲突拒绝并带回末条的末轮位置，已存条目不变；两个写作者从同一个末端开始时至多一个写成。所以末条的末轮就是这个话题整理到的位置，不需要另存进度、候选或待办。正文去除首尾空白后为空、材料混有别的话题或位置不连续时同样拒绝。
+
+**失败语义与介质**。短期库分为存储端口、介质实现与 Store 三层，换介质时编号、范围、冲突与失败语义不变：打不开时报告为存储离线错误，不改动已有的数据；读取失败报告为存储读取错误，不当作没有进展；写入结果不明时报告为存储写入错误，这时条目可能已经写下，Store 按原编号回读核对，读到的正是这一条就算写成，没有这一条就报告写入失败，已是另一条就报告冲突。关闭在没有打开时直接返回，可以重复调用。
+
+首个介质是 SQLite：一个文件（缺省 `.hivememory/short_term.db`，与中期记录库分开），唯一的业务表以（所有者、Workspace、话题、编号）为主键，没有条目的话题不建行。读写经 `asyncio.to_thread` 在一把线程锁内、同一个连接上执行，关库同样持锁，等已经交给线程的读写结束再释放连接。
+
+**恢复**。进展记录的是写成时的判断，不能从原文重新生成，所以短期库应单独备份；重建话题索引不触碰它，它出错时也不清空重写。分别恢复短期库与话题时间线之后，接续时按上一条的末轮核对原文（[短期记忆](../architecture/short-term-memory.md#43-写进展记录)第 4.3 节）。
 
 ### 1.2 中期：记录系统与派生索引
 
@@ -147,7 +159,7 @@ Profile 是全局的，不属于任何 Workspace，也没有可见性：agent �
 
 话题时间线存储不由书库装配：Patchouli 的话题运行时在它的话题线程上按 Workspace 打开它（其他使魔与控制面只经局部总线请求话题能力，不直接打开话题库），任务进程与 Import Bus 交回的每一轮都写进这里，交互归属的确认、话题池与命名见[话题系统](./README.md#34-话题时间线上的交互归属与话题池)。开发者用的回放工具也在隔离目录中打开它（[回查话题时间线](../help/topic-timeline-replay.md)）。它回答两件事：一轮交互归入了哪个话题、排在第几轮，以及当时收下的原话是什么。即使从未写过进展、从未生成过记忆，也能按话题和位置读回，并在重启、写入中断或索引损坏之后得到相同的结果。
 
-**为什么单独保存**。短期存储把交互与进展、折叠、沉淀位置记在同一条话题日志里，追加一轮也要组装包含这些状态的完整读取值。要单独核对某一轮的归属与原话，需要一份只记话题、交互与它们的顺序，可以独立打开、独立重建的存储。
+**为什么单独保存**。旧版本的短期存储把交互与进展、折叠、沉淀位置记在同一条话题日志里，追加一轮也要组装包含这些状态的完整读取值。要单独核对某一轮的归属与原话，需要一份只记话题、交互与它们的顺序，可以独立打开、独立重建的存储。
 
 **基本概念**。
 
@@ -291,6 +303,7 @@ Qdrant 的 SDK 与连接错误在实际 I/O 处转换为中立的离线、读取
 
 - `storage`：Qdrant 地址、集合名、部署与启动参数；向量维度由嵌入模型决定；
 - `record_store.db_path`：记录系统的数据库文件，默认 `.hivememory/memory.db`，相对路径按工作目录（数据根）解析；
+- `short_term.enabled` 与 `short_term.db_path`：是否装配短期记忆（默认否）与短期库的数据库文件（默认 `.hivememory/short_term.db`，相对路径按工作目录解析）；不由书库使用，由 Patchouli 的短期运行时打开；
 - `perception.topic_dir`：话题时间线的根目录，每个 Workspace 一个子目录，默认 `.hivememory/topics`，相对路径按工作目录（数据根）解析；不由书库使用，由 Patchouli 话题运行时的话题线程打开；`perception.max_resident_topics`：每个 Workspace 话题池的容量，默认 5；
 - `lifecycle.archiver.archive_dir`：旧版本冷归档的目录，只在一次性迁移时读取；`compression` 已没有读取方，为让既有配置继续合法而保留；
 - `artifacts`：artifact 根目录、摘要内联长度和各 builder 开关；**memory 版本记录组件关闭时内容 create/update 会失败**（Runtime 装配处输出启动诊断，既有读取与 lifecycle 更新不受影响）；
@@ -308,7 +321,7 @@ Runtime 经书库的装配函数构造唯一的书库。Engine、Familiar 和应
 
 ## 7. 当前限制与一致性边界
 
-- 短期话题的日志不 fsync，断电可能丢失最后几行；日志只增长，话题退役后整个删除，不压缩、不重写；写日志是同步写，占着事件循环；
+- 短期库的同步级别为 NORMAL，断电可能丢失最后几次提交；进展只增长，不压缩、不删除；
 - 记录系统的提交与索引的同步之间没有原子保证：两者之间检索可能看到旧的向量，或者找不到刚写入的记忆，直到同步或对账完成；
 - 换嵌入模型或索引被清空之后，重建期间语义检索不可用，重建要为全部活跃记忆计算向量；
 - 记录系统的同步级别为 NORMAL，断电可能丢失最后几次提交；
@@ -340,6 +353,9 @@ Runtime 经书库的装配函数构造唯一的书库。Engine、Familiar 和应
 | 索引 | `TopicIndex`（`topics/index.py`）；表 `topics`（含 `named`）、`interactions`（辅助索引 `interactions_by_offset`）、`progress`（`first_record_sha256`、`indexed_offset`、`tail_sha256`、`topic_count`、`interaction_count`）与 `recent_topics`（`rank`、`topic_id`），格式版本 `INDEX_VERSION` 为 2，写在 `user_version` |
 | 话题时间线的错误 | `TopicConflictError`（`initial_metadata_differs`、`metadata_changed`、`interaction_differs`）、`ResourceUnavailableError`（`reason=busy`）、`ResourceNotFoundError`（增量的起点不在本库，`resource=interaction`）、`WorkspaceMismatchError`（列出时目录名对不上为 `reason=directory_name_mismatch`）、`StorageWriteError`（`stage` 为 `append`、`sync` 或 `index`，`record_may_be_written`；近期话题表写不进时 `stage=recent_topics`）、`StorageReadError`（`stage=recover`、`reason=invalid_record`、`offset`；打开或读归属时 `stage=open`、`reason` 为 `records_missing` 或 `first_record_incomplete`；旧日志拒绝时 `reason=legacy_topic_logs`） |
 | 话题时间线的日志原因码 | `topic_index_untrusted`、`topic_index_mismatch`、`topic_records_partial_line`；分库的 `legacy_topic_logs`、`topic_directory_unverified`（列出时目录核对不了）、`topic_store_close_failed` |
+| 一条进展 | `ProgressEntry`（`core/models/topic.py`） |
+| 短期库 | 端口 `ShortTermStoragePort`（`initialize`、`close`、`list_entries`、`get_entry`、`append_entry`）与 `ShortTermMemoryStore`（`memory_library/short_term/store.py`）；SQLite 实现 `SQLiteShortTermStorage`（`short_term/sqlite_storage.py`），表 `progress_entries` |
+| 短期库的错误 | `TopicConflictError`（`progress_not_contiguous`，带 `recorded_until`）、`StorageOfflineError`（打不开）、`StorageReadError`、`StorageWriteError`（`details.error_class` 为 SQLite 的异常类名） |
 
 测试入口：
 
@@ -352,3 +368,4 @@ Runtime 经书库的装配函数构造唯一的书库。Engine、Familiar 和应
 - [话题时间线存储](../../tests/unit/memory_library/topics/test_store.py)（重交与冲突、位置、只取归属、元信息更新、读取范围、增量与末端、独占访问与读归属）与[索引](../../tests/unit/memory_library/topics/test_index.py)（打开判定、加入记录的核对、增量的合并与先后）
 - [按 Workspace 分库](../../tests/unit/memory_library/topics/test_stores.py)（目录、首次建库与重开、旧版日志、列出与关闭）
 - [话题时间线的恢复与重建](../../tests/integration/memory_library/topics/test_store.py)（同步失败、补读尾部、重建后增量不变、残行与坏行、被撕开的索引、读取的字节量）
+- [短期库的 Store](../../tests/unit/memory_library/short_term/test_store.py)（接续、归属隔离、冲突、写入结果不明时的回读）与 [SQLite 实现](../../tests/unit/memory_library/short_term/test_sqlite_storage.py)（追加时核对末条、读库故障、关库时机）

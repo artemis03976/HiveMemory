@@ -3,8 +3,7 @@ title: 短期记忆的读取与交付
 status: draft
 owner: patchouli
 scope: short-term-memory-reading
-depends_on:
-  - docs/plans/short-term-memory-store-and-runtime.md
+depends_on: []
 code_paths:
   - src/hivememory/patchouli/application/topic_management_service.py
   - src/hivememory/patchouli/contracts/public_routes.py
@@ -22,7 +21,7 @@ related_contracts:
   - docs/contracts/mcp.md
   - docs/contracts/mtp.md
   - docs/contracts/subsystem-contracts.md
-last_reviewed: 2026-12-17
+last_reviewed: 2026-12-18
 ---
 
 # 短期记忆的读取与交付

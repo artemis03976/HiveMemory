@@ -307,7 +307,7 @@ Gateway 选择“新开”时还没有具体的话题标识。只有确认已有
 
 | 用途 | 从话题取得 | 由记忆侧或读者掌握 |
 |---|---|---|
-| [写短期进展](../../src/hivememory/patchouli/services/topic_maintenance.py) | 第 9～13 轮的原文、轮号和事件序号 | 已有进展及其覆盖范围。写作者据此总结这一段工作状态的变化 |
+| 写短期进展（`patchouli/services/topic_maintenance.py`，删除前最后版本见 `0d304b3f`） | 第 9～13 轮的原文、轮号和事件序号 | 已有进展及其覆盖范围。写作者据此总结这一段工作状态的变化 |
 | [主动写入与更新](../../src/hivememory/patchouli/control/memory_generation/coordinator.py) | 本轮已确认的话题、标题、摘要和最近几轮已交付的原文 | 当前写入意图和已有进展。即使话题还没有第一轮原文，也可以先确定归属 |
 | [被动沉淀](../../src/hivememory/engines/perception/models.py) | 截至本批末轮的原文、参与者与实际使用的附件引用 | 完成与在途位置决定增量。一次性生成使用折叠，馆长使用进展目录，两者都要考虑本话题已生成的记忆 |
 | [核对生成来源](../../src/hivememory/patchouli/services/source_artifacts.py) | 当时取用的原文、话题元信息与附件关联 | 生成任务固定当时的取材范围及随材料交付的折叠，后来追加的原文不能改变旧依据 |
@@ -322,7 +322,7 @@ Gateway 选择“新开”时还没有具体的话题标识。只有确认已有
 
 把时间退回第 13 轮尚未交付的时刻。A 已有 12 轮，任务已确认接续 A，随后 B～F 占满五个位置。此时第 13 轮还能交回 A 吗？
 
-在临时库中，给[现行感知链路](../../src/hivememory/patchouli/services/perception.py)和[独立话题运行时](../patchouli/README.md#34-话题时间线上的交互归属与话题池)相同的话题选择顺序。这个对照只考察归属和接收，不预先写进展或推进沉淀。现行链路用测试替身模拟生成队列接纳，独立运行时单独运行。
+在临时库中，给旧感知链路（`patchouli/services/perception.py`，删除前最后版本见 `0d304b3f`）和[独立话题运行时](../patchouli/README.md#34-话题时间线上的交互归属与话题池)相同的话题选择顺序。这个对照只考察归属和接收，不预先写进展或推进沉淀。现行链路用测试替身模拟生成队列接纳，独立运行时单独运行。
 
 | 观察点 | 现行感知链路 | 独立话题运行时 |
 |---|---|---|
@@ -332,13 +332,13 @@ Gateway 选择“新开”时还没有具体的话题标识。只有确认已有
 
 **能够查到上一轮的归属，不保证能够交回正在执行的这一轮。** 现行链路用短期工作状态是否仍在，判断一条话题时间线能否继续接收。类似的问题也会发生在首轮交付之前。提前为长任务建立的空话题可能在任务返回前，因超过沉淀时限而退役。
 
-这里还要分清交互在等什么。[命名和写进展期间仍可追加原文](../../tests/integration/patchouli/test_topic_maintenance.py)。[沉淀交接](../../src/hivememory/patchouli/services/topic_lifecycle.py)则在等待生成队列接纳期间占用话题，同一话题的新交互要排队。这样可以保证退役时没有漏掉刚到的交互。普通换出既然允许继续接收，就要重新判断哪些操作仍须互相等待。
+这里还要分清交互在等什么。命名和写进展期间仍可追加原文（旧测试 `tests/integration/patchouli/test_topic_maintenance.py`，删除前最后版本见 `0d304b3f`）。沉淀交接（`patchouli/services/topic_lifecycle.py`，删除前最后版本见 `0d304b3f`）则在等待生成队列接纳期间占用话题，同一话题的新交互要排队。这样可以保证退役时没有漏掉刚到的交互。普通换出既然允许继续接收，就要重新判断哪些操作仍须互相等待。
 
 | 现有联系 | 为什么会影响话题独立运行 |
 |---|---|
-| [交互接收](../../src/hivememory/patchouli/services/perception.py)与[短期写入](../../src/hivememory/memory_library/short_term/topic_log.py) | 保存一轮先按生成材料的渲染方式估算 token，再构造包含进展、折叠和沉淀位置的 `TopicData`。原文接收因此依赖下游的计量和校验规则 |
-| [池满腾位与退役](../../src/hivememory/patchouli/services/topic_lifecycle.py) | 有未沉淀材料时，建新话题要等旧话题的生成任务获准入队。队列拒绝会阻止建题。退役收尾还会清理保存原文的日志 |
-| [驻留、占用与扫描](../../src/hivememory/patchouli/services/topic_working_set.py) | 同一次访问既改变 LRU，也重置停顿计时。进展失败位置与在途沉淀跟着驻留记录走，扫描只看未被占用的驻留话题。防止重复交接仍有必要，池内名单却无法覆盖全部未完成的工作 |
+| 交互接收（`patchouli/services/perception.py`，删除前最后版本见 `0d304b3f`）与[短期写入](../../src/hivememory_lab/legacy/topic_log.py) | 保存一轮先按生成材料的渲染方式估算 token，再构造包含进展、折叠和沉淀位置的 `TopicData`。原文接收因此依赖下游的计量和校验规则 |
+| 池满腾位与退役（`patchouli/services/topic_lifecycle.py`，删除前最后版本见 `0d304b3f`） | 有未沉淀材料时，建新话题要等旧话题的生成任务获准入队。队列拒绝会阻止建题。退役收尾还会清理保存原文的日志 |
+| 驻留、占用与扫描（`patchouli/services/topic_working_set.py`，删除前最后版本见 `0d304b3f`） | 同一次访问既改变 LRU，也重置停顿计时。进展失败位置与在途沉淀跟着驻留记录走，扫描只看未被占用的驻留话题。防止重复交接仍有必要，池内名单却无法覆盖全部未完成的工作 |
 | [话题读取](../../src/hivememory/patchouli/services/retrieval.py)与[启动恢复](../../src/hivememory/patchouli/runtime/core.py) | 列候选和读详情都从短期取。重启时先重放混合日志才能恢复话题，某条进展读不回也可能让同一份日志中的原文一起不可用 |
 | [命名与进展写作](../../src/hivememory/engines/perception/topic_writer.py) | 两者共用写作者和维护任务。命名只取最初至多三轮，写进展取此前的目录与新增原文。共用模型不要求命名依赖进展写成 |
 

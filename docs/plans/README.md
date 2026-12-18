@@ -12,7 +12,7 @@ last_reviewed: 2026-12-18
 
 ## 实施中（`active`）
 
-- [短期记忆库与独立运行时](./short-term-memory-store-and-runtime.md) | 短期记忆可独立启停，按指定范围写成一条进展并按编号核对依据
+当前没有。
 
 ## 已成型（`planned`）
 

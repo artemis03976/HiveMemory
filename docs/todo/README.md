@@ -32,6 +32,8 @@ last_reviewed: 2026-12-18
 - [UPDATE 登记的基础版本与“基础已变”的提示](./update-base-version-and-base-changed-hint.md)：登记时的基础版本只作记录却仍是意图模型的必填字段，读取句柄的失败提示与实际条件不符；
 - [话题库首次建库失败后留下打不开的目录](./topic-store-atomic-first-build.md)：首条建立记录写完之前失败，这个 Workspace 的话题要等维护者删除目录才能恢复；
 - [HiveMemorySystem 启动失败时的收尾](./system-startup-failure-cleanup.md) | 启动中断后，顶层停止流程会跳过已经启动和启动到一半的子系统。
+- [日常实例迁移旧话题日志之后删除 Lab 中的旧日志读取](./legacy-topic-log-reader-removal.md)：解码旧话题日志的代码只为迁移保留在 Lab；
+- [中期生成重新接入时合并两种进展模型](./progress-entry-model-merge.md)：短期库的 `ProgressEntry` 与 `TopicData` 上的 `TopicProgressEntry` 并存；
 
 已完成的事项，以及升级为计划、并入计划或删除的事项，登记在 [Archived Todo](../archive/todo/README.md)。
 

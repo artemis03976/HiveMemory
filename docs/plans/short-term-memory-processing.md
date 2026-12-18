@@ -6,8 +6,6 @@ scope: short-term-memory-processing
 depends_on:
   - docs/plans/short-term-memory-batching.md
 code_paths:
-  - src/hivememory/patchouli/services/perception.py
-  - src/hivememory/patchouli/services/topic_maintenance.py
   - src/hivememory/patchouli/runtime/core.py
   - src/hivememory/patchouli/runtime/route_bindings.py
   - src/hivememory/patchouli/system.py
@@ -33,7 +31,7 @@ last_reviewed: 2026-12-17
 
 ## 2. 现有扫描缺在哪里
 
-按 2026-12-17 的开发分支提交 `666f83fb` 核对。开发分支[没有装配旧感知和短期存储](../patchouli/README.md#43-开发线上装配的能力)。旧[感知扫描](../../src/hivememory/patchouli/services/perception.py)只检查未被占用的驻留话题，同时判断进展和沉淀。[进展维护](../../src/hivememory/patchouli/services/topic_maintenance.py)从完整的 `TopicData` 取材，失败位置跟着驻留记录走。重新注册旧扫描仍会漏掉 A。
+按 2026-12-17 的开发分支提交 `666f83fb` 核对。开发分支[没有装配旧感知和短期存储](../patchouli/README.md#43-开发线上装配的能力)。旧感知扫描（`patchouli/services/perception.py`，删除前最后版本见 `0d304b3f`）只检查未被占用的驻留话题，同时判断进展和沉淀。进展维护（`patchouli/services/topic_maintenance.py`，删除前最后版本见 `0d304b3f`）从完整的 `TopicData` 取材，失败位置跟着驻留记录走。重新注册旧扫描仍会漏掉 A。
 
 驻留容量还间接限制了每次扫描能发起多少次模型调用。脱离话题池后，重新启用时可能有两百个话题同时满足停顿条件。逐个创建异步任务会把全部积压一次交给模型。让一个话题连续写完全部积压，又会挡住其他已经等候的话题。
 
@@ -105,7 +103,7 @@ last_reviewed: 2026-12-17
 ## 6. 独立验收与边界
 
 - 用可控时钟核对少量材料停顿、持续追加、两次检查间发生长停顿、恰好等于阈值和两项同时超过。重复发现同一批交互、估算中断和恢复后都不重复计量。增加已处理完的历史话题，日常检查仍只读新增索引与待加工候选。
-- 在[感知](../../tests/integration/patchouli/test_perception.py)和[进展维护](../../tests/integration/patchouli/test_topic_maintenance.py)中占满名额，再让多个池外话题满足条件。核对同题串行、跨题有限并行、等待时合并、一次只写一条、余段排回队尾，以及 A 写作时前台仍能提交第 14 轮。模型失败后已知积压不引起空转。
+- 在感知和进展维护的集成测试（旧的 `tests/integration/patchouli/test_perception.py` 与 `test_topic_maintenance.py`，删除前最后版本见 `0d304b3f`）中占满名额，再让多个池外话题满足条件。核对同题串行、跨题有限并行、等待时合并、一次只写一条、余段排回队尾，以及 A 写作时前台仍能提交第 14 轮。模型失败后已知积压不引起空转。
 - 分别在原文已写成但未发现、已登记未触发、等待名额、模型调用中、进展已提交但尚未更新内存时重启。无须再交互即可发现缺口，已写成的条目不重复追加。另验证短期停用再启用、仅关闭扫描、新库出现和读取故障恢复。
 - 回退时撤销扫描注册与自动派发，确认显式给定范围仍可写作，已经提交的进展和原文均保留。
 

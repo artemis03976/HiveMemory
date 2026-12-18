@@ -4,14 +4,12 @@ status: current
 owner: patchouli-workspace-system
 scope: short-term-memory-mechanism-topic-naming-progress-lifecycle-folding-and-read-out
 code_paths:
-  - src/hivememory/patchouli/services/perception.py
-  - src/hivememory/patchouli/services/topic_lifecycle.py
-  - src/hivememory/patchouli/services/topic_maintenance.py
-  - src/hivememory/patchouli/services/topic_working_set.py
+  - src/hivememory/patchouli/services/short_term.py
+  - src/hivememory/patchouli/short_term/runtime.py
+  - src/hivememory/patchouli/topics/
   - src/hivememory/patchouli/control/memory_generation/
-  - src/hivememory/memory_library/short_term/store.py
-  - src/hivememory/memory_library/short_term/topic_log.py
-  - src/hivememory/memory_library/short_term/jsonl_storage.py
+  - src/hivememory/memory_library/short_term/
+  - src/hivememory/memory_library/topics/
   - src/hivememory/core/models/topic.py
   - src/hivememory/engines/perception/
   - src/hivememory/workspace/capability/root/topic.py
@@ -33,7 +31,7 @@ related_docs:
   - docs/workspace/sessions.md
   - docs/alice/agent-runtime.md
   - docs/system/import-bus.md
-last_reviewed: 2026-12-16
+last_reviewed: 2026-12-18
 ---
 
 # 短期记忆
@@ -53,7 +51,7 @@ last_reviewed: 2026-12-16
 
 读完之后，你应当能回答这几个问题：一轮对话结束后去了哪里；话题什么时候被整理；agent 回到一件做了一半的事时，能看到什么。
 
-**开发线上的版本只装配话题系统**：每一轮交互由话题系统接收，写进独立保存的话题时间线；一轮属于哪个话题仍由第 5 节的话题路由判断，确认归属与维护话题池由话题系统完成，池满时最久没用的话题只是离开候选，不沉淀也不退役（[Patchouli](../patchouli/README.md)）。本文其余部分描述的进展记录、折叠、沉淀、退役、话题日志与按句柄读话题，代码保留、没有装配：话题不写进展记录、不沉淀，读话题句柄（包括 `topic:current`）的调用报错。
+**开发线上的版本只装配话题系统与可以按配置启用的短期记忆**：每一轮交互由话题系统接收，写进独立保存的话题时间线；一轮属于哪个话题仍由第 5 节的话题路由判断，确认归属与维护话题池由话题系统完成，池满时最久没用的话题只是离开候选，不沉淀也不退役（[Patchouli](../patchouli/README.md)）。启用短期记忆时，进展只按调用方指定的整轮范围显式写成，保存在独立的短期库中（第 4.3、7 节）；开发线没有话题扫描，目前也没有调用方自动发起写作。本文其余部分描述上一个完成的基线：按停下与积量写进展、折叠、沉淀、退役与按句柄读话题。其中话题扫描、沉淀与退役的编排以及话题日志的读写已经从生产代码中删除，折叠与触发判断的算法保留、没有装配；读话题句柄（包括 `topic:current`）的调用报错。
 
 ## 1. 要解决的问题
 
@@ -89,8 +87,8 @@ agent 与用户的对话会越来越长。模型的上下文有上限，所以 h
 - **中期记忆**：HiveMemory 的正式记忆库，agent 通过检索与读取使用它。
 - **话题池**：当前保存着的话题，每个 Workspace 最多 5 个。
 - **话题的进展**：回答“话题进行到哪一步”。它由两部分组成：已经整理好的进展记录，以及进展记录还没有覆盖到的原始交互。从来没写过进展记录的话题，进展就是它的原文。
-- **进展记录**：话题停下一段时间或积够一定的量时写下的条目。每一条写这段时间里话题有了什么进展，并指回它覆盖的那几轮原文。只往后加，旧的条目不改。前台的 agent 按它回查原文，沉淀时馆长按它组成的目录读原文（第 4.5 节），主动写入以它为背景（第 4.1 节）。
-- **生成的时机**：写进展记录与沉淀用同一条规则决定什么时候发生。两者各自记着处理到了第几轮；这个位置之后有新的交互，并且满足下面两个维度中的一个，就生成一次、把位置往前推：
+- **进展记录**：话题在一段连续整轮上的进展，逐条追加。每一条写这段交互里话题有了什么变化，并指回它覆盖的那几轮原文；只往后加，旧的条目不改。开发线上按调用方指定的范围写（第 4.3 节）。上一个基线中，前台的 agent 按它回查原文，沉淀时馆长按它组成的目录读原文（第 4.5 节），主动写入以它为背景（第 4.1 节）。
+- **生成的时机**：上一个基线中，写进展记录与沉淀用同一条规则决定什么时候发生。两者各自记着处理到了第几轮；这个位置之后有新的交互，并且满足下面两个维度中的一个，就生成一次、把位置往前推：
   - **时间维度，话题停下多久**：话题有多久没有新的交互。停下意味着进度暂缓，是天然的生成点。收到一轮交互、为写入或读当前话题确定这一轮的话题、HiveMemory 重启读回，都会重新计时；读话题、命名、写进展记录与沉淀不会。
   - **空间维度，积了多少**：这个位置之后的交互，按每一轮写进话题时估算的 token 数相加。话题一直不停时，靠它保证照样生成。
 
@@ -131,23 +129,29 @@ agent 与用户的对话会越来越长。模型的上下文有上限，所以 h
 
 ### 4.3 写进展记录
 
-**什么时候写**：满足下面一条就写一条（数值取自随附配置）：
+开发线上的进展只在 Patchouli 内部显式请求时写：调用方给出话题、Workspace 归属和一段连续的整轮范围，例如“评测 A 的第 9～13 轮”，Patchouli 把这一段写成一条进展，追加在这个话题已有进展的末尾。何时写、一次写哪几轮由调用方决定。只有启用短期记忆、短期库打开成功并且配置了模型时才能写（第 7 节），否则请求以明确的原因被拒绝。
 
-- 话题停下 30 分钟；
-- 上一条进展记录之后，话题又积了超过 32768 token 的交互。
+**一条进展记什么**：正文写这段交互里话题有了什么变化。每一条还记着它覆盖的首末两轮在话题时间线上的位置、这两轮的交互标识，以及末轮最后一个事件的原始序号：位置用来直接回读这段原文，交互标识与事件序号用来核对回读的两端。同一话题的各条从 1 起连续编号，覆盖的范围首尾相接，第 n 条从第 n−1 条的末轮之后开始；所以最后一条覆盖到哪一轮，就是这个话题整理到了哪一轮。写成的条目不改写、不删除，后来推翻的判断也留着，读者可以核对当时为什么这样判断。
 
-不每轮都写，是因为交互连续进行时，最近的内容还在前台的上下文里；需要话题进展的，是停下之后回来的人，或者另一个会话。只看停下又不够：一个话题如果一直不停，例如持续工作的 agent，就永远等不到停下，而前台迟早会压缩掉较早的内容。所以积够一定的量，即使话题没有停下也写一条。
+**怎么写**：以 A 已经写到第 8 轮、请求写第 9～13 轮为例。
 
-这两条在话题扫描中检查（第 3 节），所以最多晚 30 秒。
+1. 读 A 已有的进展。范围为空时拒绝；范围不从第 9 轮开始（比如从第 8 或第 10 轮开始）时以冲突拒绝，带回已经整理到的位置 8。两者都在取原文和调用模型之前。
+2. 向话题系统取一次原文，连同第 8 轮一起取，用第 8 轮的交互标识和末事件序号核对上一条记下的依据。话题时间线与短期库是分别保存、分别恢复的，两者对不上时拒绝接续。第 8 轮只用来核对，不进入写作的材料。取原文不改变话题池，话题不在池中也能写。
+3. 模型看两样东西：已有进展的全部正文，以及第 9～13 轮的原文，每轮标上它在时间线上的位置。话题的标题与摘要可能还在描述早期的工作，不进入材料。
+4. 把正文写成第 3 条。提交时核对短期库的末条仍是取原文时读到的第 2 条，另一个写作者已经接上时以冲突拒绝。
 
-**怎么写**：模型看两样东西：已有的进展记录，以及上一条之后的全部原文，然后写出一段总结，作为新的一条追加到末尾。按量写通常限住了这部分的长度，所以不需要折叠（例外见第 9 节）；话题有折叠记录时，被折叠的轮次也给原文。
+模型调用期间不占用话题线程，也不占用短期库的事务：这时 A 收到第 14 轮、被换出或改名，都不改变已经取到的材料，第 14 轮留给下一次。
 
 - 看旧条目是为了让新的一条接得上前文，只作参考，不改写它们。只看新原文时没有上下文，常会写出“请修改后提交”这种离开前文就读不懂的短句。
-- 不每次从头重写整份进展记录：那样只能得到一句不断翻新、越来越笼统的概括，前后两次也对不上，成本也更高。
+- 不每次从头重写整份进展：那样只能得到一句不断翻新、越来越笼统的概括，前后两次也对不上，成本也更高。
 
-**写不成时**：模型出错、超时或输出不合格，这次就不写，也不用规则凑一条。进展记录只增不改，写坏的一条无法改回。同一段内容写失败后，要等话题有新的交互才再试，免得模型服务故障时反复重试。没有配置模型时不写进展记录。
+一轮的原文按事件发生的先后呈现：用户消息在它实际出现的位置，由后台唤醒引发、没有用户消息的一轮不补一行空的请求；工具结果截断、能力调用只留一行摘要等规则与记忆生成看到的材料相同。
 
-写下一条不会让话题重新计时，但两条都从这一条之后重新算：写完后没有新交互，停得再久也不会再写；积了多少也从这一条覆盖到的位置算起。所以同一段交互不会因为两个维度先后满足而写两次。进展记录除了给前台读，也是馆长沉淀的目录与主动写入的背景；一次性生成不读它。
+**写不成时**：话题不存在、范围越过末轮、接续处对不上、模型出错或超时、输出不合格或正文为空，这次都不写，已有进展不变，缺口留着；不截短、拆批或跳过，不用规则凑一条，入口也不重跑整次写作（提供商失败按模型调用的规则重试一次）。正文为空也算失败：即使结论没变，“又复测三次，结果与上次一致”也能交代这段工作，不允许只推进位置。
+
+**同一话题一次只写一条**：同一 Workspace 的同一话题已有写作在进行时，新的请求立即被拒绝，不排队、不合并；不同话题、不同 Workspace 下的同名话题可以同时写，话题命名不占这个名额。短期库提交时还会核对末条，两个请求即使同时到达，同一段也只会写成一条；互斥省下的是后一次的模型调用。
+
+**取消与关闭**：取原文或等模型时，调用方离开或系统关闭会放弃这次写作，不推进进度。一旦开始提交，就等提交完成再交出取消，写下的条目不撤回。提交结果不明时（例如写入之后没收到确认），按原编号回读核对，读到的正是这一条就算写成。调用方没收到结果而重发原范围时，请求以冲突拒绝并带回实际整理到的位置，不再调用模型。
 
 ### 4.4 折叠
 
@@ -308,7 +312,16 @@ plugin 模式下，HiveMemory 不在每一轮开头主动推送话题内容。�
 
 ## 7. 保存与重启
 
-开发线上的版本不写、也不读话题日志：话题时间线保存在每个 Workspace 一份的 `records.jsonl`，以可以重建的 `topics.db` 为索引，话题池从索引中的近期话题表恢复（[MemoryLibrary](../patchouli/memory-library.md#16-话题时间线独立保存的交互原文)）。两者使用同一个话题根目录 `patchouli.perception.topic_dir`。根目录下直接留有话题日志（`.jsonl` 文件，包括读不回而改名放到一边的）时，Patchouli 拒绝启动并报告这个目录，不读取、不移动也不改写这些文件，免得旧话题被悄悄当作不存在。下面各条是话题日志本身的保存与读回规则。
+开发线上的版本不写、也不读话题日志：话题时间线保存在每个 Workspace 一份的 `records.jsonl`，以可以重建的 `topics.db` 为索引，话题池从索引中的近期话题表恢复（[MemoryLibrary](../patchouli/memory-library.md#16-话题时间线独立保存的交互原文)）。两者使用同一个话题根目录 `patchouli.perception.topic_dir`。根目录下直接留有话题日志（`.jsonl` 文件，包括读不回而改名放到一边的）时，Patchouli 拒绝启动并报告这个目录，不读取、不移动也不改写这些文件，免得旧话题被悄悄当作不存在。
+
+**进展保存在独立的短期库**：启用短期记忆时，进展条目保存在一个单独的 SQLite 文件中（缺省 `.hivememory/short_term.db`），与话题时间线和中期记录库分开。库里只有进展条目，不保存原文副本、话题元信息或任何调度状态：下一条从哪写起由末条的覆盖位置直接推出，还有哪些轮次没整理只要比较末条与话题的轮数，所以重启之后不需要恢复别的状态。
+
+- 进展不能从原文重新生成出当时的判断，所以短期库应单独备份。重建话题索引不触碰它，短期库出错也不会被清空重建。分别从备份恢复两个库之后，即使话题标识和轮数相同，交互顺序也可能不同，接续时按上一条的末轮核对（第 4.3 节）；这只能发现接续处的错位，不能证明更早的全部历史一致。
+- 启动时打不开短期库（文件不可访问或不是可用的数据库）时，实例照常启动，话题照常接收、命名与回读，只有写进展以存储不可用拒绝。库文件保持原样，不清空、不改名重建，也不自动重试，修复后重启即可从末条接续，故障期间收到的原文不用重交。
+- 停用短期记忆时不创建、打开或清理库文件，写进展以停用拒绝；开关与库路径都在重启后生效，改路径只选择下次打开的库，不搬迁数据。用户删除全部记忆数据时，短期库及其伴生文件一并删除，即使短期记忆已经停用。
+- 关闭时先拒绝新的写作，取消还在取原文或等模型的写作，等已经开始的提交完成，再关闭短期库。
+
+下面各条是上一个基线中话题日志的保存与读回规则。开发线上这些读写已经从生产代码中删除，旧日志只能由 Lab 的离线工具读取（`src/hivememory_lab/legacy/topic_log.py`）。
 
 **每个话题一个日志文件**：日志只追加（默认在工作目录的 `.hivememory/topics/<话题 id>.jsonl`）。话题上发生的每件事，发生时就写一行：建立、收到一轮、一次折叠、一次沉淀完成、生成的记忆、一条进展记录、命名、退役。
 
@@ -343,7 +356,7 @@ plugin 模式下，HiveMemory 不在每一轮开头主动推送话题内容。�
 - **三件事各管各的**：三者之间没有联系。前台压缩了某段内容，不说明话题已经收到它，更不说明已经生成了记忆。
   - 会话压缩：由前台的上下文预算触发，回答“下一次推理需要什么”；
   - 折叠：由一次性生成沉淀时材料超过阈值触发，回答“一次性生成读得下多少”；
-  - 进展记录：由话题停下或积够触发，回答“进行到哪一步”。
+  - 进展记录：开发线上由调用方按整轮范围显式请求，上一个基线中由话题停下或积够触发，回答“进行到哪一步”。
 - **Alice 的压缩不进话题**：Alice 自己的压缩摘要不进入话题，也不进入记忆生成。
 - **plugin 模式下，话题到前台只有读**：推送只有指针；内容只经 agent 自己的读取进入前台，读取要经过认证与读取权限，而且不改变话题。读 `topic:current` 可能会为这一轮确定话题，这和写入时一样，只是 HiveMemory 内部的归属记录，也会让话题重新计时。
 - **原文、折叠与记忆是三件独立的事**：较早的轮次被折叠，不等于原文删了，也不等于已经生成了记忆。agent 主动写入的记忆已经生成了，相关的交互仍然留在话题里。
@@ -353,7 +366,8 @@ plugin 模式下，HiveMemory 不在每一轮开头主动推送话题内容。�
 ## 9. 已知限制
 
 - **未整理的部分只有节选**：索引里还没整理的交互，只给出最近至多 3 轮、每轮 200 字的节选，没有办法读到全文。话题既没停下 30 分钟、也没积够时还没有任何进展记录，被带回这个话题的 agent 只读得到这几行节选。
-- **进展记录看停下与积量**：一轮之内不写，会话切到别的话题时也不写；每一条覆盖完整的几轮，一轮很大时，这一轮结束后就可能写一条。积量只看交互有多少，不看话题是否真的有了进展。旧条目全部保留，并全部作为写下一条的输入，长话题的输入会越来越长。
+- **进展只在显式请求时写**：开发线上没有话题扫描，也没有调用方自动发起写作；不做历史积压的划批、输入预算或失败后的自动补写。一次请求的范围由调用方决定，范围很长时输入可能超出模型窗口，这次写作失败、缺口留着。每一条覆盖完整的几轮，一轮之内不写。旧条目全部保留，并全部作为写下一条的输入，长话题的输入会越来越长。
+- **新的进展还没有读者**：读话题句柄、馆长沉淀与主动写入读的是上一个基线中话题读取值上的进展记录（`TopicProgressEntry`），开发线上都没有装配；按范围写成的进展目前只能由 Patchouli 内部经短期库读到。两种进展的模型暂时并存。
 - **话题只增长**：退役之前保存全部原文，内存、日志与沉淀材料都随轮数增长；重启时要重放全部日志；每次沉淀都保存一份覆盖全部交互的来源记录，多次沉淀的记录互相重叠。
 - **写日志是同步的**：会占用事件循环，长的一轮可能有几 MB。
 - **崩溃时丢失的东西**：记忆生成任务与写入登记只在正常关闭时保存，崩溃时会丢失；读回的话题靠重新沉淀补上，重新沉淀可能复述已经写下的记忆，靠查重处理。沉淀的记忆生成期间，话题池仍显示“有未沉淀的交互”。附件在关闭时清理，重启后提升附件按尽力而为处理，取不到就跳过。
@@ -363,7 +377,7 @@ plugin 模式下，HiveMemory 不在每一轮开头主动推送话题内容。�
   - 一次折叠至多 60 秒，计入沉淀任务的时限（缺省 300 秒）并占着生成队列的一个执行位。折叠的输入通常不超过阈值加两次沉淀之间积下的量；从馆长切回一次性生成后的第一次沉淀，或长时间没有沉淀的话题，输入会大得多，模型更可能超时或超出窗口，这一次只剩代码取出的部分；
   - 一次性生成在被折叠的轮次上只看得到摘要；
   - 折叠摘要只增长：每次折叠追加一份，不再压缩；代码取出的部分也没有总量上限。
-- **写进展记录与主动写入不经折叠**：单轮很大时，写进展记录的输入可能超出模型窗口，折叠本来也限不住这种情形，因为它总保留最近几轮。写一条失败之后要等话题有新的交互才再试，下一次的输入仍从上一条之后开始，接连失败时越来越长，没有上限。主动写入的背景是进展记录加最近几轮：进展记录落后时，背景只剩最近几轮；它对主动写入质量的影响没有量过。
+- **写进展记录与主动写入不经折叠**：单轮很大时，写进展记录的输入可能超出模型窗口，折叠本来也限不住这种情形，因为它总保留最近几轮。主动写入的背景是进展记录加最近几轮：进展记录落后时，背景只剩最近几轮；它对主动写入质量的影响没有量过。
 - **并发建话题**：同时建两个新话题时，容量检查有一个短暂的竞态窗口。
 - **命名之前与之后**：
   - 命名之前，路由读到的候选是“新建话题”与第一条用户消息。这条消息开头是一大段粘贴时，截到 200 字后可能只剩粘贴的开头；用户消息为空的话题在命名之前没有任何描述；
@@ -376,93 +390,89 @@ plugin 模式下，HiveMemory 不在每一轮开头主动推送话题内容。�
 
 ## 10. 参考
 
-本节面向维护代码的读者，列出上文概念在代码中的名字、话题上记录的位置、配置与观测。
+本节面向维护代码的读者，列出上文概念在代码中的名字、进展与话题上记录的位置、配置与观测。
 
 ### 10.1 代码里的名字
 
 | 概念 | 代码 |
 |:---|:---|
-| 话题（读取值） | `TopicData`；标题与摘要是 `topic_title`、`topic_summary`，是否已经命名是 `named`；一条进展记录是 `TopicProgressEntry`，一次折叠是 `TopicFold`（`summary` 只存这一次的摘要，`topic_fold_summary` 按顺序拼接）；话题池界面与话题路由读的快照是 `TopicSnapshot`，其中最后一轮的节选是 `last_turn_excerpt` |
-| 一轮交互在话题里的形式 | `LogicalBlock`（这一轮的事件集加 block id、时间与 token 估算） |
-| 编排话题的一生 | 分在三个类，共用同一份 `ShortTermMemoryStore` 与 `TopicWorkingSet`，各自的模块说明里有逐个触发的处理与占用规则：`PerceptionFamiliar`（`patchouli/services/perception.py`）接收交互、为写入预先确定话题、把生成一侧的结果记回话题并交出查询、话题扫描；`TopicLifecycle`（`topic_lifecycle.py`）沉淀、退役、为新话题腾位置（`retire_lru_for_new_topic`）、删除、记下沉淀到达终态与启动时读回；`TopicMaintenance`（`topic_maintenance.py`）写进展记录与命名 |
-| 话题池、最久没用的顺序与占用 | `TopicWorkingSet`；每个驻留话题一条 `ResidentTopic`；同一话题的占用叫 lease，接收交互用 `acquire_waiting` 排队等（放开时直接交给排在最前的等待者），沉淀、删除与为新话题腾位置用 `acquire` 试一次 |
-| 写进展记录与命名的执行 | `TopicMaintenance` 的维护任务表，每个话题至多一件；写入之后看命名（`start_naming_if_needed`，执行是 `name_topic`），话题扫描开始写进展记录（`start_progress_entry_if_due`，执行是 `write_progress_entry`）；关闭时 `close` 取消进行中的 |
-| 一次性沉淀的折叠 | 接纳时 `MemoryGenerationCoordinator.submit_settlement` 只冻结；生成控制器（`MemoryGenerationTaskController`）的队列 handler 对每个任务先直接调用 `MemoryGenerationRequestPreparer.prepare` 准备请求（沉淀：馆长取全部交互，一次性生成需要折叠时经 Patchouli 本地路由 `topic.fold` 请感知折叠；沉淀与写入并入本话题当前生成的记忆；更新与合并原样通过），再调用 `generation.execute_spec`。`topic.fold` 由 `PerceptionFamiliar.fold` 处理：`MemoryPerceptionEngine.fold` 判断阈值、选出要折叠的轮次、用它持有的折叠摘要写作者写摘要，返回这一次的 `TopicFold`；感知先经 `ShortTermMemoryStore.get_folds` 读话题当前的折叠记录（含日志还在的退役话题，话题已经删除时用冻结的那份）交给引擎，再经 `append_fold` 追加、发事件，把这次要用的全部折叠记录交回。组合根只在没有馆长、提取器也不是 No-Op 时把写作者交给感知引擎，并让准备请求的组件折叠（`settlement_folds`） |
-| 命名之前的样子 | 标题是 `core/models/topic.py` 的 `UNNAMED_TOPIC_TITLE`（“新建话题”，话题日志与话题时间线共用），摘要是 `topic_excerpt` 截过的这一轮用户消息；接收交互取交互中的用户消息，为写入预先确定话题时由公开路由 `PREPARE_TOPIC` 的 `user_message` 交来 |
-| 命名的记录 | 日志 `named` 记录 `TopicNamedRecord`（标题、摘要与写下的时刻），读回时以最近一条为准；旧日志中建立记录的标题不是 `UNNAMED_TOPIC_TITLE` 的话题，`named` 读回为真 |
-| 生成的时机 | 话题扫描 `PerceptionFamiliar.scan_topics_once` 逐个检查 `TopicWorkingSet.list_unleased()` 给出的话题（没有被占用的驻留话题与各自停下的秒数），先问 `TopicMaintenance` 写进展记录、再问 `TopicLifecycle.settle_if_due` 沉淀，两者共用 `engines/perception/models.py` 的 `advance_reason` 判断位置该不该往前推；积了多少是位置之后各轮 `LogicalBlock.total_tokens` 之和，已经折叠的轮次也计入；沉淀的原因是 `TriggerReason`（停下为 `IDLE_TIMEOUT`，按量为 `VOLUME_THRESHOLD`），只作记录，不影响处理 |
-| 日志与存储 | `ShortTermMemoryStore`（每件事一个写入方法），套用记录的函数在 `memory_library/short_term/topic_log.py`，文件由 `JsonlShortTermStorage` 读写 |
-| 写进展记录、命名、写折叠摘要 | `TopicWriter`（`engines/perception/topic_writer.py`）写进展记录的一条（`write_progress_entry`）与命名（`write_name`），两者都以 JSON 输出；`LLMFoldSummaryWriter`（模型以 JSON 写五栏：`decisions`、`rejected`、`facts`、`preferences`、`files`）与 `RuleFoldSummaryWriter`（只有标题与代码取出的部分）；写进展记录与折叠摘要共用 `material.render_numbered_turn` 渲染轮次 |
-| 旧版本写下的折叠记录 | 日志 `fold` 记录的 `covers_earlier_folds`：缺省为真，表示旧版本写下的累积摘要，读回时清空它之前各条折叠记录的摘要，拼接结果与旧版本相同；新写的记录为假 |
-| 沉淀交给记忆生成的材料 | `TopicSettleMaterial` |
+| 话题时间线上的话题与一轮 | `Topic`（标题与摘要是 `topic_title`、`topic_summary`）；时间线上的一轮是 `TopicInteraction`（`position`、`received_at` 与交互 `Interaction`）；话题概况是 `TopicOverview`（含 `interaction_count`） |
+| 一条进展 | `ProgressEntry`（`core/models/topic.py`）：`topic_id`、`entry_number`、`text`、`written_at`、`first_position`、`last_position`、`from_interaction_id`、`to_interaction_id`、`to_event_seq`；Workspace 归属不在条目中，每次存取另行给出 |
+| 写进展的入口 | `ShortTermFamiliar.write_progress_entry`（`patchouli/services/short_term.py`），局部路由 `short_term.write_progress_entry(topic_id, first_position, last_position, *, belong_to)`；取原文经局部路由 `topic.read_interactions` |
+| 同题互斥、启停与关闭 | `ShortTermRuntime`（`patchouli/short_term/runtime.py`）；写作路由的绑定由 `route_bindings.build_short_term_route_bindings` 在开库之后选择，不能写时绑定按原因拒绝的函数 |
+| 短期库 | 端口 `ShortTermStoragePort` 与 `ShortTermMemoryStore`（`memory_library/short_term/store.py`），SQLite 实现 `SQLiteShortTermStorage`（`sqlite_storage.py`），唯一的表 `progress_entries` |
+| 命名 | 话题运行时持有的 `TopicNaming`（`patchouli/topics/naming.py`），执行是 `TopicWriter.write_name` |
+| 写进展、命名、写折叠摘要 | `TopicWriter`（`engines/perception/topic_writer.py`）写一条进展（`write_progress_entry`，输入是按编号排列的 `ProgressEntry` 与按位置排列的 `TopicInteraction`）与命名（`write_name`），两者都以 JSON 输出；`LLMFoldSummaryWriter`（模型以 JSON 写五栏：`decisions`、`rejected`、`facts`、`preferences`、`files`）与 `RuleFoldSummaryWriter`（只有标题与代码取出的部分）；写进展与折叠摘要共用 `material.render_numbered_turn`，一轮按 `render_turn_text` 的原顺序呈现 |
+| 命名之前的样子 | 标题是 `core/models/topic.py` 的 `UNNAMED_TOPIC_TITLE`（“新建话题”），摘要是 `topic_excerpt` 截过的这一轮用户消息；接收交互取交互中的用户消息，为写入预先确定话题时由公开路由 `PREPARE_TOPIC` 的 `user_message` 交来 |
+| 上一个基线中的话题读取值 | `TopicData`（交互记录是 `LogicalBlock`，进展记录是 `TopicProgressEntry`，折叠是 `TopicFold`，`topic_fold_summary` 按顺序拼接摘要）；保留不装配的中期生成、记忆编译器与服务端模型仍在使用 |
+| 一次性沉淀的折叠（保留、不装配） | 接纳时 `MemoryGenerationCoordinator.submit_settlement` 只冻结；生成控制器先由 `MemoryGenerationRequestPreparer.prepare` 准备请求，一次性生成需要折叠时经局部路由 `topic.fold` 请求折叠，再调用 `generation.execute_spec`；`MemoryPerceptionEngine.fold` 判断阈值、选出要折叠的轮次并写摘要。开发线上 `topic.fold` 没有绑定 |
+| 触发判断与沉淀材料（保留、不装配） | `engines/perception/models.py` 的 `advance_reason`（开发线上只有 Lab 短期回放使用）与 `TriggerReason`；沉淀交给记忆生成的材料是 `TopicSettleMaterial` |
+| 旧版本的话题日志 | Lab 的 `src/hivememory_lab/legacy/topic_log.py` 解码日志、回放成 `TopicData`，供离线迁移与回放 |
 | 为一轮确定话题 | root API 的 `RootTopicService.determine_topic`；plugin 模式经 `ImportBusService.place_turn` |
 | 读话题句柄、换掉 `topic:current` | `ActorMemoryService.resolve_references`；句柄的格式化与解析是 `format_topic_handle` / `parse_topic_handle` |
 | 读到的文字 | `get_topic_read_text`（中英文各一份） |
 
-### 10.2 话题上记的位置
+### 10.2 进展与话题上记的位置
 
-每个位置都是“处理到第几轮”，彼此独立推进，都不切分材料：沉淀总是交出全部交互，进展记录只决定下一条从哪一轮写起。
+开发线上，进展写到第几轮由短期库末条的 `last_position` 给出，没有条目时为 0；还有哪些轮次没有整理，比较它与话题概况的 `interaction_count` 即可。
 
-| 位置 | 含义 | 保存在 |
-|:---|:---|:---|
-| `interaction_count` | 收到了几轮 | 日志 |
-| `folded_until` | 折叠到第几轮；只由一次性沉淀写回的折叠推进 | 日志 |
-| `recorded_until` | 进展记录写到第几轮 | 日志 |
-| `settled_until` | 已经完成的沉淀覆盖到第几轮 | 日志 |
-| `settling_until` | 已交给记忆生成、还没完成的沉淀覆盖到第几轮 | 只在进程内 |
-| `progress_failed_until` | 上一次写进展记录失败时要覆盖到第几轮 | 只在进程内 |
+上一个基线中，话题读取值 `TopicData` 上记着下面几个位置，都是“处理到第几轮”，彼此独立推进，都不切分材料：沉淀总是交出全部交互，进展记录只决定下一条从哪一轮写起。
+
+| 位置 | 含义 |
+|:---|:---|
+| `interaction_count` | 收到了几轮 |
+| `folded_until` | 折叠到第几轮；只由一次性沉淀写回的折叠推进 |
+| `recorded_until` | 进展记录写到第几轮 |
+| `settled_until` | 已经完成的沉淀覆盖到第几轮 |
 
 ### 10.3 配置
 
 | 键 | 缺省 | 含义 |
 |:---|:---|:---|
-| `patchouli.perception.progress_record_after_seconds` | 1800 | 话题停下多久后写一条进展记录 |
-| `patchouli.perception.settle_after_seconds` | 3600 | 话题停下多久后沉淀 |
-| `patchouli.perception.progress_record_after_tokens` | 8192（随附配置 32768） | `recorded_until` 之后积了超过多少 token 时写一条进展记录 |
-| `patchouli.perception.settle_after_tokens` | 16384（随附配置 65536） | 已完成与在途的沉淀中较远的那个位置之后，积了超过多少 token 时沉淀 |
+| `patchouli.short_term.enabled` | `false` | 是否装配短期记忆；重启生效 |
+| `patchouli.short_term.db_path` | `.hivememory/short_term.db` | 短期库的数据库文件，相对路径按数据根解析；重启生效，改路径只选择下次打开的库，不搬迁数据 |
 | `patchouli.perception.max_resident_topics` | 5 | 每个 Workspace 的话题池容量 |
-| `patchouli.perception.topic_dir` | `.hivememory/topics` | 话题日志的目录 |
+| `patchouli.perception.topic_dir` | `.hivememory/topics` | 话题时间线的根目录 |
+| `patchouli.perception.engine.summary_writer.type` | `simple`（随附配置 `llm`） | 折叠摘要的写法：`llm` 用 `patchouli.llm` 的模型写，`simple` 只有标题与代码取出的部分。话题的命名与写进展不看这一项，只看有没有配置 `patchouli.llm` |
+| `patchouli.perception.engine.summary_writer.summary_timeout_seconds` | 60 | 每次写折叠摘要的时限，也是话题写作者每次命名或写一条进展的时限；选 `simple` 时写作者取同样的缺省值 |
+| `patchouli.perception.progress_record_after_seconds` | 1800 | 上一个基线中话题停下多久后写一条进展记录；开发线上没有话题扫描，只有 Lab 短期回放按它判断 |
+| `patchouli.perception.progress_record_after_tokens` | 8192（随附配置 32768） | 上一个基线中 `recorded_until` 之后积了超过多少 token 时写一条进展记录；开发线上只有 Lab 短期回放按它判断 |
+| `patchouli.perception.settle_after_seconds` | 3600 | 上一个基线中话题停下多久后沉淀 |
+| `patchouli.perception.settle_after_tokens` | 16384（随附配置 65536） | 上一个基线中已完成与在途的沉淀中较远的那个位置之后，积了超过多少 token 时沉淀 |
 | `patchouli.perception.engine.fold_token_threshold` | 32768（随附配置 131072） | 一次性生成沉淀时材料的上限：冻结材料中最后一次折叠之后的原文超过它时，在沉淀任务里先折叠；要小于 `patchouli.llm` 模型的窗口，启动时不校验。馆长沉淀与记忆提取关闭时不用 |
 | `patchouli.perception.engine.fold_retain_recent_blocks` | 2 | 一次性沉淀折叠时保留原文的最近轮数，至少 1 |
-| `patchouli.perception.engine.summary_writer.type` | `simple`（随附配置 `llm`） | `llm` 用 `patchouli.llm` 的模型写折叠摘要、进展记录与命名；`simple` 的折叠摘要只有标题与代码取出的部分，不写进展记录，也不命名 |
-| `patchouli.perception.engine.summary_writer.summary_timeout_seconds` | 60 | 每次写折叠摘要、写一条进展记录或命名的时限 |
 | `patchouli.generation.active_recent_blocks` | 5 | 主动写入的背景取交互记录中最近几轮的原文，与进展记录一起交给记忆生成 |
-| `patchouli.generation.settle_mode` | `one_shot` | 沉淀时的记忆生成方式：`one_shot` 一次性生成，`librarian` 馆长；选 `librarian` 时 `summary_writer.type` 必须是 `llm` |
-| `scheduler.tasks.perception_scan_interval_seconds` | 30 | 话题扫描的间隔；`enable_perception_scan` 关掉它时，既不写进展记录，也不按停下或积量沉淀 |
+| `patchouli.generation.settle_mode` | `one_shot` | 沉淀时的记忆生成方式：`one_shot` 一次性生成，`librarian` 馆长 |
+| `scheduler.tasks.perception_scan_interval_seconds` | 30 | 上一个基线中话题扫描的间隔；开发线上不注册话题扫描 |
 
-- 两个按量的键都要求大于 0，它们与折叠阈值之间没有大小要求。选 `librarian` 而 `summary_writer.type` 不是 `llm` 时加载失败，经设置页保存时以 400（`request.validation_failed`）拒绝。
-- `settle_after_seconds` 与两个按量的键立即生效，下一次扫描就按新值判断；`progress_record_after_seconds` 与两个折叠的键要重启才生效。
+两个按量的键都要求大于 0，它们与折叠阈值之间没有大小要求。
 
 ### 10.4 观测
 
-- **运行时事件**：
-  - 新建话题发 `topic.created`；
-  - 每次沉淀或退役发 `topic.settled`，在交给记忆生成时发出，不等沉淀完成。`reason` 是 `idle_timeout`（停下）、`volume_threshold`（按量）、`manual_settle`（手动沉淀并退役）或 `lru_eviction`（池满）；按量的沉淀不退役，所以话题日志的退役记录里不会出现 `volume_threshold`；
-  - 删除话题发 `topic.deleted`；
-  - 写进展记录与命名这两件维护，开始时各发一次 `topic.progress_recorded` 或 `topic.named`，`status` 为 `started`；接收交互时开始的命名，开始事件先于这一轮的提交结果发出；
-  - 写下一条进展记录或命名时再发一次同类事件，失败时也发，结局在 `status`（`completed` 或 `failed`），失败时 `reason` 为 `progress_record_failed` 或 `topic_naming_failed`，`data` 带耗时与异常类名；
-  - 一次性沉淀把折叠写回话题时发 `topic.folded`：写下为 `completed`，磁盘写不下、写回失败为 `failed`（`reason` 为 `topic_fold_failed`，`data` 另带异常类名），`data.duration_ms` 是写这一次摘要的耗时；它不是话题的维护，没有开始事件，话题已经删除、不写回时也不发；
-  - 没有写下东西的维护只有开始事件，例如没有可写的、关闭时被取消，或维护期间话题离开了话题池：没写下就不发结局，免得发出无意义的事件。外面据开始事件与结局知道一件维护是否还在做，历史导入据此等一轮引起的维护做完；
-  - 运行页不单独显示开始事件，把每个结局显示为一次话题运行，命名的那一次叫“话题命名”，写回折叠的那一次叫“话题折叠”。
-- **启动读回**：开发线上的版本启动时不读回话题日志，没有这项操作；根目录留有话题日志时启动失败，日志原因码 `legacy_topic_logs`（第 7 节）。
-- **日志原因码**：`progress_record_failed`、`topic_fold_failed`、`topic_naming_failed`、`fold_summary_no_model`、`fold_summary_model_failed`、`topic_log_partial_line`、`topic_log_unreadable`。
+- **运行时事件**：开发线上发出的话题事件只有新建话题的 `topic.created` 与命名的 `topic.named`（[Patchouli](../patchouli/README.md#6-代码入口)）。写进展不发运行时事件，结果以返回值、错误与日志观测。
+- **写进展的错误**：不能写时是 `ResourceUnavailableError`，`details.resource` 为 `short_term`，`details.reason` 为 `short_term_disabled`、`short_term_storage_unavailable`、`short_term_writer_unavailable`、`short_term_busy`（另带 `topic_id`）或 `shutting_down`；接续出错时是 `TopicConflictError`，`details.reason` 为 `progress_not_contiguous`（另带 `recorded_until`）或 `progress_timeline_mismatch`；短期库读写失败是 `StorageReadError` 或 `StorageWriteError`。
+- **启动**：短期库打不开时记一条错误日志，原因码 `short_term_storage_unavailable`，带异常类名；根目录留有话题日志时启动失败，日志原因码 `legacy_topic_logs`（第 7 节）。
+- **日志原因码**：`short_term_storage_unavailable`、`progress_timeline_mismatch`、`topic_naming_failed`、`fold_summary_no_model`、`fold_summary_model_failed`、`legacy_topic_logs`。
 - **压缩后的指针**：没有放指针时，插件日志写 `topic pointer not injected`。
 
 ### 10.5 代码与测试入口
 
-- 编排：[`patchouli/services/perception.py`](../../src/hivememory/patchouli/services/perception.py)、[`patchouli/services/topic_working_set.py`](../../src/hivememory/patchouli/services/topic_working_set.py)
-- 一次性沉淀的折叠：[`patchouli/control/memory_generation/request_preparer.py`](../../src/hivememory/patchouli/control/memory_generation/request_preparer.py)（准备请求）、[`engines/perception/memory_perception_engine.py`](../../src/hivememory/engines/perception/memory_perception_engine.py)（判断与写摘要）、[`patchouli/services/perception.py`](../../src/hivememory/patchouli/services/perception.py)（写回）
+- 写进展：[`patchouli/services/short_term.py`](../../src/hivememory/patchouli/services/short_term.py)、[`patchouli/short_term/runtime.py`](../../src/hivememory/patchouli/short_term/runtime.py)、[`patchouli/runtime/route_bindings.py`](../../src/hivememory/patchouli/runtime/route_bindings.py)
+- 短期库：[`memory_library/short_term/`](../../src/hivememory/memory_library/short_term/)
+- 话题系统与命名：[`patchouli/topics/`](../../src/hivememory/patchouli/topics/)、[`patchouli/services/topics.py`](../../src/hivememory/patchouli/services/topics.py)
+- 一次性沉淀的折叠：[`patchouli/control/memory_generation/request_preparer.py`](../../src/hivememory/patchouli/control/memory_generation/request_preparer.py)（准备请求）、[`engines/perception/memory_perception_engine.py`](../../src/hivememory/engines/perception/memory_perception_engine.py)（判断与写摘要）
 - 模型与句柄：[`core/models/topic.py`](../../src/hivememory/core/models/topic.py)
-- 存储：[`memory_library/short_term/store.py`](../../src/hivememory/memory_library/short_term/store.py)、[`memory_library/short_term/topic_log.py`](../../src/hivememory/memory_library/short_term/topic_log.py)、[`memory_library/short_term/jsonl_storage.py`](../../src/hivememory/memory_library/short_term/jsonl_storage.py)
-- 写作者：[`engines/perception/`](../../src/hivememory/engines/perception/)
+- 写作者与材料：[`engines/perception/`](../../src/hivememory/engines/perception/)
+- 旧版本话题日志的离线读取：[`hivememory_lab/legacy/topic_log.py`](../../src/hivememory_lab/legacy/topic_log.py)
 - 确定话题：[`workspace/capability/root/topic.py`](../../src/hivememory/workspace/capability/root/topic.py)、[`system/services/import_bus/`](../../src/hivememory/system/services/import_bus/)
 - 读话题：[`workspace/capability/actor/memory.py`](../../src/hivememory/workspace/capability/actor/memory.py)、[`workspace/resolution/memory.py`](../../src/hivememory/workspace/resolution/memory.py)
 - 压缩之后的指针：[`integrations/hivememory/connector/claude_code/hooks.py`](../../integrations/hivememory/connector/claude_code/hooks.py)
 - 测试：
-  - 感知与话题：[感知集成测试](../../tests/integration/patchouli/test_perception.py)、[话题访问链](../../tests/integration/patchouli/test_topic_access_chain.py)、[话题模型](../../tests/unit/core/models/test_topic.py)
-  - 存储：[短期存储](../../tests/unit/memory_library/short_term/test_store.py)、[话题日志](../../tests/unit/memory_library/short_term/test_topic_log.py)、[WorkingSet](../../tests/unit/patchouli/services/test_topic_working_set.py)
-  - 写作者：[话题写作者（进展记录与命名）](../../tests/unit/engines/perception/test_topic_writer.py)、[折叠摘要](../../tests/unit/engines/perception/test_fold_summary.py)
-  - 一次性沉淀的折叠：[准备请求](../../tests/unit/patchouli/control/test_memory_generation_request_preparer.py)、[判断与写摘要](../../tests/unit/engines/perception/test_memory_perception_engine.py)、[写回](../../tests/integration/patchouli/test_perception.py)、[生成流水线](../../tests/integration/patchouli/test_memory_generation_pipeline.py)、[组合根装配](../../tests/unit/patchouli/runtime/test_core.py)
+  - 写进展：[短期写作集成测试](../../tests/integration/patchouli/test_short_term_writing.py)、[短期运行时](../../tests/unit/patchouli/short_term/test_runtime.py)、[Patchouli 启停](../../tests/unit/patchouli/test_patchouli_system.py)、[局部路由绑定](../../tests/unit/patchouli/runtime/test_route_bindings.py)
+  - 短期库：[Store](../../tests/unit/memory_library/short_term/test_store.py)、[SQLite 实现](../../tests/unit/memory_library/short_term/test_sqlite_storage.py)
+  - 话题：[话题访问链](../../tests/integration/patchouli/test_topic_access_chain.py)、[命名](../../tests/unit/patchouli/topics/test_naming.py)、[话题模型](../../tests/unit/core/models/test_topic.py)
+  - 写作者与材料：[话题写作者（进展与命名）](../../tests/unit/engines/perception/test_topic_writer.py)、[材料渲染](../../tests/unit/engines/perception/test_material.py)、[折叠摘要](../../tests/unit/engines/perception/test_fold_summary.py)
+  - 一次性沉淀的折叠：[准备请求](../../tests/unit/patchouli/control/test_memory_generation_request_preparer.py)、[判断与写摘要](../../tests/unit/engines/perception/test_memory_perception_engine.py)、[生成流水线](../../tests/integration/patchouli/test_memory_generation_pipeline.py)
+  - 旧版本话题日志：[离线读取](../../tests/unit/hivememory_lab/legacy/test_topic_log.py)
   - 话题路由：[话题路由](../../tests/unit/engines/gateway/test_topic_router.py)
   - 确定话题与读取：[确定话题](../../tests/unit/workspace/capability/root/test_topic.py)、[actor 读取](../../tests/unit/workspace/capability/actor/test_memory.py)、[MCP 记忆访问](../../tests/integration/system/test_mcp_memory_access.py)
-  - 插件：[Claude Code hooks](../../tests/unit/connectors/test_claude_code_hooks.py)
