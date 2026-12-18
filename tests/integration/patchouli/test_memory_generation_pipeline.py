@@ -1,5 +1,3 @@
-import asyncio
-import itertools
 import json
 from contextlib import AsyncExitStack
 from datetime import datetime
@@ -15,8 +13,6 @@ from hivememory.config.patchouli import (
     ExtractorConfig,
     GenerationTranscriptConfig,
     LibrarianConfig,
-    MemoryPerceptionConfig,
-    PerceptionEngineConfig,
 )
 from hivememory.core.models import (
     ArtifactType,
@@ -29,6 +25,7 @@ from hivememory.core.models import (
     PayloadLayer,
     PendingAtomResolution,
     PendingAtomSettlement,
+    TopicData,
     TopicFold,
     TurnEvent,
 )
@@ -43,10 +40,7 @@ from hivememory.engines.generation.models import (
     GenerationAction,
     GenerationOutcome,
 )
-from hivememory.engines.perception.fold_summary import RuleFoldSummaryWriter
-from hivememory.engines.perception.memory_perception_engine import MemoryPerceptionEngine
 from hivememory.engines.perception.models import TopicSettleMaterial
-from hivememory.engines.perception.topic_writer import TopicWriter
 from hivememory.infrastructure.llm.base import LLMRequestParams
 from hivememory.memory_library.agent_profiles import AgentProfileStore
 from hivememory.memory_library.artifacts.filesystem import (
@@ -54,8 +48,6 @@ from hivememory.memory_library.artifacts.filesystem import (
 )
 from hivememory.memory_library.artifacts.store import ArtifactStore
 from hivememory.memory_library.library import MemoryLibrary
-from hivememory.memory_library.short_term.jsonl_storage import JsonlShortTermStorage
-from hivememory.memory_library.short_term.store import ShortTermMemoryStore
 from hivememory.patchouli.contracts.local_events import PatchouliLocalEvents
 from hivememory.patchouli.contracts.local_routes import PatchouliLocalRoutes
 from hivememory.patchouli.control.memory_generation.controller import (
@@ -74,13 +66,11 @@ from hivememory.patchouli.control.memory_generation.request_preparer import (
 )
 from hivememory.patchouli.runtime.bus import PatchouliBus
 from hivememory.patchouli.services.memory_generation import MemoryGenerationFamiliar
-from hivememory.patchouli.services.topic_working_set import TopicWorkingSet
 from tests.helpers.generation_bus import register_topic_routes
 from tests.helpers.llm import ScriptedLLMService, tool_call_completion
 from tests.helpers.memory import make_memory_metadata
 from tests.helpers.memory_store import InMemoryVectorIndex, open_mid_term
-from tests.helpers.sessions import make_interaction_payload, make_logical_block
-from tests.helpers.topics import TopicServices, make_topic_services
+from tests.helpers.sessions import make_logical_block, make_topic_data
 from tests.helpers.workspace import make_identity_scope
 
 
@@ -89,15 +79,16 @@ def _identity_scope():
 
 
 @pytest.fixture
-def topic_store(tmp_path) -> ShortTermMemoryStore:
-    """生成读取材料、记下生成的记忆与沉淀进度的话题池：``topic_1`` 接收过两轮交互，与沉淀冻结的
+def topics() -> dict[str, TopicData]:
+    """生成读取材料、记下生成的记忆与沉淀进度的话题：``topic_1`` 接收过两轮交互，与沉淀冻结的
     交互数相同。"""
-    workspace = _identity_scope().workspace_identity
-    store = ShortTermMemoryStore(JsonlShortTermStorage(tmp_path / "topics"))
-    store.create(workspace, "topic title", "topic summary", topic_id="topic_1")
-    for message in ("earlier question", "question"):
-        store.append_interaction(workspace, "topic_1", block=make_logical_block(message, "answer"))
-    return store
+    topic = make_topic_data(
+        workspace_identity=_identity_scope().workspace_identity,
+        topic_id="topic_1",
+        title="topic title",
+        turns=(("earlier question", "answer"), ("question", "answer")),
+    )
+    return {"topic_1": topic.model_copy(update={"topic_summary": "topic summary"})}
 
 
 def _settlement_task(*, retires_topic: bool = True) -> TopicSettleMaterial:
@@ -178,14 +169,13 @@ def _settlement_result(alias="draft_write") -> list[MemoryGenerationResult]:
 
 def _wire_generation_pipeline(
     bus: PatchouliBus,
-    topics: ShortTermMemoryStore,
+    topics: dict[str, TopicData],
     *,
     settle_reads_toc: bool = False,
-    fold_token_threshold: int = 999999,
 ) -> tuple[MemoryGenerationCoordinator, MemoryGenerationTaskController]:
     """真实的生成控制面与协调器，按组合根的方式组装：装配了馆长（``settle_reads_toc``）时不折叠；
-    一次性生成时准备请求的组件经 ``topic.fold`` 请感知折叠，感知引擎按规则写摘要，最后一次折叠
-    之后的原文超过 ``fold_token_threshold`` 时折叠到只剩最近一轮，缺省时不会折叠。"""
+    一次性生成时准备请求的组件经 ``topic.fold`` 请求折叠。话题一侧是 ``topics`` 上的表替身，
+    不折叠，交回冻结的折叠记录。"""
     request_preparer = MemoryGenerationRequestPreparer(
         bus=bus,
         transcript_config=GenerationTranscriptConfig(),
@@ -194,16 +184,7 @@ def _wire_generation_pipeline(
     )
     controller = MemoryGenerationTaskController(bus=bus, request_preparer=request_preparer)
     coordinator = MemoryGenerationCoordinator(bus=bus, recent_block_limit=5)
-    register_topic_routes(
-        bus,
-        topics,
-        engine=MemoryPerceptionEngine(
-            PerceptionEngineConfig(
-                fold_token_threshold=fold_token_threshold, fold_retain_recent_blocks=1
-            ),
-            fold_summary_writer=None if settle_reads_toc else RuleFoldSummaryWriter(),
-        ),
-    )
+    register_topic_routes(bus, topics)
     bus.register(
         PatchouliLocalRoutes.MEMORY_TASK_SUBMIT_GENERATION,
         controller.submit_generation,
@@ -220,9 +201,9 @@ async def _capture_event(target: list, **kwargs) -> None:
 
 
 @pytest.mark.asyncio
-async def test_passive_settlement_routes_settle_spec_through_task_controller(topic_store):
+async def test_passive_settlement_routes_settle_spec_through_task_controller(topics):
     bus = PatchouliBus()
-    coordinator, controller = _wire_generation_pipeline(bus, topic_store)
+    coordinator, controller = _wire_generation_pipeline(bus, topics)
     await controller.start()
     execute_spec = AsyncMock(return_value=[])
     bus.register(PatchouliLocalRoutes.GENERATION_EXECUTE_SPEC, execute_spec)
@@ -241,9 +222,9 @@ async def test_passive_settlement_routes_settle_spec_through_task_controller(top
 
 
 @pytest.mark.asyncio
-async def test_active_write_routes_to_generation_and_publishes_settlement(topic_store):
+async def test_active_write_routes_to_generation_and_publishes_settlement(topics):
     bus = PatchouliBus()
-    coordinator, controller = _wire_generation_pipeline(bus, topic_store)
+    coordinator, controller = _wire_generation_pipeline(bus, topics)
     await controller.start()
     published = []
     execute_spec = AsyncMock(return_value=_settlement_result("draft_write"))
@@ -272,9 +253,9 @@ async def test_active_write_routes_to_generation_and_publishes_settlement(topic_
 
 
 @pytest.mark.asyncio
-async def test_active_update_fetches_existing_memory_before_generation(topic_store):
+async def test_active_update_fetches_existing_memory_before_generation(topics):
     bus = PatchouliBus()
-    coordinator, controller = _wire_generation_pipeline(bus, topic_store)
+    coordinator, controller = _wire_generation_pipeline(bus, topics)
     await controller.start()
     existing = _memory_atom()
     memory_get = AsyncMock(return_value=existing)
@@ -368,12 +349,10 @@ def _wire_generation_familiar(
 
 
 @pytest.mark.asyncio
-async def test_passive_settlement_lands_in_real_mid_term(
-    memory_library, artifact_engine, topic_store
-):
+async def test_passive_settlement_lands_in_real_mid_term(memory_library, artifact_engine, topics):
     """被动 SETTLEMENT：真实 Familiar 把生成结果写入真实 mid_term。"""
     bus = PatchouliBus()
-    coordinator, controller = _wire_generation_pipeline(bus, topic_store)
+    coordinator, controller = _wire_generation_pipeline(bus, topics)
     await controller.start()
 
     atom = _memory_atom()
@@ -396,10 +375,10 @@ async def test_passive_settlement_lands_in_real_mid_term(
 
 
 @pytest.mark.asyncio
-async def test_active_write_lands_in_real_mid_term(memory_library, artifact_engine, topic_store):
+async def test_active_write_lands_in_real_mid_term(memory_library, artifact_engine, topics):
     """主动 WRITE：真实 Familiar 执行后落库 mid_term 并发布 settlement。"""
     bus = PatchouliBus()
-    coordinator, controller = _wire_generation_pipeline(bus, topic_store)
+    coordinator, controller = _wire_generation_pipeline(bus, topics)
     await controller.start()
     published = []
 
@@ -432,277 +411,6 @@ async def test_active_write_lands_in_real_mid_term(memory_library, artifact_engi
     assert published[0]["settlement"].canonical_alias == "memory_alias"
 
 
-def _wire_process(
-    memory_library: MemoryLibrary,
-    engine: MemoryGenerationEngine,
-    artifact_engine: ArtifactEngine,
-    topic_dir,
-    *,
-    topic_writer: TopicWriter | None = None,
-    settle_reads_toc: bool = False,
-    fold_token_threshold: int = 999999,
-) -> tuple[MemoryGenerationTaskController, TopicServices, ShortTermMemoryStore]:
-    """一次运行的 Patchouli：真实感知、生成控制面与数据面，话题日志写在 ``topic_dir``。
-
-    中期库跨运行共用；话题池按启动顺序从同一目录的日志读回。驻留时钟每读一次前进 10000 秒，
-    超过缺省的沉淀阈值，话题在下一次话题扫描时总是停下够久。没有给出话题的写作者时不写进展记录、
-    也不命名；``settle_reads_toc`` 与 ``fold_token_threshold`` 见 :func:`_wire_generation_pipeline`。
-    """
-    bus = PatchouliBus()
-    store = ShortTermMemoryStore(JsonlShortTermStorage(topic_dir))
-    coordinator, controller = _wire_generation_pipeline(
-        bus, store, settle_reads_toc=settle_reads_toc, fold_token_threshold=fold_token_threshold
-    )
-    bus.register(PatchouliLocalRoutes.GENERATION_SUBMIT_SETTLEMENT, coordinator.submit_settlement)
-    _wire_generation_familiar(bus, memory_library, engine, artifact_engine)
-    topics = make_topic_services(
-        engine=MemoryPerceptionEngine(config=PerceptionEngineConfig(fold_token_threshold=999999)),
-        topic_writer=topic_writer,
-        store=store,
-        working_set=TopicWorkingSet(clock=itertools.count(step=10_000).__next__),
-        bus=bus,
-        config=MemoryPerceptionConfig(),
-    )
-    return controller, topics, store
-
-
-async def _start_process(
-    memory_library: MemoryLibrary,
-    engine: MemoryGenerationEngine,
-    artifact_engine: ArtifactEngine,
-    topic_dir,
-) -> tuple[MemoryGenerationTaskController, TopicServices, ShortTermMemoryStore]:
-    """按启动顺序启动一次运行：读回话题日志、登记驻留，生成队列启动后重新发起退役话题没有完成
-    的最后一次沉淀。"""
-    controller, topics, store = _wire_process(memory_library, engine, artifact_engine, topic_dir)
-    loaded = store.load()
-    topics.lifecycle.restore_topics(loaded.topics)
-    await controller.start()
-    await topics.lifecycle.resettle_retired_topics(loaded.retired)
-    return controller, topics, store
-
-
-def _extraction_engine(memory_library: MemoryLibrary, extractor) -> MemoryGenerationEngine:
-    return MemoryGenerationEngine(
-        mid_term=memory_library.mid_term,
-        extractor=extractor,
-        deduplicator=MemoryDeduplicator(DeduplicatorConfig()),
-    )
-
-
-async def _apply(topics: TopicServices, message: str, topic_id="NEW_TOPIC") -> str:
-    scope = _identity_scope()
-    return await topics.perception.receive_interaction(
-        make_interaction_payload(message, f"answer to {message}"),
-        belong_to=scope.workspace_identity,
-        from_actor=scope.actor_identity,
-        target_topic_id=topic_id,
-    )
-
-
-@pytest.mark.asyncio
-async def test_restart_reads_topics_back_and_resettles_what_shutdown_dropped(
-    memory_library, artifact_engine, tmp_path
-):
-    """正常关闭后用同一目录重启：话题连同本话题生成的记忆与沉淀进度读回，新交互写进同一个话题；关闭时
-    排队中的沉淀没有保存，重启后的话题扫描重新沉淀它，复述第一次沉淀所建记忆的草稿被丢弃。"""
-    topic_dir = tmp_path / "topics"
-    work_path = tmp_path / "pending_generation.json"
-    extractor = AsyncMock()
-    extractor.extract.side_effect = [
-        [_draft("deploy is manual", "deploys are now run by hand")],
-        [_draft("deploy is manual", "deploys are now run by hand, restated")],
-    ]
-    engine = _extraction_engine(memory_library, extractor)
-
-    # 第一次运行：第一轮停下后沉淀完成；第二轮之后关闭，这次沉淀被接纳时生成队列已停止取工作。
-    controller, topics, _ = _wire_process(memory_library, engine, artifact_engine, topic_dir)
-    await controller.start()
-    topic_id = await _apply(topics, "how do we deploy now")
-    await topics.perception.scan_topics_once()
-    await controller.wait_all()
-    await _apply(topics, "and staging?", topic_id)
-    await controller.stop_dispatch()
-    await topics.perception.scan_topics_once()
-    saved = await controller.save_unfinished(work_path)
-    await controller.stop()
-
-    controller, topics, store = await _start_process(
-        memory_library, engine, artifact_engine, topic_dir
-    )
-    try:
-        restored = store.get(_identity_scope().workspace_identity, topic_id)
-        await _apply(topics, "and production?", topic_id)
-        await topics.perception.scan_topics_once()
-        await controller.wait_all()
-    finally:
-        await controller.stop()
-
-    assert saved.saved == 0
-    assert (restored.settled_until, len(restored.interactions)) == (1, 2)
-    assert len(restored.topic_generated_memory_ids) == 1
-    assert extractor.extract.await_count == 2
-    assert [memory.payload.content for memory in await _stored(memory_library)] == [
-        "deploys are now run by hand"
-    ]
-    assert store.get(_identity_scope().workspace_identity, topic_id).settled_until == 3
-
-
-def _gated_extractor(release: asyncio.Event, started: asyncio.Event) -> AsyncMock:
-    """第一次提取等 ``release`` 才交出一条记忆，之后的提取复述它。"""
-    calls = []
-
-    async def extract(*args, **kwargs):
-        calls.append(args)
-        if len(calls) == 1:
-            started.set()
-            await release.wait()
-            return [_draft("deploy is manual", "deploys are now run by hand")]
-        return [_draft("deploy is manual", "deploys are now run by hand, restated")]
-
-    extractor = AsyncMock()
-    extractor.extract.side_effect = extract
-    return extractor
-
-
-@pytest.mark.asyncio
-async def test_last_settlement_of_a_retired_topic_knows_what_earlier_settlements_wrote(
-    memory_library, artifact_engine, tmp_path
-):
-    """停下后的沉淀还在生成，话题随即被手动沉淀并退役：前一次沉淀写下的记忆记到退役话题上，随
-    退役执行的最后一次沉淀认得它们，复述它们的草稿按本话题生成的记忆丢弃，不新建、不提名合并。"""
-    topic_dir = tmp_path / "topics"
-    release, started = asyncio.Event(), asyncio.Event()
-    extractor = _gated_extractor(release, started)
-    engine = _extraction_engine(memory_library, extractor)
-    controller, topics, _ = _wire_process(memory_library, engine, artifact_engine, topic_dir)
-    await controller.start()
-    try:
-        topic_id = await _apply(topics, "how do we deploy now")
-        await topics.perception.scan_topics_once()
-        await _apply(topics, "and staging?", topic_id)
-        await topics.lifecycle.settle_and_retire_topic(
-            _identity_scope().workspace_identity, topic_id
-        )
-        release.set()
-        await controller.wait_all()
-        tasks = await controller.list_tasks()
-    finally:
-        await controller.stop()
-
-    assert [(task.source, task.status) for task in tasks] == [
-        (MemoryGenerationSource.SETTLE, MemoryGenerationTaskStatus.COMPLETED)
-    ] * 2
-    assert extractor.extract.await_count == 2
-    assert [memory.payload.content for memory in await _stored(memory_library)] == [
-        "deploys are now run by hand"
-    ]
-    assert not (topic_dir / f"{topic_id}.jsonl").exists()
-
-
-@pytest.mark.asyncio
-async def test_retired_topic_last_settlement_is_resubmitted_after_restart(
-    memory_library, artifact_engine, tmp_path
-):
-    """停下后的沉淀还在生成，话题被手动沉淀并退役，前一次沉淀写完之后关闭，最后一次沉淀没有完成：
-    重启后话题不回到话题池，它的最后一次沉淀重新发起，认得前一次沉淀写下、记在退役话题日志上
-    的记忆，完成后日志删除。"""
-    topic_dir = tmp_path / "topics"
-    release, started = asyncio.Event(), asyncio.Event()
-    extractor = _gated_extractor(release, started)
-    engine = _extraction_engine(memory_library, extractor)
-
-    controller, topics, _ = _wire_process(memory_library, engine, artifact_engine, topic_dir)
-    await controller.start()
-    topic_id = await _apply(topics, "how do we deploy now")
-    await topics.perception.scan_topics_once()
-    [earlier] = await controller.list_tasks()
-    await asyncio.wait_for(started.wait(), timeout=5)
-    await _apply(topics, "and staging?", topic_id)
-    await topics.lifecycle.settle_and_retire_topic(_identity_scope().workspace_identity, topic_id)
-    await controller.stop_dispatch()
-    release.set()
-    await controller.wait_task(earlier.task_id)
-    await controller.save_unfinished(tmp_path / "pending_generation.json")
-    await controller.stop()
-    kept = (topic_dir / f"{topic_id}.jsonl").exists()
-
-    controller, _, store = await _start_process(memory_library, engine, artifact_engine, topic_dir)
-    try:
-        [task] = await controller.wait_all()
-    finally:
-        await controller.stop()
-
-    assert (kept, extractor.extract.await_count) == (True, 2)
-    assert task.status == MemoryGenerationTaskStatus.COMPLETED
-    assert store.list_by_workspace(_identity_scope().workspace_identity) == []
-    assert not (topic_dir / f"{topic_id}.jsonl").exists()
-    assert [memory.payload.content for memory in await _stored(memory_library)] == [
-        "deploys are now run by hand"
-    ]
-
-
-@pytest.mark.asyncio
-async def test_crash_keeps_completed_progress_and_redoes_the_settlement_in_flight(
-    memory_library, artifact_engine, tmp_path
-):
-    """不经关闭、直接用同一目录新建一次运行（进程崩溃）：话题与已经完成的沉淀进度读回，崩溃时
-    还在生成的沉淀重新沉淀，材料覆盖全部交互。"""
-    topic_dir = tmp_path / "topics"
-    in_flight = asyncio.Event()
-    first_run_calls = []
-
-    async def first_run_extract(*args, **kwargs):
-        first_run_calls.append(args)
-        if len(first_run_calls) == 1:
-            return [_draft("deploy is manual", "deploys are now run by hand")]
-        in_flight.set()
-        await asyncio.Event().wait()
-
-    first_run = AsyncMock()
-    first_run.extract.side_effect = first_run_extract
-    crashed, topics, _ = _wire_process(
-        memory_library, _extraction_engine(memory_library, first_run), artifact_engine, topic_dir
-    )
-    await crashed.start()
-    second_run = AsyncMock()
-    second_run.extract.return_value = []
-    try:
-        topic_id = await _apply(topics, "how do we deploy now")
-        await topics.perception.scan_topics_once()
-        await crashed.wait_all()
-        await _apply(topics, "and staging?", topic_id)
-        await topics.perception.scan_topics_once()
-        await asyncio.wait_for(in_flight.wait(), timeout=5)
-
-        controller, topics, store = await _start_process(
-            memory_library,
-            _extraction_engine(memory_library, second_run),
-            artifact_engine,
-            topic_dir,
-        )
-        try:
-            restored = store.get(_identity_scope().workspace_identity, topic_id)
-            await topics.perception.scan_topics_once()
-            await controller.wait_all()
-        finally:
-            await controller.stop()
-    finally:
-        # 崩溃的那次运行随进程消失：在途的沉淀以关闭原因结束，不记下进度。
-        running = [
-            task.task_id
-            for task in await crashed.list_tasks()
-            if task.status == MemoryGenerationTaskStatus.RUNNING
-        ]
-        await crashed.cancel_many(running, reason="shutdown_timeout")
-        await crashed.stop()
-
-    assert (restored.settled_until, len(restored.interactions)) == (1, 2)
-    assert second_run.extract.await_count == 1
-    assert "and staging?" in second_run.extract.call_args.args[0]
-    assert store.get(_identity_scope().workspace_identity, topic_id).settled_until == 2
-
-
 def _draft(title: str, content: str) -> ExtractedMemoryDraft:
     return ExtractedMemoryDraft(
         title=title,
@@ -717,55 +425,14 @@ def _draft(title: str, content: str) -> ExtractedMemoryDraft:
 
 
 @pytest.mark.asyncio
-async def test_next_one_shot_settlement_folds_on_from_the_fold_written_back(
-    memory_library, artifact_engine, tmp_path
-):
-    """一次性沉淀在任务里折叠并写回话题；话题又收到两轮后再次沉淀，冻结的折叠记录里已有写回的
-    那一次，这次接着往后折，不再摘要已经折过的轮次。"""
-    extractor = AsyncMock()
-    extractor.extract.return_value = []
-    controller, topics, store = _wire_process(
-        memory_library,
-        _extraction_engine(memory_library, extractor),
-        artifact_engine,
-        tmp_path / "topics",
-        fold_token_threshold=1,
-    )
-    await controller.start()
-    try:
-        topic_id = await _apply(topics, "q1")
-        for message in ("q2", "q3"):
-            await _apply(topics, message, topic_id)
-        await topics.perception.scan_topics_once()
-        await controller.wait_all()
-        for message in ("q4", "q5"):
-            await _apply(topics, message, topic_id)
-        await topics.perception.scan_topics_once()
-        await controller.wait_all()
-    finally:
-        await controller.stop()
-
-    topic = store.get(_identity_scope().workspace_identity, topic_id)
-    turns = topic.interactions
-    assert [fold.folded_block_ids for fold in topic.folds] == [
-        (turns[0].block_id, turns[1].block_id),
-        (turns[2].block_id, turns[3].block_id),
-    ]
-    assert [fold.summary.splitlines()[0] for fold in topic.folds] == [
-        "## 第 1–2 轮",
-        "## 第 3–4 轮",
-    ]
-
-
-@pytest.mark.asyncio
 async def test_passive_settlement_records_the_cited_segment_of_the_captured_turn(
-    memory_library, tmp_path, topic_store
+    memory_library, tmp_path, topics
 ):
     """沉淀的材料按响应切段并印出标签；模型引用的段换算为轮次标识加事件区间，写进
     新记忆的版本记录，被引用的轮次就在同一份版本记录指向的交互快照中。"""
     store = ArtifactStore(FilesystemArtifactStorageAdapter(root_dir=str(tmp_path / "artifacts")))
     bus = PatchouliBus()
-    coordinator, controller = _wire_generation_pipeline(bus, topic_store)
+    coordinator, controller = _wire_generation_pipeline(bus, topics)
     await controller.start()
     block = make_logical_block(
         turn_events=[
@@ -833,11 +500,11 @@ async def test_passive_settlement_records_the_cited_segment_of_the_captured_turn
 
 @pytest.mark.asyncio
 async def test_passive_draft_restating_this_topics_write_does_not_rewrite_it(
-    memory_library, artifact_engine, topic_store
+    memory_library, artifact_engine, topics
 ):
     """同一话题先写入、后沉淀：复述写入的被动草稿被丢弃，不产生合并任务，库中只有写入的那条。"""
     bus = PatchouliBus()
-    coordinator, controller = _wire_generation_pipeline(bus, topic_store)
+    coordinator, controller = _wire_generation_pipeline(bus, topics)
     await controller.start()
     extractor = AsyncMock()
     extractor.extract_write.return_value = _draft(
@@ -875,12 +542,12 @@ async def test_passive_draft_restating_this_topics_write_does_not_rewrite_it(
 
 @pytest.mark.asyncio
 async def test_second_settlement_drops_draft_restating_the_first_settlements_memory(
-    memory_library, artifact_engine, topic_store
+    memory_library, artifact_engine, topics
 ):
     """话题停下后沉淀、之后再次沉淀：材料仍是全部交互，复述第一次沉淀所建记忆的草稿被丢弃，
     不产生合并任务，库中只有第一次的那条。"""
     bus = PatchouliBus()
-    coordinator, controller = _wire_generation_pipeline(bus, topic_store)
+    coordinator, controller = _wire_generation_pipeline(bus, topics)
     await controller.start()
     extractor = AsyncMock()
     extractor.extract.side_effect = [
@@ -917,12 +584,12 @@ async def test_second_settlement_drops_draft_restating_the_first_settlements_mem
 
 @pytest.mark.asyncio
 async def test_librarian_settlement_lists_this_topics_write_and_creates_what_is_missing(
-    memory_library, artifact_engine, topic_store
+    memory_library, artifact_engine, topics
 ):
     """同一话题先写入、后由馆长结算：馆长列出了写入、检索了库，写下的记忆按新建入库，
     写入的那条保持原样。"""
     bus = PatchouliBus()
-    coordinator, controller = _wire_generation_pipeline(bus, topic_store, settle_reads_toc=True)
+    coordinator, controller = _wire_generation_pipeline(bus, topics, settle_reads_toc=True)
     await controller.start()
     extractor = AsyncMock()
     extractor.extract_write.return_value = _draft(
@@ -992,11 +659,11 @@ async def _stored(memory_library: MemoryLibrary) -> list[MemoryAtom]:
 
 @pytest.mark.asyncio
 async def test_librarian_settlement_revises_an_existing_memory_instead_of_adding_one(
-    memory_library, artifact_engine, topic_store
+    memory_library, artifact_engine, topics
 ):
     """馆长读到一条被话题改变的记忆并修订它：库中是这条记忆的新版本，没有多出一条重复。"""
     bus = PatchouliBus()
-    coordinator, controller = _wire_generation_pipeline(bus, topic_store, settle_reads_toc=True)
+    coordinator, controller = _wire_generation_pipeline(bus, topics, settle_reads_toc=True)
     await controller.start()
     existing = _memory_atom()
     existing.payload.content = "deploys run from CI"
@@ -1043,77 +710,6 @@ async def test_librarian_settlement_revises_an_existing_memory_instead_of_adding
     )
 
 
-@pytest.mark.asyncio
-async def test_librarian_settlement_reads_an_entry_through_the_toc_and_cites_what_it_read(
-    memory_library, tmp_path
-):
-    """装配了馆长时沉淀按目录读取：先写进展记录、再由馆长结算；第一条消息只有目录与未整理的那一轮，
-    馆长读回目录的一条，写下的记忆按新建入库，版本记录引用的段落在读过的那一轮上。"""
-    store = ArtifactStore(FilesystemArtifactStorageAdapter(root_dir=str(tmp_path / "artifacts")))
-    fact = _draft("deploy is manual", "deploys are now run by hand").model_copy(
-        update={"source_segments": ["1.1"]}
-    )
-    librarian_llm = ScriptedLLMService(
-        tool_call_completion(("read_topic_entry", {"entry": "#1"})),
-        tool_call_completion(("write_memory", fact.model_dump(exclude={"has_value"}))),
-        tool_call_completion(("finish", {})),
-    )
-    engine = MemoryGenerationEngine(
-        mid_term=memory_library.mid_term,
-        extractor=AsyncMock(),
-        deduplicator=MemoryDeduplicator(DeduplicatorConfig()),
-        librarian=Librarian(
-            mid_term=memory_library.mid_term,
-            llm_service=librarian_llm,
-            llm_params=LLMRequestParams(model="test-model"),
-            config=LibrarianConfig(),
-        ),
-    )
-    controller, topics, topic_store = _wire_process(
-        memory_library,
-        engine,
-        ArtifactEngine.from_store(store, ArtifactConfig(enabled=True)),
-        tmp_path / "topics",
-        topic_writer=TopicWriter(
-            ScriptedLLMService('{"entry": "decided to deploy by hand"}'),
-            LLMRequestParams(model="test-model"),
-            timeout_seconds=60,
-            transcript_config=GenerationTranscriptConfig(),
-        ),
-        settle_reads_toc=True,
-    )
-    scope = _identity_scope()
-    # 已经命名的话题收到交互之后不再命名，写作者的模型只回答这一条进展记录。
-    topic_store.create(scope.workspace_identity, topic_id="t1")
-    topic_store.append_named(
-        scope.workspace_identity, "t1", title="deploy", summary="how we deploy"
-    )
-    await controller.start()
-    try:
-        topic_id = await _apply(topics, "how do we deploy now", "t1")
-        await topics.maintenance.write_progress_entry(scope.workspace_identity, topic_id)
-        await _apply(topics, "and staging?", topic_id)
-        recorded_turn = topic_store.get(scope.workspace_identity, topic_id).interactions[0].turn
-        await topics.lifecycle.settle_and_retire_topic(scope.workspace_identity, topic_id)
-        [settled] = await controller.wait_all()
-    finally:
-        await controller.stop()
-
-    assert settled.status == MemoryGenerationTaskStatus.COMPLETED
-    first_message = librarian_llm.calls[0].messages[1]["content"]
-    assert "#1 · turns 1–1\ndecided to deploy by hand" in first_message
-    assert "[Turn 1]" not in first_message
-    [stored] = await _stored(memory_library)
-    refs = {ref.artifact_type: ref for ref in stored.payload.artifacts.refs}
-    version = MemoryVersionArtifact.model_validate(
-        await store.get(scope.workspace_identity, refs[ArtifactType.MEMORY_VERSION])
-    )
-    assert (stored.payload.content, version.cited_segments) == (
-        "deploys are now run by hand",
-        [CitedSegment(turn_id=recorded_turn.turn_id, first_sequence=0, last_sequence=1)],
-    )
-
-
 class _TitleSearchIndex(InMemoryVectorIndex):
     """检索只按点上向量所对应的那一版标题中的字样命中：只改投影的写入不会让新标题可检索。"""
 
@@ -1127,7 +723,7 @@ class _TitleSearchIndex(InMemoryVectorIndex):
 
 @pytest.mark.asyncio
 async def test_active_update_of_a_value_in_the_title_is_found_by_the_new_title(
-    tmp_path, artifact_engine, topic_store, mid_term_stack
+    tmp_path, artifact_engine, topics, mid_term_stack
 ):
     """主动 UPDATE 改了标题中的一个值：标题随修订更新、向量重算，检索按新标题命中。"""
     stack = await mid_term_stack.enter_async_context(
@@ -1142,7 +738,7 @@ async def test_active_update_of_a_value_in_the_title_is_found_by_the_new_title(
     existing.payload.content = "The service listens on port 3000."
     await memory_library.mid_term.upsert(existing)
     bus = PatchouliBus()
-    coordinator, controller = _wire_generation_pipeline(bus, topic_store)
+    coordinator, controller = _wire_generation_pipeline(bus, topics)
     await controller.start()
     llm = ScriptedLLMService(
         _edit_set_json(
@@ -1189,11 +785,11 @@ async def test_active_update_of_a_value_in_the_title_is_found_by_the_new_title(
 
 @pytest.mark.asyncio
 async def test_two_drafts_of_one_settlement_both_merge_into_the_memory_they_hit(
-    memory_library, artifact_engine, topic_store
+    memory_library, artifact_engine, topics
 ):
     """同一次结算的两条草稿命中同一条记忆：先各自新建，两次合并都落在这条记忆上，没有中止。"""
     bus = PatchouliBus()
-    coordinator, controller = _wire_generation_pipeline(bus, topic_store)
+    coordinator, controller = _wire_generation_pipeline(bus, topics)
     await controller.start()
     existing = _memory_atom()
     await memory_library.mid_term.upsert(existing)

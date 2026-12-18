@@ -40,8 +40,6 @@ from hivememory.memory_library.artifacts.filesystem import FilesystemArtifactSto
 from hivememory.memory_library.artifacts.store import ArtifactStore
 from hivememory.memory_library.library import MemoryLibrary
 from hivememory.memory_library.mid_term.store import MidTermMemoryStore
-from hivememory.memory_library.short_term.jsonl_storage import JsonlShortTermStorage
-from hivememory.memory_library.short_term.store import ShortTermMemoryStore
 from hivememory.patchouli.application.agent_profile_management_service import (
     AgentProfileManagementService,
 )
@@ -347,7 +345,6 @@ async def test_write_handle_follows_created_memory_through_real_merge(chain, tmp
         extractor=LLMMemoryExtractor(ExtractorConfig(), llm, DEFAULT_LLM_PARAMS),
         deduplicator=MemoryDeduplicator(DeduplicatorConfig()),
     )
-    short_term = ShortTermMemoryStore(JsonlShortTermStorage(tmp_path / "topics"))
     familiar = MemoryGenerationFamiliar(
         generation_engine=engine,
         memory_library=MemoryLibrary(chain.store, _UnusedPort(), chain.profile_store),
@@ -362,7 +359,7 @@ async def test_write_handle_follows_created_memory_through_real_merge(chain, tmp
         alias="fact_design",
     )
     chain.local_bus.register(PatchouliLocalRoutes.GENERATION_EXECUTE_SPEC, familiar.execute)
-    register_topic_routes(chain.local_bus, short_term)
+    register_topic_routes(chain.local_bus, {})
     controller = MemoryGenerationTaskController(
         bus=chain.local_bus, request_preparer=make_request_preparer(chain.local_bus)
     )

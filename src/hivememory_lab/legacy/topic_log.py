@@ -1,7 +1,7 @@
-"""话题日志的记录与套用函数。
+"""旧版本话题日志的读取：记录、解码与回放成 ``TopicData``，供离线读取旧版话题日志使用。
 
-每个话题是一条只追加的日志，话题上发生的每件事各记一条；``TopicData`` 是依次套用这些记录得到的
-读取值。运行时写入与启动重放用同一组套用函数，读回的值因此与写入时内存中的相同。
+旧版本为每个话题保存一条只追加的日志，话题上发生的每件事各记一条；``TopicData`` 是依次套用这些
+记录得到的读取值。这里只读，不再写旧格式。
 
 套用函数是纯的：时间取记录的 ``at``；以完整构造产生新值，``TopicData`` 的构造校验照常生效。
 """
@@ -167,14 +167,6 @@ type TopicLogRecord = Annotated[
 ]
 
 _RECORD_ADAPTER: TypeAdapter[TopicLogRecord] = TypeAdapter(TopicLogRecord)
-
-
-def encode_topic_record(record: TopicLogRecord) -> bytes:
-    """把一条记录编码为日志中的一行（不含换行）。
-
-    文本中有不能编码为 UTF-8 的字符（例如半个代理对）时抛出 ``ValueError``，什么都不写。
-    """
-    return record.model_dump_json().encode("utf-8")
 
 
 def decode_topic_record(line: bytes) -> TopicLogRecord:
@@ -348,7 +340,6 @@ __all__ = [
     "apply_settled",
     "apply_generated_memories",
     "decode_topic_record",
-    "encode_topic_record",
     "replay_topic_log",
     "topic_from_created",
 ]

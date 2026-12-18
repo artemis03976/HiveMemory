@@ -251,15 +251,13 @@ class TopicData(BaseModel):
     四个“处理到第几轮”的位置都是交互记录的前缀长度：``interaction_count``（接收了几轮）、
     ``folded_until``、``recorded_until``（进展记录写到第几轮）与 ``settled_until``（已完成的沉淀
     覆盖到第几轮）。后三个不超过 ``interaction_count``、各自推进，都不切分材料：沉淀总是冻结全部
-    交互与折叠记录，进展记录只决定下一条从哪写起。进程内的在途沉淀与写进展记录失败的位置在
-    ``TopicWorkingSet``。
+    交互与折叠记录，进展记录只决定下一条从哪写起。
 
     ``progress_record`` 只往后追加，与它之后还没整理的交互合起来回答话题进行到哪一步。
     ``topic_generated_memory_ids`` 随日志保存、退役后保留到日志删除，同一话题之后的写入与沉淀
     据此不改写、不复述它们。话题只命名一次，``named`` 之前的标题与摘要是建立时的。
 
-    新值只以完整构造产生，构造校验不会被绕过。占用不是记录字段，由 ``TopicWorkingSet`` 的 lease
-    管理。话题不携带 Agent 身份：来源由每个块的 ``turn.identity`` 记录，资源授权用归属与本次操作
+    新值只以完整构造产生，构造校验不会被绕过。话题不携带 Agent 身份：来源由每个块的 ``turn.identity`` 记录，资源授权用归属与本次操作
     的发起者。
     """
 

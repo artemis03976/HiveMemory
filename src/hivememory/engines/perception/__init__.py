@@ -3,8 +3,7 @@ HiveMemory - 帕秋莉感知引擎 (Perception Engine / MMU 算法层)
 
 职责:
     短期记忆的算法：交互的摄入与一次性沉淀的折叠、一轮交互材料的渲染、折叠摘要与话题的写作者，
-    以及沉淀材料与触发原因模型。编排在 ``PerceptionFamiliar``、``TopicLifecycle`` 与
-    ``TopicMaintenance``；本包不持有运行时状态，也不导入 ``hivememory.patchouli.*``。
+    以及沉淀材料与触发原因模型。本包不持有运行时状态，也不导入 ``hivememory.patchouli.*``。
 
 核心组件:
     - MemoryPerceptionEngine: 摄入与折叠引擎

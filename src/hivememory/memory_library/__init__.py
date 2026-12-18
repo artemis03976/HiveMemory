@@ -18,14 +18,8 @@ from hivememory.memory_library.models import (
     StorageHealthComponent,
     StorageHealthReport,
 )
-from hivememory.memory_library.short_term import (
-    JsonlShortTermStorage,
-    ShortTermMemoryStore,
-    ShortTermStoragePort,
-)
 
 __all__ = [
-    "ShortTermStoragePort",
     "MemoryRecordStoragePort",
     "VectorIndexPort",
     "ArtifactStoragePort",
@@ -33,14 +27,12 @@ __all__ = [
     "IndexSignature",
     "StorageHealthComponent",
     "StorageHealthReport",
-    "ShortTermMemoryStore",
     "MidTermMemoryStore",
     "ArtifactStore",
     "AgentProfileStore",
     "MemoryLibrary",
     "LibraryStorage",
     "build_memory_library",
-    "JsonlShortTermStorage",
     "QdrantVectorIndex",
     "SQLiteMemoryRecordStore",
     "FilesystemArtifactStorageAdapter",

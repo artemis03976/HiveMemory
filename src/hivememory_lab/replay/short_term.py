@@ -81,14 +81,6 @@ from hivememory.infrastructure.llm.base import (
     LLMRequestParams,
     LLMStreamChunk,
 )
-from hivememory.memory_library.short_term.topic_log import (
-    TopicCreatedRecord,
-    TopicInteractionRecord,
-    TopicProgressEntryRecord,
-    apply_interaction,
-    apply_progress_entry,
-    topic_from_created,
-)
 from hivememory.utils.json_parser import JSONParseError
 from hivememory.utils.token_estimator import estimate_tokens
 from hivememory_lab.common import (
@@ -98,6 +90,14 @@ from hivememory_lab.common import (
     read_jsonl,
     sha256_hex,
     write_jsonl,
+)
+from hivememory_lab.legacy.topic_log import (
+    TopicCreatedRecord,
+    TopicInteractionRecord,
+    TopicProgressEntryRecord,
+    apply_interaction,
+    apply_progress_entry,
+    topic_from_created,
 )
 from hivememory_lab.models import resolve_model
 
