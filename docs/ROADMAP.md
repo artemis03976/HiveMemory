@@ -48,7 +48,7 @@ last_reviewed: 2026-12-18
 
 | 建议顺序 | 计划与状态 | 这一项单独验收什么 |
 |---|---|---|
-| 1 | [短期记忆库与独立运行时](./plans/short-term-memory-store-and-runtime.md)（已成型） | 短期停用或开库失败时话题仍能启动并接收交互。恢复后按指定范围写成进展，重启后能核对原文和覆盖位置 |
+| 1 | [短期记忆库与独立运行时](./plans/short-term-memory-store-and-runtime.md)（实施中） | 短期停用或开库失败时话题仍能启动并接收交互。恢复后按指定范围写成进展，重启后能核对原文和覆盖位置 |
 | 2 | [进展记录的时空划批与输入预算](./plans/short-term-memory-batching.md)（草稿） | 显式处理单个积压话题，验证停顿、积量和实际模型窗口怎样约束下一条，失败时保留缺口 |
 | 3 | [感知重构与短期记忆自动加工](./plans/short-term-memory-processing.md)（草稿） | 自动发现池外缺口，让多个话题有序补写。停用后再启用，即使没有新请求也能继续 |
 | 4 | [短期记忆的读取与交付](./plans/short-term-memory-reading.md)（草稿） | Agent 凭句柄读目录、核对条目原文，Gateway 和管理页按需取得进展 |
