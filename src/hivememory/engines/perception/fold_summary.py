@@ -148,7 +148,9 @@ class LLMFoldSummaryWriter(FoldSummaryWriter):
 
         # 被折叠的轮次与记忆生成视图是同一份材料，保留思考与外部工具过程，标上轮次号。
         folded_turns = "\n\n".join(
-            render_numbered_turn(number, block, self._transcript_config)
+            render_numbered_turn(
+                number, block.turn.outcome, block.turn_events, self._transcript_config
+            )
             for number, block in enumerate(blocks, start=first_turn_number)
         )
         user_prompt = get_fold_summary_prompt_text("user_prompt").format(

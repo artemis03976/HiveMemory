@@ -25,6 +25,7 @@ if TYPE_CHECKING:
         MemoryAccessPolicy,
         MemoryAtom,
         MemoryType,
+        ProgressEntry,
         TopicData,
         TopicFold,
         TopicInteraction,
@@ -377,6 +378,18 @@ class PatchouliLocalRoutes:
         """删除话题的日志与内存中的状态，不沉淀；正被占用时报 ``removed=False``。"""
         raise NotImplementedError  # 仅声明签名，不执行此函数。
 
+    @route("short_term.write_progress_entry")
+    async def SHORT_TERM_WRITE_PROGRESS_ENTRY(
+        topic_id: str, first_position: int, last_position: int, *, belong_to: WorkspaceIdentity
+    ) -> ProgressEntry:
+        """为话题第 ``first_position``～``last_position`` 轮写下一条进展，返回已提交的条目。
+
+        范围须紧接已有进展的末轮，否则以 ``TopicConflictError``（``progress_not_contiguous``）
+        拒绝；接续处的原文与末条的依据不符时以 ``TopicConflictError``（``progress_timeline_mismatch``）
+        拒绝。话题不存在、范围越过末轮与写作失败都明确报告，不改动已有进展。
+        """
+        raise NotImplementedError  # 仅声明签名，不执行此函数。
+
     @route("runtime.models.warmup")
     async def RUNTIME_MODELS_WARMUP() -> None:
         """后台预热所有推理模型 (Embedding + Reranker)"""
@@ -441,6 +454,7 @@ class PatchouliLocalRoutes:
         TOPIC_RECORD_SETTLED,
         TOPIC_SETTLE_AND_RETIRE,
         TOPIC_DELETE,
+        SHORT_TERM_WRITE_PROGRESS_ENTRY,
         RUNTIME_MODELS_WARMUP,
         RUNTIME_MODELS_PREFETCH,
         RUNTIME_MODELS_READY,

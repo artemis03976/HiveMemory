@@ -278,4 +278,6 @@ Store 能防止重复追加，两个请求仍可能为同一段材料各付一�
 
 第一阶段 owner 已验收。旧日志读取在 Lab 中照常解码，Lab 回放的 `topics` 与 `plan` 在开发实例的数据上跑通；快速集的失败与起点相同（9 项基线失败），mypy 仍只有起点的 2 项错误，架构测试通过。偏差：系统验收夹具没有改。它在起点已因导入已删除的交互提交队列等原因无法收集，验收用例也直接读旧存储，只删引用无法让它恢复，这里只重排了导入，让 lint 通过。
 
-第二阶段已实现、已验证，待 owner 验收。`pytest tests/unit/memory_library/short_term -q` 通过 16 项；快速集的失败仍与起点相同，mypy 仍只有起点的 2 项错误，架构测试通过。存储测试按两个新模块分为 `test_store.py`（Store 的接续、隔离、冲突与结果核对）和 `test_sqlite_storage.py`（追加时核对末条、读库故障与关库时机）。SQLite 的读写错误转为 `StorageReadError` 与 `StorageWriteError`，Store 在后者时按编号回读核对。关库时机的测试对正确实现结果确定；关库不持锁时多数运行会失败，但不保证每次都失败。系统验收夹具再次只重排了导入。
+第二阶段 owner 已验收。`pytest tests/unit/memory_library/short_term -q` 通过 16 项；快速集的失败仍与起点相同，mypy 仍只有起点的 2 项错误，架构测试通过。存储测试按两个新模块分为 `test_store.py`（Store 的接续、隔离、冲突与结果核对）和 `test_sqlite_storage.py`（追加时核对末条、读库故障与关库时机）。SQLite 的读写错误转为 `StorageReadError` 与 `StorageWriteError`，Store 在后者时按编号回读核对。关库时机的测试对正确实现结果确定；关库不持锁时多数运行会失败，但不保证每次都失败。系统验收夹具再次只重排了导入。
+
+第三阶段已实现、已验证，待 owner 验收。第 5.4 节的测试命令通过 130 项，其中短期写作集成测试 8 项；快速集的失败仍与起点相同，mypy 仍只有起点的 2 项错误。共享渲染中，按原顺序呈现的是完整材料 `render_turn_text`；记忆生成视图另行呈现用户消息，它用的 `render_turn_material` 仍只渲染用户消息以外的步骤，避免用户消息出现两次。写作路由的绑定 `build_short_term_route_bindings` 只由隔离实例挂载，正式实例的挂载集合不变。Lab 回放的 `write` 没有现成测试，用固定输出的模型替身在开发实例导出的 5 个话题上走完写作路径，54 条的轮号与覆盖位置一致。

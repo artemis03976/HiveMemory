@@ -1,7 +1,8 @@
 """PatchouliRuntime 的声明式局部路由绑定。
 
 只挂载运行时实际装配了的能力：话题、Agent Profile 的解析与存储可用性。中期记忆
-与记忆生成的绑定保留在 :func:`build_memory_route_bindings`，它们没有装配时不挂载。
+与记忆生成的绑定保留在 :func:`build_memory_route_bindings`，短期记忆写作的绑定在
+:func:`build_short_term_route_bindings`，它们没有装配时不挂载。
 """
 
 from __future__ import annotations
@@ -16,6 +17,7 @@ from hivememory.patchouli.services.agent_profiles import resolve_agent_profile
 if TYPE_CHECKING:
     from hivememory.patchouli.runtime.core import PatchouliRuntime
     from hivememory.patchouli.service import PatchouliService
+    from hivememory.patchouli.services.short_term import ShortTermFamiliar
 
 
 def build_patchouli_route_bindings(
@@ -42,6 +44,15 @@ def build_patchouli_route_bindings(
         RouteBinding.of(PatchouliLocalRoutes.TOPIC_LIST_WORKSPACES, topics.list_workspaces),
         RouteBinding.of(PatchouliLocalRoutes.TOPIC_LIST_OVERVIEWS, topics.list_topic_overviews),
         RouteBinding.of(PatchouliLocalRoutes.TOPIC_READ_INTERACTIONS, topics.read_interactions),
+    )
+
+
+def build_short_term_route_bindings(short_term: ShortTermFamiliar) -> tuple[RouteBinding, ...]:
+    """短期记忆的局部路由绑定：按指定的整轮范围为话题写一条进展。"""
+    return (
+        RouteBinding.of(
+            PatchouliLocalRoutes.SHORT_TERM_WRITE_PROGRESS_ENTRY, short_term.write_progress_entry
+        ),
     )
 
 
@@ -142,4 +153,9 @@ def build_memory_route_bindings(runtime: PatchouliRuntime) -> tuple[RouteBinding
     )
 
 
-__all__ = ["RouteBinding", "build_memory_route_bindings", "build_patchouli_route_bindings"]
+__all__ = [
+    "RouteBinding",
+    "build_memory_route_bindings",
+    "build_patchouli_route_bindings",
+    "build_short_term_route_bindings",
+]
