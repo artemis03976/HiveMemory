@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from typing import Any
 
 import pytest_asyncio
+from hivememory.patchouli.control.interaction_submission import InteractionSubmissionQueue
 
 from hivememory.components.bus.global_bus import GlobalSystemBus
 from hivememory.components.events.bus import RecordingRuntimeEventSink
@@ -58,7 +59,6 @@ from hivememory.patchouli.application import (
     TopicManagementService,
 )
 from hivememory.patchouli.contracts.local_routes import PatchouliLocalRoutes
-from hivememory.patchouli.control.interaction_submission import InteractionSubmissionQueue
 from hivememory.patchouli.control.memory_generation.controller import MemoryGenerationTaskController
 from hivememory.patchouli.control.memory_generation.coordinator import MemoryGenerationCoordinator
 from hivememory.patchouli.runtime.bridge import PatchouliBridge, PatchouliPublicApi
@@ -225,7 +225,6 @@ async def patchouli_chat_stack(tmp_path) -> AsyncIterator[PatchouliChatStack]:
             perception.record_generated_memories,
         ),
         (PatchouliLocalRoutes.TOPIC_RECORD_SETTLED, topics.lifecycle.record_settled),
-        (PatchouliLocalRoutes.TOPIC_LIST_ACTIVE, retrieval.list_active_topics),
         (PatchouliLocalRoutes.GET_AGENT_PROFILE, retrieval.get_agent_profile),
         (PatchouliLocalRoutes.MEMORY_RETRIEVE, retrieval.retrieve_async),
         (PatchouliLocalRoutes.MEMORY_RETRIEVE_BY_ALIASES, retrieval.retrieve_by_aliases_async),

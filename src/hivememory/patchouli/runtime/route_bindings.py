@@ -38,11 +38,10 @@ def build_patchouli_route_bindings(
         RouteBinding.of(PatchouliLocalRoutes.GET_AGENT_PROFILE, get_agent_profile),
         RouteBinding.of(PatchouliLocalRoutes.TOPIC_RECEIVE_INTERACTION, topics.receive_interaction),
         RouteBinding.of(PatchouliLocalRoutes.TOPIC_PREPARE, topics.prepare_topic),
-        RouteBinding.of(
-            PatchouliLocalRoutes.TOPIC_GET_RECENT_INTERACTIONS, topics.get_recent_interactions
-        ),
         RouteBinding.of(PatchouliLocalRoutes.TOPIC_OF_INTERACTION, topics.topic_of_interaction),
-        RouteBinding.of(PatchouliLocalRoutes.TOPIC_LIST_ACTIVE, topics.list_active_topics),
+        RouteBinding.of(PatchouliLocalRoutes.TOPIC_LIST_WORKSPACES, topics.list_workspaces),
+        RouteBinding.of(PatchouliLocalRoutes.TOPIC_LIST_OVERVIEWS, topics.list_topic_overviews),
+        RouteBinding.of(PatchouliLocalRoutes.TOPIC_READ_INTERACTIONS, topics.read_interactions),
     )
 
 

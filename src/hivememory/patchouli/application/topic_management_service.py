@@ -4,9 +4,17 @@ from typing import TYPE_CHECKING
 
 from hivememory.core.models import (
     IdentityScope,
+    TopicInteraction,
+    TopicLastTurn,
+    TopicOverview,
     TopicRecentInteractions,
     TopicSnapshot,
+    TopicTurnExcerpt,
+    WorkspaceIdentity,
+    final_assistant_message,
     require_identity_scope,
+    topic_excerpt,
+    turn_reply_text,
 )
 from hivememory.patchouli.contracts.local_routes import PatchouliLocalRoutes
 from hivememory.patchouli.contracts.topic_management import (
@@ -27,6 +35,10 @@ class TopicManagementService:
 
     ``prepare_topic`` 为一轮确认或建立话题，由 root API 为任务进程的写入与
     Import Bus 的写入时确定话题调用，不属于 Actor 行为目录。
+
+    两项读取先查话题概况，再按概况中的末轮位置一次读出所需原文，结果以取得概况时为准：两次
+    请求之间话题换出、改名或追加了新轮次，也保留第一次的成员、顺序、标题与位置；原文只追加，
+    按固定位置读到的正是概况所说的那几轮。第二次请求失败时整次读取失败，不交回缺了原文的结果。
     """
 
     def __init__(self, *, bus: PatchouliBus) -> None:
@@ -39,13 +51,27 @@ class TopicManagementService:
         identity_scope: IdentityScope,
         include_empty: bool = False,
     ) -> tuple[TopicSnapshot, ...]:
-        scope = require_identity_scope(identity_scope)
-        snapshots = await self._bus.request(
-            PatchouliLocalRoutes.TOPIC_LIST_ACTIVE,
-            belong_to=scope.workspace_identity,
-            include_empty=include_empty,
+        """话题池中的话题快照，最近访问的在前；``include_empty`` 为假时略去还没收到交互的话题。
+
+        只读池中话题的末轮，不读其他历史，不改变话题池。
+        """
+        workspace = require_identity_scope(identity_scope).workspace_identity
+        pooled, _ = await self._bus.request(
+            PatchouliLocalRoutes.TOPIC_LIST_OVERVIEWS, "pool", belong_to=workspace
         )
-        return tuple(snapshots)
+        listed = [o for o in pooled if include_empty or o.interaction_count > 0]
+        last_turns = {
+            turn.topic_id: turn
+            for turn in await self._read(
+                tuple(
+                    (o.topic.topic_id, o.interaction_count, o.interaction_count)
+                    for o in listed
+                    if o.interaction_count > 0
+                ),
+                workspace,
+            )
+        }
+        return tuple(_snapshot(o, last_turns.get(o.topic.topic_id), workspace) for o in listed)
 
     async def get_topic_data(
         self,
@@ -54,21 +80,26 @@ class TopicManagementService:
         topic_id: str,
         recent_limit: int,
     ) -> TopicRecentInteractions | None:
-        """无副作用读取调用方可见的话题元信息与最近至多 ``recent_limit`` 轮交互。"""
-        scope = require_identity_scope(identity_scope)
-        topic_data = await self._bus.request(
-            PatchouliLocalRoutes.TOPIC_GET_RECENT_INTERACTIONS,
-            topic_id,
-            belong_to=scope.workspace_identity,
-            recent_limit=recent_limit,
+        """无副作用读取调用方可见的话题元信息与最近至多 ``recent_limit`` 轮交互。
+
+        话题池外的话题同样可读；话题不在时为空。空话题或上限不为正时只交回元信息，不读原文。
+        """
+        workspace = require_identity_scope(identity_scope).workspace_identity
+        found, _ = await self._bus.request(
+            PatchouliLocalRoutes.TOPIC_LIST_OVERVIEWS,
+            "by_id",
+            belong_to=workspace,
+            topic_id=topic_id,
         )
-        if (
-            topic_data is not None
-            and topic_data.topic.workspace_identity != scope.workspace_identity
-        ):
+        if not found or found[0].topic.workspace_identity != workspace:
             # 控制面同样隐藏越域资源，不能把下游异常结果升级为可见性泄漏。
             return None
-        return topic_data
+        topic, count = found[0].topic, found[0].interaction_count
+        if count == 0 or recent_limit <= 0:
+            return TopicRecentInteractions(topic=topic)
+        first = max(1, count - recent_limit + 1)
+        turns = await self._read(((topic_id, first, count),), workspace)
+        return TopicRecentInteractions(topic=topic, interactions=turns)
 
     async def topic_of_interaction(
         self,
@@ -134,6 +165,51 @@ class TopicManagementService:
             user_message,
             scope.workspace_identity,
         )
+
+    async def _read(
+        self, ranges: tuple[tuple[str, int, int], ...], workspace: WorkspaceIdentity
+    ) -> tuple[TopicInteraction, ...]:
+        """一次读出各段原文；没有要读的段时不发请求。"""
+        if not ranges:
+            return ()
+        return await self._bus.request(
+            PatchouliLocalRoutes.TOPIC_READ_INTERACTIONS, ranges, belong_to=workspace
+        )
+
+
+def _snapshot(
+    overview: TopicOverview, last: TopicInteraction | None, workspace: WorkspaceIdentity
+) -> TopicSnapshot:
+    """一个话题的快照：元信息、轮数与末轮节选；记忆加工提供的几项留空。
+
+    末轮可以没有用户消息（例如后台唤醒引发的一轮），这时用户一侧为空。空话题没有末轮，更新时间
+    取建立时间。
+    """
+    topic = overview.topic
+    count = overview.interaction_count
+    last_turn = last_turn_excerpt = None
+    model_used = ""
+    if last is not None:
+        events = last.interaction.turn_events
+        user = next((event.content for event in events if event.kind == "user_message"), "")
+        last_turn = TopicLastTurn(user=user, assistant=turn_reply_text(events))
+        last_turn_excerpt = TopicTurnExcerpt(
+            turn_number=count,
+            user=topic_excerpt(user),
+            assistant=topic_excerpt(final_assistant_message(events)),
+        )
+        model_used = last.interaction.model_used
+    return TopicSnapshot(
+        topic_id=topic.topic_id,
+        workspace_identity=workspace,
+        topic_title=topic.topic_title,
+        topic_summary=topic.topic_summary,
+        last_turn=last_turn,
+        block_count=count,
+        model_used=model_used,
+        last_update=overview.last_received_at or topic.created_at,
+        last_turn_excerpt=last_turn_excerpt,
+    )
 
 
 __all__ = ["TopicManagementService"]

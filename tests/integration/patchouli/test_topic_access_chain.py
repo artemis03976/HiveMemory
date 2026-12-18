@@ -5,7 +5,8 @@
     TopicFamiliar → TopicRuntime → 各 Workspace 的话题状态与话题库（临时目录）
 
 测试验证话题的全局身份、Workspace 归属校验、为一轮确认话题（确认已有话题、建立新话题）的
-可观察结果，以及读取选中话题不改变话题池。
+可观察结果，读取选中话题不改变话题池，公开读取以取得概况时的事实为准（两次请求之间的追加、改名与
+换出不改变结果），以及后台读者经局部路由在重启后发现池外话题的新轮次、按固定位置回读。
 """
 
 from collections.abc import AsyncIterator
@@ -18,6 +19,7 @@ from hivememory.patchouli.application import (
     InteractionSubmissionService,
     TopicManagementService,
 )
+from hivememory.patchouli.contracts.local_routes import PatchouliLocalRoutes
 from hivememory.patchouli.topics.state import NEW_TOPIC
 from tests.helpers.sessions import make_interaction
 from tests.helpers.topics import open_topic_services
@@ -162,3 +164,86 @@ async def test_prepare_new_topic_creates_topic_in_scope_workspace_from_user_mess
     assert snapshot.workspace_identity == MAIN.workspace_identity
     assert (snapshot.topic_title, snapshot.topic_summary) == ("新建话题", "部署贪吃蛇")
     assert placement == topic_id
+
+
+async def _submit(submissions: InteractionSubmissionService, interaction_id: str, target: str):
+    result = await submissions.submit_interaction(
+        identity_scope=MAIN,
+        interaction=make_interaction(interaction_id, f"{interaction_id} 的请求", "回答"),
+        target_topic_id=target,
+        origin="workspace_port",
+    )
+    return result.topic_id
+
+
+@pytest.mark.asyncio
+async def test_the_pool_list_keeps_what_its_overview_said_when_the_topic_changes_meanwhile(
+    tmp_path,
+):
+    """捕获池内快照在回读原文前重新取材的缺陷：两次请求之间 A 收到第 2 轮、被改名并被换出池外，
+    快照仍是概况取得时的 A，只到第 1 轮、标题未改，末轮节选来自第 1 轮。"""
+    async with open_topic_services(tmp_path / "topics", pool_capacity=1) as services:
+        workspace = MAIN.workspace_identity
+        a = await _submit(services.submissions, "I1", NEW_TOPIC)
+        read_interactions = services.familiar.read_interactions
+
+        async def changing_read(ranges, *, belong_to):
+            await _submit(services.submissions, "I2", a)
+            await services.runtime.run(
+                workspace,
+                lambda state: state.store.update_metadata(
+                    a,
+                    seen_title="新建话题",
+                    seen_summary="I1 的请求",
+                    topic_title="改过的标题",
+                    topic_summary="",
+                ),
+            )
+            await _new_topic(services.topics, MAIN, "i-other")
+            return await read_interactions(ranges, belong_to=belong_to)
+
+        services.bus.unregister(PatchouliLocalRoutes.TOPIC_READ_INTERACTIONS)
+        services.bus.register(PatchouliLocalRoutes.TOPIC_READ_INTERACTIONS, changing_read)
+        [snapshot] = await services.topics.list_active_topics(identity_scope=MAIN)
+
+    assert (snapshot.topic_id, snapshot.block_count, snapshot.topic_title) == (a, 1, "新建话题")
+    assert snapshot.last_turn_excerpt.user == "I1 的请求"
+
+
+@pytest.mark.asyncio
+async def test_a_background_reader_finds_new_turns_outside_the_pool_after_a_restart(tmp_path):
+    """读者只整理到 A 的第 1 轮。重启后 A 在池外、也没有新请求，仍能找到 A 的库与它的第 2、3 轮；核对之后
+    收到的第 4 轮由增量接上；回读第 2～4 轮时即使第 5 轮已经到来，也只交回这三轮。"""
+    root = tmp_path / "topics"
+    workspace = MAIN.workspace_identity
+    async with open_topic_services(root, pool_capacity=1) as services:
+        a = await _submit(services.submissions, "A1", NEW_TOPIC)
+        for interaction_id in ("A2", "A3"):
+            await _submit(services.submissions, interaction_id, a)
+        await _new_topic(services.topics, MAIN, "i-other")
+
+    async with open_topic_services(root, pool_capacity=1) as services:
+        bus = services.bus
+        libraries = await bus.request(PatchouliLocalRoutes.TOPIC_LIST_WORKSPACES)
+        checked, end = await bus.request(
+            PatchouliLocalRoutes.TOPIC_LIST_OVERVIEWS, "all", belong_to=workspace
+        )
+        pool = [s.topic_id for s in await services.topics.list_active_topics(identity_scope=MAIN)]
+        await _submit(services.submissions, "A4", a)
+        changed, cursor = await bus.request(
+            PatchouliLocalRoutes.TOPIC_LIST_OVERVIEWS,
+            "changed",
+            belong_to=workspace,
+            after_interaction_id=end,
+        )
+        await _submit(services.submissions, "A5", a)
+        turns = await bus.request(
+            PatchouliLocalRoutes.TOPIC_READ_INTERACTIONS, ((a, 2, 4),), belong_to=workspace
+        )
+
+    assert libraries == (workspace,)
+    assert {o.topic.topic_id: o.interaction_count for o in checked}[a] == 3
+    assert end == "A3"
+    assert ([(o.topic.topic_id, o.interaction_count) for o in changed], cursor) == ([(a, 4)], "A4")
+    assert [turn.interaction.interaction_id for turn in turns] == ["A2", "A3", "A4"]
+    assert a not in pool

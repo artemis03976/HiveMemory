@@ -68,9 +68,10 @@ class TestRuntimeLocalRoutes:
             PatchouliLocalRoutes.GET_AGENT_PROFILE,
             PatchouliLocalRoutes.TOPIC_RECEIVE_INTERACTION,
             PatchouliLocalRoutes.TOPIC_PREPARE,
-            PatchouliLocalRoutes.TOPIC_GET_RECENT_INTERACTIONS,
             PatchouliLocalRoutes.TOPIC_OF_INTERACTION,
-            PatchouliLocalRoutes.TOPIC_LIST_ACTIVE,
+            PatchouliLocalRoutes.TOPIC_LIST_WORKSPACES,
+            PatchouliLocalRoutes.TOPIC_LIST_OVERVIEWS,
+            PatchouliLocalRoutes.TOPIC_READ_INTERACTIONS,
         }
 
     def test_unmount_local_routes_removes_declared_routes(self):

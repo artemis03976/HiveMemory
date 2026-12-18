@@ -110,6 +110,32 @@ class TopicState:
         """一个话题的元信息与轮数；话题不在或还没有库时为空。不算访问。"""
         return None if self._store is None else self._store.get_topic(topic_id)
 
+    def list_topics(self) -> tuple[list[TopicOverview], str | None]:
+        """本库全部话题的概况（按建立顺序，含空话题），以及同一次读取时最后追加的一轮的交互标识。
+
+        还没有库时为空。不算访问。
+        """
+        if self._store is None:
+            return [], None
+        return self._store.list_topics(), self._store.last_interaction_id()
+
+    def topics_changed_after(
+        self, interaction_id: str | None
+    ) -> tuple[list[TopicOverview], str | None]:
+        """``interaction_id`` 之后收到交互的话题的当前概况，以及同一次读取时最后追加的一轮。
+
+        起点为空时从第一轮算起；起点不是本库已经收下的交互时 ``ResourceNotFoundError``，还没有库
+        时同样如此。只确认、还没写成的一轮不在时间线上，不算起点，也不算新交互。不算访问。
+        """
+        if self._store is None:
+            if interaction_id is not None:
+                raise ResourceNotFoundError(
+                    details={"resource": "interaction", "interaction_id": interaction_id}
+                )
+            return [], None
+        changed = self._store.list_topics_changed_after(interaction_id)
+        return changed, self._store.last_interaction_id()
+
     def read(self, topic_id: str, first: int, last: int) -> list[TopicInteraction]:
         """话题中 ``first`` 到 ``last`` 的交互；话题不在或还没有库时 ``ResourceNotFoundError``。"""
         if self._store is None:

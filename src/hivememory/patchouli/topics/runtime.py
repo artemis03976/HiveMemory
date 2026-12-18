@@ -34,22 +34,33 @@ Workspace 只用作分区键：目录名取完整归属的摘要，目录存在�
 留下目录时，下一次访问按已有目录打开：首条建立记录已经写成就接着用，没有写成就以存储错误报告，不再尝试
 建库，也不覆盖这个目录。话题根目录下直接留有旧版本按话题保存的日志时，启动失败，不把它当作空库，也不
 读取、移动或改写这些文件。
+
+列出已经建过话题库的 Workspace 时，每次都在话题线程上重新检查根目录，不缓存结果：已经打开的库由它的
+话题状态回答，其余目录不打开索引，只读首条建立记录取得归属，并核对目录名正是这个归属的摘要。任何一个
+目录核对不了时整次失败，不交出缺了它的清单；已经知道归属的库仍可单独访问。
 """
 
 from __future__ import annotations
 
 import asyncio
+import functools
 import hashlib
 import logging
+import re
 import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from hivememory.core.errors import ResourceUnavailableError, StorageReadError
+from hivememory.core.errors import (
+    ResourceUnavailableError,
+    StorageReadError,
+    WorkspaceMismatchError,
+)
 from hivememory.core.models import WorkspaceIdentity
 from hivememory.memory_library.topics import TopicStore
+from hivememory.memory_library.topics.store import RECORDS_FILE
 from hivememory.patchouli.topics.naming import TopicNaming
 from hivememory.patchouli.topics.state import TopicState
 
@@ -63,12 +74,39 @@ logger = logging.getLogger(__name__)
 DEFAULT_OPERATION_LIMIT = 256
 # 旧版本在话题根目录下按话题保存的日志的后缀。
 _LEGACY_LOG_SUFFIX = ".jsonl"
+_DIRECTORY_NAME = re.compile(r"[0-9a-f]{32}")
 
 
 def workspace_directory_name(workspace: WorkspaceIdentity) -> str:
     """一个 Workspace 的话题目录名：完整归属的摘要，打开时再以首条建立记录核对归属。"""
     identity = "\0".join((workspace.owner_user_id, workspace.workspace_key, workspace.workspace_id))
     return hashlib.sha256(identity.encode("utf-8")).hexdigest()[:32]
+
+
+def _is_library_directory(path: Path) -> bool:
+    """根目录下的话题库目录：名字形如归属摘要，或者其中有原始记录，被改过名的库也不漏掉。"""
+    return path.is_dir() and (
+        _DIRECTORY_NAME.fullmatch(path.name) is not None or (path / RECORDS_FILE).is_file()
+    )
+
+
+def _verified_workspace(directory: Path) -> WorkspaceIdentity:
+    """还没打开的库：从首条建立记录读出归属，并核对目录名正是它的摘要；目录名只用来定位。"""
+    try:
+        workspace = TopicStore.read_workspace(directory)
+        if workspace_directory_name(workspace) != directory.name:
+            raise WorkspaceMismatchError(
+                details={"resource": "topic_store", "reason": "directory_name_mismatch"}
+            )
+    except (StorageReadError, WorkspaceMismatchError, ResourceUnavailableError) as error:
+        logger.warning(
+            "话题库目录核对不了归属，本次枚举失败: reason=topic_directory_unverified, "
+            "directory=%s, error_class=%s",
+            directory.name,
+            type(error).__name__,
+        )
+        raise
+    return workspace
 
 
 class TopicRuntime:
@@ -119,7 +157,11 @@ class TopicRuntime:
 
     async def run[T](self, workspace: WorkspaceIdentity, operation: Callable[[TopicState], T]) -> T:
         """把一次查询交给话题线程并等待结果；拒绝、等待与取消的规则见模块说明。"""
-        return await asyncio.shield(self._submit(workspace, operation, external=True))
+        return await asyncio.shield(self._submit_to(workspace, operation, external=True))
+
+    async def list_workspaces(self) -> tuple[WorkspaceIdentity, ...]:
+        """已经建过话题库的 Workspace，按目录名排列；检查规则见模块说明，交接规则同 ``run``。"""
+        return await asyncio.shield(self._submit(self._list_workspaces, external=True))
 
     async def run_detached[R, T](
         self,
@@ -132,7 +174,7 @@ class TopicRuntime:
         调用方离开只结束自己的等待：存储操作与 ``finish`` 照常完成，正常关闭也等它们。``finish`` 在
         事件循环上执行，只在存储操作成功时调用；存储操作与 ``finish`` 的异常原样交回仍在等待的调用方。
         """
-        stored = self._submit(workspace, operation, external=True)
+        stored = self._submit_to(workspace, operation, external=True)
         task = asyncio.create_task(_finish(stored, finish))
         self._finishing.add(task)
         task.add_done_callback(self._forget)
@@ -142,7 +184,7 @@ class TopicRuntime:
         self, workspace: WorkspaceIdentity, operation: Callable[[TopicState], T]
     ) -> T:
         """运行时内部（命名的取材与写回）的交接：关闭的前两步照常接纳，其余规则同 ``run``。"""
-        return await asyncio.shield(self._submit(workspace, operation, external=False))
+        return await asyncio.shield(self._submit_to(workspace, operation, external=False))
 
     def start_naming(self, workspace: WorkspaceIdentity, topic_id: str) -> None:
         """一轮实际新增到话题之后调用；是否开始命名由话题命名判断，调用方不等它完成。"""
@@ -162,13 +204,19 @@ class TopicRuntime:
         finally:
             executor.shutdown(wait=True)
 
-    def _submit[T](
+    def _submit_to[T](
         self,
         workspace: WorkspaceIdentity,
         operation: Callable[[TopicState], T],
         *,
         external: bool,
     ) -> asyncio.Future[T]:
+        """把一次对这个 Workspace 话题状态的操作交给话题线程。"""
+        return self._submit(
+            functools.partial(self._execute, workspace, operation), external=external
+        )
+
+    def _submit[T](self, call: Callable[[], T], *, external: bool) -> asyncio.Future[T]:
         """检查运行状态与名额，交给话题线程并登记在途；三步之间没有 ``await``。"""
         if self._executor is None or (external and self._closing):
             raise ResourceUnavailableError(
@@ -178,7 +226,7 @@ class TopicRuntime:
             raise ResourceUnavailableError(
                 details={"resource": "topic_thread", "reason": "capacity_rejected"}
             )
-        future = asyncio.wrap_future(self._executor.submit(self._execute, workspace, operation))
+        future = asyncio.wrap_future(self._executor.submit(call))
         self._outstanding += 1
         self._idle.clear()
         future.add_done_callback(self._release)
@@ -225,6 +273,24 @@ class TopicRuntime:
             )
 
         return TopicState(store, capacity=self._pool_capacity, create_store=create_store)
+
+    def _list_workspaces(self) -> tuple[WorkspaceIdentity, ...]:
+        if not self._root.is_dir():
+            return ()
+        opened = {
+            workspace_directory_name(workspace): workspace
+            for workspace, state in self._states.items()
+            if state.store is not None
+        }
+        workspaces = []
+        for directory in sorted(self._root.iterdir()):
+            if not _is_library_directory(directory):
+                continue
+            workspace = opened.get(directory.name)
+            if workspace is None:
+                workspace = _verified_workspace(directory)
+            workspaces.append(workspace)
+        return tuple(workspaces)
 
     def _check_legacy_logs(self) -> None:
         if not self._root.is_dir():

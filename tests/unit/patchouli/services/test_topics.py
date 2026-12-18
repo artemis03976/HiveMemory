@@ -1,16 +1,17 @@
-"""TopicFamiliar 的单元测试：接收一轮交互、为一轮确认话题、交互归属、话题池列表与选中话题的背景。
+"""TopicFamiliar 的单元测试：接收一轮交互、为一轮确认话题、交互归属、按范围查概况与按位置读原文。
 
 被测对象：话题使魔，以真实的话题运行时（含话题命名）与临时目录中的话题时间线为协作者；占住话题线程的
-操作以线程事件控制，原始记录的读取量在文件读取的边界计数，命名模型以计数替身代替。
+操作以线程事件控制，命名模型以计数替身代替。
 保护的契约：
 - 首次收下一轮时新增并建立话题，发布一次建题事件并命名一次；原样重交返回原话题、不再新增，即使给了
   不同的目标；同一标识的内容不同时报告冲突，保留首次的记录；一轮只写进给出的 Workspace；
 - 调用方在操作写成之前离开，操作照常写完，建题事件与命名照常发出，重发核对为重交；
 - 为一轮确认话题时，已有话题换出之后仍可确认；新开以这一轮的用户消息作初始请求并发出建题事件；同一轮
   再次确认沿用第一次的话题，确认之后、写成之前也能查到这一轮的归属；
-- 列表只给话题池中的话题，默认最近访问的在前、略去空话题；每项的轮数、模型与末轮节选取自时间线，记忆
-  加工提供的几项为空；读取量只与池中话题有关，不随历史增长；
-- 选中话题的背景按时间线顺序给出最近至多若干轮；空话题或上限为零时不读正文；读取不改变话题池。
+- 池内概况只给话题池中的话题，最近访问的在前，含空话题；按标识查概况池外也可查，不存在时为空；
+  全部概况按建立顺序给出，增量从游标接续，两者都带同一次读取的末端；查询与回读都不改变话题池；
+- 范围的参数必须与范围相符：按标识查必须给出标识，标识与起点不能用在别的范围；
+- 回读按段的顺序给出各段整轮原文；没有段、一段越界或话题不存在时整批失败。
 """
 
 from __future__ import annotations
@@ -23,11 +24,10 @@ import pytest_asyncio
 
 from hivememory.components.events.bus import RecordingRuntimeEventSink
 from hivememory.components.events.publisher import RuntimeEventPublisher
-from hivememory.core.errors import TopicConflictError
-from hivememory.core.models import TurnEvent
-from hivememory.memory_library.topics.records import RecordFile
+from hivememory.core.errors import ResourceNotFoundError, TopicConflictError
 from hivememory.patchouli.services.topics import TopicFamiliar
 from hivememory.patchouli.topics.runtime import TopicRuntime
+from hivememory.patchouli.topics.state import new_topic_id
 from tests.helpers.sessions import make_interaction
 from tests.helpers.workspace import make_workspace_identity
 
@@ -179,102 +179,125 @@ async def test_preparing_a_turn_confirms_once_and_can_reach_a_swapped_out_topic(
     assert all(e.data == {"created_by": "prepare"} for e in created)
 
 
-# ---- 话题池列表与选中话题的背景 ----
+# ---- 按范围查概况与按位置读原文 ----
+
+
+def _ids(overviews) -> list[tuple[str, int]]:
+    return [(o.topic.topic_id, o.interaction_count) for o in overviews]
+
+
+async def _pool(runtime: TopicRuntime) -> tuple[str, ...]:
+    return await runtime.run(_WORKSPACE, lambda state: state.recent_topic_ids())
 
 
 @pytest.mark.asyncio
-async def test_the_pool_list_shows_recent_topics_from_the_timeline(start_topics):
+async def test_the_pool_selection_lists_pooled_topics_recent_first_with_empty_ones(start_topics):
     runtime, familiar = await start_topics()
-    old = (
-        await _receive(familiar, make_interaction("I1", "第一件事", model_used="glm-5"))
-    ).topic_id
-    empty = await familiar.prepare_topic("I2", "NEW_TOPIC", "空", _WORKSPACE)
-    wake = make_interaction(
-        "I3",
-        turn_events=(TurnEvent(kind="assistant_message", sequence=0, content="后台唤醒的回复"),),
-    )
-    recent = (await _receive(familiar, wake)).topic_id
+    swapped = (await _receive(familiar, make_interaction("I1"))).topic_id
+    empty = await familiar.prepare_topic("IE", "NEW_TOPIC", "空", _WORKSPACE)
+    older = (await _receive(familiar, make_interaction("I2"))).topic_id
+    newer = (await _receive(familiar, make_interaction("I3"))).topic_id
 
-    listed = await familiar.list_active_topics(belong_to=_WORKSPACE)
-    managed = await familiar.list_active_topics(belong_to=_WORKSPACE, include_empty=True)
-    oldest_first = await familiar.list_active_topics(belong_to=_WORKSPACE, sort_by_recency=False)
+    overviews, cursor = await familiar.list_topic_overviews("pool", belong_to=_WORKSPACE)
 
-    assert [s.topic_id for s in listed] == [recent, old]
-    assert [s.topic_id for s in managed] == [recent, empty, old]
-    assert [s.topic_id for s in oldest_first] == [old, recent]
-    first = listed[1]
-    assert (first.block_count, first.model_used, first.last_turn_excerpt.user) == (
-        1,
-        "glm-5",
-        "第一件事",
-    )
-    assert (listed[0].last_turn_excerpt.user, listed[0].last_turn_excerpt.assistant) == (
-        "",
-        "后台唤醒的回复",
-    )
-    assert (first.total_tokens, first.progress_record, first.unrecorded_turn_count) == (
-        None,
-        None,
-        None,
-    )
-    assert first.has_unsettled_interactions is None
+    assert _ids(overviews) == [(newer, 1), (older, 1), (empty, 0)]
+    assert swapped not in [o.topic.topic_id for o in overviews]
+    assert cursor is None
 
 
 @pytest.mark.asyncio
-async def test_listing_reads_the_same_bytes_however_long_the_history(tmp_path, monkeypatch):
-    read: list[int] = []
-    original = RecordFile.read_at
-
-    def counting(self, offset, length):
-        data = original(self, offset, length)
-        read.append(len(data))
-        return data
-
-    async def measure(directory, unrelated: int) -> int:
-        runtime, familiar = _open(directory)
-        await runtime.start()
-        try:
-            for n in range(unrelated):
-                await _receive(familiar, make_interaction(f"old-{n}", "旧的讨论" * 200))
-            for n in range(3):
-                await _receive(familiar, make_interaction(f"recent-{n}", "眼下的事"))
-            monkeypatch.setattr(RecordFile, "read_at", counting)
-            read.clear()
-            await familiar.list_active_topics(belong_to=_WORKSPACE)
-            monkeypatch.setattr(RecordFile, "read_at", original)
-            return sum(read)
-        finally:
-            await runtime.close()
-
-    small = await measure(tmp_path / "small", 0)
-    large = await measure(tmp_path / "large", 40)
-
-    # 两份历史只差在 40 轮无关的长讨论（每轮数千字节）；列表读取量只随记录中的时间戳位数略有出入。
-    assert abs(large - small) <= 100
-
-
-@pytest.mark.asyncio
-async def test_the_routed_topic_gives_its_recent_turns_without_touching_the_pool(start_topics):
+async def test_a_topic_outside_the_pool_is_read_without_changing_the_pool(start_topics):
     runtime, familiar = await start_topics()
-    topic_id = (await _receive(familiar, make_interaction("I1", "第一轮"))).topic_id
-    for n in (2, 3, 4):
-        await _receive(familiar, make_interaction(f"I{n}", f"第{n}轮"), topic_id)
-    empty = await familiar.prepare_topic("E", "NEW_TOPIC", "", _WORKSPACE)
-    pool = await runtime.run(_WORKSPACE, lambda state: state.recent_topic_ids())
+    swapped = (await _receive(familiar, make_interaction("I1"))).topic_id
+    for n in range(3):
+        await familiar.prepare_topic(f"other-{n}", "NEW_TOPIC", "", _WORKSPACE)
+    pool = await _pool(runtime)
 
-    async def recent(target: str, limit: int):
-        return await familiar.get_recent_interactions(
-            target, belong_to=_WORKSPACE, recent_limit=limit
-        )
+    found = await familiar.list_topic_overviews("by_id", belong_to=_WORKSPACE, topic_id=swapped)
+    missing = await familiar.list_topic_overviews("by_id", belong_to=_WORKSPACE, topic_id="gone")
+    turns = await familiar.read_interactions(((swapped, 1, 1),), belong_to=_WORKSPACE)
 
-    two, nothing, blank, missing = (
-        await recent(topic_id, 2),
-        await recent(topic_id, 0),
-        await recent(empty, 2),
-        await recent("gone", 2),
+    assert swapped not in pool
+    assert (_ids(found[0]), found[1]) == ([(swapped, 1)], None)
+    assert missing == ((), None)
+    assert [turn.interaction.interaction_id for turn in turns] == ["I1"]
+    assert await _pool(runtime) == pool
+
+
+@pytest.mark.asyncio
+async def test_all_topics_come_with_the_end_and_changes_continue_from_it(start_topics):
+    runtime, familiar = await start_topics()
+    first = (await _receive(familiar, make_interaction("I1"))).topic_id
+    empty = await familiar.prepare_topic("IE", "NEW_TOPIC", "", _WORKSPACE)
+    second = (await _receive(familiar, make_interaction("I2"))).topic_id
+
+    listed, end = await familiar.list_topic_overviews("all", belong_to=_WORKSPACE)
+    await _receive(familiar, make_interaction("I3"), first)
+    await _receive(familiar, make_interaction("I4"), second)
+    changed, cursor = await familiar.list_topic_overviews(
+        "changed", belong_to=_WORKSPACE, after_interaction_id=end
+    )
+    unchanged = await familiar.list_topic_overviews(
+        "changed", belong_to=_WORKSPACE, after_interaction_id=cursor
     )
 
-    assert [p.position for p in two.interactions] == [3, 4]
-    assert two.topic.topic_id == topic_id
-    assert (nothing.interactions, blank.interactions, missing) == ((), (), None)
-    assert await runtime.run(_WORKSPACE, lambda state: state.recent_topic_ids()) == pool
+    assert (_ids(listed), end) == ([(first, 1), (empty, 0), (second, 1)], "I2")
+    assert (_ids(changed), cursor) == ([(first, 2), (second, 2)], "I4")
+    assert unchanged == ((), "I4")
+
+
+@pytest.mark.parametrize(
+    ("selection", "arguments"),
+    [
+        ("by_id", {}),
+        ("pool", {"topic_id": "A"}),
+        ("all", {"after_interaction_id": "I1"}),
+    ],
+    ids=["by-id-without-id", "id-with-pool", "start-with-all"],
+)
+@pytest.mark.asyncio
+async def test_arguments_that_do_not_belong_to_the_selection_are_rejected(
+    start_topics, selection, arguments
+):
+    runtime, familiar = await start_topics()
+
+    with pytest.raises(ValueError):
+        await familiar.list_topic_overviews(selection, belong_to=_WORKSPACE, **arguments)
+
+
+@pytest.mark.asyncio
+async def test_ranges_are_read_as_whole_turns_in_request_order(start_topics):
+    runtime, familiar = await start_topics()
+    a = (await _receive(familiar, make_interaction("A1"))).topic_id
+    for interaction_id in ("A2", "A3"):
+        await _receive(familiar, make_interaction(interaction_id), a)
+    b = (await _receive(familiar, make_interaction("B1"))).topic_id
+
+    turns = await familiar.read_interactions(((b, 1, 1), (a, 2, 3)), belong_to=_WORKSPACE)
+
+    assert [(t.topic_id, t.position, t.interaction.interaction_id) for t in turns] == [
+        (b, 1, "B1"),
+        (a, 2, "A2"),
+        (a, 3, "A3"),
+    ]
+
+
+_FIRST = new_topic_id("I1")
+
+
+@pytest.mark.parametrize(
+    ("ranges", "error"),
+    [
+        ((), ValueError),
+        (((_FIRST, 1, 1), (_FIRST, 1, 9)), ValueError),
+        (((_FIRST, 1, 1), ("gone", 1, 1)), ResourceNotFoundError),
+    ],
+    ids=["no-segments", "beyond-the-end", "missing-topic"],
+)
+@pytest.mark.asyncio
+async def test_one_bad_segment_fails_the_whole_read(start_topics, ranges, error):
+    runtime, familiar = await start_topics()
+    await _receive(familiar, make_interaction("I1"))
+
+    with pytest.raises(error):
+        await familiar.read_interactions(ranges, belong_to=_WORKSPACE)
