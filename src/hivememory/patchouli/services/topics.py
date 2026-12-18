@@ -1,8 +1,9 @@
 """TopicFamiliar：话题系统的领域用例，经 Patchouli 本地路由提供给应用服务。
 
 所有读写都交给话题运行时，只访问调用方给出的 Workspace 的话题：接收一轮交互、为一轮确认话题、查询
-交互归属、读取话题池与选中话题的最近交互。使魔解释一次操作的业务结果：实际建立话题时发布建题事件，
-一轮交互实际新增时请运行时开始异步命名，并决定交回什么。
+交互归属、按范围查话题概况与按位置读原文；列出已经建过话题库的 Workspace 是唯一不针对某个 Workspace
+的查询。使魔解释一次操作的业务结果：实际建立话题时发布建题事件，一轮交互实际新增时请运行时开始异步
+命名，并决定交回什么。读取只交回话题系统的事实，取哪些话题、读哪几轮、怎样组织展示由调用方决定。
 
 接收与确认交给运行时在它持有的任务中完成，调用方的等待到期或离开都不取消它：交出的操作照常执行到底，
 建题事件与命名判断随操作写成发生，不随调用方的等待丢失；Patchouli 停止时运行时等它们处理完结果。
@@ -11,7 +12,7 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, assert_never
 
 from hivememory.components.events.bus import NullRuntimeEventSink
 from hivememory.components.events.publisher import RuntimeEventPublisher
@@ -19,16 +20,11 @@ from hivememory.core.contracts.runtime_events import RuntimeEventType
 from hivememory.core.models import (
     Interaction,
     TopicInteraction,
-    TopicLastTurn,
-    TopicRecentInteractions,
-    TopicSnapshot,
-    TopicTurnExcerpt,
+    TopicOverview,
     WorkspaceIdentity,
-    final_assistant_message,
-    topic_excerpt,
-    turn_reply_text,
 )
 from hivememory.patchouli.contracts.interaction_submission import InteractionSubmitResult
+from hivememory.patchouli.contracts.local_routes import TopicOverviewSelection
 
 if TYPE_CHECKING:
     from hivememory.patchouli.topics.runtime import TopicRuntime
@@ -95,32 +91,47 @@ class TopicFamiliar:
             belong_to, lambda state: state.topic_of_interaction(interaction_id)
         )
 
-    async def get_recent_interactions(
-        self, topic_id: str, *, belong_to: WorkspaceIdentity, recent_limit: int
-    ) -> TopicRecentInteractions | None:
-        """选中话题的元信息与最近至多 ``recent_limit`` 轮交互；话题不在时为空。
+    async def list_workspaces(self) -> tuple[WorkspaceIdentity, ...]:
+        """已经建过话题库的 Workspace；任一话题库核对不了归属时整次失败。"""
+        return await self._runtime.list_workspaces()
 
-        空话题或上限为零时不读正文。只读这个话题，不改变话题池。
-        """
-        return await self._runtime.run(
-            belong_to, lambda state: _recent_interactions(state, topic_id, recent_limit)
-        )
-
-    async def list_active_topics(
+    async def list_topic_overviews(
         self,
+        selection: TopicOverviewSelection,
         *,
         belong_to: WorkspaceIdentity,
-        include_empty: bool = False,
-        sort_by_recency: bool = True,
-    ) -> tuple[TopicSnapshot, ...]:
-        """话题池中的话题快照；``include_empty`` 为假时略去还没收到交互的话题。
+        topic_id: str | None = None,
+        after_interaction_id: str | None = None,
+    ) -> tuple[tuple[TopicOverview, ...], str | None]:
+        """按范围查话题概况，交回概况与游标；各范围的含义见局部路由的声明。纯读，不改变话题池。
 
-        ``sort_by_recency`` 为真时最近访问的在前，否则按池中从久到近的顺序。只读池中的话题和每个
-        话题至多最后一轮，不读其他历史。
+        参数与范围不符时在交给话题线程之前以 ``ValueError`` 拒绝。
         """
+        if (topic_id is not None) != (selection == "by_id"):
+            raise ValueError("topic_id is required by the by_id selection and only by it")
+        if after_interaction_id is not None and selection != "changed":
+            raise ValueError("after_interaction_id belongs only to the changed selection")
         return await self._runtime.run(
             belong_to,
-            lambda state: _pool_snapshots(state, belong_to, include_empty, sort_by_recency),
+            lambda state: _overviews(state, selection, topic_id, after_interaction_id),
+        )
+
+    async def read_interactions(
+        self, ranges: tuple[tuple[str, int, int], ...], *, belong_to: WorkspaceIdentity
+    ) -> tuple[TopicInteraction, ...]:
+        """按 ``(topic_id, 首位置, 末位置)`` 一次读出各段整轮原文，按段的顺序、段内位置递增交回。
+
+        全部段在同一次话题线程操作中读取；任一段越界、倒序或话题不存在时整次失败，不交回部分结果。
+        """
+        if not ranges:
+            raise ValueError("ranges must not be empty")
+        return await self._runtime.run(
+            belong_to,
+            lambda state: tuple(
+                turn
+                for topic_id, first, last in ranges
+                for turn in state.read(topic_id, first, last)
+            ),
         )
 
     def _received(
@@ -153,69 +164,29 @@ class TopicFamiliar:
         )
 
 
-def _pool_snapshots(
+def _overviews(
     state: TopicState,
-    workspace: WorkspaceIdentity,
-    include_empty: bool,
-    sort_by_recency: bool,
-) -> tuple[TopicSnapshot, ...]:
-    pool = state.recent_topic_ids()
-    snapshots = []
-    for topic_id in reversed(pool) if sort_by_recency else pool:
-        snapshot = _snapshot(state, workspace, topic_id)
-        if snapshot is not None and (include_empty or snapshot.block_count > 0):
-            snapshots.append(snapshot)
-    return tuple(snapshots)
-
-
-def _snapshot(
-    state: TopicState, workspace: WorkspaceIdentity, topic_id: str
-) -> TopicSnapshot | None:
-    """一个话题的快照：元信息、轮数与末轮节选；记忆加工提供的几项留空。"""
-    overview = state.get_topic(topic_id)
-    if overview is None:
-        return None
-    count = overview.interaction_count
-    last: TopicInteraction | None = state.read(topic_id, count, count)[0] if count else None
-    last_turn = last_turn_excerpt = None
-    model_used = ""
-    if last is not None:
-        events = last.interaction.turn_events
-        user = next((event.content for event in events if event.kind == "user_message"), "")
-        last_turn = TopicLastTurn(user=user, assistant=turn_reply_text(events))
-        last_turn_excerpt = TopicTurnExcerpt(
-            turn_number=count,
-            user=topic_excerpt(user),
-            assistant=topic_excerpt(final_assistant_message(events)),
-        )
-        model_used = last.interaction.model_used
-    topic = overview.topic
-    return TopicSnapshot(
-        topic_id=topic.topic_id,
-        workspace_identity=workspace,
-        topic_title=topic.topic_title,
-        topic_summary=topic.topic_summary,
-        last_turn=last_turn,
-        block_count=count,
-        model_used=model_used,
-        last_update=overview.last_received_at or topic.created_at,
-        last_turn_excerpt=last_turn_excerpt,
-    )
-
-
-def _recent_interactions(
-    state: TopicState, topic_id: str, recent_limit: int
-) -> TopicRecentInteractions | None:
-    overview = state.get_topic(topic_id)
-    if overview is None:
-        return None
-    count = overview.interaction_count
-    if count == 0 or recent_limit <= 0:
-        return TopicRecentInteractions(topic=overview.topic)
-    first = max(1, count - recent_limit + 1)
-    return TopicRecentInteractions(
-        topic=overview.topic, interactions=tuple(state.read(topic_id, first, count))
-    )
+    selection: TopicOverviewSelection,
+    topic_id: str | None,
+    after_interaction_id: str | None,
+) -> tuple[tuple[TopicOverview, ...], str | None]:
+    match selection:
+        case "pool":
+            recent_first = reversed(state.recent_topic_ids())
+            overviews = [state.get_topic(pooled) for pooled in recent_first]
+            return tuple(overview for overview in overviews if overview is not None), None
+        case "by_id":
+            assert topic_id is not None
+            overview = state.get_topic(topic_id)
+            return (() if overview is None else (overview,)), None
+        case "all":
+            listed, end = state.list_topics()
+            return tuple(listed), end
+        case "changed":
+            changed, end = state.topics_changed_after(after_interaction_id)
+            return tuple(changed), end
+        case _:
+            assert_never(selection)
 
 
 __all__ = ["TopicFamiliar"]

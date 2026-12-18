@@ -3,7 +3,9 @@
 - 话题索引以 ``topic_id`` 为键，保存建立记录在原始文件中的位置与长度、建立时间、当前的标题与摘要，
   以及是否写过元信息更新；列出话题时不解析交互正文。
 - 交互索引对 ``interaction_id`` 与 ``(topic_id, position)`` 分别保证唯一，保存首次接收时间与该行在
-  原始文件中的起始偏移和含 LF 的长度；按话题取最大位置即得末轮。正文只在原始文件中。
+  原始文件中的起始偏移和含 LF 的长度；按话题取最大位置即得末轮。正文只在原始文件中。另按起始偏移
+  建一个辅助索引，用来找出最后追加的一轮和某一轮之后追加的交互；它只加快查找，缺少时查询结果不变，
+  因此不参与判断索引能否接着使用。
 - 索引进度记下已经连续完成索引的原始文件前缀长度 ``indexed_offset``、首条建立记录的哈希、进度
   之前至多 4 KiB 原始字节的哈希，以及已经索引的话题数与交互数，供打开时判断索引能否接着使用。首条
   建立记录含完整的 Workspace 归属，它的哈希相同即说明索引出自同一归属的原始记录。
@@ -66,6 +68,7 @@ _SCHEMA = (
         topic_id TEXT NOT NULL UNIQUE
     )
     """,
+    "CREATE INDEX interactions_by_offset ON interactions (record_offset)",
 )
 _TABLES = {"progress", "topics", "interactions", "recent_topics"}
 
@@ -280,6 +283,27 @@ class TopicIndex:
             f"{_INTERACTION_SELECT} WHERE interaction_id = ?", (interaction_id,)
         ).fetchone()
         return None if row is None else InteractionRow(*row)
+
+    def last_interaction_id(self) -> str | None:
+        """原始文件中最后一条交互记录的交互标识；还没有交互时为 ``None``。"""
+        row = self._connection.execute(
+            "SELECT interaction_id FROM interactions ORDER BY record_offset DESC LIMIT 1"
+        ).fetchone()
+        return None if row is None else str(row[0])
+
+    def topics_changed_after(self, after_offset: int) -> list[TopicRow]:
+        """在原始文件中起始偏移大于 ``after_offset`` 的交互所属的话题，每个话题一行。
+
+        按各话题在这段中最后一轮的先后排列；行中的轮数与末轮接收时间仍取话题当前的末轮。
+        """
+        rows = self._connection.execute(
+            f"{_TOPIC_SELECT} JOIN ("
+            "SELECT topic_id, MAX(record_offset) AS last_offset FROM interactions "
+            "WHERE record_offset > ? GROUP BY topic_id"
+            ") AS changed ON changed.topic_id = t.topic_id ORDER BY changed.last_offset",
+            (after_offset,),
+        )
+        return [_topic_row(row) for row in rows]
 
     def interactions(self, topic_id: str, first: int, last: int) -> list[InteractionRow]:
         """话题中位置在 ``first`` 到 ``last`` 之间（含两端）的交互，按位置递增。"""

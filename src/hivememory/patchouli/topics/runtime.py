@@ -26,30 +26,28 @@
    离开的；这时仍会发布建题事件、作出命名判断。
 2. 停止开始新的命名，取消并等候在途的命名。还在等模型的命名就此放弃；已经交出的写回照常执行到底。
    这两步期间命名的读写照常接纳，满额时仍拒绝。
-3. 等剩余的存储操作结束，在线程上逐库关闭话题库、释放目录锁，最后退出线程。关闭本身不占用名额，磁盘
+3. 等剩余的存储操作结束，在线程上关闭全部话题库、释放目录锁，最后退出线程。关闭本身不占用名额，磁盘
    慢时也等它们写完。
 
-Workspace 只用作分区键：目录名取完整归属的摘要，目录存在就在第一次访问时打开它的话题库；还没有建立过
-话题时没有自己的目录，话题状态按空回答，第一次真正新开时由确认本身随首条建立记录建库。首次建库失败而
-留下目录时，下一次访问按已有目录打开：首条建立记录已经写成就接着用，没有写成就以存储错误报告，不再尝试
-建库，也不覆盖这个目录。话题根目录下直接留有旧版本按话题保存的日志时，启动失败，不把它当作空库，也不
-读取、移动或改写这些文件。
+物理上怎样分库由存储层的 ``TopicStores`` 决定，运行时不知道目录在哪里。启动时在话题线程上建立它，根目录
+下留有旧版本的话题日志时启动失败；之后 Workspace 只是话题状态的分区键：一个 Workspace 的话题状态还没有
+库时，向 ``TopicStores`` 要这个 Workspace 的库，并把绑定了这个 Workspace 的建库入口交给话题状态，第一次
+真正新开时由确认本身随首条建立记录建库。列出建过的库与关闭全部的库也都交给它。
 """
 
 from __future__ import annotations
 
 import asyncio
-import hashlib
-import logging
+import functools
 import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from hivememory.core.errors import ResourceUnavailableError, StorageReadError
+from hivememory.core.errors import ResourceUnavailableError
 from hivememory.core.models import WorkspaceIdentity
-from hivememory.memory_library.topics import TopicStore
+from hivememory.memory_library.topics import TopicStores
 from hivememory.patchouli.topics.naming import TopicNaming
 from hivememory.patchouli.topics.state import TopicState
 
@@ -57,18 +55,8 @@ if TYPE_CHECKING:
     from hivememory.components.events.publisher import RuntimeEventPublisher
     from hivememory.engines.perception.topic_writer import TopicWriter
 
-logger = logging.getLogger(__name__)
-
 # 已交给话题线程、还没结束的存储操作数的上限。
 DEFAULT_OPERATION_LIMIT = 256
-# 旧版本在话题根目录下按话题保存的日志的后缀。
-_LEGACY_LOG_SUFFIX = ".jsonl"
-
-
-def workspace_directory_name(workspace: WorkspaceIdentity) -> str:
-    """一个 Workspace 的话题目录名：完整归属的摘要，打开时再以首条建立记录核对归属。"""
-    identity = "\0".join((workspace.owner_user_id, workspace.workspace_key, workspace.workspace_id))
-    return hashlib.sha256(identity.encode("utf-8")).hexdigest()[:32]
 
 
 class TopicRuntime:
@@ -94,7 +82,8 @@ class TopicRuntime:
         self._operation_limit = operation_limit
         self._clock = clock
         self._executor: ThreadPoolExecutor | None = None
-        # 只在话题线程上读写。
+        # 以下两项只在话题线程上读写。
+        self._stores: TopicStores | None = None
         self._states: dict[WorkspaceIdentity, TopicState] = {}
         # 以下只在事件循环上读写。
         self._outstanding = 0
@@ -107,10 +96,10 @@ class TopicRuntime:
         )
 
     async def start(self) -> None:
-        """开启话题线程，并检查根目录下有没有旧版本的话题日志；有就失败，线程随之关闭。"""
+        """开启话题线程，在线程上建立话题库的管理；根目录下留有旧版本的话题日志时失败，线程随之关闭。"""
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="patchouli-topics")
         try:
-            await asyncio.wrap_future(self._executor.submit(self._check_legacy_logs))
+            await asyncio.wrap_future(self._executor.submit(self._open_stores))
         except BaseException:
             self._executor.shutdown(wait=True)
             self._executor = None
@@ -119,7 +108,11 @@ class TopicRuntime:
 
     async def run[T](self, workspace: WorkspaceIdentity, operation: Callable[[TopicState], T]) -> T:
         """把一次查询交给话题线程并等待结果；拒绝、等待与取消的规则见模块说明。"""
-        return await asyncio.shield(self._submit(workspace, operation, external=True))
+        return await asyncio.shield(self._submit_to(workspace, operation, external=True))
+
+    async def list_workspaces(self) -> tuple[WorkspaceIdentity, ...]:
+        """已经建过话题库的 Workspace，按目录名排列；检查规则见模块说明，交接规则同 ``run``。"""
+        return await asyncio.shield(self._submit(self._list_workspaces, external=True))
 
     async def run_detached[R, T](
         self,
@@ -132,7 +125,7 @@ class TopicRuntime:
         调用方离开只结束自己的等待：存储操作与 ``finish`` 照常完成，正常关闭也等它们。``finish`` 在
         事件循环上执行，只在存储操作成功时调用；存储操作与 ``finish`` 的异常原样交回仍在等待的调用方。
         """
-        stored = self._submit(workspace, operation, external=True)
+        stored = self._submit_to(workspace, operation, external=True)
         task = asyncio.create_task(_finish(stored, finish))
         self._finishing.add(task)
         task.add_done_callback(self._forget)
@@ -142,7 +135,7 @@ class TopicRuntime:
         self, workspace: WorkspaceIdentity, operation: Callable[[TopicState], T]
     ) -> T:
         """运行时内部（命名的取材与写回）的交接：关闭的前两步照常接纳，其余规则同 ``run``。"""
-        return await asyncio.shield(self._submit(workspace, operation, external=False))
+        return await asyncio.shield(self._submit_to(workspace, operation, external=False))
 
     def start_naming(self, workspace: WorkspaceIdentity, topic_id: str) -> None:
         """一轮实际新增到话题之后调用；是否开始命名由话题命名判断，调用方不等它完成。"""
@@ -162,13 +155,19 @@ class TopicRuntime:
         finally:
             executor.shutdown(wait=True)
 
-    def _submit[T](
+    def _submit_to[T](
         self,
         workspace: WorkspaceIdentity,
         operation: Callable[[TopicState], T],
         *,
         external: bool,
     ) -> asyncio.Future[T]:
+        """把一次对这个 Workspace 话题状态的操作交给话题线程。"""
+        return self._submit(
+            functools.partial(self._execute, workspace, operation), external=external
+        )
+
+    def _submit[T](self, call: Callable[[], T], *, external: bool) -> asyncio.Future[T]:
         """检查运行状态与名额，交给话题线程并登记在途；三步之间没有 ``await``。"""
         if self._executor is None or (external and self._closing):
             raise ResourceUnavailableError(
@@ -178,7 +177,7 @@ class TopicRuntime:
             raise ResourceUnavailableError(
                 details={"resource": "topic_thread", "reason": "capacity_rejected"}
             )
-        future = asyncio.wrap_future(self._executor.submit(self._execute, workspace, operation))
+        future = asyncio.wrap_future(self._executor.submit(call))
         self._outstanding += 1
         self._idle.clear()
         future.add_done_callback(self._release)
@@ -198,64 +197,34 @@ class TopicRuntime:
             # 调用方已经离开时，异常不再有人取走；在这里取走，免得事件循环报告“从未取走的异常”。
             task.exception()
 
+    def _open_stores(self) -> None:
+        self._stores = TopicStores(self._root, clock=self._clock)
+
     def _execute[T](self, workspace: WorkspaceIdentity, operation: Callable[[TopicState], T]) -> T:
-        directory = self._root / workspace_directory_name(workspace)
+        stores = self._stores
+        assert stores is not None
         state = self._states.get(workspace)
-        # 还没有库的状态在首次建库失败、留下目录之后就过时了，改按已有目录打开。这样的状态没有待交付
-        # 登记，话题池也是空的，替换它不丢东西；打开失败时保留它，下一次访问再打开。
-        if state is None or (state.store is None and directory.exists()):
-            state = self._open(workspace, directory)
+        # 还没有库的状态没有待交付登记，话题池也是空的，换掉它不丢东西；每次都向存储层要库，首次建库
+        # 失败留下的目录也由存储层按已有目录打开。打开失败时保留原来的状态，下一次访问再要。
+        if state is None or state.store is None:
+            state = TopicState(
+                stores.open(workspace),
+                capacity=self._pool_capacity,
+                create_store=functools.partial(stores.create, workspace),
+            )
             self._states[workspace] = state
         return operation(state)
 
-    def _open(self, workspace: WorkspaceIdentity, directory: Path) -> TopicState:
-        """一个 Workspace 的话题状态：目录存在就打开它的话题库，否则留给第一次新开时建库。"""
-        store = None
-        if directory.exists():
-            # 目录残缺或归属不符时 open 明确失败，不覆盖原目录，下次访问再试。
-            store = TopicStore.open(directory, workspace, clock=self._clock)
-
-        def create_store(topic_id: str, initial_request: str) -> TopicStore:
-            return TopicStore.initialize(
-                directory,
-                workspace,
-                topic_id=topic_id,
-                initial_request=initial_request,
-                clock=self._clock,
-            )
-
-        return TopicState(store, capacity=self._pool_capacity, create_store=create_store)
-
-    def _check_legacy_logs(self) -> None:
-        if not self._root.is_dir():
-            return
-        legacy = [
-            path.name
-            for path in self._root.iterdir()
-            if path.is_file() and path.suffix == _LEGACY_LOG_SUFFIX
-        ]
-        if legacy:
-            logger.error(
-                "话题根目录下留有旧版本的话题日志，拒绝按空库启动: "
-                "reason=legacy_topic_logs, directory=%s, files=%d",
-                self._root,
-                len(legacy),
-            )
-            raise StorageReadError(
-                details={
-                    "stage": "open",
-                    "reason": "legacy_topic_logs",
-                    "directory": str(self._root),
-                }
-            )
+    def _list_workspaces(self) -> tuple[WorkspaceIdentity, ...]:
+        stores = self._stores
+        assert stores is not None
+        return stores.list_workspaces()
 
     def _close_all(self) -> None:
-        states, self._states = self._states, {}
-        for state in states.values():
-            try:
-                state.close()
-            except Exception:
-                logger.warning("关闭话题库失败", exc_info=True)
+        stores, self._stores = self._stores, None
+        self._states = {}
+        if stores is not None:
+            stores.close()
 
 
 async def _finish[R, T](stored: asyncio.Future[R], finish: Callable[[R], T]) -> T:
@@ -263,8 +232,4 @@ async def _finish[R, T](stored: asyncio.Future[R], finish: Callable[[R], T]) -> 
     return finish(await asyncio.shield(stored))
 
 
-__all__ = [
-    "DEFAULT_OPERATION_LIMIT",
-    "TopicRuntime",
-    "workspace_directory_name",
-]
+__all__ = ["DEFAULT_OPERATION_LIMIT", "TopicRuntime"]

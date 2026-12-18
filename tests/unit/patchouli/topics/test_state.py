@@ -11,8 +11,9 @@
   从确认起占一个位置；
 - 话题池随访问写进近期话题表，重新打开后接着用，只留仍然存在的话题；
 - 确认与接收说明这次是否建立了话题、是否新增了一轮；
-- 还没有库时查询按空回答、确认已有话题报告缺失，都不建库；第一次新开随首条建立记录建库，提前确认与
-  直接交回都只在这一次报告建立了话题；
+- 还没有库时查询按空回答、确认已有话题报告缺失，都不建库；以某一轮为起点查增量时报告起点不存在；
+  第一次新开随首条建立记录建库，提前确认与直接交回都只在这一次报告建立了话题；
+- 只确认、还没写成的一轮可以查到归属，但不在时间线上：既不出现在增量中，也不能作为增量的起点；
 - 确认失败不登记、不改池：目标不存在时报告缺失；建立或追加结果不明之后以同一轮重试，不多建话题、
   不重复追加；同一标识的正文冲突原样报告；
 - 缺少首次确认所需的选择、交互标识为空或容量非法时，在任何变更之前拒绝。
@@ -58,7 +59,8 @@ def unbuilt(tmp_path):
 
     state = TopicState(None, capacity=5, create_store=create_store)
     yield state, directory
-    state.close()
+    if state.store is not None:
+        state.store.close()
 
 
 def _fails_once(monkeypatch, store: TopicStore, method: str, *, written: bool) -> None:
@@ -123,6 +125,10 @@ class TestNoLibraryYet:
         assert state.topic_of_interaction("I") is None
         assert state.get_topic("A") is None
         assert state.recent_topic_ids() == ()
+        assert state.list_topics() == ([], None)
+        assert state.topics_changed_after(None) == ([], None)
+        with pytest.raises(ResourceNotFoundError):
+            state.topics_changed_after("I")
         with pytest.raises(ResourceNotFoundError):
             state.read("A", 1, 1)
         with pytest.raises(ResourceNotFoundError):
@@ -192,6 +198,18 @@ class TestSwappedOutTopic:
         assert not received.appended
         assert state.recent_topic_ids() == ()
         assert len(store.list_topics()) == 6
+
+
+class TestUnwrittenTurn:
+    def test_a_determined_but_unwritten_turn_is_neither_a_change_nor_a_start(self, store):
+        state = TopicState(store, capacity=5)
+        state.receive(make_interaction("I1"), "A")
+        state.determine("I2", "B")
+
+        assert state.topic_of_interaction("I2") == "B"
+        assert state.topics_changed_after("I1") == ([], "I1")
+        with pytest.raises(ResourceNotFoundError):
+            state.topics_changed_after("I2")
 
 
 class TestTopicPool:

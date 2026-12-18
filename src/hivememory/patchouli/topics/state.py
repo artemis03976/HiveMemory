@@ -31,8 +31,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from hivememory.core.errors import ResourceNotFoundError, StorageReadError, StorageWriteError
-from hivememory.core.models import Interaction, TopicInteraction
-from hivememory.memory_library.topics import TopicOverview, TopicStore
+from hivememory.core.models import Interaction, TopicInteraction, TopicOverview
+from hivememory.memory_library.topics import TopicStore
 
 logger = logging.getLogger(__name__)
 
@@ -63,7 +63,7 @@ class TopicState:
     """一个 Workspace 的话题状态：确认与回答交互的归属，维护容量为 ``capacity`` 的话题池。
 
     ``store`` 是已经打开的话题库。还没有库时为空，同时给出 ``create_store``：以话题标识与初始请求
-    建库，写下这个话题的首条建立记录。
+    建库，写下这个话题的首条建立记录。库的打开与关闭由交给它库的一方负责，话题状态只使用它。
     """
 
     def __init__(
@@ -110,6 +110,32 @@ class TopicState:
         """一个话题的元信息与轮数；话题不在或还没有库时为空。不算访问。"""
         return None if self._store is None else self._store.get_topic(topic_id)
 
+    def list_topics(self) -> tuple[list[TopicOverview], str | None]:
+        """本库全部话题的概况（按建立顺序，含空话题），以及同一次读取时最后追加的一轮的交互标识。
+
+        还没有库时为空。不算访问。
+        """
+        if self._store is None:
+            return [], None
+        return self._store.list_topics(), self._store.last_interaction_id()
+
+    def topics_changed_after(
+        self, interaction_id: str | None
+    ) -> tuple[list[TopicOverview], str | None]:
+        """``interaction_id`` 之后收到交互的话题的当前概况，以及同一次读取时最后追加的一轮。
+
+        起点为空时从第一轮算起；起点不是本库已经收下的交互时 ``ResourceNotFoundError``，还没有库
+        时同样如此。只确认、还没写成的一轮不在时间线上，不算起点，也不算新交互。不算访问。
+        """
+        if self._store is None:
+            if interaction_id is not None:
+                raise ResourceNotFoundError(
+                    details={"resource": "interaction", "interaction_id": interaction_id}
+                )
+            return [], None
+        changed = self._store.list_topics_changed_after(interaction_id)
+        return changed, self._store.last_interaction_id()
+
     def read(self, topic_id: str, first: int, last: int) -> list[TopicInteraction]:
         """话题中 ``first`` 到 ``last`` 的交互；话题不在或还没有库时 ``ResourceNotFoundError``。"""
         if self._store is None:
@@ -154,11 +180,6 @@ class TopicState:
         # 收下之后改由时间线回答这一轮的归属；与追加之间没有交出控制权的步骤。
         self._pending.pop(interaction_id, None)
         return ReceivedInteraction(placed=placed, appended=appended, topic_created=created)
-
-    def close(self) -> None:
-        """关闭话题库并释放目录的独占访问；还没有库时什么也不做。"""
-        if self._store is not None:
-            self._store.close()
 
     def _confirm(self, interaction_id: str, target: str, initial: str) -> tuple[str, bool]:
         """首次确认归属：确认或建立目标话题，成功之后才登记并算一次访问。"""

@@ -42,8 +42,14 @@ from typing import Any, NoReturn
 from pydantic import ValidationError
 
 from hivememory.core.errors import DomainError
-from hivememory.core.models import Interaction, Topic, TopicInteraction, WorkspaceIdentity
-from hivememory.memory_library.topics import TopicOverview, TopicStore
+from hivememory.core.models import (
+    Interaction,
+    Topic,
+    TopicInteraction,
+    TopicOverview,
+    WorkspaceIdentity,
+)
+from hivememory.memory_library.topics import TopicStore
 from hivememory.patchouli.topics.state import TopicState
 
 # 回放输入的一行恰好含这两个键：归属由维护者给定，位置与接收时间由时间线确定。

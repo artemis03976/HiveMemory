@@ -6,15 +6,17 @@
 - 原始记录同步失败时不确认成功，索引进度不前移；恢复时完整的记录同步之后补入索引，重交不产生第二条
   记录；
 - 原始记录同步成功、索引提交之前中断时，重新打开只补读未索引的尾部，重交返回原来的位置与接收时间；
-- 只凭原始记录（删除索引或索引不可读）重建得到相同的话题、元信息、反查与范围原文，原始文件逐字节
-  不变；等长但来自另一份原始记录的索引不被复用；重建中断时原来的索引不被替换；
+- 只凭原始记录（删除索引或索引不可读）重建得到相同的话题、元信息、反查、范围原文、从原交互标识
+  起的增量与末端，原始文件逐字节不变；等长但来自另一份原始记录的索引不被复用；重建中断时原来的
+  索引不被替换；
 - 文件末尾没有 LF 的残行被清除；已有完整换行的坏记录报告位置并保留原文，停止恢复；
 - 首条建立记录属于另一个 Workspace 时拒绝打开，不改动任何文件；
 - 索引与原文不符时停止使用这份索引，重建之后再读；
 - 进度行完好而话题行或交互行缺失、多出时（提交被撕开），打开时重建索引，之后的建立、追加与重交不让
   原始记录自相矛盾；
 - 正常重开、追加、重交与范围读取从原始文件取用的字节量不随无关的历史增长；只取归属的查询，无论
-  命中与否，都不读原始文件；恢复不了时它报告读取失败，不回答“没有收下”。
+  命中与否，以及话题概况、增量与末端的查询都不读原始文件；恢复不了时只取归属的查询报告读取失败，
+  不回答“没有收下”。
 """
 
 from __future__ import annotations
@@ -140,13 +142,16 @@ def _build(directory: Path, clock: FakeClock, *, with_interactions: bool = True)
 
 
 def _snapshot(store: TopicStore) -> dict[str, Any]:
-    """话题、元信息、反查结果与各话题的全部原文。"""
+    """话题、元信息、反查结果、各话题的全部原文，以及从开头和每一轮收下的交互之后的增量与末端。"""
     overviews = store.list_topics()
     ids = ["I1", "I2", "I3", "I4"]
+    received = [i for i in ids if store.topic_of_interaction(i) is not None]
     return {
         "topics": overviews,
         "lookups": {i: store.lookup(i) for i in ids},
         "turns": {o.topic.topic_id: store.read(o.topic.topic_id) for o in overviews},
+        "changes": {i: store.list_topics_changed_after(i) for i in [None, *received]},
+        "end": store.last_interaction_id(),
     }
 
 
@@ -471,6 +476,9 @@ def test_bytes_read_do_not_grow_with_unrelated_history(tmp_path, monkeypatch):
             ("range", lambda: store.read("X", 2, 3)),
             ("attribution", lambda: store.topic_of_interaction("I2")),
             ("unknown", lambda: store.topic_of_interaction("never-delivered")),
+            ("overviews", store.list_topics),
+            ("changes", lambda: store.list_topics_changed_after("I1")),
+            ("end", store.last_interaction_id),
             ("append", lambda: store.append("X", make_interaction("I4"))),
         ]:
             reads.reset()
@@ -485,6 +493,7 @@ def test_bytes_read_do_not_grow_with_unrelated_history(tmp_path, monkeypatch):
     assert on_large["redeliver"] == on_small["redeliver"]
     assert on_large["range"] == on_small["range"]
     assert on_large["attribution"] == on_large["unknown"] == (0, 0)
+    assert on_large["overviews"] == on_large["changes"] == on_large["end"] == (0, 0)
     assert on_large["reopen"][0] == 0
     assert on_large["reopen"][1] <= first_line + 4096
     assert on_large["append"][0] == 0

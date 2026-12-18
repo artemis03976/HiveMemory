@@ -253,7 +253,10 @@ async def wired(tmp_path):
         PatchouliLocalRoutes.TOPIC_RECEIVE_INTERACTION, topic_familiar.receive_interaction
     )
     local_bus.register(
-        PatchouliLocalRoutes.TOPIC_GET_RECENT_INTERACTIONS, topic_familiar.get_recent_interactions
+        PatchouliLocalRoutes.TOPIC_LIST_OVERVIEWS, topic_familiar.list_topic_overviews
+    )
+    local_bus.register(
+        PatchouliLocalRoutes.TOPIC_READ_INTERACTIONS, topic_familiar.read_interactions
     )
 
     access = make_access_composition(_access_records(), default_workspace=MAIN)

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import datetime
 from uuid import uuid4
 
@@ -123,6 +124,19 @@ class TopicInteraction(BaseModel):
     interaction: Interaction
 
     model_config = ConfigDict(frozen=True, extra="forbid")
+
+
+@dataclass(frozen=True)
+class TopicOverview:
+    """查阅话题的结果：当前的话题，以及从时间线末轮取得的轮数与末轮的首次接收时间。
+
+    空话题的轮数为 0，末轮接收时间为空。``named`` 表示写过元信息更新，标题与摘要不再是建立时的。
+    """
+
+    topic: Topic
+    interaction_count: int
+    last_received_at: float | None
+    named: bool
 
 
 class TopicSnapshot(BaseModel):
@@ -445,6 +459,7 @@ __all__ = [
     "TopicFold",
     "TopicInteraction",
     "TopicLastTurn",
+    "TopicOverview",
     "TopicProgressEntry",
     "TopicRecentInteractions",
     "TopicSnapshot",

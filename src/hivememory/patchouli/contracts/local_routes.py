@@ -5,9 +5,12 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 from hivememory.core.contracts.route import route
+
+# 查话题概况的范围：话题池中的话题、指定标识的一个话题、本库全部话题、某一轮之后收到交互的话题。
+type TopicOverviewSelection = Literal["pool", "by_id", "all", "changed"]
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Mapping
@@ -24,8 +27,8 @@ if TYPE_CHECKING:
         MemoryType,
         TopicData,
         TopicFold,
-        TopicRecentInteractions,
-        TopicSnapshot,
+        TopicInteraction,
+        TopicOverview,
         WorkspaceIdentity,
     )
     from hivememory.core.models.pending import PendingAtomMaterializeTask
@@ -278,11 +281,39 @@ class PatchouliLocalRoutes:
         """读取短期话题上下文（纯读，无访问追踪副作用）。"""
         raise NotImplementedError  # 仅声明签名，不执行此函数。
 
-    @route("topic.get_recent_interactions")
-    async def TOPIC_GET_RECENT_INTERACTIONS(
-        topic_id: str, *, belong_to: WorkspaceIdentity, recent_limit: int
-    ) -> TopicRecentInteractions | None:
-        """读取话题元信息与最近至多 ``recent_limit`` 轮交互（纯读，不改变话题池）。"""
+    @route("topic.list_workspaces")
+    async def TOPIC_LIST_WORKSPACES() -> tuple[WorkspaceIdentity, ...]:
+        """本实例已经建过话题库的 Workspace；任一话题库核对不了归属时整次失败，不交出残缺的清单。"""
+        raise NotImplementedError  # 仅声明签名，不执行此函数。
+
+    @route("topic.list_overviews")
+    async def TOPIC_LIST_OVERVIEWS(
+        selection: TopicOverviewSelection,
+        *,
+        belong_to: WorkspaceIdentity,
+        topic_id: str | None = None,
+        after_interaction_id: str | None = None,
+    ) -> tuple[tuple[TopicOverview, ...], str | None]:
+        """按范围查目标 Workspace 的话题概况，交回概况与游标；纯读，不改变话题池。
+
+        ``pool`` 按最近访问在前给出池中的话题，含空话题；``by_id`` 给出 ``topic_id`` 指定的话题，
+        池外也可查，不存在时为空；``all`` 按建立顺序给出全部话题。这三种都是当前概况。``changed``
+        给出 ``after_interaction_id`` 之后收到交互的话题的当前概况，按各话题最后一次追加的先后，
+        起点为空时从第一轮算起，起点不是本库收下的交互时 ``ResourceNotFoundError``。游标是同一次
+        读取时本库最后追加的一轮的交互标识，只由 ``all`` 与 ``changed`` 给出。``topic_id`` 只属于
+        ``by_id`` 且必须给出，``after_interaction_id`` 只属于 ``changed``，不符时 ``ValueError``。
+        """
+        raise NotImplementedError  # 仅声明签名，不执行此函数。
+
+    @route("topic.read_interactions")
+    async def TOPIC_READ_INTERACTIONS(
+        ranges: tuple[tuple[str, int, int], ...], *, belong_to: WorkspaceIdentity
+    ) -> tuple[TopicInteraction, ...]:
+        """按 ``(topic_id, 首位置, 末位置)`` 读取各段整轮原文，按段的顺序、段内位置递增交回。
+
+        位置从 1 起、两端都含；没有段、倒序、零起点或越过当前末轮时 ``ValueError``，话题不存在时
+        ``ResourceNotFoundError``。任一段失败都不交回部分结果，也不截短或追到最新。
+        """
         raise NotImplementedError  # 仅声明签名，不执行此函数。
 
     @route("topic.get_generated_memories")
@@ -332,13 +363,6 @@ class PatchouliLocalRoutes:
         topic_id: str, *, belong_to: WorkspaceIdentity, settled_until: int
     ) -> None:
         """一次沉淀到达终态，在话题的日志中记下它覆盖到第几轮；话题已被删除时不记。"""
-        raise NotImplementedError  # 仅声明签名，不执行此函数。
-
-    @route("topic.list_active")
-    async def TOPIC_LIST_ACTIVE(
-        *, belong_to: WorkspaceIdentity, include_empty: bool = False, sort_by_recency: bool = True
-    ) -> tuple[TopicSnapshot, ...]:
-        """列出话题池中的话题快照。"""
         raise NotImplementedError  # 仅声明签名，不执行此函数。
 
     @route("topic.settle_and_retire")
@@ -407,13 +431,14 @@ class PatchouliLocalRoutes:
         TOPIC_RECEIVE_INTERACTION,
         TOPIC_PREPARE,
         TOPIC_GET,
-        TOPIC_GET_RECENT_INTERACTIONS,
+        TOPIC_LIST_WORKSPACES,
+        TOPIC_LIST_OVERVIEWS,
+        TOPIC_READ_INTERACTIONS,
         TOPIC_GET_GENERATED_MEMORIES,
         TOPIC_OF_INTERACTION,
         TOPIC_RECORD_GENERATED_MEMORIES,
         TOPIC_FOLD,
         TOPIC_RECORD_SETTLED,
-        TOPIC_LIST_ACTIVE,
         TOPIC_SETTLE_AND_RETIRE,
         TOPIC_DELETE,
         RUNTIME_MODELS_WARMUP,

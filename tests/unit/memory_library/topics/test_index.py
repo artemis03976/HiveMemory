@@ -5,7 +5,9 @@
 - 每个话题只建立一次，交互与元信息更新只指向已经建立的话题，交互标识不重复，各话题的位置从 1
   连续递增；违反时抛出 ``ValueError``，索引不变；
 - 话题的轮数与末轮的首次接收时间取自位置最大的一轮，不按接收时间取最大；列出话题按建立记录在
-  原始文件中的先后。
+  原始文件中的先后；
+- 某一偏移之后有交互的话题各列一次，不含偏移处的那一轮，按各话题最后一轮在原始文件中的先后排列；
+  最后追加的一轮同样按原始文件的先后取，都不按接收时间。
 """
 
 from __future__ import annotations
@@ -125,4 +127,34 @@ def test_topic_length_comes_from_the_last_position_and_topics_list_in_creation_o
         ("b-first", 2, 3.0),
         ("a-second", 0, None),
     ]
+    index.close()
+
+
+def test_changes_and_the_end_follow_the_order_records_were_written(tmp_path):
+    """C1 比 B3 先写进文件、接收时间却更晚；空话题 D 和只在起点之前变化的 A 都不列出。"""
+    index = TopicIndex.create(tmp_path / "topics.db")
+    with index.transaction():
+        for offset, topic_id in enumerate("ABCD"):
+            index.add(_topic(topic_id), offset * 10, 10)
+        for offset, (topic_id, position, interaction_id, received_at) in enumerate(
+            [
+                ("A", 1, "A1", 1.0),
+                ("B", 1, "B1", 2.0),
+                ("A", 2, "A2", 3.0),
+                ("B", 2, "B2", 4.0),
+                ("C", 1, "C1", 9.0),
+                ("B", 3, "B3", 5.0),
+            ],
+            start=4,
+        ):
+            index.add(_placed(topic_id, position, interaction_id, received_at), offset * 10, 10)
+    after_a2 = index.interaction("A2").offset
+
+    rows = index.topics_changed_after(after_a2)
+
+    assert [(row.topic_id, row.interaction_count, row.last_received_at) for row in rows] == [
+        ("C", 1, 9.0),
+        ("B", 3, 5.0),
+    ]
+    assert index.last_interaction_id() == "B3"
     index.close()
