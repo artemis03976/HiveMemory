@@ -16,11 +16,13 @@ last_reviewed: 2026-12-17
 
 ## 已成型（`planned`）
 
-当前没有。
+- [话题时间线的增量发现与范围读取](./topic-timeline-incremental-read.md) | 重启后找到池外话题，按追加顺序发现新交互，按固定位置核对原文
 
 ## 未成型（`draft`）
 
-- [短期记忆的独立加工与感知接入](./short-term-memory-processing.md) | 短期记忆可独立启停，感知驱动池外话题补写进展，恢复后接续未完成的范围
+- [短期记忆库与独立运行时](./short-term-memory-store-and-runtime.md) | 短期记忆可独立启停，按指定范围写成一条进展并按编号核对依据
+- [进展记录的时空划批与输入预算](./short-term-memory-batching.md) | 按停顿和积量确定下一段，核对完整请求预算，逐条处理单个话题的积压
+- [感知重构与短期记忆自动加工](./short-term-memory-processing.md) | 追踪未整理的话题，按有限名额自动补写进展，重启后接续未完成的范围
 - [短期记忆的读取与交付](./short-term-memory-reading.md) | Agent 按话题句柄读目录和条目依据，Gateway 与管理页按需取得进展
 - [记忆层的开关与记忆加工的暂停](./memory-layer-switch-and-processing-pause.md) | 关闭中期记忆或跨层暂停加工时，交互照常接收，调用方可判断哪些能力可用
 - [旧话题日志迁入话题时间线](./topic-log-migration.md)：日常实例升级时转换旧话题日志，旧话题能接续，旧轮次重发能核对首次结果

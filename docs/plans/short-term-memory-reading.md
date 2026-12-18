@@ -4,7 +4,7 @@ status: draft
 owner: patchouli
 scope: short-term-memory-reading
 depends_on:
-  - docs/plans/short-term-memory-processing.md
+  - docs/plans/short-term-memory-store-and-runtime.md
 code_paths:
   - src/hivememory/patchouli/application/topic_management_service.py
   - src/hivememory/patchouli/contracts/public_routes.py
@@ -48,7 +48,7 @@ last_reviewed: 2026-12-17
 
 ## 4. 独立验收与边界
 
-1. 用已有进展，经真实操作入口分别读目录和第 3 条。追加第 14 轮并重启后，目录仍显示未整理的第 14 轮，第 3 条只引用第 9～13 轮。纯读取不触发写作、换入或刷新访问。
+1. 用已有进展，经真实操作入口分别读目录和第 3 条。追加第 14 轮并重启后，目录仍显示未整理的第 14 轮，第 3 条只引用第 9～13 轮。纯读取不触发写作、换入或刷新访问。核对 Workspace 的实际调用与公开读取契约一致，参数和返回类型均通过静态检查。
 2. 分别核对池内、普通换出、跨 Workspace 和无权访问。验证压缩指针与 `topic:current` 的后续读取遵守同一可见规则。
 3. 中期关闭时，核对短期有进展、尚无进展、停用与暂时不可用时的工具结果、前台提示、路由候选和管理页展示。
 

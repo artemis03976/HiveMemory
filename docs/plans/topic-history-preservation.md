@@ -4,7 +4,7 @@ status: draft
 owner: patchouli
 scope: topic-history-preservation
 depends_on:
-  - docs/plans/short-term-memory-processing.md
+  - docs/plans/short-term-memory-store-and-runtime.md
 code_paths:
   - src/hivememory/patchouli/services/topic_lifecycle.py
   - src/hivememory/patchouli/runtime/core.py
