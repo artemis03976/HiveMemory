@@ -20,13 +20,14 @@ logger = logging.getLogger(__name__)
 class ShortTermStoragePort(ABC):
     """短期库的存储端口：按 Workspace 与话题存取进展条目。
 
-    条目以 Workspace、话题与编号定位。读取失败以 ``StorageReadError`` 报告，不当作没有条目；写入
-    未能确认成功时以 ``StorageWriteError`` 报告，这时条目可能已经写下。
+    条目以 Workspace、话题与编号定位。打不开时以 ``StorageOfflineError`` 报告；读取失败以
+    ``StorageReadError`` 报告，不当作没有条目；写入未能确认成功时以 ``StorageWriteError`` 报告，这时
+    条目可能已经写下。
     """
 
     @abstractmethod
     async def initialize(self) -> None:
-        """打开存储；已经打开时什么也不做。"""
+        """打开存储；已经打开时什么也不做，打不开时不改动已有的数据。"""
 
     @abstractmethod
     async def close(self) -> None:

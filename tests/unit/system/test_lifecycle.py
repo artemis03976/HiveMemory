@@ -15,6 +15,7 @@ from hivememory.patchouli.contracts.errors import InteractionAdmissionUnavailabl
 from hivememory.patchouli.contracts.local_routes import PatchouliLocalRoutes
 from hivememory.patchouli.runtime.bus import PatchouliBus
 from hivememory.patchouli.runtime.core import PatchouliRuntime
+from hivememory.patchouli.services.short_term import ShortTermFamiliar
 from hivememory.patchouli.services.topics import TopicFamiliar
 from hivememory.patchouli.system import PatchouliSystem
 from hivememory.patchouli.topics.runtime import TopicRuntime
@@ -41,6 +42,9 @@ def _build_runtime_with_local_bus():
     runtime.local_bus = runtime._local_bus
     runtime.topic_runtime.start = AsyncMock()
     runtime.topic_runtime.close = AsyncMock()
+    # 短期记忆按停用装配：没有短期运行时，写作路由照常挂载。
+    runtime.short_term_runtime = None
+    runtime.short_term = ShortTermFamiliar(runtime=None, bus=runtime._local_bus)
     runtime.ensure_storage_ready = AsyncMock()
     runtime.stop_inference_workers = AsyncMock()
     runtime.close_storage = AsyncMock()
@@ -65,6 +69,7 @@ def mock_patchouli():
     runtime.local_routes_registered = False
     runtime.topic_runtime.start = AsyncMock()
     runtime.topic_runtime.close = AsyncMock()
+    runtime.short_term_runtime = None
     runtime.ensure_storage_ready = AsyncMock()
     runtime.stop_inference_workers = AsyncMock()
     runtime.close_storage = AsyncMock()

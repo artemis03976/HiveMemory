@@ -4,8 +4,9 @@
 entry_number) 定位。没有条目的话题不建行，也不另设话题表或进度表。
 
 全部读写经 ``asyncio.to_thread`` 在一把线程锁内、同一个连接上执行：事务严格串行，不阻塞事件
-循环。关库同样持锁，等已经交给线程的读写结束再释放连接。SQLite 的错误在读取时转为
-``StorageReadError``，在写入时转为 ``StorageWriteError``。
+循环。关库同样持锁，等已经交给线程的读写结束再释放连接。SQLite 的错误在打开时转为
+``StorageOfflineError``（文件不可访问或不是可用的数据库），在读取时转为 ``StorageReadError``，在写入时
+转为 ``StorageWriteError``。
 """
 
 from __future__ import annotations
@@ -19,6 +20,7 @@ from pathlib import Path
 
 from hivememory.core.errors import (
     DomainError,
+    StorageOfflineError,
     StorageReadError,
     StorageWriteError,
     TopicConflictError,
@@ -78,7 +80,12 @@ class SQLiteShortTermStorage(ShortTermStoragePort):
     # ========== 生命周期 ==========
 
     async def initialize(self) -> None:
-        await asyncio.to_thread(self._open)
+        try:
+            await asyncio.to_thread(self._open)
+        except (sqlite3.Error, OSError) as exc:
+            raise StorageOfflineError(
+                str(exc), details={"error_class": type(exc).__name__}
+            ) from exc
 
     def _open(self) -> None:
         with self._lock:

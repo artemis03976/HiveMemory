@@ -3,8 +3,8 @@
 
 定位：话题与记忆的子系统外壳，负责装配、公共路由与启停。
 职责：
-    - 持有 PatchouliRuntime：话题运行时与话题使魔、Agent Profile 存储；中期记忆的装配保留在运行时中，
-      不调用
+    - 持有 PatchouliRuntime：话题运行时与话题使魔、启用时的短期运行时与写作使魔、Agent Profile 存储；
+      中期记忆的装配保留在运行时中，不调用
     - 提供 Patchouli 的公开路由；中期记忆与记忆加工没有装配，它们的路由背后没有实现
     - 实现 SubsystemProtocol 契约
 
@@ -60,6 +60,7 @@ class PatchouliSystem(SubsystemProtocol):
     架构:
         - PatchouliRuntime (帕秋莉运行时)
             - TopicRuntime / TopicFamiliar: 话题时间线的读写、话题命名与它们的启停
+            - ShortTermRuntime / ShortTermFamiliar: 短期库与按指定范围写进展，启用时装配
             - AgentProfileStore: Agent Profile 文件
     """
 
@@ -185,20 +186,28 @@ class PatchouliSystem(SubsystemProtocol):
         return scheduler.unregister_owner(self._MAINTENANCE_OWNER)
 
     async def start(self) -> None:
-        """开启话题运行时（根目录留有旧版本的话题日志时失败），再挂载路由。
+        """开启话题运行时（根目录留有旧版本的话题日志时失败），再打开短期库，最后挂载路由。
 
-        中期记忆没有装配：不开馆、不注册维护任务、不对账向量索引。
+        短期库打不开时短期运行时只记下启动错误、拒绝短期操作，系统照常启动；其余失败关闭已经开启的
+        话题运行时后传出。中期记忆没有装配：不开馆、不注册维护任务、不对账向量索引。
         """
         await self.runtime.topic_runtime.start()
+        if self.runtime.short_term_runtime is not None:
+            try:
+                await self.runtime.short_term_runtime.start()
+            except BaseException:
+                await self.runtime.topic_runtime.close()
+                raise
 
         if not self.runtime.local_routes_registered:
             self.runtime.mount_local_routes(self.service)
         self._bridge.mount()
 
     async def stop(self) -> None:
-        """关闭话题运行时，再卸下路由。
+        """关闭短期运行时，再关闭话题运行时，最后卸下路由。
 
-        任务进程与外部导入的收尾由系统在此之前完成。话题运行时自己决定收尾的次序：先让已接纳的接收与
+        任务进程与外部导入的收尾由系统在此之前完成。短期运行时先拒绝新的写作，取消并等候在途的写作
+        （已经开始的提交照常完成），再关闭短期库。话题运行时自己决定收尾的次序：先让已接纳的接收与
         确认处理完结果（包括调用方已经离开的），再停止并取消命名，最后等已交出的存储操作结束、关闭各
         话题库。
         """
@@ -212,6 +221,8 @@ class PatchouliSystem(SubsystemProtocol):
                 await self._index_reconcile_task
             self._index_reconcile_task = None
 
+        if self.runtime.short_term_runtime is not None:
+            await self.runtime.short_term_runtime.close()
         await self.runtime.topic_runtime.close()
 
         self._bridge.unmount()

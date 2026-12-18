@@ -1,8 +1,8 @@
 """PatchouliRuntime 的声明式局部路由绑定。
 
-只挂载运行时实际装配了的能力：话题、Agent Profile 的解析与存储可用性。中期记忆
-与记忆生成的绑定保留在 :func:`build_memory_route_bindings`，短期记忆写作的绑定在
-:func:`build_short_term_route_bindings`，它们没有装配时不挂载。
+只挂载运行时实际装配了的能力：话题、短期记忆写作、Agent Profile 的解析与存储可用性。短期记忆
+写作的路由始终挂载，停用时由写作使魔拒绝。中期记忆与记忆生成的绑定保留在
+:func:`build_memory_route_bindings`，它们没有装配时不挂载。
 """
 
 from __future__ import annotations
@@ -44,6 +44,7 @@ def build_patchouli_route_bindings(
         RouteBinding.of(PatchouliLocalRoutes.TOPIC_LIST_WORKSPACES, topics.list_workspaces),
         RouteBinding.of(PatchouliLocalRoutes.TOPIC_LIST_OVERVIEWS, topics.list_topic_overviews),
         RouteBinding.of(PatchouliLocalRoutes.TOPIC_READ_INTERACTIONS, topics.read_interactions),
+        *build_short_term_route_bindings(runtime.short_term),
     )
 
 

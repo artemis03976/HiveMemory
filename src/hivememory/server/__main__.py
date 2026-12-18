@@ -79,8 +79,8 @@ def _shutdown_when_stdin_closes(server: uvicorn.Server) -> None:
 def _delete_memory_data(config: HiveMemoryConfig) -> list[Path]:
     """删除后端拥有的记忆数据，返回实际删除的路径。
 
-    包括中期记忆的记录系统（SQLite 数据库及其 WAL 伴生文件）、Artifact、旧版本的冷归档、
-    短期话题的日志目录（含读不回的 rejected 文件）、关闭时写盘的
+    包括中期记忆的记录系统与短期库（SQLite 数据库及其 WAL 伴生文件；短期库停用时同样删除，只删这三个
+    文件，不删它所在的目录）、Artifact、旧版本的冷归档、话题的根目录、关闭时写盘的
     三份文件（保存的生成工作、写入句柄登记、生成任务历史，各含读不回的 rejected 文件）与
     预设 Agent 的写入标记：句柄与任务都指向记忆库中的内容，话题的日志保存着还会沉淀为记忆
     的交互，记忆删除后都不能留下；删除标记后，下次启动补写缺少的预设 Agent。由
@@ -94,12 +94,17 @@ def _delete_memory_data(config: HiveMemoryConfig) -> list[Path]:
         Path(config.workspace.write_intents.record_file),
         Path(patchouli.shutdown.task_history_file),
     ]
-    record_store = Path(patchouli.record_store.db_path)
-    targets = [
-        record_store,
+    targets: list[Path] = []
+    for database in (Path(patchouli.record_store.db_path), Path(patchouli.short_term.db_path)):
         # SQLite 的 WAL 伴生文件，正常关闭后通常已合并删除。
-        record_store.with_name(f"{record_store.name}-wal"),
-        record_store.with_name(f"{record_store.name}-shm"),
+        targets.extend(
+            [
+                database,
+                database.with_name(f"{database.name}-wal"),
+                database.with_name(f"{database.name}-shm"),
+            ]
+        )
+    targets += [
         Path(patchouli.artifacts.root_dir),
         Path(patchouli.lifecycle.archiver.archive_dir),
         Path(patchouli.perception.topic_dir),

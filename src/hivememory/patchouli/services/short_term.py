@@ -3,14 +3,20 @@
 何时写、一次写哪几轮由调用方决定。原文由话题系统保管，使魔经局部总线向它取一次材料；短期库只保存
 进展。写作不改变话题池、不刷新话题的访问时间，也不等待命名；模型调用期间不占用话题线程或短期库的
 事务，这时话题收到新的一轮、被换出或改名，都不改变已经取到的材料。
+
+写作在短期运行时的保护下执行：能不能开始、同一话题的互斥与关闭都由运行时决定。没有装配短期记忆时
+没有运行时，写作以 ``short_term_disabled`` 拒绝。已经开始的提交不因调用方离开或关闭而撤回，提交结束后
+才传播取消。
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import TYPE_CHECKING
 
-from hivememory.core.errors import TopicConflictError
+from hivememory.components.cancellation import join_shielded
+from hivememory.core.errors import ResourceUnavailableError, TopicConflictError
 from hivememory.core.models import ProgressEntry, TopicInteraction, WorkspaceIdentity
 from hivememory.patchouli.contracts.local_routes import PatchouliLocalRoutes
 
@@ -18,6 +24,7 @@ if TYPE_CHECKING:
     from hivememory.engines.perception import TopicWriter
     from hivememory.memory_library.short_term import ShortTermMemoryStore
     from hivememory.patchouli.runtime.bus import PatchouliBus
+    from hivememory.patchouli.short_term.runtime import ShortTermRuntime
 
 logger = logging.getLogger(__name__)
 
@@ -25,11 +32,8 @@ logger = logging.getLogger(__name__)
 class ShortTermFamiliar:
     """短期记忆的写作入口：核对范围、取材、写正文、追加，任何一步失败都不改动已有进展。"""
 
-    def __init__(
-        self, *, store: ShortTermMemoryStore, topic_writer: TopicWriter, bus: PatchouliBus
-    ) -> None:
-        self._store = store
-        self._topic_writer = topic_writer
+    def __init__(self, *, runtime: ShortTermRuntime | None, bus: PatchouliBus) -> None:
+        self._runtime = runtime
         self._bus = bus
 
     async def write_progress_entry(
@@ -50,10 +54,35 @@ class ShortTermFamiliar:
            进入写作材料。话题不存在或范围越过末轮时，话题系统的错误原样传出。
         3. 写作者只拿到已有进展与本段原文。
         4. 以取材时读到的末条为依据追加；另一个写作者已经接上时以冲突拒绝。
+
+        短期记忆没有装配、短期运行时不能开始这次写作时以 ``ResourceUnavailableError`` 拒绝。
         """
         if last_position < first_position:
             raise ValueError("progress range must not be empty")
-        entries = await self._store.list_entries(belong_to, topic_id)
+        if self._runtime is None:
+            raise ResourceUnavailableError(
+                details={"resource": "short_term", "reason": "short_term_disabled"}
+            )
+        return await self._runtime.run(
+            belong_to,
+            topic_id,
+            lambda store, writer: self._write(
+                store, writer, topic_id, first_position, last_position, belong_to=belong_to
+            ),
+        )
+
+    async def _write(
+        self,
+        store: ShortTermMemoryStore,
+        writer: TopicWriter,
+        topic_id: str,
+        first_position: int,
+        last_position: int,
+        *,
+        belong_to: WorkspaceIdentity,
+    ) -> ProgressEntry:
+        """写作的四步；提交在自己的任务中进行，取消要等它结束才传播。"""
+        entries = await store.list_entries(belong_to, topic_id)
         previous = entries[-1] if entries else None
         recorded_until = 0 if previous is None else previous.last_position
         if first_position != recorded_until + 1:
@@ -68,10 +97,11 @@ class ShortTermFamiliar:
         material = await self._read_material(
             topic_id, first_position, last_position, previous, belong_to=belong_to
         )
-        text = await self._topic_writer.write_progress_entry(entries, material)
-        return await self._store.append_entry(
+        text = await writer.write_progress_entry(entries, material)
+        commit = store.append_entry(
             belong_to, topic_id, previous=previous, interactions=material, text=text
         )
+        return await join_shielded(asyncio.create_task(commit))
 
     async def _read_material(
         self,

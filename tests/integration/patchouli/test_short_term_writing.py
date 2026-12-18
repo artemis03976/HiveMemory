@@ -1,7 +1,7 @@
 """按指定整轮范围写一条进展的集成测试。
 
 驱动真实组件协作：
-    本地总线（生产局部路由表 + 短期写作绑定）→ ShortTermFamiliar → 话题系统（TopicFamiliar →
+    本地总线（生产局部路由表）→ ShortTermFamiliar → ShortTermRuntime → 话题系统（TopicFamiliar →
     TopicRuntime → 临时目录中的话题库）与短期库（临时目录中的 SQLite）；写作者的模型是可控的替身，
     不配置命名模型。
 
@@ -33,8 +33,7 @@ from hivememory.memory_library.short_term import ShortTermMemoryStore, SQLiteSho
 from hivememory.memory_library.topics.store import INDEX_FILE
 from hivememory.memory_library.topics.stores import workspace_directory_name
 from hivememory.patchouli.contracts.local_routes import PatchouliLocalRoutes
-from hivememory.patchouli.runtime.route_bindings import build_short_term_route_bindings
-from hivememory.patchouli.services.short_term import ShortTermFamiliar
+from hivememory.patchouli.short_term.runtime import ShortTermRuntime
 from hivememory.patchouli.topics.state import NEW_TOPIC
 from hivememory.utils.json_parser import JSONParseError
 from tests.helpers.llm import DEFAULT_LLM_PARAMS, CallbackLLMService, ScriptedLLMService
@@ -55,25 +54,21 @@ class _Instance:
 
 @asynccontextmanager
 async def _instance(root: Path, llm, *, pool_capacity: int = 8) -> AsyncIterator[_Instance]:
-    """隔离实例：话题库在 ``root / "topics"``，短期库在 ``root / "short_term.db"``，写作路由挂在
-    话题服务的局部总线上。"""
+    """隔离实例：话题库在 ``root / "topics"``，短期库在 ``root / "short_term.db"``；短期运行时随
+    实例启停，写作路由按生产的局部路由表挂载。"""
     storage = SQLiteShortTermStorage(root / "short_term.db")
-    await storage.initialize()
+    writer = TopicWriter(
+        llm, DEFAULT_LLM_PARAMS, timeout_seconds=60, transcript_config=GenerationTranscriptConfig()
+    )
+    short_term = ShortTermRuntime(storage, topic_writer=writer)
+    await short_term.start()
     try:
-        async with open_topic_services(root / "topics", pool_capacity=pool_capacity) as topics:
-            store = ShortTermMemoryStore(storage)
-            writer = TopicWriter(
-                llm,
-                DEFAULT_LLM_PARAMS,
-                timeout_seconds=60,
-                transcript_config=GenerationTranscriptConfig(),
-            )
-            familiar = ShortTermFamiliar(store=store, topic_writer=writer, bus=topics.bus)
-            for route, handler in build_short_term_route_bindings(familiar):
-                topics.bus.register(route, handler)
-            yield _Instance(topics=topics, store=store, storage=storage)
+        async with open_topic_services(
+            root / "topics", pool_capacity=pool_capacity, short_term_runtime=short_term
+        ) as topics:
+            yield _Instance(topics=topics, store=ShortTermMemoryStore(storage), storage=storage)
     finally:
-        await storage.close()
+        await short_term.close()
 
 
 async def _submit(instance: _Instance, label: str, target: str, *positions: int) -> str:
