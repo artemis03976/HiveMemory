@@ -63,7 +63,7 @@ class TopicState:
     """一个 Workspace 的话题状态：确认与回答交互的归属，维护容量为 ``capacity`` 的话题池。
 
     ``store`` 是已经打开的话题库。还没有库时为空，同时给出 ``create_store``：以话题标识与初始请求
-    建库，写下这个话题的首条建立记录。
+    建库，写下这个话题的首条建立记录。库的打开与关闭由交给它库的一方负责，话题状态只使用它。
     """
 
     def __init__(
@@ -180,11 +180,6 @@ class TopicState:
         # 收下之后改由时间线回答这一轮的归属；与追加之间没有交出控制权的步骤。
         self._pending.pop(interaction_id, None)
         return ReceivedInteraction(placed=placed, appended=appended, topic_created=created)
-
-    def close(self) -> None:
-        """关闭话题库并释放目录的独占访问；还没有库时什么也不做。"""
-        if self._store is not None:
-            self._store.close()
 
     def _confirm(self, interaction_id: str, target: str, initial: str) -> tuple[str, bool]:
         """首次确认归属：确认或建立目标话题，成功之后才登记并算一次访问。"""

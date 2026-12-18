@@ -59,7 +59,8 @@ def unbuilt(tmp_path):
 
     state = TopicState(None, capacity=5, create_store=create_store)
     yield state, directory
-    state.close()
+    if state.store is not None:
+        state.store.close()
 
 
 def _fails_once(monkeypatch, store: TopicStore, method: str, *, written: bool) -> None:
