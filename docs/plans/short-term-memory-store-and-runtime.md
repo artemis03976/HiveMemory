@@ -26,8 +26,11 @@ code_paths:
   - src/hivememory/patchouli/services/
   - src/hivememory/patchouli/contracts/local_routes.py
   - src/hivememory/patchouli/runtime/core.py
+  - src/hivememory/patchouli/runtime/bridge.py
   - src/hivememory/patchouli/runtime/route_bindings.py
+  - src/hivememory/patchouli/short_term/runtime.py
   - src/hivememory/patchouli/system.py
+  - src/hivememory/components/bus/arguments.py
   - src/hivememory/components/cancellation.py
   - src/hivememory/engines/perception/topic_writer.py
   - src/hivememory/engines/perception/material.py
@@ -57,7 +60,7 @@ last_reviewed: 2026-12-18
 
 ## 2. 现有进展为什么不能独立写成
 
-按 2026-12-18 的开发分支提交 `0d304b3f` 核对。Patchouli 已能[按 Workspace、话题及首末位置回读整轮交互](../patchouli/README.md#35-读取话题概况增量与按位置回读)，包括池外话题。[开发线](../patchouli/README.md#43-开发线上装配的能力)没有装配旧感知与短期存储。[旧进展维护](../../src/hivememory/patchouli/services/topic_maintenance.py)从完整的 `TopicData` 取得上次末端之后的全部材料，写成时还要找得到驻留话题。[旧日志](../../src/hivememory/memory_library/short_term/topic_log.py)把进展和原文保存在一起。恢复这条路径会重新让话题池决定哪里能写进展。
+按 2026-12-18 的开发分支提交 `0d304b3f` 核对。Patchouli 已能[按 Workspace、话题及首末位置回读整轮交互](../patchouli/README.md#35-读取话题概况增量与按位置回读)，包括池外话题。[开发线](../patchouli/README.md#43-开发线上装配的能力)没有装配旧感知与短期存储。旧进展维护 `topic_maintenance.py` 从完整的 `TopicData` 取得上次末端之后的全部材料，写成时还要找得到驻留话题。[旧日志](../../src/hivememory_lab/legacy/topic_log.py)把进展和原文保存在一起。恢复这条路径会重新让话题池决定哪里能写进展。
 
 原文由话题系统保管，短期记忆只保存它对这段工作的判断和指向原文的依据。何时开始写、一次取几轮均由调用方决定。旧短期存储与旧加工链路已经被话题系统和本计划取代，先把它们删除，再在空出的位置建新的短期库，新实现不为旧实现保留兼容。
 
@@ -71,7 +74,7 @@ last_reviewed: 2026-12-18
 
 | 处理 | 内容 | 理由 |
 |---|---|---|
-| 删除 | [旧存储端口与 `ShortTermMemoryStore`](../../src/hivememory/memory_library/short_term/store.py)、[`JsonlShortTermStorage`](../../src/hivememory/memory_library/short_term/jsonl_storage.py)，以及 `memory_library` 包对它们的导出 | 交互原文已由话题时间线保存，进展改由本计划的短期库保存 |
+| 删除 | 旧存储端口、旧 `ShortTermMemoryStore`、`JsonlShortTermStorage`（见删除前的 `3ef82096`），以及 `memory_library` 包对它们的导出 | 交互原文已由话题时间线保存，进展改由本计划的短期库保存 |
 | 删除 | `patchouli/services/` 中的感知、话题生命周期、话题维护与驻留工作集（`perception.py`、`topic_lifecycle.py`、`topic_maintenance.py`、`topic_working_set.py`），以及包对它们的导出 | 只在旧存储上运行。接收、命名与话题池已由话题系统承担，扫描、加工与沉淀由后续工作重新设计 |
 | 移到 Lab | 旧话题日志的读取 `topic_log.py` | 只剩离线迁移旧日志与 Lab 短期回放使用，生产代码不再读旧格式（第 3.2 节） |
 | 保留 | `TopicData`、`LogicalBlock`、`TopicFold`、`TopicProgressEntry`、`TopicSettleMaterial` 等核心话题类型，以及 `engines/perception` 中的感知引擎、折叠摘要写作者与触发判断 | 保留不装配的中期生成、记忆编译器、Artifact、服务端模型与 Lab 仍在使用。它们的去留随中期生成与短期加工的重新设计决定 |
@@ -86,7 +89,7 @@ last_reviewed: 2026-12-18
 
 ### 3.3 测试的去留
 
-- **只验证旧链路的测试随之删除**：旧存储、JSONL 实现、感知、话题生命周期、话题维护与驻留工作集的测试，[测试辅助](../../tests/helpers/topics.py)中搭旧链路的 `build_topic_harness` 与 `make_topic_services`，[集成测试夹具](../../tests/integration/patchouli/conftest.py)中使用它们的部分，以及[系统验收夹具](../../tests/e2e/system/conftest.py)对它们的引用。
+- **只验证旧链路的测试随之删除**，包括旧存储、JSONL 实现、感知、话题生命周期、话题维护与驻留工作集的测试，[测试辅助](../../tests/helpers/topics.py)中搭旧链路的 `build_topic_harness` 与 `make_topic_services`，旧集成测试夹具（`3ef82096` 中的 `tests/integration/patchouli/conftest.py`）中使用它们的部分，以及[系统验收夹具](../../tests/e2e/system/conftest.py)对它们的引用。
 - **借旧存储为保留代码提供 `TopicData` 的测试改用测试替身**：例如写入意图与读取缓存、记忆任务接口以及[生成链路的测试辅助](../../tests/helpers/generation_bus.py)。替身只按归属和话题交出 `TopicData`，这些测试继续守护保留的代码。
 - **依赖旧加工流程才能成立的用例随旧链路删除**：例如中期生成流水线中先经旧维护写进展、再沉淀的场景。交付时逐项列出，重新接入中期生成时再补。
 - 旧日志读取的测试随模块移到 `tests/unit/hivememory_lab/`。
@@ -198,7 +201,7 @@ Store 在指定的 Workspace 下接收正文和按该归属取回的 `TopicInter
 
 **话题系统和三层记忆的生成任务统一使用 `patchouli.llm`。** [组合根](../../src/hivememory/system/assembler.py)解析一次模型选择，向 Patchouli 注入共享的模型服务与基础请求参数。各项能力自行决定提示词、材料组织、输出格式与业务校验，无须为每层单设模型选择或模型管理组件。
 
-话题命名和进展写作共用一个无状态的 `TopicWriter`，各自管理在途工作。模型可用时话题可以命名，短期启用且模型可用时可以写进展。中期折叠策略只决定折叠摘要的写法。[现有装配](../../src/hivememory/patchouli/runtime/core.py)还用 `perception.engine.summary_writer.type` 同时控制命名和进展写作，解除这一依赖随第四阶段装配处理。本阶段不接回中期生成。
+话题命名和进展写作共用一个无状态的 `TopicWriter`，各自管理在途工作。模型可用时话题可以命名。短期启用、库打开成功且模型可用时可以写进展。中期折叠策略只决定折叠摘要的写法。正式装配见第 6.1 节，本阶段不接回中期生成。
 
 ### 5.4 第三阶段的交付与验收
 
@@ -214,7 +217,7 @@ Store 在指定的 Workspace 下接收正文和按该归属取回的 `TopicInter
 
 评测 A 整理到第 8 轮后重启，短期库打不开。**话题系统仍应收下第 9～13 轮，短期写作明确报告存储故障。** 恢复原库并重启后，仍能读到第 2 条进展，从第 9 轮接着写。故障期间收到的原文无需重交，已有进展也无需重新生成。
 
-### 6.1 一个实例怎样装配短期记忆
+### 6.1 装配时选择组件
 
 在 [Patchouli 配置](../../src/hivememory/config/patchouli.py)和[随附配置](../../configs/config.yaml)中增加以下两项。沿用[运行配置](../../src/hivememory/system/running_config.py)的重启生效规则，路径相对于实例数据根解析。更改路径只选择下次打开的库，不搬迁数据。
 
@@ -225,42 +228,66 @@ patchouli:
     db_path: ".hivememory/short_term.db"
 ```
 
-沿用 [Patchouli 的内部系统分工](../patchouli/README.md#2-为什么不再保留一个-librariancore)。启用时，`PatchouliRuntime` 为整个实例装配一个 `ShortTermRuntime`，实现在 `patchouli/short_term/runtime.py`。它管理短期库、按 `(WorkspaceIdentity, topic_id)` 登记的在途写作和关闭标记。无需为每个 Workspace 建运行时或维护一份 `ShortTermState`。写作在现有事件循环上执行，阻塞读写由存储实现移出事件循环（第 4.3 节），不另设短期专用线程。
+**装配决定哪些组件存在，局部路由决定请求由谁响应，运行时只管理实际资源和进行中的工作。** 沿用 [Patchouli 的内部系统分工](../patchouli/README.md#2-为什么不再保留一个-librariancore)，开关只在装配时读取。
 
-`ShortTermFamiliar` 在运行时保护下执行第 5 节的业务流程。其他 Familiar 只经局部总线请求写作，不持有短期运行时、任务或 Store。[定时扫描开关](../../src/hivememory/config/runtime.py)不影响显式写作，本次也不注册扫描。启用短期不启动中期生成、Qdrant、预检索或 Artifact 仓库，不改变中期存储的可用性返回值。
+- [`PatchouliRuntime`](../../src/hivememory/patchouli/runtime/core.py) 在启用时为整个实例装配一个 [`ShortTermRuntime`](../../src/hivememory/patchouli/short_term/runtime.py)。停用时不构造短期存储、运行时或写作使魔。[`PatchouliSystem`](../../src/hivememory/patchouli/system.py) 只启停实际装配的运行时，话题先启动、后关闭。保留直接的启停编排，不为缺席的组件设置空运行时或引入通用生命周期框架。
+- `ShortTermRuntime` 管理短期库的生命周期、按 `(WorkspaceIdentity, topic_id)` 登记的在途写作和关闭标记，不持有写作者。无需按 Workspace 建运行时或另设 `ShortTermState`。写作在现有事件循环上执行，阻塞读写由存储实现移出事件循环（第 4.3 节），不另设短期专用线程。
+- 只有能写作时才构造 [`ShortTermFamiliar`](../../src/hivememory/patchouli/services/short_term.py)。它直接取得管理该库的运行时、同一份已打开的 Store、共享的 `TopicWriter` 和局部总线，必需依赖均非空。使魔负责第 5 节的业务流程，运行时负责同题互斥和收尾，无须在每次写作时通过回调重新传入 Store 与写作者。
+
+其他 Familiar 只经局部总线请求写作，不持有短期运行时、任务或 Store。[定时扫描开关](../../src/hivememory/config/runtime.py)不影响显式写作，本次也不注册扫描。启用短期不启动中期生成、Qdrant、预检索或 Artifact 仓库，不改变中期存储的可用性返回值。
 
 按第 5.3 节构造一次 `TopicWriter`，分别交给话题命名和短期写作。解除 `summary_writer.type` 对写作者创建的限制，移除 `PatchouliConfig` 中馆长模式必须选择模型折叠的校验。保留已有的显式调用时限，未指定时沿用 60 秒。选择 `simple` 且配置了生成模型的实例也会开始调用模型命名话题，停用短期不会阻止命名。中期仍断开，不增加馆长对短期开关的校验。
 
-### 6.2 启动与故障隔离
+### 6.2 启动时绑定写作能力
 
-[`PatchouliSystem.start()`](../../src/hivememory/patchouli/system.py) 先启动话题运行时，再按配置尝试打开短期库，最后挂载[局部路由](../../src/hivememory/patchouli/runtime/route_bindings.py)和公共入口。写作路由始终有绑定，不可用时以 [`ResourceUnavailableError`](../../src/hivememory/core/errors/resources.py) 的 `details.reason` 说明原因，调用方无须探测路由或读取配置。
+可选算法在停用时可以用 NoOp 透传结果。进展写作一旦成功返回 `ProgressEntry`，就承诺该条目已经写成，不能用空结果或虚构条目履行这个契约。因此在[局部路由绑定处](../../src/hivememory/patchouli/runtime/route_bindings.py)为同一条 `short_term.write_progress_entry` 选择真实方法或明确拒绝的处理函数，无须另外实现一套不可用的 Familiar。
 
-| 启动条件 | 短期库与写作请求 |
-|---|---|
-| 关闭或未配置短期记忆 | 不构造短期运行时，不创建、打开或清理库文件。写作返回 `short_term_disabled` |
-| 已启用，短期库打开失败 | 释放部分打开的资源，保留故障文件，记录带原因和异常类型的启动错误。实例继续启动，本次运行拒绝短期操作，返回 `short_term_storage_unavailable` |
-| 已启用，库正常，`patchouli.llm` 显式设为 `null` | 短期库照常打开，已有条目可由 Store 核对。写作返回 `short_term_writer_unavailable`，新话题保留初始元信息 |
-| 已启用，库与写作者均可用 | 允许显式写作。正常空库从第 1 轮开始，已有条目的话题从其末条之后继续 |
+`PatchouliSystem.start()` 先启动话题运行时，再尝试打开已装配的短期库。开库结果确定后，按下表选择一次写作绑定，再挂载局部路由和公共入口。启动成功的实例始终有这条路由，调用方无须探测路由、查询开关或捕获未注册路由的 `KeyError`。
 
-只隔离短期库打开时可识别的[存储错误](../../src/hivememory/core/errors/storage.py)，包括文件不可访问和数据库损坏。不得把原库清空、改名后重建或当作没有进展，也不自动修改开关、循环重试或触发补写。修复或恢复库后重启再核对。运行中单次读写失败按第 4、5 节处理，不能影响话题接收。话题库自身无法启动、装配错误和取消仍向上传播，退出前收好已打开的资源。
+| 启动结果 | 本次运行保留的能力 | 写作路由绑定 |
+|---|---|---|
+| 关闭或未配置短期记忆 | 不创建、打开或清理短期库文件。话题接收、命名与回读独立运行 | 拒绝，`short_term_disabled` |
+| 已启用，短期库打开失败 | 释放部分打开的资源，保留故障文件，记录带原因和异常类型的启动错误。话题系统照常运行 | 拒绝，`short_term_storage_unavailable` |
+| 库已打开，未配置写作者（如 `patchouli.llm` 为 `null`） | 短期库保持打开，已有条目仍可由 Store 核对，关机时正常释放。无模型时新话题保留初始元信息 | 拒绝，`short_term_writer_unavailable` |
+| 库与写作者均可用 | 真实写作使魔可接续已有进展。正常空库从第 1 轮开始 | `ShortTermFamiliar.write_progress_entry` |
 
-### 6.3 同题互斥与取消
+前三种情况共用一个按原因构造的拒绝函数。函数保留[路由声明](../../src/hivememory/patchouli/contracts/local_routes.py)的完整签名和可解析的类型标注，经 [`RouteBinding.of`](../../src/hivememory/components/bus/binding.py) 绑定，沿用[总线参数检查](../../src/hivememory/components/bus/arguments.py)。两种绑定都保留倒序范围先报 `ValueError` 的行为。对合法请求，拒绝函数只抛出 [`ResourceUnavailableError`](../../src/hivememory/core/errors/resources.py)，`details.resource` 为 `short_term`，`details.reason` 取表中原因，不取材、不调用模型、不写库。
 
-Store 能防止重复追加，两个请求仍可能为同一段材料各付一次模型费用。运行时在第一次异步等待前完成检查和登记，持有本次写作的任务直到退出。相同归属、相同话题已有写作时，无论范围是否相同都立即以 `short_term_busy` 拒绝后来的请求，不排队、不合并、不等待。不同话题、不同归属下的同名话题可以并行，话题命名不占用写作名额。成功、失败和取消都要解除登记。
+短期运行时只隔离开库时的 [`StorageOfflineError`](../../src/hivememory/core/errors/storage.py)。存储实现释放初始化中未交出的连接，Patchouli 继续启动并绑定存储不可用的拒绝函数。不开空库替代、不改名重建、不改开关，也不循环重试或触发补写。修复后重启再核对。运行期间的单次读写和模型调用失败按第 4、5 节处理，不改变绑定或话题接收结果。
+
+### 6.3 启动失败与正常停止共用关闭流程
+
+**每层只启停自己的直属组件。** `PatchouliSystem.start()` 按第 6.2 节顺序启动，只保留一个失败出口。启动被取消，或启动运行时、挂载路由时有异常传出，统一等待自身的 `stop()` 完成，再向上传播原异常或取消。`start()` 里不逐项关库、关线程或卸载路由。短期运行时已隔离的开库故障不触发整次停止。
+
+**启动退出前，初始化工作必须已经结束。** [SQLite 初始化](../../src/hivememory/memory_library/short_term/sqlite_storage.py)在线程里打开连接。若取消等待后立即关库，线程可能稍后才打开连接。`ShortTermRuntime.start()` 将初始化作为独立任务交给 [`join_shielded`](../../src/hivememory/components/cancellation.py) 等待，等线程完成后才返回或抛出。取消与开库故障同时发生时仍传出 `CancelledError`，不能转成降级启动。
+
+**关闭按实际取得的资源收尾，允许组件只启动了一部分。** `PatchouliSystem.stop()` 依次关闭已装配的短期运行时、话题运行时，最后卸载公共桥接与局部路由。尚未取得资源或已经关闭时可安全返回。重复取消不能打断这次收尾。某一步清理失败仍尝试其余步骤，报告清理错误并保留最初的启动失败或取消。
+
+- `ShortTermRuntime.close()` 拒绝新写作，取消并等待在途写作退出，再调用存储的 `close()`。即使启动未能记下开库成功，也要交给存储检查实际连接。未打开时直接返回，已打开时等待底层操作结束并释放连接。
+- [话题运行时](../../src/hivememory/patchouli/topics/runtime.py)自行收好已接纳的工作、话题库和线程。[公共桥接](../../src/hivememory/patchouli/runtime/bridge.py)与[局部路由](../../src/hivememory/patchouli/runtime/core.py)各自撤销本次已完成的挂载，挂载到一半也能卸下，保留其他组件的注册。
+
+本阶段只覆盖 Patchouli 自身的启停。若 Patchouli 已成功启动，随后 Alice 启动失败，停止 Patchouli 属于 [HiveMemorySystem 启动失败时的收尾](../todo/system-startup-failure-cleanup.md)，不作为本阶段验收前提。
+
+**写作开始前，运行时只检查是否正在关闭、同题是否已有写作。** Store 能防止重复追加，但两个并发请求仍可能为同一段材料各调用一次模型。使魔交给运行时一个按需创建写作协程的无参函数。运行时在第一次异步等待前完成检查，通过后才创建并登记任务。
+
+正在关闭时以 `shutting_down` 拒绝。同题已有写作时，无论范围是否相同，都立即以 `short_term_busy` 和话题标识拒绝。两者均沿用 `ResourceUnavailableError`，不排队、不合并。任务完成时解除登记，覆盖成功、失败以及还未执行就被取消的情况。不同话题、不同归属下的同名话题可以并行，话题命名不占用写作名额。
 
 **以开始提交为界处理调用方取消和系统关闭。**
 
 - 取材或等待模型期间可以取消。话题读取由话题运行时收尾。短期库的读写已交给线程时，取消只结束异步等待；关库持同一把线程锁，会等这次读写结束再释放连接（第 4.3 节）。尚未提交的正文可以放弃，不推进进度。
-- 开始提交后用 [`join_shielded`](../../src/hivememory/components/cancellation.py) 等提交及必要的结果核对结束，再解除同题登记并传播取消。调用方离开不撤回提交，后续重发按第 5.1 节处理。
+- 开始提交后用 `join_shielded` 等提交及必要的结果核对结束，再解除同题登记并传播取消。调用方离开不撤回提交，后续重发按第 5.1 节处理。
 
-`PatchouliSystem.stop()` 先让短期运行时拒绝新工作（`shutting_down`），取消并等候在途写作按上述规则退出，再关库。随后关闭话题运行时，最后卸载路由。停用或开库失败的实例也能正常关闭。无需保存写作任务或提供任务查询。
+无需保存写作任务或提供任务查询。
 
 ### 6.4 第四阶段的交付与验收
 
-- 在[配置](../../tests/unit/system/test_patchouli_config.py)与[装配](../../tests/unit/patchouli/runtime/test_core.py)中核对默认关闭、重启生效、共享模型与折叠选项解耦。分别验证短期停用时仍能命名、无模型时仍能打开短期库、短期可写时中期仍不可用。
-- 在[系统启停测试](../../tests/unit/patchouli/test_patchouli_system.py)中使用隔离目录和损坏的短期库，核对启动错误、局部拒绝原因、故障文件保留，以及话题仍能接收、回读、重启后核对重交。恢复原库后显式补齐缺口。另保留话题库启动失败会传出的验证。
-- 在以运行时命名的单元测试 `tests/unit/patchouli/short_term/test_runtime.py` 中，用可控的存储和模型等待点验证同题立即拒绝、跨题可并行、任务退出后能再次写作。取消正在等待读库的请求后立即关闭，核对底层操作结束前连接仍可用。分别在等待模型和已开始提交时关闭，重开后前者保留缺口，后者按实际提交结果接续。
-- 运行 `pytest tests/unit/system/test_patchouli_config.py tests/unit/system/test_running_config.py tests/unit/patchouli tests/integration/patchouli/test_short_term_writing.py tests/unit/server/test_main.py -q`。停用并重启即可停止使用短期库。回退第四阶段提交时同时撤销新增配置及实例覆盖，保留库文件和前三个阶段的成果，话题原文无需回退。
+- **装配与绑定。** 在[配置](../../tests/unit/system/test_patchouli_config.py)与[装配](../../tests/unit/patchouli/runtime/test_core.py)中核对默认关闭、重启生效、共享模型与折叠选项解耦。[局部绑定测试](../../tests/unit/patchouli/runtime/test_route_bindings.py)核对真实方法和拒绝函数都通过总线参数检查，倒序范围都报 `ValueError`。[隔离实例](../../tests/helpers/topics.py)沿用同一绑定入口。
+- **四种启动结果。** 在[系统启停测试](../../tests/unit/patchouli/test_patchouli_system.py)中经局部总线核对第 6.2 节的返回值和拒绝原因。停用时不碰库文件，话题仍能命名。缺模型时正常开关库。损坏的库即使缺模型也先报告存储故障，保留原文件，话题仍可接收、回读、重启后核对重交。恢复原库后能显式补齐缺口，中期仍不可用。存储与写作者不可用的断言从运行时测试移到这里。
+- **启动取消。** 在 Patchouli 启停测试中用事件把开库线程停在建立连接之前，取消 `PatchouliSystem.start()`，核对启动尚未退出，再放行并确认线程确实打开了连接。启动传出 `CancelledError` 时，原存储的 `list_entries` 应因连接已关闭而失败，话题运行时已关闭，路由未挂载。核对前调用方不额外执行 `stop()`。仅验证新实例能打开同一文件无法发现旧连接泄漏。重复取消或放行后开库失败仍传出取消。
+- **部分启动与重复停止。** 分别在话题启动失败、短期库打开后挂载中断时核对原异常传出，已取得的连接和线程均已释放，已挂载的路由与订阅已撤销，其他组件原有注册不受影响。再次调用 `stop()` 可以安全返回。清理中的一步失败时仍要尝试剩余步骤，调用方能辨认最初的启动错误。
+- **在途写作。** 在[运行时测试](../../tests/unit/patchouli/short_term/test_runtime.py)中验证关闭时拒绝新工作、同题立即拒绝、跨题可并行，任务尚未执行就被取消也会解除登记。取消正在等待读库的请求后立即关闭，核对底层操作结束前连接仍可用。分别在等待模型和已开始提交时关闭，重开后前者保留缺口，后者按实际提交结果接续。
+
+运行 `pytest tests/unit/system/test_patchouli_config.py tests/unit/system/test_running_config.py tests/unit/patchouli tests/unit/memory_library/short_term tests/integration/patchouli/test_short_term_writing.py tests/unit/server/test_main.py -q`。停用并重启即可停止使用短期库。回退到第三阶段时撤销第四阶段的全部提交、新增配置及实例覆盖，保留库文件和前三个阶段的成果，话题原文无需回退。
 
 ## 7. 整体验收与收尾
 
@@ -282,11 +309,8 @@ Store 能防止重复追加，两个请求仍可能为同一段材料各付一�
 
 第三阶段 owner 已验收。第 5.4 节的测试命令通过 130 项，其中短期写作集成测试 8 项；快速集的失败仍与起点相同，mypy 仍只有起点的 2 项错误。共享渲染中，按原顺序呈现的是完整材料 `render_turn_text`；记忆生成视图另行呈现用户消息，它用的 `render_turn_material` 仍只渲染用户消息以外的步骤，避免用户消息出现两次。写作路由的绑定 `build_short_term_route_bindings` 只由隔离实例挂载，正式实例的挂载集合不变。Lab 回放的 `write` 没有现成测试，用固定输出的模型替身在开发实例导出的 5 个话题上走完写作路径，54 条的轮号与覆盖位置一致。
 
-第四阶段已实现、已验证，待 owner 验收。第 6.4 节的测试命令通过 437 项；快速集的失败仍与起点相同，mypy 仍只有起点的 2 项错误。实现中确定的做法：
-- `ShortTermFamiliar` 持有可能为空的 `ShortTermRuntime`，没有运行时就以停用拒绝，所以写作路由始终挂载。
-- 一次写作在运行时持有的任务中执行，用完成回调解除登记，还没开始就被取消的写作也会解除。提交外层用 `join_shielded`。关闭时被取消的写作，调用方得到取消。
-- 短期库打开失败时 SQLite 实现转为 `StorageOfflineError`，运行时只隔离这一种错误。
-- 运行时新增 `short_term_path`，测试夹具把它与其他默认路径一起改到临时目录。
-- 离线清理纳入短期库及其伴生文件，短期停用时也删。
-- 去掉馆长必须选模型写折叠摘要的校验及其测试，随附配置的注释同步更新。
-- 生命周期测试用 Mock 代替运行时，补上未装配短期记忆的替身。
+第四阶段首版已提交至 `cc27bade`，**尚未验收，需按第 6 节修订并重新验证**。原定向测试通过 437 项，快速集的失败仍与起点相同，mypy 仍只有起点的 2 项错误。这些结果只对应首版。
+
+首版已实现写作任务登记与完成时解除、提交期间的取消保护、开库故障隔离和共享模型装配。离线清理已覆盖停用时的短期库及伴生文件。测试夹具已将 `short_term_path` 指向临时目录，生命周期测试补齐了未装配短期记忆的替身。
+
+首版仍由 `ShortTermFamiliar` 在每次请求时判断运行时是否存在，运行时逐次检查短期库和写作者。另已复现启动取消时的连接泄漏。取消等待开库的启动任务后，工作线程才打开连接，运行时没有记下打开成功，调用 `stop()` 后原存储仍能读取。两处均按第 6.4 节重新验收。
