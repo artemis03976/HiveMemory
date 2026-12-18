@@ -14,7 +14,10 @@
   更新的话题算已命名，没有写成的不算；
 - 近期话题表随话题池写入，重新打开后按原顺序读回，索引重建时清空，原文不受影响；
 - 读取范围须满足 1 ≤ 首位置 ≤ 末位置 ≤ 当前轮数，话题不存在与话题为空分开报告；
-- 同一目录同一时间只能由一个 Store 打开；建库要求目录尚不存在。
+- 增量从起点那一轮之后算起，起点为空时从第一轮算起，只列出收到交互的话题；建立话题、更新元信息与
+  重交都不算新交互，也不移动末端；起点不是本库收下的交互时报告不存在；
+- 同一目录同一时间只能由一个 Store 打开；建库要求目录尚不存在；不打开索引也能从首条建立记录读出
+  目录的归属，读取时同样独占目录，原始记录缺失或首条记录不完整时报告无法读取，不改动原始记录。
 """
 
 from __future__ import annotations
@@ -24,9 +27,12 @@ import pytest
 from hivememory.core.errors import (
     ResourceNotFoundError,
     ResourceUnavailableError,
+    StorageReadError,
     TopicConflictError,
 )
+from hivememory.core.models import Topic
 from hivememory.memory_library.topics import TopicStore
+from hivememory.memory_library.topics.records import encode_record
 from hivememory.memory_library.topics.store import RECORDS_FILE
 from tests.helpers.sessions import make_interaction
 from tests.helpers.topics import FakeClock
@@ -310,6 +316,54 @@ class TestRead:
             store.read("Z")
 
 
+def _changes(store, after: str | None) -> list[tuple[str, int]]:
+    return [(o.topic.topic_id, o.interaction_count) for o in store.list_topics_changed_after(after)]
+
+
+class TestChanges:
+    def test_changes_start_after_the_given_interaction(self, store):
+        store.create_topic("Y", "")
+        for topic_id, interaction_id in [("X", "I1"), ("Y", "I2"), ("X", "I3")]:
+            store.append(topic_id, make_interaction(interaction_id))
+
+        assert _changes(store, "I2") == [("X", 2)]
+        assert store.last_interaction_id() == "I3"
+
+    def test_creation_renaming_and_redelivery_are_not_changes(self, store):
+        store.append("X", make_interaction("I1"))
+        end = store.last_interaction_id()
+
+        store.create_topic("Y", "")
+        store.update_metadata(
+            "X", seen_title="新建话题", seen_summary=_REQUEST, topic_title="t", topic_summary=""
+        )
+        store.append("X", make_interaction("I1"))
+
+        assert _changes(store, end) == []
+        assert store.last_interaction_id() == end
+
+    def test_changes_from_the_start_list_only_topics_with_interactions(self, store):
+        store.create_topic("Y", "")
+        store.append("X", make_interaction("I1"))
+
+        assert _changes(store, None) == [("X", 1)]
+
+    def test_a_timeline_without_interactions_has_no_changes_and_no_end(self, store):
+        assert _changes(store, None) == []
+        assert store.last_interaction_id() is None
+
+    def test_an_unknown_start_is_not_found(self, store):
+        store.append("X", make_interaction("I1"))
+
+        with pytest.raises(ResourceNotFoundError) as error:
+            store.list_topics_changed_after("never-delivered")
+
+        assert error.value.details == {
+            "resource": "interaction",
+            "interaction_id": "never-delivered",
+        }
+
+
 class TestDirectory:
     def test_second_store_on_the_same_directory_is_busy(self, store, tmp_path):
         with pytest.raises(ResourceUnavailableError) as error:
@@ -328,3 +382,37 @@ class TestDirectory:
             TopicStore.initialize(directory, _WORKSPACE, topic_id="X", initial_request="")
 
         assert list(directory.iterdir()) == []
+
+    def test_workspace_is_read_from_the_first_record_while_holding_the_directory(
+        self, store, tmp_path
+    ):
+        directory = tmp_path / "timeline"
+        with pytest.raises(ResourceUnavailableError):
+            TopicStore.read_workspace(directory)
+        store.close()
+
+        assert TopicStore.read_workspace(directory) == _WORKSPACE
+        with TopicStore.open(directory, _WORKSPACE) as reopened:
+            assert reopened.get_topic("X") is not None
+
+    @pytest.mark.parametrize(
+        ("partial_first_record", "reason"),
+        [(False, "records_missing"), (True, "first_record_incomplete")],
+        ids=["records-missing", "first-record-incomplete"],
+    )
+    def test_workspace_of_an_incomplete_directory_is_unreadable(
+        self, tmp_path, partial_first_record, reason
+    ):
+        directory = tmp_path / "broken"
+        directory.mkdir()
+        records = directory / RECORDS_FILE
+        if partial_first_record:
+            first = encode_record(Topic.create("X", _WORKSPACE, created_at=1.0, initial_request=""))
+            records.write_bytes(first[: len(first) // 2])
+        before = records.read_bytes() if records.exists() else None
+
+        with pytest.raises(StorageReadError) as error:
+            TopicStore.read_workspace(directory)
+
+        assert error.value.details["reason"] == reason
+        assert (records.read_bytes() if records.exists() else None) == before

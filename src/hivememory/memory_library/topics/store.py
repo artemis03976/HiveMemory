@@ -33,7 +33,6 @@ import sys
 import time
 from collections.abc import Callable
 from contextlib import closing
-from dataclasses import dataclass
 from pathlib import Path
 from typing import BinaryIO, TypeVar
 
@@ -45,7 +44,13 @@ from hivememory.core.errors import (
     TopicConflictError,
     WorkspaceMismatchError,
 )
-from hivememory.core.models import Interaction, Topic, TopicInteraction, WorkspaceIdentity
+from hivememory.core.models import (
+    Interaction,
+    Topic,
+    TopicInteraction,
+    TopicOverview,
+    WorkspaceIdentity,
+)
 from hivememory.memory_library.topics.index import (
     IndexProgress,
     InteractionRow,
@@ -77,19 +82,8 @@ _TAIL_HASH_BYTES = 4096
 
 _T = TypeVar("_T")
 _R = TypeVar("_R", Topic, TopicInteraction)
-
-
-@dataclass(frozen=True)
-class TopicOverview:
-    """查阅话题的结果：当前的话题，以及从时间线末轮取得的轮数与末轮的首次接收时间。
-
-    空话题的轮数为 0，末轮接收时间为空。``named`` 表示写过元信息更新，标题与摘要不再是建立时的。
-    """
-
-    topic: Topic
-    interaction_count: int
-    last_received_at: float | None
-    named: bool
+# 原始文件的偏移从 0 起：严格大于它的就是全部记录。
+_BEFORE_FIRST_RECORD = -1
 
 
 class _IndexMismatchError(Exception):
@@ -198,6 +192,25 @@ class TopicStore:
             lock.release()
             raise
         return store
+
+    @staticmethod
+    def read_workspace(directory: Path) -> WorkspaceIdentity:
+        """不打开索引，只从首条建立记录读出这个目录的完整 Workspace 归属。
+
+        读取期间和 ``open`` 一样独占目录，读完即释放；目录已被打开时报忙。原始文件缺失或没有完整的
+        首条建立记录时报告无法读取，不凭目录名推断归属，也不改动原始记录。
+        """
+        if not (directory / RECORDS_FILE).is_file():
+            raise StorageReadError(details={"stage": "open", "reason": "records_missing"})
+        lock = _DirectoryLock(directory)
+        try:
+            with closing(RecordFile(directory / RECORDS_FILE)) as records:
+                first, _ = _first_record(records)
+        except OSError as exc:
+            raise StorageReadError(details={"stage": "open"}) from exc
+        finally:
+            lock.release()
+        return first.workspace_identity
 
     def close(self) -> None:
         """释放索引连接、原始文件与目录的独占访问。"""
@@ -345,6 +358,19 @@ class TopicStore:
         """
         return self._read(lambda index: self._read_range(index, topic_id, first, last))
 
+    def last_interaction_id(self) -> str | None:
+        """本库最后追加的一轮的交互标识，按写进原始文件的先后；还没有交互时为 ``None``。不读原始记录。"""
+        return self._read(lambda index: index.last_interaction_id())
+
+    def list_topics_changed_after(self, interaction_id: str | None) -> list[TopicOverview]:
+        """``interaction_id`` 之后收到新交互的话题的当前概况，按各话题最后一次追加的先后；不读原始记录。
+
+        先后按交互写进原始文件的顺序，不按接收时间。结果覆盖到读取时的末端，概况中的轮数与末轮接收
+        时间就是话题此刻的末轮。起点为 ``None`` 时从本库第一轮算起；起点不是本库已经收下的交互时
+        抛出 ``ResourceNotFoundError``。建立话题、更新元信息与重交都不算新交互。
+        """
+        return self._read(lambda index: self._changed_after(index, interaction_id))
+
     def recent_topic_ids(self) -> list[str]:
         """近期话题表中的话题标识，从最久未访问到最近访问；不核对它们是否还在。"""
         return self._read(lambda index: index.recent_topic_ids())
@@ -400,6 +426,17 @@ class TopicStore:
         if created.topic_id != topic_id:
             raise _IndexMismatchError
         return created, self._overview(row).topic
+
+    def _changed_after(self, index: TopicIndex, interaction_id: str | None) -> list[TopicOverview]:
+        start = _BEFORE_FIRST_RECORD
+        if interaction_id is not None:
+            row = index.interaction(interaction_id)
+            if row is None:
+                raise ResourceNotFoundError(
+                    details={"resource": "interaction", "interaction_id": interaction_id}
+                )
+            start = row.offset
+        return [self._overview(row) for row in index.topics_changed_after(start)]
 
     def _stored_interaction(
         self, index: TopicIndex, interaction_id: str
@@ -738,4 +775,4 @@ def _unlock_file(file: BinaryIO) -> None:
         fcntl.flock(file.fileno(), fcntl.LOCK_UN)
 
 
-__all__ = ["INDEX_FILE", "RECORDS_FILE", "TopicOverview", "TopicStore"]
+__all__ = ["INDEX_FILE", "RECORDS_FILE", "TopicStore"]

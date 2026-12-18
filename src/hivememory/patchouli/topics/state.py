@@ -31,8 +31,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from hivememory.core.errors import ResourceNotFoundError, StorageReadError, StorageWriteError
-from hivememory.core.models import Interaction, TopicInteraction
-from hivememory.memory_library.topics import TopicOverview, TopicStore
+from hivememory.core.models import Interaction, TopicInteraction, TopicOverview
+from hivememory.memory_library.topics import TopicStore
 
 logger = logging.getLogger(__name__)
 

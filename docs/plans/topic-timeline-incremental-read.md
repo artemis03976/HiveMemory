@@ -196,3 +196,5 @@ uv run --no-sync mypy --warn-unused-ignores src scripts/typecheck_bus_routes.py
 ## 8. 实施与收尾记录
 
 起始提交为 `dev/memory-redesign` 上的 `bd3fc5b4`。
+
+- **阶段一**：已实现并验证，等待 owner 验收。`TopicOverview` 移入核心话题模型；`TopicStore` 增加首条建立记录的归属读取、最后追加的一轮与某一轮之后的增量概况，新建和重建的索引带偏移索引。阶段命令 84 项通过；全量 mypy 只有起始提交已有的两处 `backing.py` 错误；临时改坏起点边界、末端与增量排序，新测试均变红。

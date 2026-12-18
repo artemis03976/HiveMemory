@@ -3,6 +3,6 @@
 每个 Workspace 一份只追加的原始记录与一份可以重建的 SQLite 索引，``TopicStore`` 是唯一的读写入口。
 """
 
-from hivememory.memory_library.topics.store import TopicOverview, TopicStore
+from hivememory.memory_library.topics.store import TopicStore
 
-__all__ = ["TopicOverview", "TopicStore"]
+__all__ = ["TopicStore"]
