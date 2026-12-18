@@ -3,8 +3,8 @@
 
 定位：记忆域 Runtime 宿主 与 State Manager (状态管理器)
 职责：
-    - 装配话题系统（话题运行时与话题使魔）、短期记忆（启用时的短期运行时与写作使魔）与 Agent Profile
-      存储；话题命名与写进展共用一个话题写作者
+    - 装配话题系统（话题运行时与话题使魔）、启用时的短期运行时与 Agent Profile 存储；话题命名与短期
+      记忆写进展共用一个话题写作者，写作使魔在开库之后随局部路由绑定构造
     - 管理 Retrieval/Generation/Lifecycle 使魔与生成协调器
     - 基础设施初始化（存储、Reranker），持有组合根注入的 Librarian LLM
     - 引擎构建（Generation、Lifecycle、Retrieval）
@@ -70,7 +70,6 @@ from hivememory.patchouli.runtime.shutdown_drain import (
     summarize_shutdown_drain_failure,
     summarize_shutdown_drain_result,
 )
-from hivememory.patchouli.services.short_term import ShortTermFamiliar
 from hivememory.patchouli.services.topics import TopicFamiliar
 from hivememory.patchouli.short_term.runtime import ShortTermRuntime
 from hivememory.patchouli.topics.runtime import TopicRuntime
@@ -160,22 +159,21 @@ class PatchouliRuntime:
         self.agent_profiles = AgentProfileStore(Path(patchouli_config.agent_profiles.root_dir))
 
         # 话题命名与短期记忆写进展共用一个无状态的话题写作者，没有配置模型时为 None。
-        topic_writer = self._build_topic_writer()
+        self.topic_writer: TopicWriter | None = self._build_topic_writer()
 
         # 话题系统：话题运行时以一个话题线程执行全部 Workspace 的话题读写，并管理命名与启停；
         # 话题使魔只持有运行时，经本地路由提供话题用例。
         self.topic_runtime = TopicRuntime(
             self.topic_dir,
             pool_capacity=self._patchouli_config.perception.max_resident_topics,
-            topic_writer=topic_writer,
+            topic_writer=self.topic_writer,
             runtime_events=self._runtime_events,
         )
         self.topics = TopicFamiliar(runtime=self.topic_runtime, runtime_events=self._runtime_events)
 
-        # 短期记忆：启用时为整个实例装配一个短期运行时，停用时没有运行时，写作使魔以停用拒绝。
-        # 写作路由始终挂载。
-        self.short_term_runtime = self._build_short_term_runtime(topic_writer)
-        self.short_term = ShortTermFamiliar(runtime=self.short_term_runtime, bus=self._local_bus)
+        # 短期记忆：启用时为整个实例装配一个短期运行时，停用时不构造短期存储与运行时。写作路由的
+        # 绑定在开库之后按实际情况选择。
+        self.short_term_runtime = self._build_short_term_runtime()
 
         logger.info("PatchouliRuntime 帕秋莉运行时初始化完成")
 
@@ -526,16 +524,12 @@ class PatchouliRuntime:
             transcript_config=self._patchouli_config.generation.transcript,
         )
 
-    def _build_short_term_runtime(
-        self, topic_writer: TopicWriter | None
-    ) -> ShortTermRuntime | None:
+    def _build_short_term_runtime(self) -> ShortTermRuntime | None:
         """[私有构建器] 启用短期记忆时的短期运行时，库在 ``short_term_path``；停用时为 None，
         不创建库文件。"""
         if not self._patchouli_config.short_term.enabled:
             return None
-        return ShortTermRuntime(
-            SQLiteShortTermStorage(self.short_term_path), topic_writer=topic_writer
-        )
+        return ShortTermRuntime(SQLiteShortTermStorage(self.short_term_path))
 
     def _build_generation_engine(self):
         """[私有构建器] 组装 Generation 引擎"""

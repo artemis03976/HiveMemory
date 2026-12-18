@@ -60,13 +60,16 @@ async def _instance(root: Path, llm, *, pool_capacity: int = 8) -> AsyncIterator
     writer = TopicWriter(
         llm, DEFAULT_LLM_PARAMS, timeout_seconds=60, transcript_config=GenerationTranscriptConfig()
     )
-    short_term = ShortTermRuntime(storage, topic_writer=writer)
+    short_term = ShortTermRuntime(storage)
     await short_term.start()
     try:
         async with open_topic_services(
-            root / "topics", pool_capacity=pool_capacity, short_term_runtime=short_term
+            root / "topics",
+            pool_capacity=pool_capacity,
+            short_term_runtime=short_term,
+            short_term_writer=writer,
         ) as topics:
-            yield _Instance(topics=topics, store=ShortTermMemoryStore(storage), storage=storage)
+            yield _Instance(topics=topics, store=short_term.store, storage=storage)
     finally:
         await short_term.close()
 

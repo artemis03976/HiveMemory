@@ -1,5 +1,6 @@
 """系统生命周期与 PatchouliSystem 子系统能力测试"""
 
+import inspect
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -15,7 +16,6 @@ from hivememory.patchouli.contracts.errors import InteractionAdmissionUnavailabl
 from hivememory.patchouli.contracts.local_routes import PatchouliLocalRoutes
 from hivememory.patchouli.runtime.bus import PatchouliBus
 from hivememory.patchouli.runtime.core import PatchouliRuntime
-from hivememory.patchouli.services.short_term import ShortTermFamiliar
 from hivememory.patchouli.services.topics import TopicFamiliar
 from hivememory.patchouli.system import PatchouliSystem
 from hivememory.patchouli.topics.runtime import TopicRuntime
@@ -44,7 +44,6 @@ def _build_runtime_with_local_bus():
     runtime.topic_runtime.close = AsyncMock()
     # 短期记忆按停用装配：没有短期运行时，写作路由照常挂载。
     runtime.short_term_runtime = None
-    runtime.short_term = ShortTermFamiliar(runtime=None, bus=runtime._local_bus)
     runtime.ensure_storage_ready = AsyncMock()
     runtime.stop_inference_workers = AsyncMock()
     runtime.close_storage = AsyncMock()
@@ -61,9 +60,18 @@ def _build_runtime_with_local_bus():
     return runtime
 
 
+def _with_patchouli_lifecycle(patchouli: MagicMock) -> MagicMock:
+    """让替身走真实的启停流程：``PatchouliSystem`` 上定义的方法都绑到替身上，运行时、桥接与调度器
+    仍是替身给出的；绑定之后替身另设的方法会覆盖真实方法。"""
+    for name, member in vars(PatchouliSystem).items():
+        if inspect.isfunction(member) and not name.startswith("__"):
+            setattr(patchouli, name, member.__get__(patchouli, PatchouliSystem))
+    return patchouli
+
+
 @pytest.fixture
 def mock_patchouli():
-    p = MagicMock()
+    p = _with_patchouli_lifecycle(MagicMock())
     runtime = MagicMock()
     runtime.is_models_ready.return_value = True
     runtime.local_routes_registered = False
@@ -90,9 +98,6 @@ def mock_patchouli():
     p._bridge = MagicMock()
     p._index_reconcile_task = None
     p.service = MagicMock()
-    p.start = PatchouliSystem.start.__get__(p, PatchouliSystem)
-    p.stop = PatchouliSystem.stop.__get__(p, PatchouliSystem)
-    p.health = PatchouliSystem.health.__get__(p, PatchouliSystem)
     return p
 
 
@@ -253,7 +258,7 @@ class TestPatchouliSystemLocalRoutes:
     @pytest.mark.asyncio
     async def test_start_registers_runtime_local_routes_and_stop_unregisters(self):
         runtime = _build_runtime_with_local_bus()
-        patchouli = MagicMock()
+        patchouli = _with_patchouli_lifecycle(MagicMock())
         patchouli.runtime = runtime
         patchouli._scheduler = None
         patchouli._global_bus = None
@@ -261,8 +266,6 @@ class TestPatchouliSystemLocalRoutes:
         patchouli._bridge = MagicMock()
         patchouli._index_reconcile_task = None
         patchouli.service = MagicMock()
-        patchouli.start = PatchouliSystem.start.__get__(patchouli, PatchouliSystem)
-        patchouli.stop = PatchouliSystem.stop.__get__(patchouli, PatchouliSystem)
 
         assert not set(PatchouliLocalRoutes.ALL).intersection(runtime.local_bus.list_routes())
 

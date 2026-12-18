@@ -3,9 +3,9 @@
 被测对象：``ShortTermRuntime``，经 ``ShortTermFamiliar`` 的写作驱动；短期库是临时目录中的真实 SQLite，
 提交与读库处按需加等待点；话题时间线与模型是边界外的替身。
 保护的契约：
-- 短期库打不开、没有写作者或正在关闭时拒绝写作，原因分别写明；
+- 关闭之后拒绝新的写作；
 - 同一归属的同一话题已有写作时立即拒绝后来的请求，不同话题、不同归属下的同名话题可以并行，写作结束
-  后同一话题可以再写；
+  后同一话题可以再写；写作任务还没执行就被取消时登记同样解除；
 - 调用方取消一次正在读库的写作之后立即关闭：留在线程中的那次读取在可用的连接上完成，之后才关库；
 - 等待模型时关闭，写作放弃，重开后缺口仍在；已经开始提交时关闭，提交照常完成，重开后从它之后接续。
 """
@@ -75,12 +75,13 @@ def _writer(model: _Model) -> TopicWriter:
     )
 
 
-async def _started(
-    storage, writer: TopicWriter | None
-) -> tuple[ShortTermRuntime, ShortTermFamiliar]:
-    runtime = ShortTermRuntime(storage, topic_writer=writer)
+async def _started(storage, writer: TopicWriter) -> tuple[ShortTermRuntime, ShortTermFamiliar]:
+    runtime = ShortTermRuntime(storage)
     await runtime.start()
-    return runtime, ShortTermFamiliar(runtime=runtime, bus=_Timeline())
+    familiar = ShortTermFamiliar(
+        runtime=runtime, store=runtime.store, topic_writer=writer, bus=_Timeline()
+    )
+    return runtime, familiar
 
 
 async def _entries(path, belong_to=_WORKSPACE, topic_id="A") -> tuple[ProgressEntry, ...]:
@@ -135,42 +136,39 @@ async def test_same_topic_is_rejected_at_once_while_other_topics_keep_writing(tm
     assert (written.last_position, again.entry_number, again.first_position) == (3, 2, 4)
 
 
-async def _unopenable_storage(tmp_path) -> tuple[ShortTermRuntime, ShortTermFamiliar]:
-    # 库路径是一个目录：打不开。
-    return await _started(SQLiteShortTermStorage(tmp_path), _writer(_Model()))
-
-
-async def _without_writer(tmp_path) -> tuple[ShortTermRuntime, ShortTermFamiliar]:
-    return await _started(SQLiteShortTermStorage(tmp_path / "st.db"), None)
-
-
-async def _closed(tmp_path) -> tuple[ShortTermRuntime, ShortTermFamiliar]:
+@pytest.mark.asyncio
+async def test_writing_after_close_is_rejected(tmp_path):
     runtime, familiar = await _started(
         SQLiteShortTermStorage(tmp_path / "st.db"), _writer(_Model())
     )
     await runtime.close()
-    return runtime, familiar
+
+    with pytest.raises(ResourceUnavailableError) as rejected:
+        await familiar.write_progress_entry("A", 1, 3, belong_to=_WORKSPACE)
+
+    assert rejected.value.details == {"resource": "short_term", "reason": "shutting_down"}
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("start", "reason"),
-    [
-        (_unopenable_storage, "short_term_storage_unavailable"),
-        (_without_writer, "short_term_writer_unavailable"),
-        (_closed, "shutting_down"),
-    ],
-    ids=["storage-unavailable", "writer-unavailable", "shutting-down"],
-)
-async def test_writing_is_rejected_when_the_runtime_cannot_start_it(tmp_path, start, reason):
-    runtime, familiar = await start(tmp_path)
+async def test_write_cancelled_before_it_ran_releases_the_topic(tmp_path):
+    runtime, familiar = await _started(
+        SQLiteShortTermStorage(tmp_path / "st.db"), _writer(_Model())
+    )
     try:
-        with pytest.raises(ResourceUnavailableError) as rejected:
-            await familiar.write_progress_entry("A", 1, 3, belong_to=_WORKSPACE)
+        writing = asyncio.create_task(
+            familiar.write_progress_entry("A", 1, 3, belong_to=_WORKSPACE)
+        )
+        # 让调用方登记写作任务并开始等它；写作任务自己还没执行第一步。
+        await asyncio.sleep(0)
+        writing.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await writing
+
+        written = await familiar.write_progress_entry("A", 1, 3, belong_to=_WORKSPACE)
     finally:
         await runtime.close()
 
-    assert rejected.value.details == {"resource": "short_term", "reason": reason}
+    assert (written.entry_number, written.last_position) == (1, 3)
 
 
 class _GatedConnection(sqlite3.Connection):

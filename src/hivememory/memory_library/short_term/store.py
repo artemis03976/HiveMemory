@@ -31,7 +31,11 @@ class ShortTermStoragePort(ABC):
 
     @abstractmethod
     async def close(self) -> None:
-        """关闭存储；已经交给存储执行的读写结束之后才释放。"""
+        """关闭存储；已经交给存储执行的读写结束之后才释放。
+
+        没有打开时（还没初始化，或初始化失败）直接返回，可以重复调用：启动被取消或开库失败之后，
+        调用方不论是否记下了打开成功，都交给这里释放实际取得的连接。
+        """
 
     @abstractmethod
     async def list_entries(
