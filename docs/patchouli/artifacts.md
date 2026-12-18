@@ -8,6 +8,7 @@ code_paths:
   - src/hivememory/engines/artifacts/
   - src/hivememory/memory_library/artifacts/filesystem.py
   - src/hivememory/patchouli/services/memory_generation.py
+  - src/hivememory/patchouli/services/source_artifacts.py
   - src/hivememory/engines/perception/material.py
 related_contracts:
   - docs/architecture/boundaries.md
@@ -15,7 +16,7 @@ related_contracts:
 related_docs:
   - docs/workspace/README.md
   - docs/system/attachments.md
-last_reviewed: 2026-12-11
+last_reviewed: 2026-12-17
 ---
 
 # Artifacts 与来源追踪
@@ -41,7 +42,7 @@ Artifact 不进入普通向量检索，不承担 alias，也不因为某条记�
 
 `TopicAssetBinding.asset_ref` 不是 `ArtifactRef`，也不代表已经生成了一份 Artifact。它只是 Topic 对已使用 WorkspaceAsset 的不透明关系事实，随 `InteractionArtifactInput` 进入生成任务；Artifact 链不会把 WorkspaceAsset 原地转换为 Artifact，也不会在本层复制资产状态机或可见性策略。WorkspaceAsset 的所有权和 ref 生命周期以[Workspace](../workspace/README.md)为准。
 
-Chat 附件的来源 promotion 已接入本链路（见[Chat 附件链路](../system/attachments.md)）：记忆生成确实产生 CREATE/UPDATE 时，生成数据面对 task 中的每个 binding 按 `asset_ref` acquire READY representation，创建一份独立的 `DocumentArtifact` 后释放 lease；产物的 `source_uri` 钉住源 asset/representation 标识、revision 与 parser producer/version，`content_hash` 保存 representation 哈希。它只写元数据，不保存内容快照，返回的引用也不挂到任何记忆上；`source_uri` 指向的附件存储不跨重启保留。ref 已 remove、Store 已关闭或写入失败时按 best-effort 跳过并记录 warning，已提交的 binding 与 Memory 结果不变。
+[Chat 附件链路](../system/attachments.md#7-settlement-与-artifact-promotion)在记忆生成确实产生 CREATE/UPDATE 时，尝试为任务绑定的附件创建独立的 [DocumentArtifact](#22-documentartifact)。附件已移除、存储已关闭或写入失败时跳过该项并记录警告，已经提交的绑定和记忆结果不变。
 
 ## 2. 当前四种类型
 
@@ -68,7 +69,9 @@ DocumentArtifact 表达某一时点的外源文档引用，可保存 source/cano
 
 当前已经有 model、builder 和 filesystem persistence，但完整 Document Ingestion 尚未接入当前主流程。因此它是已落地的数据基础，不等于系统已经能够抓取、切分、审核和生成文档记忆。
 
-DocumentArtifact 是完整来源快照；某条 Memory 精确使用了哪些页码、行号或 quote，长期更适合由 Memory/Artifact 之间的细粒度 `SourceEvidenceRef` 表达。该 locator 的归属尚未裁定，相关候选方向见 [ROADMAP](../ROADMAP.md)第 4.4 节；当前模型字段保持兼容。
+Chat 附件提升只写元数据。`source_uri` 记录资产与解析结果的标识、修订号、解析器及版本。附件正文没有随之保存，临时附件存储不跨重启保留，返回的引用也没有挂到记忆上。
+
+[来源捕获](../../src/hivememory/patchouli/services/source_artifacts.py)传入解析结果的哈希，但[文件存储](../../src/hivememory/memory_library/artifacts/filesystem.py)写入时用整个 Artifact 的完整性哈希覆盖了同一个 `content_hash` 字段。读回时的[完整性校验](#4-存储与完整性)核对的是这份记录，无法据此核对附件解析结果。
 
 ### 2.3 MemoryCreationArtifact
 

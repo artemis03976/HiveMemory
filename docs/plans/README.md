@@ -3,7 +3,7 @@ title: Plans
 status: current
 owner: project
 scope: plan-rules-and-navigation-by-maturity
-last_reviewed: 2026-12-16
+last_reviewed: 2026-12-17
 ---
 
 # Plans
@@ -16,12 +16,15 @@ last_reviewed: 2026-12-16
 
 ## 已成型（`planned`）
 
-当前没有。
+- [话题系统读取契约的收束与增量发现](./topic-timeline-incremental-read.md) | 按范围查话题概况、按位置读原文。前台组合候选与近期上下文，后台可发现池外新增
 
 ## 未成型（`draft`）
 
-- [短期记忆的重新接入](./topic-short-term-separation.md) | 从独立时间线接续进展，话题换出后仍能补写并按条目回读原文
-- [记忆层的开关与记忆加工的暂停](./memory-layer-switch-and-processing-pause.md)：关闭一层记忆或暂停记忆加工时，交互照常接收，调用方的行为有统一的定义
+- [短期记忆库与独立运行时](./short-term-memory-store-and-runtime.md) | 短期记忆可独立启停，按指定范围写成一条进展并按编号核对依据
+- [进展记录的时空划批与输入预算](./short-term-memory-batching.md) | 按停顿和积量确定下一段，核对完整请求预算，逐条处理单个话题的积压
+- [感知重构与短期记忆自动加工](./short-term-memory-processing.md) | 追踪未整理的话题，按有限名额自动补写进展，重启后接续未完成的范围
+- [短期记忆的读取与交付](./short-term-memory-reading.md) | Agent 按话题句柄读目录和条目依据，Gateway 与管理页按需取得进展
+- [记忆层的开关与记忆加工的暂停](./memory-layer-switch-and-processing-pause.md) | 关闭中期记忆或跨层暂停加工时，交互照常接收，调用方可判断哪些能力可用
 - [旧话题日志迁入话题时间线](./topic-log-migration.md)：日常实例升级时转换旧话题日志，旧话题能接续，旧轮次重发能核对首次结果
 - [话题历史的持续保存](./topic-history-preservation.md)：退役或丢弃后保留已有资料，重启后仍能识别重发并查回首次话题
 - [记忆生成的来源引用](./memory-generation-source-references.md)：按版本定位生成时的交互范围，核对实际引用的原话
