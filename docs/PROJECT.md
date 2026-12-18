@@ -13,7 +13,7 @@ related_contracts:
   - docs/contracts/routes-and-events.md
   - docs/contracts/mtp.md
   - docs/contracts/mcp.md
-last_reviewed: 2026-12-16
+last_reviewed: 2026-12-18
 ---
 
 # HiveMemory 项目总览
@@ -149,7 +149,7 @@ HiveMemory 不是通用 AGI，也不是已经完成的分布式 Agent 平台。�
 
 ## 5. 当前已具备的能力
 
-记忆系统重设计开发线上的版本只装配话题接收：Controller 与 Import Bus 交回的每一轮写进话题时间线，话题路由、话题池与命名照常进行。中期记忆（检索、读取、管理与生命周期）、记忆生成、短期记忆的进展与沉淀，以及 Controller 的预检索都保留代码、不装配，经 MTP、MCP 与管理页调用这些能力时报错，模型预热与就绪检查也报错（[Patchouli 总览](./patchouli/README.md)、[安装与启动](./help/setup.md#48-记忆系统重设计开发线上的版本)）。下面各节列出的能力中，依赖这些部分的在开发线上的版本中不可用。
+记忆系统重设计开发线上的版本只装配话题接收与按配置启用的短期记忆：Controller 与 Import Bus 交回的每一轮写进话题时间线，话题路由、话题池与命名照常进行；启用短期记忆时，进展按 Patchouli 内部的显式请求按整轮范围写成，保存在独立的短期库。中期记忆（检索、读取、管理与生命周期）、记忆生成、话题的沉淀，以及 Controller 的预检索都保留代码、不装配，经 MTP、MCP 与管理页调用这些能力时报错，模型预热与就绪检查也报错（[Patchouli 总览](./patchouli/README.md)、[安装与启动](./help/setup.md#48-记忆系统重设计开发线上的版本)）。下面各节列出的能力中，依赖这些部分的在开发线上的版本中不可用。
 
 ### 5.1 入口与对话
 

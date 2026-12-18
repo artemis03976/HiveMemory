@@ -34,11 +34,28 @@ class RecordStoreConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+class ShortTermConfig(BaseModel):
+    """短期记忆：话题的进展保存在独立的 SQLite 库中，与话题原文目录和中期记录库分开。"""
+
+    enabled: bool = Field(
+        default=False,
+        description=(
+            "是否装配短期记忆；关闭时不创建、打开或清理库文件，写作以 short_term_disabled 拒绝"
+        ),
+    )
+    db_path: str = Field(
+        default=".hivememory/short_term.db",
+        description="短期库的数据库文件；相对路径按工作目录解析，更改只选择下次打开的库，不搬迁数据",
+    )
+
+    model_config = ConfigDict(extra="forbid")
+
+
 # ========== 感知 ==========
 
 
 class SimpleSummaryWriterConfig(BaseModel):
-    """按规则写折叠摘要，不调用模型；这时不写进展记录。"""
+    """按规则写折叠摘要，不调用模型。"""
 
     type: Literal["simple"] = Field(default="simple")
 
@@ -46,7 +63,11 @@ class SimpleSummaryWriterConfig(BaseModel):
 
 
 class LLMSummaryWriterConfig(BaseModel):
-    """用 ``patchouli.llm`` 的模型写折叠摘要与进展记录；没有配置模型时折叠摘要按规则写。"""
+    """用 ``patchouli.llm`` 的模型写折叠摘要；没有配置模型时折叠摘要按规则写。
+
+    ``summary_timeout_seconds`` 也是话题写作者（命名与写进展）一次调用的时限；选择 simple 时写作者
+    的时限取同样的缺省值。
+    """
 
     type: Literal["llm"] = Field(default="llm")
     summary_timeout_seconds: float = Field(default=60, gt=0)
@@ -69,7 +90,7 @@ class PerceptionEngineConfig(BaseModel):
     summary_writer: SimpleSummaryWriterConfig | LLMSummaryWriterConfig = Field(
         default_factory=SimpleSummaryWriterConfig,
         discriminator="type",
-        description="折叠摘要与进展记录的写法：llm 或 simple",
+        description="折叠摘要的写法：llm 或 simple",
     )
 
     model_config = ConfigDict(extra="forbid")
@@ -511,14 +532,15 @@ class PatchouliShutdownConfig(BaseModel):
 
 
 class PatchouliConfig(BaseModel):
-    # Librarian 的模型：记忆提取、合并、一次性沉淀的折叠摘要与话题的写作者共用。一次沉淀
-    # 输出多条记忆，输出被截断时任务失败，因此输出上限较大。None 表示不使用 LLM：记忆提取以
-    # No-Op 运行，沉淀不折叠，话题也不写进展记录、不命名。
+    # Librarian 的模型：记忆提取、合并、一次性沉淀的折叠摘要与话题的写作者（命名与写进展）共用。
+    # 一次沉淀输出多条记忆，输出被截断时任务失败，因此输出上限较大。None 表示不使用 LLM：记忆提取以
+    # No-Op 运行，沉淀不折叠，话题不命名，短期记忆不写进展。
     llm: ModelSelection | None = Field(
         default_factory=lambda: ModelSelection(temperature=0.3, max_tokens=32768)
     )
     storage: QdrantConfig = Field(default_factory=QdrantConfig)
     record_store: RecordStoreConfig = Field(default_factory=RecordStoreConfig)
+    short_term: ShortTermConfig = Field(default_factory=ShortTermConfig)
     perception: MemoryPerceptionConfig = Field(default_factory=MemoryPerceptionConfig)
     generation: MemoryGenerationConfig = Field(default_factory=MemoryGenerationConfig)
     lifecycle: MemoryLifecycleConfig = Field(default_factory=MemoryLifecycleConfig)
@@ -528,18 +550,3 @@ class PatchouliConfig(BaseModel):
     shutdown: PatchouliShutdownConfig = Field(default_factory=PatchouliShutdownConfig)
 
     model_config = ConfigDict(extra="forbid")
-
-    @model_validator(mode="after")
-    def _librarian_reads_progress_records(self) -> "PatchouliConfig":
-        # 馆长按进展记录组成的目录读原文，进展记录只由用模型写折叠摘要的写作者写；折叠摘要不用
-        # 模型时目录永远为空，馆长每一步都重发越来越长的整段材料。校验只看两项写法，不看有没有
-        # 配置模型：没有模型时馆长与写进展记录的写作者都不装配，沉淀走一次性生成。
-        settle_mode = self.generation.settle_mode
-        summary_writer = self.perception.engine.summary_writer
-        if settle_mode == "librarian" and not isinstance(summary_writer, LLMSummaryWriterConfig):
-            raise ValueError(
-                "generation.settle_mode 为 librarian 时 perception.engine.summary_writer.type "
-                f"必须为 llm，当前为 {summary_writer.type}：馆长按进展记录读原文，进展记录只由 "
-                "llm 的写作者写"
-            )
-        return self

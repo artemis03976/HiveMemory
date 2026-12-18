@@ -21,7 +21,7 @@ related_docs:
   - docs/help/deepseek-harness-plugin.md
   - docs/help/codex-plugin.md
   - docs/help/pi-plugin.md
-last_reviewed: 2026-12-16
+last_reviewed: 2026-12-18
 ---
 
 # 安装与启动 HiveMemory
@@ -253,13 +253,13 @@ Copy-Item scripts\hivememory-dev.env.example .hivememory\dev.env
 
 ### 4.8 记忆系统重设计开发线上的版本
 
-开发线上的版本指 `dev/memory-redesign` 分支上的版本，它只运行话题接收：Controller 的对话与外部 harness 导入的每一轮都写进话题时间线，话题路由、话题池与新话题的命名照常进行。中期记忆、记忆生成、短期记忆的进展记录与沉淀，以及 Controller 的预检索都没有装配，后端不连接 Qdrant 也能启动；开发线上的 Patchouli 装配了哪些能力见 [Patchouli](../patchouli/README.md)。主线上的版本不受影响。
+开发线上的版本指 `dev/memory-redesign` 分支上的版本，它只运行话题接收：Controller 的对话与外部 harness 导入的每一轮都写进话题时间线，话题路由、话题池与新话题的命名照常进行。中期记忆、记忆生成、话题的沉淀，以及 Controller 的预检索都没有装配，后端不连接 Qdrant 也能启动。短期记忆可以用 `patchouli.short_term.enabled` 启用（默认关闭），它只在 Patchouli 内部显式请求时按整轮范围写进展，目前没有入口发起这项请求；开发线上的 Patchouli 装配了哪些能力见 [Patchouli](../patchouli/README.md)。主线上的版本不受影响。
 
 **调用时报错的能力**。下面这些能力的代码仍在，但没有装配，调用时返回错误，而不是空结果：
 
 - 记忆的检索、读取、写入与更新：Agent 的 MTP 操作与外部 harness 的四个 MCP 工具都报错，读话题句柄（`topic:<话题 id>`、`topic:current`）同样报错。存储固定报告为不可用，Agent 的提示词因此带有离线提示，一般不会发出记忆操作；发出时这次操作报错，这一轮照常完成并交回。写入要先为这一轮确定话题，约 3.5 秒后才报错，这一轮可能已经因此建立了新话题；
 - Controller 不预检索，对话不带记忆上下文；
-- 话题不写进展记录：话题列表中的进展记录、未整理的轮数、累计 token 与是否还有未沉淀的交互都为空，管理页的话题池不显示这几项，不把它们当作零或已经整理完；
+- 话题列表不显示进展：话题列表中的进展记录、未整理的轮数、累计 token 与是否还有未沉淀的交互都为空，管理页的话题池不显示这几项，不把它们当作零或已经整理完；启用短期记忆后写成的进展只保存在短期库中，管理页不显示；
 - 管理页的记忆列表、搜索与增删改，记忆任务的查看与控制，话题的手动沉淀与删除；
 - 模型的预热与就绪检查：后端启动时的后台预热失败，`/health/ready` 返回服务器错误，`/health` 照常；
 - 依赖记忆生成的评测：HaluMem、MERIT 与历史会话导入的 `--generate`。

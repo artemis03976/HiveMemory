@@ -8,7 +8,9 @@ from dataclasses import dataclass
 from typing import Any
 
 import pytest_asyncio
+from hivememory.memory_library.short_term.jsonl_storage import JsonlShortTermStorage
 from hivememory.patchouli.control.interaction_submission import InteractionSubmissionQueue
+from hivememory.patchouli.services.topic_working_set import TopicWorkingSet
 
 from hivememory.components.bus.global_bus import GlobalSystemBus
 from hivememory.components.events.bus import RecordingRuntimeEventSink
@@ -47,7 +49,6 @@ from hivememory.memory_library.artifacts.store import ArtifactStore
 from hivememory.memory_library.library import MemoryLibrary
 from hivememory.memory_library.mid_term.sqlite_record_store import SQLiteMemoryRecordStore
 from hivememory.memory_library.mid_term.store import MidTermMemoryStore
-from hivememory.memory_library.short_term.jsonl_storage import JsonlShortTermStorage
 from hivememory.memory_library.short_term.store import ShortTermMemoryStore
 from hivememory.patchouli.application import (
     AgentProfileManagementService,
@@ -67,7 +68,6 @@ from hivememory.patchouli.service import PatchouliService
 from hivememory.patchouli.services.lifecycle import LifecycleFamiliar
 from hivememory.patchouli.services.memory_generation import MemoryGenerationFamiliar
 from hivememory.patchouli.services.retrieval import RetrievalFamiliar
-from hivememory.patchouli.services.topic_working_set import TopicWorkingSet
 from tests.helpers.generation_bus import make_request_preparer
 from tests.helpers.memory_store import InMemoryVectorIndex
 from tests.helpers.topics import make_topic_services

@@ -23,6 +23,8 @@
 - 写失败时与生产相同：这一段记下失败，有新的一轮之前不再写。
 - 写作者读上一条覆盖到的位置之后的全部原文，与生产相同。话题文件中的折叠记录出自当时的配置与当时的
   摘要写法，回放不用它们。
+- ``write`` 交给写作者的各轮按位置排成话题交互：交互标识取轮次标识，接收时间取块的写入时间；导出资料
+  没有来源会话，记为固定的回放标记。已有的各条按覆盖的位置转成进展条目。
 - 不模拟话题池、为写入或读当前话题确定话题时的重新计时与重启：话题按导出时的归属与各轮写入时间回放。
   解码不了旧轮次的话题（``skipped_turns`` 不为 0）交互记录不完整，不回放。
 
@@ -63,7 +65,10 @@ from hivememory.config.patchouli import GenerationTranscriptConfig, LLMSummaryWr
 from hivememory.core.errors.model import ModelProviderError
 from hivememory.core.models import (
     ActorIdentity,
+    Interaction,
     LogicalBlock,
+    ProgressEntry,
+    TopicInteraction,
     TopicProgressEntry,
     TurnEvent,
     TurnRecord,
@@ -81,14 +86,6 @@ from hivememory.infrastructure.llm.base import (
     LLMRequestParams,
     LLMStreamChunk,
 )
-from hivememory.memory_library.short_term.topic_log import (
-    TopicCreatedRecord,
-    TopicInteractionRecord,
-    TopicProgressEntryRecord,
-    apply_interaction,
-    apply_progress_entry,
-    topic_from_created,
-)
 from hivememory.utils.json_parser import JSONParseError
 from hivememory.utils.token_estimator import estimate_tokens
 from hivememory_lab.common import (
@@ -98,6 +95,14 @@ from hivememory_lab.common import (
     read_jsonl,
     sha256_hex,
     write_jsonl,
+)
+from hivememory_lab.legacy.topic_log import (
+    TopicCreatedRecord,
+    TopicInteractionRecord,
+    TopicProgressEntryRecord,
+    apply_interaction,
+    apply_progress_entry,
+    topic_from_created,
 )
 from hivememory_lab.models import resolve_model
 
@@ -115,6 +120,8 @@ WriteEntry = Callable[[Sequence[TopicProgressEntry], Sequence[LogicalBlock], int
 REPLAY_WORKSPACE = WorkspaceIdentity(
     owner_user_id="replay", workspace_key="replay", workspace_id="replay"
 )
+# 导出资料没有来源会话，回放构造的交互都记为这个会话。
+REPLAY_SESSION_ID = "replay"
 
 
 class StopLineReachedError(RuntimeError):
@@ -379,6 +386,49 @@ async def replay_topic(
     return entries
 
 
+def replay_entries(topic_id: str, record: Sequence[TopicProgressEntry]) -> list[ProgressEntry]:
+    """回放中已有的各条转成进展条目：编号从 1 起，每条从上一条覆盖到的位置之后开始。"""
+    entries = []
+    recorded_until = 0
+    for number, entry in enumerate(record, start=1):
+        entries.append(
+            ProgressEntry(
+                topic_id=topic_id,
+                entry_number=number,
+                text=entry.text,
+                written_at=entry.written_at,
+                first_position=recorded_until + 1,
+                last_position=entry.covered_until,
+                from_interaction_id=entry.from_turn_id,
+                to_interaction_id=entry.to_turn_id,
+                to_event_seq=entry.to_event_seq,
+            )
+        )
+        recorded_until = entry.covered_until
+    return entries
+
+
+def replay_interactions(
+    topic_id: str, blocks: Sequence[LogicalBlock], first_position: int
+) -> list[TopicInteraction]:
+    """一段轮次按位置排成话题交互；交互标识取轮次标识，接收时间取块的写入时间。"""
+    return [
+        TopicInteraction(
+            topic_id=topic_id,
+            position=position,
+            received_at=block.created_at,
+            interaction=Interaction(
+                interaction_id=block.turn.turn_id,
+                session_id=REPLAY_SESSION_ID,
+                identity=block.turn.identity,
+                outcome=block.turn.outcome,
+                turn_events=block.turn.turn_events,
+            ),
+        )
+        for position, block in enumerate(blocks, start=first_position)
+    ]
+
+
 def topic_row(row: dict[str, Any], blocks: Sequence[LogicalBlock]) -> dict[str, Any]:
     """一个话题的输出行中不随这次回放变化的部分。"""
     return {
@@ -542,12 +592,17 @@ async def write(args: argparse.Namespace) -> None:
         else set()
     )
 
-    async def write_entry(
-        previous: Sequence[TopicProgressEntry], blocks: Sequence[LogicalBlock], first_turn: int
-    ) -> str:
-        return await writer.write_progress_entry(previous, blocks, first_turn_number=first_turn)
-
     def job(row: dict[str, Any], run: int) -> Callable[[], Awaitable[None]]:
+        topic_id = row["topic_id"]
+
+        async def write_entry(
+            previous: Sequence[TopicProgressEntry], blocks: Sequence[LogicalBlock], first_turn: int
+        ) -> str:
+            return await writer.write_progress_entry(
+                replay_entries(topic_id, previous),
+                replay_interactions(topic_id, blocks, first_turn),
+            )
+
         async def go() -> None:
             blocks = topic_blocks(row, transcript_config)
             entries = await replay_topic(

@@ -145,15 +145,17 @@ def test_desktop_mode_without_credential_exits_before_serving(monkeypatch, deskt
 
 
 def test_delete_memory_data_removes_only_memory_paths(tmp_path):
-    """只删中期记忆的记录系统（含 WAL 伴生文件）、Artifact、旧冷归档、短期话题的日志目录（含
-    rejected 文件）、关闭时写盘的三份文件（保存的生成工作、写入句柄、生成任务历史，各含 rejected
-    文件）与预设 Agent 标记；Agent Profile 文件、配置、模型缓存与其他文件保留。"""
+    """只删中期记忆的记录系统与短期库（各含 WAL 伴生文件；短期库停用时同样删除，只删库文件，不删
+    它所在目录中的其他文件）、Artifact、旧冷归档、话题的根目录、关闭时写盘的三份文件（保存的生成
+    工作、写入句柄、生成任务历史，各含 rejected 文件）与预设 Agent 标记；Agent Profile 文件、配置、
+    模型缓存与其他文件保留。"""
     data = tmp_path / ".hivememory"
     config = HiveMemoryConfig(
         system={"preset_agent_profiles_marker": str(data / "seeded")},
         workspace={"write_intents": {"record_file": str(data / "write_intents.json")}},
         patchouli={
             "record_store": {"db_path": str(data / "memory.db")},
+            "short_term": {"enabled": False, "db_path": str(data / "progress" / "short_term.db")},
             "artifacts": {"root_dir": str(data / "artifacts")},
             "agent_profiles": {"root_dir": str(data / "agent_profiles")},
             "lifecycle": {"archiver": {"archive_dir": str(tmp_path / "data" / "archived")}},
@@ -168,6 +170,9 @@ def test_delete_memory_data_removes_only_memory_paths(tmp_path):
         data / "memory.db",
         data / "memory.db-wal",
         data / "memory.db-shm",
+        data / "progress" / "short_term.db",
+        data / "progress" / "short_term.db-wal",
+        data / "progress" / "short_term.db-shm",
         data / "artifacts" / "a" / "artifact.json",
         tmp_path / "data" / "archived" / "atom.json",
         data / "pending_generation.json",
@@ -182,6 +187,7 @@ def test_delete_memory_data_removes_only_memory_paths(tmp_path):
     ]
     kept_files = [
         data / "agent_profiles" / "coder_doll.md",
+        data / "progress" / "short_term.db.backup",
         tmp_path / "configs" / "config.local.yaml",
         tmp_path / "data" / "model_cache" / "model.onnx",
         tmp_path / ".hivememory" / "logs" / "hivememory.log",

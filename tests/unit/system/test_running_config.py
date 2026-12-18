@@ -76,6 +76,21 @@ async def test_immediate_field_reaches_the_component_holding_the_running_segment
     assert pending_restart(running, desired) == ["logging.level"]
 
 
+def test_short_term_switch_and_database_wait_for_restart():
+    """短期运行时与短期库在启动时装配与打开，开关与路径的改动等待重启，不写进运行配置。"""
+    running = HiveMemoryConfig()
+    desired = HiveMemoryConfig(
+        patchouli={"short_term": {"enabled": True, "db_path": "elsewhere/short_term.db"}}
+    )
+
+    assert apply_immediate_fields(running, desired) == []
+    assert running.patchouli.short_term.enabled is False
+    assert sorted(pending_restart(running, desired)) == [
+        "patchouli.short_term.db_path",
+        "patchouli.short_term.enabled",
+    ]
+
+
 def test_switched_strategy_waits_for_restart_as_a_whole():
     """切换了类型的策略整段等待重启，同时变化的立即生效字段不写到旧类型的对象上。"""
     running = HiveMemoryConfig()

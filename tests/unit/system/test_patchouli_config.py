@@ -10,6 +10,7 @@ from hivememory.config.patchouli import (
     MemoryPerceptionConfig,
     MemoryRetrievalConfig,
     PatchouliConfig,
+    ShortTermConfig,
 )
 
 
@@ -67,13 +68,20 @@ def test_max_resident_topics_is_read_from_the_perception_section() -> None:
 
 
 def test_summary_writer_replaces_the_relay_section() -> None:
-    """折叠摘要与进展记录的写法在 engine.summary_writer；旧的 relay 段是未知键，显式失败。"""
+    """折叠摘要的写法在 engine.summary_writer；旧的 relay 段是未知键，显式失败。"""
     config = MemoryPerceptionConfig.model_validate(
         {"engine": {"summary_writer": {"type": "llm", "summary_timeout_seconds": 5}}}
     )
     assert config.engine.summary_writer == LLMSummaryWriterConfig(summary_timeout_seconds=5)
     with pytest.raises(ValidationError, match="relay"):
         MemoryPerceptionConfig.model_validate({"engine": {"relay": {"engine": {"type": "llm"}}}})
+
+
+def test_short_term_memory_is_off_by_default_with_its_own_database() -> None:
+    """没有这一段的旧配置升级后不装配短期记忆；库文件与中期记录库分开。"""
+    config = PatchouliConfig()
+    assert config.short_term == ShortTermConfig(enabled=False, db_path=".hivememory/short_term.db")
+    assert config.short_term.db_path != config.record_store.db_path
 
 
 def test_settle_mode_defaults_to_one_shot_and_accepts_only_two_modes() -> None:
@@ -87,39 +95,6 @@ def test_settle_mode_defaults_to_one_shot_and_accepts_only_two_modes() -> None:
 def test_librarian_budget_defaults_to_fifty_steps_and_five_search_results() -> None:
     librarian = MemoryGenerationConfig().librarian
     assert (librarian.max_steps, librarian.search_top_k) == (50, 5)
-
-
-@pytest.mark.parametrize(
-    "engine",
-    [{"summary_writer": {"type": "simple"}}, {}],
-    ids=["simple", "code-default"],
-)
-def test_librarian_requires_the_llm_summary_writer(engine) -> None:
-    """馆长按进展记录读原文，进展记录只由 llm 的写作者写：选馆长而折叠摘要不用模型（显式写
-    simple，或按代码缺省）时加载失败。"""
-    with pytest.raises(ValidationError, match="summary_writer.type"):
-        PatchouliConfig.model_validate(
-            {"generation": {"settle_mode": "librarian"}, "perception": {"engine": engine}}
-        )
-
-
-@pytest.mark.parametrize(
-    ("summary_writer", "settle_mode"),
-    [("llm", "librarian"), ("simple", "one_shot")],
-    ids=["librarian-with-llm", "one-shot-with-simple"],
-)
-def test_settle_mode_and_summary_writer_that_fit_load(summary_writer, settle_mode) -> None:
-    """选馆长且折叠摘要用模型，或选一次性生成时，不受这条校验影响。"""
-    config = PatchouliConfig.model_validate(
-        {
-            "generation": {"settle_mode": settle_mode},
-            "perception": {"engine": {"summary_writer": {"type": summary_writer}}},
-        }
-    )
-    assert (config.generation.settle_mode, config.perception.engine.summary_writer.type) == (
-        settle_mode,
-        summary_writer,
-    )
 
 
 @pytest.mark.parametrize("field", ["max_steps", "search_top_k"])

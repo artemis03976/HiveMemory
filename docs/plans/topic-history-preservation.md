@@ -3,10 +3,8 @@ title: 话题历史的持续保存
 status: draft
 owner: patchouli
 scope: topic-history-preservation
-depends_on:
-  - docs/plans/short-term-memory-store-and-runtime.md
+depends_on: []
 code_paths:
-  - src/hivememory/patchouli/services/topic_lifecycle.py
   - src/hivememory/patchouli/runtime/core.py
   - src/hivememory/patchouli/application/interaction_submission_service.py
   - src/hivememory/memory_library/topics/store.py
@@ -14,7 +12,7 @@ code_paths:
   - src/hivememory/workspace/capability/root/topic.py
   - src/hivememory/system/services/import_bus/ingestor.py
   - frontend/src/components/memory/TopicPool.tsx
-last_reviewed: 2026-12-17
+last_reviewed: 2026-12-18
 ---
 
 # 话题历史的持续保存
@@ -43,7 +41,7 @@ last_reviewed: 2026-12-17
 
 ### 3.1 记录保存到最后一次沉淀收尾
 
-[退役](../../src/hivememory/patchouli/services/topic_lifecycle.py)时，还有沉淀没完成才留下话题日志，完成后就删除。用户主动丢弃时直接删除。[启动读回](../../src/hivememory/memory_library/short_term/store.py)遇到已经完成沉淀的退役话题，也会清理日志。这套规则让最后一次生成可以继续取材，保留期限也就止于这次生成。
+退役（`patchouli/services/topic_lifecycle.py`，删除前最后版本见 `0d304b3f`）时，还有沉淀没完成才留下话题日志，完成后就删除。用户主动丢弃时直接删除。启动读回（旧的 `memory_library/short_term/store.py`，删除前最后版本见 `0d304b3f`）遇到已经完成沉淀的退役话题，也会清理日志。这套规则让最后一次生成可以继续取材，保留期限也就止于这次生成。
 
 [生成协调器](../../src/hivememory/patchouli/control/memory_generation/coordinator.py)把进展交给生成请求，但[交互快照](../patchouli/artifacts.md#21-interactionartifact)保存的是当次捕获的交互与折叠等资料，没有进展目录。第 64 轮的快照能留下全部原文，不能替代那五条进展。只延后沉淀、等进展写完，仍会在退役收尾时丢掉目录。
 

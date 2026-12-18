@@ -1,9 +1,10 @@
 """一轮交互材料的解析与渲染单元测试。
 
-被测对象：``render_turn_material`` / ``render_turn_text`` 把用户消息之后的事件
-渲染为感知层唯一的材料。
+被测对象：``render_turn_material`` / ``render_turn_text`` 把一轮的事件渲染为感知层唯一的材料。
 保护的契约：
 - 步骤按序号排列，助手正文按出现位置穿插在动作之间；
+- 完整材料按事件的原顺序呈现：用户消息在它实际出现的位置，没有用户消息时不补用户行，序号的起点与
+  间隔不影响呈现；
 - 没有结局的调用只渲染调用，不断言它没有完成；
 - 能力步骤只有一行摘要，不渲染结果，WRITE/UPDATE/CALL 与无法解析的指令不渲染；
   同一次读取无论来自 MTP 还是外部 harness 的 MCP 工具，渲染相同；
@@ -223,3 +224,39 @@ def test_blank_thoughts_are_not_rendered():
     events = _turn(_thought("   "), _thought(""), _call("toolu-1", tool_args={"c": "1"}))
 
     assert render_turn_material(events, DEFAULTS) == ['- TOOL: Bash {"c": "1"}']
+
+
+def test_turn_without_a_user_message_renders_its_events_in_order():
+    """后台唤醒引发的一轮由助手先开口，序号从 3 起、间隔不定：照原顺序呈现，不补用户行。"""
+    events = [
+        TurnEvent(kind="assistant_message", sequence=3, content="定时检查：CI 失败了"),
+        TurnEvent(sequence=7, **_call("toolu-1", tool_args={"c": "pytest"}, result="1 failed")),
+        TurnEvent(kind="assistant_message", sequence=12, content="已经修好"),
+    ]
+
+    assert render_turn_text(events, DEFAULTS) == "\n".join(
+        [
+            "[Assistant]: 定时检查：CI 失败了",
+            '- TOOL: Bash {"c": "pytest"}\n  RESULT: 1 failed',
+            "[Assistant]: 已经修好",
+        ]
+    )
+
+
+def test_user_messages_are_rendered_where_they_occur():
+    """用户在助手之后发言，或在一轮中途再次发言，都按实际出现的位置呈现。"""
+    events = [
+        TurnEvent(kind="assistant_message", sequence=0, content="要我继续部署吗"),
+        TurnEvent(kind="user_message", sequence=1, content="继续"),
+        TurnEvent(kind="assistant_message", sequence=2, content="部署到一半"),
+        TurnEvent(kind="user_message", sequence=3, content="先停下"),
+    ]
+
+    assert render_turn_text(events, DEFAULTS) == "\n".join(
+        [
+            "[Assistant]: 要我继续部署吗",
+            "[User]: 继续",
+            "[Assistant]: 部署到一半",
+            "[User]: 先停下",
+        ]
+    )

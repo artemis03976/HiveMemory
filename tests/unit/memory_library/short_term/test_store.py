@@ -1,236 +1,270 @@
-"""ShortTermMemoryStore 的写入方法、日志重放与启动时读回的单元测试。
+"""短期记忆库 Store 的单元测试：按整轮材料写成下一条进展、按编号读回与提交结果核对。
 
-被测对象：短期存储在真实的文件端口（临时目录）上写日志、维护读取值。
+被测对象：``ShortTermMemoryStore``，以临时目录中的真实 ``SQLiteShortTermStorage`` 为协作者；写入
+结果不明在端口处注入。
 保护的契约：
-- 一串写入之后，另一个存储从同一目录重放日志得到的读取值与写入时内存中的相等；
-- 追加失败或构造校验失败时什么都不写，内存中的读取值不变；
-- 读取与写入按 Workspace 归属隔离，话题 ID 全局唯一；
-- 退役的话题离开话题池，日志保留到删除，其间照样记下生成的记忆、折叠与沉淀完成，交出本话题生成的
-  记忆与折叠记录；进展记录与命名只记到池中的话题；
-- 读回时没有退役的进入话题池，退役而沉淀没完成的交给调用方，读不回的日志移到一旁。
+- 条目从 1 起连续编号，范围、首末交互标识与末轮最后一个事件的原始序号取自材料，写成时间取时钟；
+  关库重开后各条原样保留，每条独立指向自己的整轮范围；
+- 同一话题标识在不同 Workspace 下各有一份进展；
+- 空白正文、空材料、夹杂其他话题或位置不连续的材料以 ``ValueError`` 拒绝，不写入；
+- 材料不从取材时末条的末轮之后开始，或另一个写作者已经接上同一末端时，以冲突拒绝并带回当前覆盖
+  位置，已存条目不变；两个写作者竞争同一末端只写成一条；
+- 写入结果不明时按原编号回读：没有这一条时报告写入失败，正是这一条时算写成，已是另一条时报告
+  冲突。
 """
 
 from __future__ import annotations
 
-from pathlib import Path
+import asyncio
 
 import pytest
-from pydantic import ValidationError
+import pytest_asyncio
 
-from hivememory.core.models import WorkspaceAssetRef
-from hivememory.engines.perception.models import TriggerReason
-from hivememory.memory_library.short_term.jsonl_storage import JsonlShortTermStorage
-from hivememory.memory_library.short_term.store import ShortTermMemoryStore
-from tests.helpers.sessions import make_logical_block
-from tests.helpers.workspace import make_identity_scope
+from hivememory.core.errors import StorageWriteError, TopicConflictError
+from hivememory.core.models import ProgressEntry, TopicInteraction, TurnEvent, WorkspaceIdentity
+from hivememory.memory_library.short_term import (
+    ShortTermMemoryStore,
+    ShortTermStoragePort,
+    SQLiteShortTermStorage,
+)
+from tests.helpers.sessions import make_interaction
+from tests.helpers.topics import FakeClock
+from tests.helpers.workspace import make_workspace_identity
 
-_MAIN = make_identity_scope(user_id="u1", workspace_id="workspace-a").workspace_identity
-_OTHER = make_identity_scope(user_id="u2", workspace_id="workspace-b").workspace_identity
-
-
-class _FailingAppendPort(JsonlShortTermStorage):
-    """文件端口；``fail_appends`` 为真时追加以磁盘错误失败。"""
-
-    fail_appends = False
-
-    def append(self, topic_id: str, line: bytes) -> None:
-        if self.fail_appends:
-            raise OSError("disk full")
-        super().append(topic_id, line)
+_WORKSPACE = make_workspace_identity(owner_user_id="u1", workspace_id="ws_a")
+_OTHER = make_workspace_identity(owner_user_id="u1", workspace_id="ws_b")
 
 
-def _store(tmp_path) -> ShortTermMemoryStore:
-    return ShortTermMemoryStore(JsonlShortTermStorage(tmp_path / "topics"))
-
-
-def _block(message: str):
-    return make_logical_block(message, "answer", total_tokens=2)
-
-
-def _topic_with_interactions(store, *messages, belong_to=_MAIN):
-    topic = store.create(belong_to)
-    for message in messages:
-        topic = store.append_interaction(belong_to, topic.topic_id, block=_block(message))
-    return topic
-
-
-def test_replaying_the_log_restores_what_was_written(tmp_path):
-    """接收、折叠、沉淀完成、本话题生成的记忆、进展记录与命名都记进日志，另一个存储重放得到同样的
-    读取值。"""
-    store = _store(tmp_path)
-    topic = store.create(_MAIN, topic_title="部署", topic_summary="发布流程")
-    first, second = _block("q1"), _block("q2")
-    store.append_interaction(
-        _MAIN,
-        topic.topic_id,
-        block=first,
-        asset_refs=(WorkspaceAssetRef(token="token-1", asset_id="asset-1"),),
-        interaction_id="i-1",
-        model_used="model-a",
-    )
-    store.append_interaction(_MAIN, topic.topic_id, block=second)
-    store.append_fold(_MAIN, topic.topic_id, folded_block_ids=[first.block_id], summary="s1")
-    store.append_settled(_MAIN, topic.topic_id, settled_until=2)
-    store.append_generated_memories(
-        _MAIN, topic.topic_id, generated=frozenset({"m1"}), absorbed_into={"x": "y"}
-    )
-    store.append_progress_entry(
-        _MAIN, topic.topic_id, text="e1", covered=[first, second], covered_until=2
-    )
-    store.append_named(_MAIN, topic.topic_id, title="发布", summary="讨论发布步骤")
-    other = _topic_with_interactions(store, "elsewhere", belong_to=_OTHER)
-
-    reloaded = _store(tmp_path)
-    loaded = reloaded.load()
-
-    assert sorted(loaded.topics, key=lambda topic: topic.topic_id) == sorted(
-        [*store.list_by_workspace(_MAIN), *store.list_by_workspace(_OTHER)],
-        key=lambda topic: topic.topic_id,
-    )
-    assert reloaded.get(_MAIN, topic.topic_id) == store.get(_MAIN, topic.topic_id)
-    assert [entry.text for entry in reloaded.get(_MAIN, topic.topic_id).progress_record] == ["e1"]
-    assert reloaded.get(_MAIN, topic.topic_id).topic_title == "发布"
-    assert reloaded.get(_OTHER, other.topic_id) == store.get(_OTHER, other.topic_id)
-
-
-def test_failed_append_leaves_the_topic_unchanged(tmp_path):
-    """先落盘再改内存：追加失败时错误照常传播，内存与日志中的话题都没有这一轮。"""
-    port = _FailingAppendPort(tmp_path / "topics")
-    store = ShortTermMemoryStore(port)
-    topic = _topic_with_interactions(store, "q1")
-
-    port.fail_appends = True
-    with pytest.raises(OSError, match="disk full"):
-        store.append_interaction(_MAIN, topic.topic_id, block=_block("q2"))
-    reloaded = _store(tmp_path)
-    reloaded.load()
-
-    assert store.get(_MAIN, topic.topic_id) == topic
-    assert reloaded.get(_MAIN, topic.topic_id) == topic
-
-
-def test_rejected_write_appends_nothing(tmp_path):
-    """构造校验失败（折叠不从折叠位置开始）时直接抛出，日志里没有这条记录。"""
-    store = _store(tmp_path)
-    topic = _topic_with_interactions(store, "q1", "q2")
-
-    with pytest.raises(ValidationError, match="前缀"):
-        store.append_fold(
-            _MAIN, topic.topic_id, folded_block_ids=[topic.interactions[1].block_id], summary="s"
+def _turns(first: int, last: int, *, topic_id: str = "A") -> tuple[TopicInteraction, ...]:
+    """话题 ``topic_id`` 第 ``first``～``last`` 轮，每轮是一问一答。"""
+    return tuple(
+        TopicInteraction(
+            topic_id=topic_id,
+            position=position,
+            received_at=float(position),
+            interaction=make_interaction(f"{topic_id}-{position}", f"第 {position} 轮", "好"),
         )
-    reloaded = _store(tmp_path)
-    reloaded.load()
-
-    assert reloaded.get(_MAIN, topic.topic_id) == topic
-
-
-def test_topics_are_isolated_by_workspace_and_ids_are_global(tmp_path):
-    """另一个 Workspace 读不到、写不进同名话题；话题 ID 已被占用时不能再建立。"""
-    store = _store(tmp_path)
-    topic = _topic_with_interactions(store, "q1")
-
-    assert store.get(_OTHER, topic.topic_id) is None
-    assert store.append_interaction(_OTHER, topic.topic_id, block=_block("q2")) is None
-    assert store.delete(_OTHER, topic.topic_id) is False
-    with pytest.raises(ValueError, match="already exists"):
-        store.create(_OTHER, topic_id=topic.topic_id)
-    assert store.get(_MAIN, topic.topic_id) == topic
-
-
-def test_retired_topic_keeps_writes_and_settlement_until_its_log_is_deleted(tmp_path):
-    """退役的话题读不到、不回到列表；日志删除之前照样记下生成的记忆、折叠与沉淀完成，交出本话题生成的
-    记忆与折叠记录，重放时随日志读回，进展记录与命名不再记；删除时连同日志一起删除。"""
-    store = _store(tmp_path)
-    topic = _topic_with_interactions(store, "q1", "q2")
-    first = topic.interactions[0].block_id
-
-    store.retire(_MAIN, topic.topic_id, reason=TriggerReason.LRU_EVICTION)
-    store.append_generated_memories(
-        _MAIN, topic.topic_id, generated=frozenset({"m1"}), absorbed_into={}
+        for position in range(first, last + 1)
     )
-    store.append_fold(_MAIN, topic.topic_id, folded_block_ids=[first], summary="s1")
-    settled = store.append_settled(_MAIN, topic.topic_id, settled_until=1)
-    progress = store.append_progress_entry(
-        _MAIN, topic.topic_id, text="e1", covered=topic.interactions, covered_until=2
+
+
+@pytest_asyncio.fixture
+async def storage(tmp_path):
+    storage = SQLiteShortTermStorage(tmp_path / "short_term.db")
+    await storage.initialize()
+    yield storage
+    await storage.close()
+
+
+@pytest.fixture
+def clock() -> FakeClock:
+    return FakeClock()
+
+
+@pytest.fixture
+def store(storage, clock) -> ShortTermMemoryStore:
+    return ShortTermMemoryStore(storage, clock=clock)
+
+
+async def _write_through_8(store: ShortTermMemoryStore) -> ProgressEntry:
+    """A 的第 1 条覆盖第 1～3 轮，第 2 条覆盖第 4～8 轮；交回第 2 条。"""
+    first = await store.append_entry(
+        _WORKSPACE, "A", previous=None, interactions=_turns(1, 3), text="开始评测"
     )
-    named = store.append_named(_MAIN, topic.topic_id, title="部署", summary="讨论部署")
-    [(replayed, _)] = _store(tmp_path).load().retired
-
-    assert (progress, named) == (None, None)
-    assert replayed.progress_record == ()
-    assert (replayed.topic_title, replayed.named) == ("新建话题", False)
-    assert (store.get(_MAIN, topic.topic_id), store.list_by_workspace(_MAIN)) == (None, [])
-    assert store.get_generated_memories(_MAIN, topic.topic_id) == {"m1"}
-    assert store.get_generated_memories(_OTHER, topic.topic_id) is None
-    assert [fold.folded_block_ids for fold in store.get_folds(_MAIN, topic.topic_id)] == [(first,)]
-    assert store.get_folds(_OTHER, topic.topic_id) is None
-    assert replayed == settled
-    assert (replayed.settled_until, replayed.topic_generated_memory_ids) == (1, {"m1"})
-    assert replayed.folded_until == 1
-    assert store.delete(_MAIN, topic.topic_id) is True
-    assert store.get_generated_memories(_MAIN, topic.topic_id) is None
-    assert store.get_folds(_MAIN, topic.topic_id) is None
-    assert store.append_settled(_MAIN, topic.topic_id, settled_until=2) is None
-    assert list((tmp_path / "topics").glob("*.jsonl")) == []
+    return await store.append_entry(
+        _WORKSPACE, "A", previous=first, interactions=_turns(4, 8), text="两组实验初步显示提升"
+    )
 
 
-def test_load_sorts_logs_into_pool_retired_and_rejected(tmp_path):
-    """没有退役的回到话题池；退役而沉淀没完成的交给调用方并保留日志；退役且沉淀都完成的
-    删除日志；中间有一行读不回的整个日志移到一旁，不读回。"""
-    writer = _store(tmp_path)
-    live = _topic_with_interactions(writer, "live")
-    pending = _topic_with_interactions(writer, "pending")
-    writer.retire(_MAIN, pending.topic_id, reason=TriggerReason.MANUAL_SETTLE)
-    finished = _topic_with_interactions(writer, "finished")
-    writer.retire(_MAIN, finished.topic_id, reason=TriggerReason.LRU_EVICTION)
-    writer.append_settled(_MAIN, finished.topic_id, settled_until=1)
-    broken = _topic_with_interactions(writer, "broken", "later")
-    log_dir = tmp_path / "topics"
-    broken_log = log_dir / f"{broken.topic_id}.jsonl"
-    lines = broken_log.read_bytes().split(b"\n")
-    broken_log.write_bytes(b"\n".join([lines[0], b"{not json", *lines[2:]]))
+@pytest.mark.asyncio
+async def test_entries_survive_reopen_and_each_points_to_its_own_range(tmp_path, clock):
+    path = tmp_path / "short_term.db"
+    storage = SQLiteShortTermStorage(path)
+    await storage.initialize()
+    store = ShortTermMemoryStore(storage, clock=clock)
+    second = await _write_through_8(store)
+    # 第 13 轮由助手先开口，事件序号从 3 起、间隔不定。
+    *earlier, _ = _turns(9, 13)
+    thirteenth = TopicInteraction(
+        topic_id="A",
+        position=13,
+        received_at=13.0,
+        interaction=make_interaction(
+            "A-13",
+            turn_events=(
+                TurnEvent(kind="assistant_message", sequence=3, content="复测完成"),
+                TurnEvent(kind="user_message", sequence=8, content="好"),
+            ),
+        ),
+    )
+    clock.advance(60)
+    third = await store.append_entry(
+        _WORKSPACE,
+        "A",
+        previous=second,
+        interactions=(*earlier, thirteenth),
+        text="发现两组实验读了旧缓存，需要重跑",
+    )
+    await storage.close()
 
-    store = _store(tmp_path)
-    loaded = store.load()
-
-    assert loaded.topics == [live]
-    assert [(topic.topic_id, record.reason) for topic, record in loaded.retired] == [
-        (pending.topic_id, TriggerReason.MANUAL_SETTLE)
-    ]
-    assert store.list_by_workspace(_MAIN) == [live]
-    (rejected,) = loaded.rejected_files
-    assert Path(rejected).name.startswith(f"{broken.topic_id}.rejected-")
-    assert Path(rejected).read_bytes().split(b"\n")[1] == b"{not json"
-    remaining = {path.stem for path in log_dir.glob("*.jsonl") if ".rejected-" not in path.name}
-    assert remaining == {live.topic_id, pending.topic_id}
-
-
-def test_interaction_topic_is_found_by_interaction_id_while_the_log_exists(tmp_path):
-    """按交互标识查到收下这一轮的话题：读回日志之后仍查得到（交互提交队列只在进程内，重启后靠它），
-    话题退役、日志还在时仍查得到，删除之后与其他 Workspace 都查不到。"""
-    writer = _store(tmp_path)
-    topic = writer.create(_MAIN)
-    writer.append_interaction(_MAIN, topic.topic_id, block=_block("q1"), interaction_id="i-1")
-
-    store = _store(tmp_path)
-    store.load()
-    after_restart = store.topic_of_interaction(_MAIN, "i-1")
-    from_other_workspace = store.topic_of_interaction(_OTHER, "i-1")
-    store.retire(_MAIN, topic.topic_id, reason=TriggerReason.LRU_EVICTION)
-    after_retire = store.topic_of_interaction(_MAIN, "i-1")
-    store.delete(_MAIN, topic.topic_id)
-
-    assert (after_restart, after_retire) == (topic.topic_id, topic.topic_id)
-    assert from_other_workspace is None
-    assert store.topic_of_interaction(_MAIN, "i-1") is None
+    reopened = SQLiteShortTermStorage(path)
+    await reopened.initialize()
+    try:
+        entries = await ShortTermMemoryStore(reopened).list_entries(_WORKSPACE, "A")
+        assert [entry.entry_number for entry in entries] == [1, 2, 3]
+        assert await reopened.get_entry(_WORKSPACE, "A", 2) == second
+        assert (
+            entries[2]
+            == third
+            == ProgressEntry(
+                topic_id="A",
+                entry_number=3,
+                text="发现两组实验读了旧缓存，需要重跑",
+                written_at=1060.0,
+                first_position=9,
+                last_position=13,
+                from_interaction_id="A-9",
+                to_interaction_id="A-13",
+                to_event_seq=8,
+            )
+        )
+    finally:
+        await reopened.close()
 
 
-def test_non_empty_listing_keeps_only_topics_with_interactions(tmp_path):
-    """include_empty=False 按内容判断：还没有接收交互的话题不列出。"""
-    store = _store(tmp_path)
-    store.create(_MAIN)
-    with_interaction = _topic_with_interactions(store, "q1")
+@pytest.mark.asyncio
+async def test_same_topic_id_in_another_workspace_has_its_own_entries(store):
+    await store.append_entry(_WORKSPACE, "A", previous=None, interactions=_turns(1, 2), text="甲")
+    assert await store.list_entries(_OTHER, "A") == ()
 
-    topics = store.list_by_workspace(_MAIN, include_empty=False)
+    other = await store.append_entry(
+        _OTHER, "A", previous=None, interactions=_turns(1, 5), text="乙"
+    )
 
-    assert topics == [with_interaction]
+    assert (await store.get_entry(_WORKSPACE, "A", 1)).text == "甲"
+    assert await store.list_entries(_OTHER, "A") == (other,)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("interactions", "text"),
+    [
+        (_turns(1, 3), "  \n"),
+        ((), "正文"),
+        ((*_turns(1, 2), *_turns(3, 3, topic_id="B")), "正文"),
+        ((*_turns(1, 2), *_turns(4, 4)), "正文"),
+    ],
+    ids=["blank-text", "no-interactions", "other-topic", "positions-not-contiguous"],
+)
+async def test_invalid_material_is_rejected_without_writing(store, interactions, text):
+    with pytest.raises(ValueError):
+        await store.append_entry(
+            _WORKSPACE, "A", previous=None, interactions=interactions, text=text
+        )
+
+    assert await store.list_entries(_WORKSPACE, "A") == ()
+
+
+@pytest.mark.asyncio
+async def test_material_not_following_the_previous_end_is_a_conflict(store):
+    second = await _write_through_8(store)
+
+    with pytest.raises(TopicConflictError) as raised:
+        await store.append_entry(
+            _WORKSPACE, "A", previous=second, interactions=_turns(10, 13), text="跳过了第 9 轮"
+        )
+
+    assert raised.value.details["reason"] == "progress_not_contiguous"
+    assert raised.value.details["recorded_until"] == 8
+    assert [entry.entry_number for entry in await store.list_entries(_WORKSPACE, "A")] == [1, 2]
+
+
+@pytest.mark.asyncio
+async def test_two_writers_from_the_same_end_write_one_entry(store):
+    second = await _write_through_8(store)
+
+    results = await asyncio.gather(
+        store.append_entry(
+            _WORKSPACE, "A", previous=second, interactions=_turns(9, 13), text="写作者甲"
+        ),
+        store.append_entry(
+            _WORKSPACE, "A", previous=second, interactions=_turns(9, 10), text="写作者乙"
+        ),
+        return_exceptions=True,
+    )
+
+    (written,) = [result for result in results if isinstance(result, ProgressEntry)]
+    (conflict,) = [result for result in results if isinstance(result, TopicConflictError)]
+    assert conflict.details["recorded_until"] == written.last_position
+    entries = await store.list_entries(_WORKSPACE, "A")
+    assert [entry.entry_number for entry in entries] == [1, 2, 3]
+    assert entries[2] == written
+
+
+class _UnconfirmedWrites(ShortTermStoragePort):
+    """真实存储前的一层：追加时按 ``outcome`` 处理后报告写入结果不明。
+
+    ``lost`` 不写；``committed`` 照常写下；``taken`` 先由另一个写作者写下同编号的另一条。
+    """
+
+    def __init__(self, storage: ShortTermStoragePort, outcome: str) -> None:
+        self._storage = storage
+        self._outcome = outcome
+
+    async def initialize(self) -> None:
+        await self._storage.initialize()
+
+    async def close(self) -> None:
+        await self._storage.close()
+
+    async def list_entries(self, belong_to: WorkspaceIdentity, topic_id: str):
+        return await self._storage.list_entries(belong_to, topic_id)
+
+    async def get_entry(self, belong_to: WorkspaceIdentity, topic_id: str, entry_number: int):
+        return await self._storage.get_entry(belong_to, topic_id, entry_number)
+
+    async def append_entry(self, belong_to: WorkspaceIdentity, entry: ProgressEntry) -> None:
+        if self._outcome == "committed":
+            await self._storage.append_entry(belong_to, entry)
+        if self._outcome == "taken":
+            other = entry.model_copy(
+                update={"text": "另一个写作者", "last_position": 9, "to_interaction_id": "A-9"}
+            )
+            await self._storage.append_entry(belong_to, other)
+        raise StorageWriteError("commit not confirmed")
+
+
+async def _append_ninth_to_thirteenth(storage, clock, outcome: str) -> ProgressEntry:
+    """在已写到第 8 轮的 A 上，经结果不明的端口追加第 9～13 轮。"""
+    second = await _write_through_8(ShortTermMemoryStore(storage, clock=clock))
+    store = ShortTermMemoryStore(_UnconfirmedWrites(storage, outcome), clock=clock)
+    return await store.append_entry(
+        _WORKSPACE, "A", previous=second, interactions=_turns(9, 13), text="需要重跑"
+    )
+
+
+@pytest.mark.asyncio
+async def test_unconfirmed_write_that_did_not_land_is_reported_as_a_write_failure(storage, clock):
+    with pytest.raises(StorageWriteError):
+        await _append_ninth_to_thirteenth(storage, clock, "lost")
+
+    entries = await storage.list_entries(_WORKSPACE, "A")
+    assert [(entry.entry_number, entry.last_position) for entry in entries] == [(1, 3), (2, 8)]
+
+
+@pytest.mark.asyncio
+async def test_unconfirmed_write_found_by_its_number_counts_as_written(storage, clock):
+    written = await _append_ninth_to_thirteenth(storage, clock, "committed")
+
+    assert (written.entry_number, written.last_position) == (3, 13)
+    assert (await storage.list_entries(_WORKSPACE, "A"))[2:] == (written,)
+
+
+@pytest.mark.asyncio
+async def test_unconfirmed_write_whose_number_holds_another_entry_is_a_conflict(storage, clock):
+    with pytest.raises(TopicConflictError) as raised:
+        await _append_ninth_to_thirteenth(storage, clock, "taken")
+
+    assert raised.value.details["reason"] == "progress_not_contiguous"
+    assert raised.value.details["recorded_until"] == 9
+    assert (await storage.get_entry(_WORKSPACE, "A", 3)).text == "另一个写作者"

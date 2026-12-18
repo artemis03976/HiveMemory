@@ -21,7 +21,7 @@ related_docs:
   - docs/architecture/boundaries.md
 related_inventories:
   - docs/governance/baselines/data-model-phase-i-inventory.md
-last_reviewed: 2026-12-16
+last_reviewed: 2026-12-18
 ---
 
 # 数据模型与可变性边界
@@ -105,13 +105,15 @@ Topic 以全局唯一的 `topic_id` 标识；公共 route 通过 `IdentityScope 
 
 话题时间线（[MemoryLibrary](../patchouli/memory-library.md#16-话题时间线独立保存的交互原文)第 1.6 节）上的值都是冻结模型。`Interaction` 是一轮封口之后不可变的交互，时间线保存的单位（第 4.9 节）；`Topic` 只有话题的身份、Workspace 归属、建立时间与可以更新的标题、摘要，不持有交互集合、驻留状态或记忆加工进度；`TopicInteraction` 是时间线上的一轮，在交互之外带上时间线首次收下它时确定的话题、话题内位置与首次接收时间，重交不改变这三项。Gateway 查询分析读到的选中话题背景 `TopicRecentInteractions` 是话题当前的元信息与时间线上最近至多若干轮交互，只是话题的一段原文，不是完整的话题数据。话题池与话题列表使用 `TopicSnapshot`，其中由记忆加工提供的累计 token、未沉淀标志、进展记录与未整理轮次在没有记忆加工时为空，表示此刻不可用，不表示零条或已经处理完。追加、查重与元信息更新都由时间线 Store 执行，调用方只拿到新构造的值。
 
-下面描述的 `TopicData` 是短期记忆的读取值。开发线上的版本不装配短期记忆（见 [Patchouli](../patchouli/README.md)），代码保留，交互不再写进短期日志。
+开发线上的进展以进展条目 `ProgressEntry` 保存在独立的短期库（[MemoryLibrary](../patchouli/memory-library.md#11-短期进展条目)第 1.1 节）：一条是话题在一段连续整轮上的进展，以 Workspace、话题与编号定位，记着正文、写成时间、覆盖的首末位置、首末两轮的交互标识与末轮最后一个事件的原始序号；同一话题的条目从 1 起连续编号、覆盖的范围首尾相接，正文非空，写成后不改写。Workspace 归属不在条目中，每次存取另行给出。
 
-每个话题是一条只追加的日志（一个 JSON Lines 文件），话题上发生的事各记一条；`TopicData` 是由日志依次套用每条记录组装出来的读取值，短期存储在内存中放池中话题的冻结 `TopicData`，读取方只拿到不可变的 `TopicData` 或 `TopicSnapshot`；执行占用不建模为记录字段，由 TopicWorkingSet 的 lease 表达。日志的记录与套用函数在 `memory_library.topic_log`，存储与 Port 契约见[短期记忆](short-term-memory.md#7-保存与重启)。
+下面描述的 `TopicData` 是上一个基线中短期记忆的读取值，保留不装配的中期生成、记忆编译器与服务端模型仍在使用它；开发线上交互不再写进话题日志（见 [Patchouli](../patchouli/README.md)）。
 
-`TopicData` 只存两份原始数据：按接收顺序、只追加的交互记录 `interactions`（`LogicalBlock` tuple），与每次折叠追加一条的折叠记录 `folds`（`TopicFold`：被折叠的块标识、这一次折叠的摘要与折叠时间）。话题只由折叠记录推出折叠到第几轮（`folded_until`），不提供折叠之后的视图：读折叠摘要的只有一次性生成，它在沉淀任务里由冻结的交互与折叠记录自己推出材料。`total_tokens` 是全部交互的 token 估算之和，`TopicSnapshot` 的 `block_count` 是收到的交互轮数、`total_tokens` 同样统计全部交互，折叠不让它们变小。构造时校验全部折叠记录依次拼接等于交互记录开头同样数量的块标识；模型拒绝未声明字段。话题的四个“处理到第几轮”的位置并排在读取值上：`interaction_count`、`folded_until`（由折叠记录推出）、`recorded_until`（由进展记录推出）与字段 `settled_until`（日志中 `settled` 记录的 `interaction_count` 套用而来），彼此独立推进；在途沉淀与写进展记录失败的位置只在进程内，记在 `TopicWorkingSet` 每个驻留话题的一条 `ResidentTopic` 上。进展记录 `progress_record`（`TopicProgressEntry` tuple）是对交互记录的整理，只往后追加，构造时校验各条依次覆盖交互记录中相邻的区间；`TopicSnapshot` 带出进展记录、还没有整理的轮数与其中最近至多 3 轮的节选（`TopicTurnExcerpt`），以及最后一轮的节选（`last_turn_excerpt`，同样的截法；进展记录覆盖到最后一轮时也带，供话题路由的候选菜单）。语义与理由见[短期记忆](short-term-memory.md#3-基本概念)。
+上一个基线中，每个话题是一条只追加的日志（一个 JSON Lines 文件），话题上发生的事各记一条；`TopicData` 是由日志依次套用每条记录组装出来的读取值，读取方只拿到不可变的 `TopicData` 或 `TopicSnapshot`。日志的存储与编排已经从生产代码中删除，记录与套用函数只留在 Lab 的 `hivememory_lab/legacy/topic_log.py`，供离线读取旧日志。
 
-“不可变快照 + 单写者编排”是当前最清晰的聚合边界：调用方可以观察话题，但不能通过读取结果改写 Store 内部状态（frozen 模型 + adapter 原样返回存储实例）。新增追加、沉淀、退役、删除或摘要更新行为时，应继续由 Patchouli 所有者执行，不能把可变实体直接返回给 public route。当前实现中 Perception 经短期存储的写入方法完成领域更新（`append_interaction` 追加交互，`append_fold` 追加折叠记录等）：存储读当前的读取值 → 用这种记录的套用函数以完整构造产生新值 → 追加一行日志 → 替换内存中的值；套用函数不用 `model_copy`，构造校验因此不会被绕过。每一次“读 → 套用 → 追加 → 替换”由存储自己的锁保证不被另一次读写打断；先读话题、跨 await 再写回的操作由 TopicWorkingSet 的 lease 防止交错（接收交互、沉淀与删除），只往后追加、写回前检查前提的操作不取 lease（写进展记录、命名与一次性沉淀的折叠）。
+`TopicData` 只存两份原始数据：按接收顺序、只追加的交互记录 `interactions`（`LogicalBlock` tuple），与每次折叠追加一条的折叠记录 `folds`（`TopicFold`：被折叠的块标识、这一次折叠的摘要与折叠时间）。话题只由折叠记录推出折叠到第几轮（`folded_until`），不提供折叠之后的视图：读折叠摘要的只有一次性生成，它在沉淀任务里由冻结的交互与折叠记录自己推出材料。`total_tokens` 是全部交互的 token 估算之和，`TopicSnapshot` 的 `block_count` 是收到的交互轮数、`total_tokens` 同样统计全部交互，折叠不让它们变小。构造时校验全部折叠记录依次拼接等于交互记录开头同样数量的块标识；模型拒绝未声明字段。话题的四个“处理到第几轮”的位置并排在读取值上：`interaction_count`、`folded_until`（由折叠记录推出）、`recorded_until`（由进展记录推出）与字段 `settled_until`（日志中 `settled` 记录的 `interaction_count` 套用而来），彼此独立推进。进展记录 `progress_record`（`TopicProgressEntry` tuple）是对交互记录的整理，只往后追加，构造时校验各条依次覆盖交互记录中相邻的区间；`TopicSnapshot` 带出进展记录、还没有整理的轮数与其中最近至多 3 轮的节选（`TopicTurnExcerpt`），以及最后一轮的节选（`last_turn_excerpt`，同样的截法；进展记录覆盖到最后一轮时也带，供话题路由的候选菜单）。语义与理由见[短期记忆](short-term-memory.md#3-基本概念)。
+
+“不可变快照 + 单写者编排”是当前最清晰的聚合边界：调用方可以观察话题，但不能通过读取结果改写 Store 内部状态（frozen 模型 + adapter 原样返回存储实例）。新增追加、沉淀、退役、删除或摘要更新行为时，应继续由 Patchouli 所有者执行，不能把可变实体直接返回给 public route。新值只以完整构造产生，不用 `model_copy`，构造校验因此不会被绕过。
 
 ### 4.4 PendingAtom 状态机
 

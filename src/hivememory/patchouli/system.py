@@ -3,8 +3,8 @@
 
 定位：话题与记忆的子系统外壳，负责装配、公共路由与启停。
 职责：
-    - 持有 PatchouliRuntime：话题运行时与话题使魔、Agent Profile 存储；中期记忆的装配保留在运行时中，
-      不调用
+    - 持有 PatchouliRuntime：话题运行时与话题使魔、启用时的短期运行时与写作使魔、Agent Profile 存储；
+      中期记忆的装配保留在运行时中，不调用
     - 提供 Patchouli 的公开路由；中期记忆与记忆加工没有装配，它们的路由背后没有实现
     - 实现 SubsystemProtocol 契约
 
@@ -19,10 +19,13 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import inspect
 import logging
+from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any
 
 from hivememory.components.bus.global_bus import GlobalSystemBus
+from hivememory.components.cancellation import join_shielded
 from hivememory.components.events.bus import NullRuntimeEventSink
 from hivememory.components.events.publisher import RuntimeEventPublisher
 from hivememory.components.scheduler.models import MaintenanceTaskSpec
@@ -60,6 +63,7 @@ class PatchouliSystem(SubsystemProtocol):
     架构:
         - PatchouliRuntime (帕秋莉运行时)
             - TopicRuntime / TopicFamiliar: 话题时间线的读写、话题命名与它们的启停
+            - ShortTermRuntime / ShortTermFamiliar: 短期库与按指定范围写进展，启用时装配
             - AgentProfileStore: Agent Profile 文件
     """
 
@@ -185,38 +189,80 @@ class PatchouliSystem(SubsystemProtocol):
         return scheduler.unregister_owner(self._MAINTENANCE_OWNER)
 
     async def start(self) -> None:
-        """开启话题运行时（根目录留有旧版本的话题日志时失败），再挂载路由。
+        """开启话题运行时（根目录留有旧版本的话题日志时失败），再打开短期库，开库结果确定之后挂载局部
+        路由与公共入口。
 
-        中期记忆没有装配：不开馆、不注册维护任务、不对账向量索引。
+        只有一个失败出口：任一步传出异常或启动被取消时，等自身的 ``stop()`` 按实际取得的资源收尾完成，
+        再传出原异常或取消，调用方无须再调用 ``stop()``。短期运行时已经隔离的开库故障不算失败，写作
+        路由绑定为拒绝。中期记忆没有装配：不开馆、不注册维护任务、不对账向量索引。
         """
-        await self.runtime.topic_runtime.start()
-
-        if not self.runtime.local_routes_registered:
-            self.runtime.mount_local_routes(self.service)
-        self._bridge.mount()
+        try:
+            await self.runtime.topic_runtime.start()
+            if self.runtime.short_term_runtime is not None:
+                await self.runtime.short_term_runtime.start()
+            if not self.runtime.local_routes_registered:
+                self.runtime.mount_local_routes(self.service)
+            self._bridge.mount()
+        except BaseException:
+            # 收尾中各步的错误已由 stop() 记下；传出的仍是最初的启动失败或取消。
+            with contextlib.suppress(Exception):
+                await self.stop()
+            raise
 
     async def stop(self) -> None:
-        """关闭话题运行时，再卸下路由。
+        """依次关闭短期运行时与话题运行时，最后卸下公共入口与局部路由。
 
-        任务进程与外部导入的收尾由系统在此之前完成。话题运行时自己决定收尾的次序：先让已接纳的接收与
-        确认处理完结果（包括调用方已经离开的），再停止并取消命名，最后等已交出的存储操作结束、关闭各
-        话题库。
+        任务进程与外部导入的收尾由系统在此之前完成。收尾在独立任务中进行，调用方反复取消也等它做完；
+        组件只启动了一部分、或已经关闭时，各步都可以安全返回。某一步失败时记下并继续其余步骤，最后
+        抛出第一个错误。短期运行时先拒绝新的写作，取消并等候在途的写作（已经开始的提交照常完成），再
+        关闭短期库。话题运行时自己决定收尾的次序：先让已接纳的接收与确认处理完结果（包括调用方已经
+        离开的），再停止并取消命名，最后等已交出的存储操作结束、关闭各话题库。
         """
+        await join_shielded(asyncio.create_task(self._shut_down()))
+
+    async def _shut_down(self) -> None:
+        # 同步的步骤调用即完成，异步的步骤交回要等待的协程。
+        steps: tuple[tuple[str, Callable[[], Awaitable[None] | None]], ...] = (
+            ("maintenance_tasks", self._unregister_maintenance),
+            ("index_reconcile", self._stop_index_reconcile),
+            ("short_term", self._close_short_term),
+            ("topics", self.runtime.topic_runtime.close),
+            ("bridge", self._bridge.unmount),
+            ("local_routes", self.runtime.unmount_local_routes),
+        )
+        failures: list[Exception] = []
+        for step, action in steps:
+            try:
+                pending = action()
+                if inspect.isawaitable(pending):
+                    await pending
+            except Exception as error:
+                logger.error(
+                    "Patchouli 停止时一步收尾失败，继续其余步骤: "
+                    "reason=patchouli_stop_step_failed, step=%s",
+                    step,
+                    exc_info=error,
+                )
+                failures.append(error)
+        if failures:
+            raise failures[0]
+
+    def _unregister_maintenance(self) -> None:
         if self._scheduler and self._maintenance_registered:
             self.unregister_maintenance_tasks(self._scheduler)
             self._maintenance_registered = False
 
-        if self._index_reconcile_task is not None:
-            self._index_reconcile_task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await self._index_reconcile_task
-            self._index_reconcile_task = None
+    async def _stop_index_reconcile(self) -> None:
+        if self._index_reconcile_task is None:
+            return
+        self._index_reconcile_task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await self._index_reconcile_task
+        self._index_reconcile_task = None
 
-        await self.runtime.topic_runtime.close()
-
-        self._bridge.unmount()
-
-        self.runtime.unmount_local_routes()
+    async def _close_short_term(self) -> None:
+        if self.runtime.short_term_runtime is not None:
+            await self.runtime.short_term_runtime.close()
 
     async def health(self) -> dict[str, Any]:
         models_ready = self.runtime.is_models_ready()

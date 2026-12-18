@@ -1,6 +1,7 @@
-"""话题日志的记录、套用函数与重放的单元测试。
+"""旧版本话题日志读取的单元测试：记录、套用函数与重放。
 
-被测对象：``memory_library.short_term.topic_log`` 中每种记录的套用函数与 ``replay_topic_log``。
+被测对象：``hivememory_lab.legacy.topic_log`` 中每种记录的套用函数与 ``replay_topic_log``；
+日志中的行按旧版本写下的样子（记录的 JSON）构造。
 保护的契约：
 - 接收一轮只追加交互记录、附件按 ``asset_id`` 幂等绑定；折叠只追加一条折叠记录，不移除交互；
   旧版本的累积摘要读回时清空它之前各条的摘要，拼接出的折叠摘要与旧版本相同；
@@ -19,7 +20,7 @@ from pydantic import ValidationError
 
 from hivememory.core.models import TopicData, TopicFold, WorkspaceAssetRef, topic_fold_summary
 from hivememory.engines.perception.models import TriggerReason
-from hivememory.memory_library.short_term.topic_log import (
+from hivememory_lab.legacy.topic_log import (
     TopicCreatedRecord,
     TopicFoldRecord,
     TopicGeneratedMemoriesRecord,
@@ -35,13 +36,17 @@ from hivememory.memory_library.short_term.topic_log import (
     apply_progress_entry,
     apply_settled,
     decode_topic_record,
-    encode_topic_record,
     replay_topic_log,
 )
 from tests.helpers.sessions import make_logical_block
 from tests.helpers.workspace import make_identity_scope
 
 _WORKSPACE = make_identity_scope(user_id="u1").workspace_identity
+
+
+def _line(record) -> bytes:
+    """旧版本写进日志的一行：记录的 JSON（不含换行）。"""
+    return record.model_dump_json().encode("utf-8")
 
 
 def _topic(interactions=(), folds=(), settled=0) -> TopicData:
@@ -324,7 +329,7 @@ class TestReplay:
             TopicSettledRecord(at=7.0, interaction_count=1),
         ]
 
-        decoded = [decode_topic_record(encode_topic_record(record)) for record in records]
+        decoded = [decode_topic_record(_line(record)) for record in records]
         topic, retired = replay_topic_log("t1", decoded)
 
         assert decoded == records
@@ -366,7 +371,7 @@ class TestReplay:
         ]
 
         topic, _ = replay_topic_log(
-            "t1", [decode_topic_record(encode_topic_record(record)) for record in records]
+            "t1", [decode_topic_record(_line(record)) for record in records]
         )
 
         assert (topic.topic_title, topic.topic_summary, topic.named) == expected
@@ -381,7 +386,7 @@ class TestReplay:
             replay_topic_log("t1", records)
 
     def test_unknown_format_version_cannot_be_decoded(self):
-        line = encode_topic_record(_created()).replace(b'"format_version":1', b'"format_version":2')
+        line = _line(_created()).replace(b'"format_version":1', b'"format_version":2')
 
         with pytest.raises(ValueError, match="format_version"):
             decode_topic_record(line)

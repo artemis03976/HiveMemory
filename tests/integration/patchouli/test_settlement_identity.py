@@ -6,8 +6,6 @@ from hivememory.config.patchouli import (
     ArtifactConfig,
     DeduplicatorConfig,
     GenerationTranscriptConfig,
-    MemoryPerceptionConfig,
-    PerceptionEngineConfig,
 )
 from hivememory.core.constants import SYSTEM_AGENT_ID
 from hivememory.core.models import (
@@ -31,16 +29,13 @@ from hivememory.engines.generation.models import (
     GenerationRequest,
     GenerationTurn,
 )
-from hivememory.engines.perception.fold_summary import RuleFoldSummaryWriter
-from hivememory.engines.perception.memory_perception_engine import MemoryPerceptionEngine
+from hivememory.engines.perception.models import TopicSettleMaterial, TriggerReason
 from hivememory.memory_library.agent_profiles import AgentProfileStore
 from hivememory.memory_library.artifacts.filesystem import FilesystemArtifactStorageAdapter
 from hivememory.memory_library.artifacts.store import ArtifactStore
 from hivememory.memory_library.library import MemoryLibrary
 from hivememory.memory_library.mid_term.sqlite_record_store import SQLiteMemoryRecordStore
 from hivememory.memory_library.mid_term.store import MidTermMemoryStore
-from hivememory.memory_library.short_term.jsonl_storage import JsonlShortTermStorage
-from hivememory.memory_library.short_term.store import ShortTermMemoryStore
 from hivememory.patchouli.contracts.local_routes import PatchouliLocalRoutes
 from hivememory.patchouli.contracts.memory_tasks import MemoryGenerationTaskStatus
 from hivememory.patchouli.control.memory_generation.controller import MemoryGenerationTaskController
@@ -50,21 +45,10 @@ from hivememory.patchouli.control.memory_generation.request_preparer import (
 )
 from hivememory.patchouli.runtime.bus import PatchouliBus
 from hivememory.patchouli.services.memory_generation import MemoryGenerationFamiliar
-from hivememory.patchouli.services.topic_working_set import TopicWorkingSet
 from tests.helpers.generation_bus import register_topic_routes
 from tests.helpers.memory import make_memory_metadata
 from tests.helpers.memory_store import InMemoryVectorIndex, open_mid_term
-from tests.helpers.sessions import make_interaction_payload
-from tests.helpers.topics import make_topic_services
-
-
-class _Clock:
-    """测试驱动的单调时钟，无需真的等话题停下。"""
-
-    value = 0.0
-
-    def __call__(self) -> float:
-        return self.value
+from tests.helpers.sessions import make_logical_block, make_topic_data
 
 
 class _Extractor:
@@ -151,10 +135,10 @@ async def test_settle_skips_restricted_dedup_but_write_keeps_actor_visibility(
 
 
 @pytest.mark.asyncio
-async def test_settle_scan_persists_public_memory_without_merging_similar_private(
+async def test_settlement_persists_public_memory_without_merging_similar_private(
     tmp_path,
 ) -> None:
-    """话题停下后的完整沉淀链必须新建 PUBLIC，既有高相似 PRIVATE 内容保持不变。"""
+    """话题交出沉淀材料之后的完整生成链必须新建 PUBLIC，既有高相似 PRIVATE 内容保持不变。"""
     belong_to = WorkspaceIdentity(
         owner_user_id="owner-1", workspace_key="main_workspace", workspace_id="main_workspace"
     )
@@ -174,7 +158,11 @@ async def test_settle_scan_persists_public_memory_without_merging_similar_privat
     await records.initialize()
     mid_term = MidTermMemoryStore(records, InMemoryVectorIndex())
     await mid_term.upsert(private)
-    store = ShortTermMemoryStore(JsonlShortTermStorage(tmp_path / "topics"))
+    topic = make_topic_data(
+        workspace_identity=belong_to,
+        topic_id="idle-topic",
+        turns=(make_logical_block("question", "answer", identity=from_actor),),
+    )
     artifacts = ArtifactStore(
         FilesystemArtifactStorageAdapter(root_dir=str(tmp_path / "artifacts"))
     )
@@ -184,11 +172,7 @@ async def test_settle_scan_persists_public_memory_without_merging_similar_privat
         artifact_store=artifacts,
     )
     bus = PatchouliBus()
-    # 与组合根相同：一次性生成、提取器开着，准备请求的组件要折叠，感知引擎持有折叠摘要的写作者。
-    perception_engine = MemoryPerceptionEngine(
-        PerceptionEngineConfig(fold_token_threshold=999999),
-        fold_summary_writer=RuleFoldSummaryWriter(),
-    )
+    # 一次性生成、提取器开着，准备请求的组件请求折叠；话题一侧是表替身，不折叠。
     coordinator = MemoryGenerationCoordinator(bus=bus, recent_block_limit=5)
     controller = MemoryGenerationTaskController(
         bus=bus,
@@ -211,25 +195,18 @@ async def test_settle_scan_persists_public_memory_without_merging_similar_privat
     bus.register(PatchouliLocalRoutes.GENERATION_SUBMIT_SETTLEMENT, coordinator.submit_settlement)
     bus.register(PatchouliLocalRoutes.MEMORY_TASK_SUBMIT_GENERATION, controller.submit_generation)
     bus.register(PatchouliLocalRoutes.GENERATION_EXECUTE_SPEC, generation.execute)
-    register_topic_routes(bus, store, engine=perception_engine)
-    clock = _Clock()
-    perception = make_topic_services(
-        engine=perception_engine,
-        store=store,
-        working_set=TopicWorkingSet(clock=clock),
-        bus=bus,
-        config=MemoryPerceptionConfig(settle_after_seconds=5),
-    ).perception
+    register_topic_routes(bus, {topic.topic_id: topic})
     await controller.start()
     try:
-        topic_id = await perception.receive_interaction(
-            make_interaction_payload("question", "answer"),
+        material = TopicSettleMaterial.from_topic_data(
+            topic,
             belong_to=belong_to,
-            from_actor=from_actor,
-            interaction_id="idle-interaction",
+            reason=TriggerReason.IDLE_TIMEOUT,
+            retires_topic=False,
+            settled_until=0,
         )
-        clock.value = 6
-        assert await perception.scan_topics_once() == [topic_id]
+        assert material is not None
+        await coordinator.submit_settlement(material)
         (task,) = await controller.list_tasks()
         completed = await controller.wait_task(task.task_id, timeout=2)
 

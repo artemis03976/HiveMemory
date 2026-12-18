@@ -4,9 +4,6 @@ status: draft
 owner: patchouli
 scope: ordered-short-to-mid-term-settlement
 code_paths:
-  - src/hivememory/patchouli/services/perception.py
-  - src/hivememory/patchouli/services/topic_maintenance.py
-  - src/hivememory/patchouli/services/topic_lifecycle.py
   - src/hivememory/engines/perception/models.py
   - src/hivememory/patchouli/control/memory_generation/queue.py
   - src/hivememory/patchouli/control/memory_generation/coordinator.py
@@ -21,7 +18,7 @@ last_reviewed: 2026-12-17
 
 ## 今天会发生什么
 
-开发线上的[话题系统](../patchouli/README.md#34-话题时间线上的交互归属与话题池)独立接收交互，进展写作和中期生成没有装配。旧[话题扫描](../../src/hivememory/patchouli/services/perception.py)启动写进展的后台任务后，直接判断是否沉淀。即使写进展的阈值更低，一次大交互也能同时触发两者。日常实例中有个话题在 13:49:38 已捕获 13 轮原文，唯一一条覆盖这 13 轮的进展到 13:49:54 才写成。馆长这次拿不到那条目录，后来写成也不会改变已冻结的输入。
+开发线上的[话题系统](../patchouli/README.md#34-话题时间线上的交互归属与话题池)独立接收交互，进展写作和中期生成没有装配。旧话题扫描（`patchouli/services/perception.py`，删除前最后版本见 `0d304b3f`）启动写进展的后台任务后，直接判断是否沉淀。即使写进展的阈值更低，一次大交互也能同时触发两者。日常实例中有个话题在 13:49:38 已捕获 13 轮原文，唯一一条覆盖这 13 轮的进展到 13:49:54 才写成。馆长这次拿不到那条目录，后来写成也不会改变已冻结的输入。
 
 [进展写入](../architecture/short-term-memory.md#43-写进展记录)失败后通常要等新交互才再试。旧[生成队列](../../src/hivememory/patchouli/control/memory_generation/queue.py)能让同一话题的多次沉淀依次执行，[生成控制器](../../src/hivememory/patchouli/control/memory_generation/controller.py)在沉淀失败或用户取消后也会记下沉淀进度。队列顺序和任务终态都不能证明对应进展已经写成。
 

@@ -7,9 +7,7 @@ scope: short-term-memory-work-continuity-progress-and-delivery
 code_paths:
   - src/hivememory/core/models/topic.py
   - src/hivememory/memory_library/short_term/store.py
-  - src/hivememory/memory_library/short_term/topic_log.py
-  - src/hivememory/patchouli/services/perception.py
-  - src/hivememory/patchouli/services/topic_maintenance.py
+  - src/hivememory_lab/legacy/topic_log.py
   - src/hivememory/engines/perception/
   - src/hivememory/engines/generation/librarian.py
   - src/hivememory/i18n/prompts.py

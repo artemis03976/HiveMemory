@@ -1,21 +1,28 @@
 """PatchouliRuntime 的声明式局部路由绑定。
 
-只挂载运行时实际装配了的能力：话题、Agent Profile 的解析与存储可用性。中期记忆
-与记忆生成的绑定保留在 :func:`build_memory_route_bindings`，它们没有装配时不挂载。
+只挂载运行时实际装配了的能力：话题、短期记忆写作、Agent Profile 的解析与存储可用性。短期记忆写作的
+路由在启动成功的实例上始终挂载，绑定在开库之后按实际情况选择（:func:`build_short_term_route_bindings`）。
+中期记忆与记忆生成的绑定保留在 :func:`build_memory_route_bindings`，它们没有装配时不挂载。
 """
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING
 
 from hivememory.components.bus.binding import RouteBinding
-from hivememory.core.models import AgentProfile
+from hivememory.core.errors import ResourceUnavailableError
+from hivememory.core.models import AgentProfile, ProgressEntry, WorkspaceIdentity
 from hivememory.patchouli.contracts.local_routes import PatchouliLocalRoutes
 from hivememory.patchouli.services.agent_profiles import resolve_agent_profile
+from hivememory.patchouli.services.short_term import ShortTermFamiliar
 
 if TYPE_CHECKING:
     from hivememory.patchouli.runtime.core import PatchouliRuntime
     from hivememory.patchouli.service import PatchouliService
+
+# 写进展的处理函数：与路由声明同形。
+type _WriteProgressEntry = Callable[..., Awaitable[ProgressEntry]]
 
 
 def build_patchouli_route_bindings(
@@ -42,7 +49,47 @@ def build_patchouli_route_bindings(
         RouteBinding.of(PatchouliLocalRoutes.TOPIC_LIST_WORKSPACES, topics.list_workspaces),
         RouteBinding.of(PatchouliLocalRoutes.TOPIC_LIST_OVERVIEWS, topics.list_topic_overviews),
         RouteBinding.of(PatchouliLocalRoutes.TOPIC_READ_INTERACTIONS, topics.read_interactions),
+        *build_short_term_route_bindings(runtime),
     )
+
+
+def build_short_term_route_bindings(runtime: PatchouliRuntime) -> tuple[RouteBinding, ...]:
+    """短期记忆写作的局部路由绑定，在短期库的开库结果确定之后构建。
+
+    写进展一旦成功返回，就承诺条目已经写成，所以不能写时不以空结果代替，而是绑定按原因拒绝的函数：
+    没有装配短期记忆（``short_term_disabled``）、短期库没有打开（``short_term_storage_unavailable``）、
+    没有写作者（``short_term_writer_unavailable``），依次判断。都可用时才构造写作使魔并绑定它的方法。
+    """
+    short_term = runtime.short_term_runtime
+    write: _WriteProgressEntry
+    if short_term is None:
+        write = _rejected_writing("short_term_disabled")
+    elif not short_term.opened:
+        write = _rejected_writing("short_term_storage_unavailable")
+    elif runtime.topic_writer is None:
+        write = _rejected_writing("short_term_writer_unavailable")
+    else:
+        write = ShortTermFamiliar(
+            runtime=short_term,
+            store=short_term.store,
+            topic_writer=runtime.topic_writer,
+            bus=runtime.local_bus,
+        ).write_progress_entry
+    return (RouteBinding.of(PatchouliLocalRoutes.SHORT_TERM_WRITE_PROGRESS_ENTRY, write),)
+
+
+def _rejected_writing(reason: str) -> _WriteProgressEntry:
+    """按原因拒绝写进展的处理函数：签名与标注同路由声明，倒序范围与写作使魔一样先报 ``ValueError``，
+    合法请求只以 ``ResourceUnavailableError`` 拒绝，不取材、不调用模型、不写库。"""
+
+    async def write_progress_entry(
+        topic_id: str, first_position: int, last_position: int, *, belong_to: WorkspaceIdentity
+    ) -> ProgressEntry:
+        if last_position < first_position:
+            raise ValueError("progress range must not be empty")
+        raise ResourceUnavailableError(details={"resource": "short_term", "reason": reason})
+
+    return write_progress_entry
 
 
 def build_memory_route_bindings(runtime: PatchouliRuntime) -> tuple[RouteBinding, ...]:
@@ -142,4 +189,9 @@ def build_memory_route_bindings(runtime: PatchouliRuntime) -> tuple[RouteBinding
     )
 
 
-__all__ = ["RouteBinding", "build_memory_route_bindings", "build_patchouli_route_bindings"]
+__all__ = [
+    "RouteBinding",
+    "build_memory_route_bindings",
+    "build_patchouli_route_bindings",
+    "build_short_term_route_bindings",
+]

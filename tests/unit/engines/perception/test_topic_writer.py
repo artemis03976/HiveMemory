@@ -1,9 +1,9 @@
-"""TopicWriter 的单元测试：写进展记录一条与为话题命名的模型输入与输出校验。
+"""TopicWriter 的单元测试：写一条进展与为话题命名的模型输入与输出校验。
 
 被测对象：``engines.perception.topic_writer.TopicWriter``，模型是边界外的替身。
 保护的契约：
-- 写进展记录的输入是旧进展记录与还没整理的交互原文，每一轮标上它在话题中的轮次号；提示词只有
-  一份：第一条没有旧进展记录时，那一节写“暂无”；
+- 写一条进展的输入是已有进展的正文与指定的整轮原文，每一轮标上它在话题时间线上的位置，未完成的
+  轮次在轮首注明；提示词只有一份：还没有进展时，那一节写“暂无”；
 - 命名的材料是话题最先 3 轮，每轮只给用户消息与这一轮的回复，各截到 2,000 个字符（回复从最后一条
   助手正文开始往前取），不渲染工具调用；交回的标题截到 50 个字符、摘要截到 200 个字符；截掉了内容
   的地方都写上截断提示；
@@ -15,12 +15,12 @@ import asyncio
 import pytest
 
 from hivememory.config.patchouli import GenerationTranscriptConfig
-from hivememory.core.models import TopicProgressEntry, TurnEvent
+from hivememory.core.models import ProgressEntry, TopicInteraction, TurnEvent
 from hivememory.engines.perception.topic_writer import TopicWriter
 from hivememory.i18n import get_progress_record_prompt_text, get_topic_naming_prompt_text
 from hivememory.utils.json_parser import JSONParseError
 from tests.helpers.llm import DEFAULT_LLM_PARAMS, CallbackLLMService, ScriptedLLMService
-from tests.helpers.sessions import make_logical_block, text_turn_events
+from tests.helpers.sessions import make_interaction, text_turn_events
 
 
 def _writer(llm, *, timeout_seconds: float = 60) -> TopicWriter:
@@ -32,14 +32,26 @@ def _writer(llm, *, timeout_seconds: float = 60) -> TopicWriter:
     )
 
 
-def _entry(text: str, covered_until: int) -> TopicProgressEntry:
-    return TopicProgressEntry(
+def _entry(entry_number: int, text: str, first: int, last: int) -> ProgressEntry:
+    return ProgressEntry(
+        topic_id="t1",
+        entry_number=entry_number,
         text=text,
-        from_turn_id="t-from",
-        to_turn_id="t-to",
-        to_event_seq=1,
-        covered_until=covered_until,
         written_at=1.0,
+        first_position=first,
+        last_position=last,
+        from_interaction_id=f"i-{first}",
+        to_interaction_id=f"i-{last}",
+        to_event_seq=1,
+    )
+
+
+def _turn(position: int, user_message: str, reply: str, **fields) -> TopicInteraction:
+    return TopicInteraction(
+        topic_id="t1",
+        position=position,
+        received_at=float(position),
+        interaction=make_interaction(f"i-{position}", user_message, reply, **fields),
     )
 
 
@@ -47,16 +59,16 @@ def _entry(text: str, covered_until: int) -> TopicProgressEntry:
 
 
 @pytest.mark.asyncio
-async def test_input_is_the_previous_record_and_the_unrecorded_turns_with_their_numbers():
-    """旧进展记录逐条列出；新交互从话题中的轮次号接着编号，未完成的轮次在轮首注明。"""
+async def test_input_is_the_previous_entries_and_the_given_turns_numbered_by_position():
+    """已有进展逐条列出；指定的各轮以时间线上的位置编号，未完成的轮次在轮首注明。"""
     llm = ScriptedLLMService('{"entry": "  定下了发布顺序  "}')
-    blocks = [
-        make_logical_block("先发 staging 吗", "先发 staging"),
-        make_logical_block("那就这样", "好", outcome="cancelled"),
+    turns = [
+        _turn(9, "先发 staging 吗", "先发 staging"),
+        _turn(10, "那就这样", "好", outcome="cancelled"),
     ]
 
     text = await _writer(llm).write_progress_entry(
-        [_entry("讨论了发布流程", 2)], blocks, first_turn_number=3
+        [_entry(1, "开始评测", 1, 3), _entry(2, "讨论了发布流程", 4, 8)], turns
     )
 
     assert text == "定下了发布顺序"
@@ -65,9 +77,9 @@ async def test_input_is_the_previous_record_and_the_unrecorded_turns_with_their_
     system, user = (message["content"] for message in call.messages)
     assert system == get_progress_record_prompt_text("system_prompt")
     assert user == (
-        "[旧进展记录]\n- 讨论了发布流程\n\n[新交互记录原文]\n"
-        "[Turn 3]\n[User]: 先发 staging 吗\n[Assistant]: 先发 staging\n\n"
-        "[Turn 4]\n[Outcome: cancelled] This turn did not complete normally.\n"
+        "[旧进展记录]\n- 开始评测\n\n- 讨论了发布流程\n\n[新交互记录原文]\n"
+        "[Turn 9]\n[User]: 先发 staging 吗\n[Assistant]: 先发 staging\n\n"
+        "[Turn 10]\n[Outcome: cancelled] This turn did not complete normally.\n"
         "[User]: 那就这样\n[Assistant]: 好"
     )
 
@@ -77,9 +89,7 @@ async def test_first_entry_writes_none_for_the_previous_record():
     """还没有写过一条：提示词不变，旧进展记录一节写“暂无”。"""
     llm = ScriptedLLMService('{"entry": "开始讨论发布流程"}')
 
-    await _writer(llm).write_progress_entry(
-        [], [make_logical_block("怎么发布", "分两步")], first_turn_number=1
-    )
+    await _writer(llm).write_progress_entry([], [_turn(1, "怎么发布", "分两步")])
 
     system, user = (message["content"] for message in llm.calls[0].messages)
     assert system == get_progress_record_prompt_text("system_prompt")
@@ -150,7 +160,7 @@ async def test_long_title_and_summary_are_clipped():
 
 
 def _write_entry(writer: TopicWriter):
-    return writer.write_progress_entry([], [make_logical_block("q", "a")], first_turn_number=1)
+    return writer.write_progress_entry([], [_turn(1, "q", "a")])
 
 
 def _write_name(writer: TopicWriter):

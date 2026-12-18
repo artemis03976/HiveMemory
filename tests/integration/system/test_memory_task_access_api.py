@@ -22,8 +22,6 @@ from hivememory.memory_library.agent_profiles import AgentProfileStore
 from hivememory.memory_library.library import MemoryLibrary
 from hivememory.memory_library.mid_term.sqlite_record_store import SQLiteMemoryRecordStore
 from hivememory.memory_library.mid_term.store import MidTermMemoryStore
-from hivememory.memory_library.short_term.jsonl_storage import JsonlShortTermStorage
-from hivememory.memory_library.short_term.store import ShortTermMemoryStore
 from hivememory.patchouli.application.memory_task_management_service import (
     MemoryTaskManagementService,
 )
@@ -140,9 +138,7 @@ def task_api_stack(tmp_path) -> Iterator[_TaskApiStack]:
         bus=local_bus, request_preparer=make_request_preparer(local_bus)
     )
     local_bus.register(PatchouliLocalRoutes.GENERATION_EXECUTE_SPEC, generation.execute)
-    register_topic_routes(
-        local_bus, ShortTermMemoryStore(JsonlShortTermStorage(tmp_path / "topics"))
-    )
+    register_topic_routes(local_bus, {})
     local_bus.register(PatchouliLocalRoutes.MEMORY_TASK_LIST, controller.list_tasks)
     local_bus.register(PatchouliLocalRoutes.MEMORY_TASK_GET, controller.get_task)
     local_bus.register(PatchouliLocalRoutes.MEMORY_TASK_CANCEL, controller.cancel_task)

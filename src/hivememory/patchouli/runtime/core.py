@@ -3,14 +3,15 @@
 
 定位：记忆域 Runtime 宿主 与 State Manager (状态管理器)
 职责：
-    - 装配话题系统（话题运行时与话题使魔）与 Agent Profile 存储
+    - 装配话题系统（话题运行时与话题使魔）、启用时的短期运行时与 Agent Profile 存储；话题命名与短期
+      记忆写进展共用一个话题写作者，写作使魔在开库之后随局部路由绑定构造
     - 管理 Retrieval/Generation/Lifecycle 使魔与生成协调器
     - 基础设施初始化（存储、Reranker），持有组合根注入的 Librarian LLM
     - 引擎构建（Generation、Lifecycle、Retrieval）
     - 持有 Patchouli local bus 与内部能力路由
     - 提供模型预热与空闲卸载、health、shutdown drain 等运行时能力
 
-构造时只装配话题系统与 Agent Profile 存储，不调用中期记忆与记忆生成的装配
+构造时只装配话题系统、短期记忆与 Agent Profile 存储，不调用中期记忆与记忆生成的装配
 （``_init_infrastructure``、``_build_engines``、``_register_services``）：存储、模型、书库、使魔与
 生成任务控制都不创建，相应的内部路由没有挂载。
 
@@ -51,6 +52,7 @@ from hivememory.config.patchouli import LLMSummaryWriterConfig, PatchouliConfig
 from hivememory.config.shared import SharedConfig
 from hivememory.infrastructure.model_service import ModelLoadState
 from hivememory.memory_library.agent_profiles import AgentProfileStore
+from hivememory.memory_library.short_term import SQLiteShortTermStorage
 from hivememory.patchouli.control.memory_change_publisher import MemoryChangePublisher
 from hivememory.patchouli.control.memory_generation.saved_work import (
     RestoredWorkReport,
@@ -69,9 +71,11 @@ from hivememory.patchouli.runtime.shutdown_drain import (
     summarize_shutdown_drain_result,
 )
 from hivememory.patchouli.services.topics import TopicFamiliar
+from hivememory.patchouli.short_term.runtime import ShortTermRuntime
 from hivememory.patchouli.topics.runtime import TopicRuntime
 
 if TYPE_CHECKING:
+    from hivememory.engines.perception.topic_writer import TopicWriter
     from hivememory.infrastructure.llm.base import BaseLLMService, LLMRequestParams
     from hivememory.infrastructure.model_service import SingletonModelService
     from hivememory.infrastructure.rerank import FastEmbedRerankerService
@@ -83,6 +87,9 @@ if TYPE_CHECKING:
     from hivememory.patchouli.services.retrieval import RetrievalFamiliar
 
 logger = logging.getLogger(__name__)
+
+# 折叠摘要不用模型时话题写作者一次调用的时限（秒），与用模型写折叠摘要时的缺省相同。
+_TOPIC_WRITER_TIMEOUT_SECONDS = 60.0
 
 
 class _PatchouliServices(TypedDict, total=False):
@@ -151,15 +158,22 @@ class PatchouliRuntime:
 
         self.agent_profiles = AgentProfileStore(Path(patchouli_config.agent_profiles.root_dir))
 
+        # 话题命名与短期记忆写进展共用一个无状态的话题写作者，没有配置模型时为 None。
+        self.topic_writer: TopicWriter | None = self._build_topic_writer()
+
         # 话题系统：话题运行时以一个话题线程执行全部 Workspace 的话题读写，并管理命名与启停；
         # 话题使魔只持有运行时，经本地路由提供话题用例。
         self.topic_runtime = TopicRuntime(
             self.topic_dir,
             pool_capacity=self._patchouli_config.perception.max_resident_topics,
-            topic_writer=self._build_topic_writer(),
+            topic_writer=self.topic_writer,
             runtime_events=self._runtime_events,
         )
         self.topics = TopicFamiliar(runtime=self.topic_runtime, runtime_events=self._runtime_events)
+
+        # 短期记忆：启用时为整个实例装配一个短期运行时，停用时不构造短期存储与运行时。写作路由的
+        # 绑定在开库之后按实际情况选择。
+        self.short_term_runtime = self._build_short_term_runtime()
 
         logger.info("PatchouliRuntime 帕秋莉运行时初始化完成")
 
@@ -333,6 +347,11 @@ class PatchouliRuntime:
         return Path(self._patchouli_config.perception.topic_dir)
 
     @property
+    def short_term_path(self) -> Path:
+        """短期库的数据库文件；相对路径按工作目录（数据根）解析。"""
+        return Path(self._patchouli_config.short_term.db_path)
+
+    @property
     def record_store_path(self) -> Path:
         """中期记忆记录系统的数据库文件；相对路径按工作目录（数据根）解析。"""
         return Path(self._patchouli_config.record_store.db_path)
@@ -483,25 +502,34 @@ class PatchouliRuntime:
         return RetrievalEngine(retriever=retriever, reranker=reranker, config=config)
 
     def _build_topic_writer(self):
-        """[私有构建器] 给话题命名的话题写作者；折叠摘要不用模型、或没有配置模型时为 None。
+        """[私有构建器] 话题命名与短期记忆写进展共用的话题写作者；没有配置模型时为 None。
 
-        与用模型写的折叠摘要用同一个模型与时限。
+        用组合根注入的模型，与折叠摘要的写法无关。时限取用模型写折叠摘要时配置的时限，选择按规则写
+        时取同样的缺省值。
         """
         from hivememory.engines.perception import TopicWriter
 
-        summary_writer = self._patchouli_config.perception.engine.summary_writer
-        if (
-            not isinstance(summary_writer, LLMSummaryWriterConfig)
-            or self._llm_service is None
-            or self._llm_params is None
-        ):
+        if self._llm_service is None or self._llm_params is None:
             return None
+        summary_writer = self._patchouli_config.perception.engine.summary_writer
+        timeout_seconds = (
+            summary_writer.summary_timeout_seconds
+            if isinstance(summary_writer, LLMSummaryWriterConfig)
+            else _TOPIC_WRITER_TIMEOUT_SECONDS
+        )
         return TopicWriter(
             self._llm_service,
             self._llm_params,
-            timeout_seconds=summary_writer.summary_timeout_seconds,
+            timeout_seconds=timeout_seconds,
             transcript_config=self._patchouli_config.generation.transcript,
         )
+
+    def _build_short_term_runtime(self) -> ShortTermRuntime | None:
+        """[私有构建器] 启用短期记忆时的短期运行时，库在 ``short_term_path``；停用时为 None，
+        不创建库文件。"""
+        if not self._patchouli_config.short_term.enabled:
+            return None
+        return ShortTermRuntime(SQLiteShortTermStorage(self.short_term_path))
 
     def _build_generation_engine(self):
         """[私有构建器] 组装 Generation 引擎"""

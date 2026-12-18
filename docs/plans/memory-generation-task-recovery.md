@@ -9,8 +9,6 @@ code_paths:
   - src/hivememory/patchouli/control/memory_generation/controller.py
   - src/hivememory/patchouli/control/memory_generation/saved_work.py
   - src/hivememory/patchouli/control/memory_generation/queue.py
-  - src/hivememory/patchouli/services/topic_working_set.py
-  - src/hivememory/patchouli/services/topic_lifecycle.py
   - src/hivememory/patchouli/services/memory_generation.py
   - tests/integration/patchouli/test_memory_generation_pipeline.py
 last_reviewed: 2026-12-14
@@ -20,7 +18,7 @@ last_reviewed: 2026-12-14
 
 **重启后，Patchouli 能分清哪些生成任务已经接纳、哪些已经提交、哪些仍需按原范围继续。** 仅凭话题收到的交互和上次完成的位置，无法还原每次交给生成队列的工作。
 
-[正常关闭时](../patchouli/generation.md#62-提交阶段关闭时保存与启动时继续)，控制器等已开始的提交完成，保存尚未提交的 WRITE、UPDATE 和 MERGE。未完成的 SETTLE 由话题扫描或[退役话题的恢复](../../src/hivememory/patchouli/services/topic_lifecycle.py)重新发起。[在途位置](../../src/hivememory/patchouli/services/topic_working_set.py)只在进程内记下最远的一轮。[保存文件](../../src/hivememory/patchouli/control/memory_generation/saved_work.py)先删除再逐项接纳，恢复途中崩溃还可能丢失工作。
+[正常关闭时](../patchouli/generation.md#62-提交阶段关闭时保存与启动时继续)，控制器等已开始的提交完成，保存尚未提交的 WRITE、UPDATE 和 MERGE。未完成的 SETTLE 由话题扫描或退役话题的恢复（`patchouli/services/topic_lifecycle.py`，删除前最后版本见 `0d304b3f`）重新发起。在途位置（`patchouli/services/topic_working_set.py`，删除前最后版本见 `0d304b3f`）只在进程内记下最远的一轮。[保存文件](../../src/hivememory/patchouli/control/memory_generation/saved_work.py)先删除再逐项接纳，恢复途中崩溃还可能丢失工作。
 
 ## 两次交接怎样恢复
 

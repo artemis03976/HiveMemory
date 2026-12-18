@@ -3,14 +3,12 @@ title: 进展记录的时空划批与输入预算
 status: draft
 owner: patchouli
 scope: short-term-memory-batching
-depends_on:
-  - docs/plans/short-term-memory-store-and-runtime.md
+depends_on: []
 code_paths:
   - src/hivememory/engines/perception/models.py
   - src/hivememory/engines/perception/memory_perception_engine.py
   - src/hivememory/engines/perception/material.py
   - src/hivememory/engines/perception/topic_writer.py
-  - src/hivememory/patchouli/services/topic_maintenance.py
   - src/hivememory/config/patchouli.py
   - src/hivememory/system/assembler.py
   - src/hivememory/system/model_registry.py
@@ -20,7 +18,7 @@ code_paths:
 related_contracts:
   - docs/architecture/short-term-memory.md
   - docs/patchouli/README.md
-last_reviewed: 2026-12-17
+last_reviewed: 2026-12-18
 ---
 
 # 进展记录的时空划批与输入预算
@@ -33,7 +31,7 @@ last_reviewed: 2026-12-17
 
 ## 2. 为什么现有阈值不能直接当作输入上限
 
-按 2026-12-17 的开发分支提交 `666f83fb` 核对。旧[触发判断](../../src/hivememory/engines/perception/models.py)看未整理部分的总量和停顿时长，超过任一阈值就推进。[旧进展维护](../../src/hivememory/patchouli/services/topic_maintenance.py)写到开始时已收到的末轮。若一次检查前积压了几倍于阈值的材料，判断结果仍只说明需要写。
+按 2026-12-17 的开发分支提交 `666f83fb` 核对。旧[触发判断](../../src/hivememory/engines/perception/models.py)看未整理部分的总量和停顿时长，超过任一阈值就推进。旧进展维护（`patchouli/services/topic_maintenance.py`，删除前最后版本见 `0d304b3f`）写到开始时已收到的末轮。若一次检查前积压了几倍于阈值的材料，判断结果仍只说明需要写。
 
 [随附配置](../../configs/config.yaml)里的两个 32,768 含义不同。`progress_record_after_tokens` 衡量积累了多少新材料，`patchouli.llm.max_tokens` 限制一次调用的输出。[TopicWriter](../../src/hivememory/engines/perception/topic_writer.py) 的实际输入还有系统提示词、模板、已有进展、轮号和结局。同一段材料在第 3 条进展和第 30 条进展中可能需要不同的输入空间。
 

@@ -5,7 +5,6 @@ owner: project
 scope: tell-the-user-which-memories-a-topic-already-generated-before-discarding-it
 code_paths:
   - src/hivememory/core/models/topic.py
-  - src/hivememory/patchouli/services/perception.py
   - src/hivememory/server/models/topic.py
   - frontend/src/components/memory/TopicPool.tsx
   - frontend/src/services/topicApi.ts

@@ -19,9 +19,9 @@ from hivememory.memory_library.models import (
     StorageHealthReport,
 )
 from hivememory.memory_library.short_term import (
-    JsonlShortTermStorage,
     ShortTermMemoryStore,
     ShortTermStoragePort,
+    SQLiteShortTermStorage,
 )
 
 __all__ = [
@@ -40,7 +40,7 @@ __all__ = [
     "MemoryLibrary",
     "LibraryStorage",
     "build_memory_library",
-    "JsonlShortTermStorage",
+    "SQLiteShortTermStorage",
     "QdrantVectorIndex",
     "SQLiteMemoryRecordStore",
     "FilesystemArtifactStorageAdapter",

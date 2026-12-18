@@ -23,7 +23,6 @@ code_paths:
   - src/hivememory/workspace/capability/root/interaction.py
   - src/hivememory/patchouli/application/interaction_submission_service.py
   - src/hivememory/memory_library/topics/store.py
-  - src/hivememory/patchouli/services/perception.py
   - src/hivememory/patchouli/services/memory_generation.py
   - src/hivememory/core/models/workspace_asset.py
   - src/hivememory/core/protocol/models.py
@@ -41,7 +40,7 @@ related_docs:
   - docs/patchouli/artifacts.md
 related_plans:
   - docs/archive/plans/v0.6.2-w1-chat-attachments.md
-last_reviewed: 2026-12-17
+last_reviewed: 2026-12-18
 ---
 
 # Chat 附件链路
@@ -72,8 +71,8 @@ Chat 请求 attachments（bound ref + 可选版本摘要）
   -> root API 提交交互 -> Patchouli 公开提交路由原样提交
   -> 随 Interaction 原样写进话题时间线
 
-装配感知与记忆生成时（开发线上的版本不装配）：
-  -> Perception apply：TopicAssetBinding（按 asset_id 幂等）
+上一个基线中（开发线上没有这条链路）：
+  -> 感知写入一轮之后：TopicAssetBinding（按 asset_id 幂等）
   -> Topic settlement：Materialization task 携带 bindings
   -> Memory CREATE/UPDATE 时：按 binding.asset_ref acquire -> DocumentArtifact -> release
 ```
@@ -148,7 +147,7 @@ lease 登记在任务进程的工作集（`ProcessWorkingSet`）中，生命周�
 
 任务进程封口交互记录时，把 `AttachmentCompileResult.used_attachments` 这份有序的实际使用引用快照写入 `InteractionPayload.used_attachments`，经 root API 的提交交互原样提交。root API 把它连同事件组成一份不可变的 `Interaction`，原样写进话题时间线：重发时时间线按交互标识比较整份交互，使用引用不同即为冲突，已经收下的引用不会被替换；写入不回查原始选择、asset 列表或当前 UI 状态。封口函数由任务进程与 Import Bus 共用；Import Bus 导入的外部交互不携带附件，`used_attachments` 为空，不建立 binding。
 
-开发线上的版本不装配感知与记忆生成（[Patchouli](../patchouli/README.md)）：使用引用只随交互原文保存在话题时间线，不建立 `TopicAssetBinding`，也不做第 7 节的 promotion。装配感知时，它在 Interaction 成功 apply 的同一 Topic 快照更新中，把去重后的 `(asset_id, asset_ref)` 写入 `TopicAssetBinding`（按 `asset_id` 幂等，保留首次绑定时间语义）。编译跳过、预算未保留、admission/apply 失败与取消均不建立 binding；上传和解析本身同样不产生 binding。正文与 lease 不进入长期载荷。
+开发线上的版本不装配记忆生成（[Patchouli](../patchouli/README.md)）：使用引用只随交互原文保存在话题时间线，不建立 `TopicAssetBinding`，也不做第 7 节的 promotion。上一个基线中，感知在 Interaction 成功 apply 的同一 Topic 快照更新中，把去重后的 `(asset_id, asset_ref)` 写入 `TopicAssetBinding`（按 `asset_id` 幂等，保留首次绑定时间语义）；这段编排已随旧的短期链路删除，话题系统没有接手。编译跳过、预算未保留、admission/apply 失败与取消均不建立 binding；上传和解析本身同样不产生 binding。正文与 lease 不进入长期载荷。
 
 ## 7. Settlement 与 Artifact promotion
 
@@ -172,7 +171,7 @@ ref 已 remove、Store 已关闭或写入失败时跳过该 binding 的 promotio
 - 上传路由与应用服务：[`server/routers/workspace_assets.py`](../../src/hivememory/server/routers/workspace_assets.py)、[`workspace/capability/root/assets.py`](../../src/hivememory/workspace/capability/root/assets.py)、[`server/models/workspace_asset.py`](../../src/hivememory/server/models/workspace_asset.py)；
 - 接收、解析交接与公共串行门：[`upload.py`](../../src/hivememory/workspace/assets/upload.py)、[`parse_service.py`](../../src/hivememory/workspace/assets/parse_service.py)、[`components/serial_gate.py`](../../src/hivememory/components/serial_gate.py)；确定性 parser、结果模型与受控错误同属 [`infrastructure/attachments/`](../../src/hivememory/infrastructure/attachments/)；
 - Chat 选择、租借与编译：[`workspace/process/allocation.py`](../../src/hivememory/workspace/process/allocation.py)、[`workspace/process/runner.py`](../../src/hivememory/workspace/process/runner.py)（租借随进程关闭释放）、[`workspace/process/working_set.py`](../../src/hivememory/workspace/process/working_set.py)、[`engines/attachment_compiler/`](../../src/hivememory/engines/attachment_compiler/)；封口写入快照：任务进程调用与 Import Bus 共用的封口函数 [`core/protocol/sealing.py`](../../src/hivememory/core/protocol/sealing.py)；原样提交：root API 的提交交互 [`workspace/capability/root/interaction.py`](../../src/hivememory/workspace/capability/root/interaction.py) 与 Patchouli 的提交服务 [`patchouli/application/interaction_submission_service.py`](../../src/hivememory/patchouli/application/interaction_submission_service.py)；
-- 随原文写进话题时间线：[`memory_library/topics/store.py`](../../src/hivememory/memory_library/topics/store.py)；binding 投影与 promotion：[`patchouli/services/perception.py`](../../src/hivememory/patchouli/services/perception.py)、[`memory_library/short_term/topic_log.py`](../../src/hivememory/memory_library/short_term/topic_log.py)、[`patchouli/services/memory_generation.py`](../../src/hivememory/patchouli/services/memory_generation.py)；
+- 随原文写进话题时间线：[`memory_library/topics/store.py`](../../src/hivememory/memory_library/topics/store.py)；binding 的模型：[`core/models/workspace_asset.py`](../../src/hivememory/core/models/workspace_asset.py)（`TopicAssetBinding`）；promotion（保留、不装配）：[`patchouli/services/memory_generation.py`](../../src/hivememory/patchouli/services/memory_generation.py)；
 - 配置：[`config/attachments.py`](../../src/hivememory/config/attachments.py)（`AttachmentParserConfig` / `AttachmentCompilerConfig`）。
 
 前端：

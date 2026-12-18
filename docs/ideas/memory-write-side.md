@@ -7,9 +7,6 @@ scope: memory-write-paths-from-interactions-and-explicit-intents-to-knowledge
 code_paths:
   - src/hivememory/memory_library/topics/
   - src/hivememory/engines/perception/models.py
-  - src/hivememory/patchouli/services/perception.py
-  - src/hivememory/patchouli/services/topic_maintenance.py
-  - src/hivememory/patchouli/services/topic_lifecycle.py
   - src/hivememory/patchouli/control/memory_generation/coordinator.py
   - src/hivememory/patchouli/control/memory_generation/request_preparer.py
   - src/hivememory/engines/generation/engine.py
@@ -66,7 +63,7 @@ last_reviewed: 2026-12-17
 
 感知可以在一次检查中发现两层的待办，各层分别记录加工结果。写完进展只消除短期的待办。话题换出、换入或改名都不改变加工进度。主动 WRITE 和 UPDATE 由明确的意图直接发起，无须等待感知触发，也不推进被动沉淀的位置。
 
-旧的 [PerceptionFamiliar](../../src/hivememory/patchouli/services/perception.py) 还负责接收交互和管理话题。它只扫描池中未被占用的话题，启动进展写作后就可以检查沉淀，交给中期的目录可能还缺这一条。[开发线上的话题系统](../patchouli/README.md#34-话题时间线上的交互归属与话题池)已独立接收交互，[时间线](../patchouli/memory-library.md#16-话题时间线独立保存的交互原文)能按范围回读，旧感知没有装配。
+旧的 PerceptionFamiliar（`patchouli/services/perception.py`，删除前最后版本见 `0d304b3f`）还负责接收交互和管理话题。它只扫描池中未被占用的话题，启动进展写作后就可以检查沉淀，交给中期的目录可能还缺这一条。[开发线上的话题系统](../patchouli/README.md#34-话题时间线上的交互归属与话题池)已独立接收交互，[时间线](../patchouli/memory-library.md#16-话题时间线独立保存的交互原文)能按范围回读，旧感知已经删除。
 
 第 2～4 节讨论一种脱离话题池的候选做法。[脏数据追踪](#2-脏数据追踪怎样发现候选)决定检查谁，[时间与空间](#3-时空双维触发)决定何时处理，[交接](#32-达到条件之后怎样交接)时说明这次要处理哪一段。
 

@@ -1,10 +1,12 @@
-"""话题的写作者：以模型为话题写进展记录的一条，以及为话题命名。
+"""话题的写作者：以模型为话题写一条进展，以及为话题命名。
 
 两件事共用一次调用的做法：请求 JSON 输出，在时限内调用（提供商失败重试一次），按各自的输出模型
 解析，内容为空时抛出异常、调用方不写；提示词、材料与校验各自独立。
 
-写进展记录的一条：材料是此前的进展记录（只作上下文）与上一条之后的全部交互原文，按感知层的材料
-渲染并标上轮次号。进展记录按量触发，这段原文的长度已被限住，所以不读折叠摘要。
+写一条进展：材料是已有进展的正文（只作上下文，不重复整理它们覆盖的原文）与调用方指定的一段整轮
+原文，按感知层的材料渲染，轮次号取各轮在话题时间线上的位置。范围由调用方决定，不读折叠摘要；话题的
+标题与摘要可能仍描述早期工作，也不加入材料。写作者只写出这一段的变化，编号、范围与原文依据由短期库
+确定。
 
 命名：话题建立时标题是“新建话题”、摘要是第一轮的用户消息，用户消息为空或含糊时话题路由认不出
 它。命名读最先几轮的用户消息与每轮最后一条助手消息（各从开头截，不含工具调用与思考），写出标题与
@@ -22,8 +24,8 @@ from pydantic import BaseModel
 
 from hivememory.core.models import (
     TURN_TEXT_MAX_CHARS,
-    LogicalBlock,
-    TopicProgressEntry,
+    ProgressEntry,
+    TopicInteraction,
     TurnEvent,
     final_assistant_message,
     topic_excerpt,
@@ -54,7 +56,7 @@ class _NamingOutput(BaseModel):
 
 
 class TopicWriter:
-    """以模型为话题写进展记录的一条与命名；无状态，不读写话题。
+    """以模型为话题写一条进展与命名；无状态，不读写话题与短期库。
 
     两个写方法超过时限抛出 ``TimeoutError``，提供商失败抛出 ``ModelProviderError``，输出不合格
     抛出 ``JSONParseError`` 或 ``ValueError``。
@@ -75,19 +77,13 @@ class TopicWriter:
         self._transcript_config = transcript_config
 
     async def write_progress_entry(
-        self,
-        previous_record: Sequence[TopicProgressEntry],
-        blocks: Sequence[LogicalBlock],
-        *,
-        first_turn_number: int,
+        self, entries: Sequence[ProgressEntry], interactions: Sequence[TopicInteraction]
     ) -> str:
-        """写出进展记录新的一条的正文。
+        """写出新一条进展的正文。
 
-        ``blocks`` 是还没整理的交互原文，``first_turn_number`` 是其中第一轮的轮次号（从 1 开始）。
+        ``entries`` 是已有进展，按编号排列；``interactions`` 是这一条要整理的整轮原文，按位置排列。
         """
-        messages = self._progress_entry_messages(
-            previous_record, blocks, first_turn_number=first_turn_number
-        )
+        messages = self._progress_entry_messages(entries, interactions)
         output = await self._complete_json(messages, _EntryOutput)
         text = output.entry.strip()
         if not text:
@@ -114,22 +110,23 @@ class TopicWriter:
         return parse_llm_json(completion.text, as_model=output_model)
 
     def _progress_entry_messages(
-        self,
-        previous_record: Sequence[TopicProgressEntry],
-        blocks: Sequence[LogicalBlock],
-        *,
-        first_turn_number: int,
+        self, entries: Sequence[ProgressEntry], interactions: Sequence[TopicInteraction]
     ) -> list[dict[str, str]]:
-        """写进展记录一次调用的消息：系统提示词与用户提示词；还没有旧进展记录时写占位说明。"""
-        interactions = "\n\n".join(
-            render_numbered_turn(number, block, self._transcript_config)
-            for number, block in enumerate(blocks, start=first_turn_number)
+        """写一条进展一次调用的消息：系统提示词与用户提示词；还没有进展时写占位说明。"""
+        rendered_turns = "\n\n".join(
+            render_numbered_turn(
+                item.position,
+                item.interaction.outcome,
+                item.interaction.turn_events,
+                self._transcript_config,
+            )
+            for item in interactions
         )
-        rendered_record = "\n\n".join(f"- {entry.text}" for entry in previous_record)
+        rendered_entries = "\n\n".join(f"- {entry.text}" for entry in entries)
         user_prompt = get_progress_record_prompt_text("user_prompt").format(
-            previous_record=rendered_record
+            previous_record=rendered_entries
             or get_progress_record_prompt_text("previous_record_empty"),
-            interactions=interactions,
+            interactions=rendered_turns,
         )
         return [
             {"role": "system", "content": get_progress_record_prompt_text("system_prompt")},

@@ -5,8 +5,7 @@ owner: patchouli
 scope: topic-log-migration
 depends_on: []
 code_paths:
-  - src/hivememory/memory_library/short_term/topic_log.py
-  - src/hivememory/memory_library/short_term/jsonl_storage.py
+  - src/hivememory_lab/legacy/topic_log.py
   - src/hivememory/memory_library/short_term/store.py
   - src/hivememory/memory_library/topics/
   - src/hivememory_lab/replay/topics.py
@@ -27,7 +26,7 @@ last_reviewed: 2026-12-16
 
 ## 2. 哪些资料必须保住
 
-开发与预检在隔离实例上进行，使用独立配置、端口、数据目录、上游连接器状态和中期存储，以日常话题目录的冻结副本为源，不把日常实例的活动目录作为迁移目标。旧格式只读核对[原日志](../../src/hivememory/memory_library/short_term/topic_log.py)，不调用会隔离或删除文件的 [ShortTermMemoryStore.load](../../src/hivememory/memory_library/short_term/store.py)。
+开发与预检在隔离实例上进行，使用独立配置、端口、数据目录、上游连接器状态和中期存储，以日常话题目录的冻结副本为源，不把日常实例的活动目录作为迁移目标。旧格式只读核对[原日志](../../src/hivememory_lab/legacy/topic_log.py)，不调用会隔离或删除文件的 [ShortTermMemoryStore.load](../../src/hivememory/memory_library/short_term/store.py)。
 
 | 原有事实 | 转换与核对 |
 |---|---|
@@ -39,7 +38,7 @@ last_reviewed: 2026-12-16
 
 ## 3. 旧轮次的兼容边界
 
-[旧交互行](../../src/hivememory/memory_library/short_term/topic_log.py)缺少 `session_id`，也允许没有 `interaction_id`。在[记录编解码](../../src/hivememory/memory_library/topics/records.py)中保留既有版本的读写，增加仅由迁移器写出的旧记录表示。迁入的建立行带原有结束状态，迁入交互行带旧轮次和块标识、来源缺失标记。可重建索引投影这些事实，不能只写在 SQLite 里。
+[旧交互行](../../src/hivememory_lab/legacy/topic_log.py)缺少 `session_id`，也允许没有 `interaction_id`。在[记录编解码](../../src/hivememory/memory_library/topics/records.py)中保留既有版本的读写，增加仅由迁移器写出的旧记录表示。迁入的建立行带原有结束状态，迁入交互行带旧轮次和块标识、来源缺失标记。可重建索引投影这些事实，不能只写在 SQLite 里。
 
 - 迁入记录的来源会话未知时读为 `None`。独立保存的记录、普通追加、在线提交和回放输入仍校验非空会话，不接受迁入标记。迁移读回的旧轮次不得作为新的在线输入。
 - 原有真实交互标识继续使用。缺失时按独立的迁入命名空间、完整归属、话题标识和旧轮次标识确定性推导，注明无法与外部重发自动匹配。不得按正文、时间或文件顺序匹配外部请求。

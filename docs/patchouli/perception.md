@@ -5,7 +5,6 @@ owner: patchouli
 scope: structured-ingestion
 code_paths:
   - src/hivememory/engines/perception/
-  - src/hivememory/patchouli/services/perception.py
   - src/hivememory/patchouli/application/interaction_submission_service.py
   - src/hivememory/core/protocol/sealing.py
   - src/hivememory/core/models/interaction.py
@@ -16,16 +15,16 @@ related_docs:
   - docs/patchouli/README.md
   - docs/architecture/short-term-memory.md
   - docs/workspace/README.md
-last_reviewed: 2026-12-16
+last_reviewed: 2026-12-18
 ---
 
-# 感知：交互的接收
+# 感知：交互的接收与材料
 
-Perception 负责把一轮已经发生的交互转化为 Patchouli 可以持续维护的短期事实：保存结构化 turn，并把它追加进话题。它不猜测用户下一步要做什么，也不直接决定某段文字应成为哪条正式记忆。话题怎样记下进展、沉淀、退役、折叠与读回前台，见[短期记忆](../architecture/short-term-memory.md)。
+感知层负责解读一轮已经发生的交互：两条提交链路共用的交互载荷与封口，把事件集渲染成唯一的材料文本，切出段，估算 token，并提供折叠与写作者等算法。它不猜测用户下一步要做什么，也不直接决定某段文字应成为哪条正式记忆。话题怎样记下进展、沉淀、退役、折叠与读回前台，见[短期记忆](../architecture/short-term-memory.md)。
 
-“感知”在这里更接近记忆管理单元，而不是第二个 Gateway。Gateway 先解释入口，Alice 先完成 run，Perception 随后观察结果。这个先后关系防止记忆系统为了整理历史而重新取得入口决策或 Agent 执行权。
+“感知”在这里更接近记忆管理单元，而不是第二个 Gateway。Gateway 先解释入口，Alice 先完成 run，感知随后观察结果。这个先后关系防止记忆系统为了整理历史而重新取得入口决策或 Agent 执行权。
 
-**开发线上的版本不装配感知**：每一轮交互由话题系统接收，写进话题时间线，不经过 `PerceptionFamiliar`，也不写进话题日志（[Patchouli](./README.md)）。下文描述感知这套机制本身，它的代码保留、没有装配；交互载荷与封口（第 2 节开头）仍是两条提交链路共用的。
+**开发线上一轮交互由话题系统接收**，以 `Interaction` 原样写进话题时间线（[Patchouli](./README.md)）。上一个基线中由感知编排的接收（建块、占用话题、写进话题日志、开始命名、写回折叠与附件绑定）已随旧的短期链路删除；交互载荷与封口、材料渲染与切段照常使用，`MemoryPerceptionEngine` 的建块与折叠保留、没有装配。
 
 ## 1. 模型分层
 
@@ -53,24 +52,11 @@ LogicalBlock = TurnRecord + perception metadata
 
 提交不经过队列：公开提交路由把这份 `Interaction` 交给话题系统，按交互标识写进话题时间线，同一标识原样重交返回首次写成的结果，内容不同报告冲突；调用方怎样等待、怎样区分交接前被拒与交接后没能确认写成，见[子系统公共契约](../contracts/subsystem-contracts.md)与 [Patchouli](./README.md)。
 
-Perception 把一轮写进话题之后，才会把用户明确使用的 `(asset_id, asset_ref)` 记录为 Topic 的 `TopicAssetBinding`。上传、候选列表或 UI 选择本身不会进入 Topic 事实。由此，感知层只接收已完成身份与资源前置校验的交接输入，不拥有 `WorkspaceAssetStore` 的生命周期。
-
-```text
-InteractionPayload（构造时已校验一轮的不变量）
-  -> TurnRecord(outcome, identity, turn_events)
-  -> 渲染整轮材料并估算 token（engines.perception.material）
-  -> LogicalBlock
-  -> ShortTermMemoryStore.append_interaction：日志追加一条 interaction 记录，
-     读取值的交互记录随之追加   应用到此完成
-  -> 话题还没有命名：开始一次命名（话题的维护，这一轮不等它）
-     -> name_topic（命名，见短期记忆第 4.7 节）
-```
-
-任务进程与 Import Bus 以同一封口函数封口，经 root API 的提交交互调用同一条公开提交路由，载荷原样提交；这条路由交给话题系统，不到感知。感知的接收由 `PerceptionFamiliar.receive_interaction()` 编排 `MemoryPerceptionEngine.build_block()`（纯算法）、占用（话题正被沉淀或删除占着时排队等，等待不计入接收的时限）与 Store 写入，不存在导入专用的扁平文本主链，也不存在中间感知层。接收在写入后即完成，不命名；话题还没有命名时，感知在这次写入之后另行开始一次命名，作为话题的维护直接执行，与写进展记录一样不占用话题，同一话题同时至多一件维护，这一轮不等它。感知自己从不触发折叠：折叠只在一次性生成沉淀时、由生成任务准备请求时经本地路由 `topic.fold` 请求，感知先读话题当前的折叠记录（同一话题排在前面的沉淀在冻结之后可能已经折过），感知引擎判断要不要再折叠并写好这一次的摘要，感知把它写回话题（退役话题在日志删除之前同样写回），并交回这次生成要用的全部折叠记录（`fold`，见[短期记忆](../architecture/short-term-memory.md#44-折叠)第 4.4 节）。
+任务进程与 Import Bus 以同一封口函数封口，经 root API 的提交交互调用同一条公开提交路由，载荷原样提交，不存在导入专用的扁平文本主链。附件的使用引用随 `Interaction` 原样写进话题时间线；上一个基线中由感知在写入之后投影的 `TopicAssetBinding`，开发线上不建立（[附件](../system/attachments.md#6-interaction-binding)）。
 
 结构化摄入的边界来自外部 harness 的真实事件形态：Import Bus 接收的一轮整轮记录中，用户消息由服务端写为序号 0 的事件，其后是助手正文、思考与工具调用三类事件。两种来源写出的事件同形，来源之间真实存在的差异只体现为取值：调用 HiveMemory 能力（Alice 的 MTP 指令、外部 harness 经 HiveMemory MCP 工具的检索、读取、写入与更新）带动词与作用对象，外部工具带工具名，下游不判断来源。思考、工具调用与工具返回必须以 `TurnEvent` 保留，不能为了生成一段看似完整的 transcript 而提前丢弃。
 
-对事件集的解读只在感知层进行一次：`engines/perception/material.py` 把一轮事件渲染为感知层唯一的材料文本，记忆生成视图（[记忆生成](./generation.md#21-材料与渲染)）、用模型写的折叠摘要、写进展记录与逻辑块的 token 统计都使用它，按同一个工具结果上限得到同样的材料。入口层与封口不另行构造第二套摘要，否则历史重放、主动生成与导入归档会拥有互相漂移的事实来源。
+对事件集的解读只在感知层进行一次：`engines/perception/material.py` 把一轮事件渲染为感知层唯一的材料文本，记忆生成视图（[记忆生成](./generation.md#21-材料与渲染)）、用模型写的折叠摘要、写进展、记忆编译器读话题与逻辑块的 token 统计都使用它，按同一个工具结果上限得到同样的材料。完整材料按事件的原顺序呈现：用户消息在它实际出现的位置，由后台唤醒引发、没有用户消息的一轮不补一行空的请求；记忆生成视图另行呈现用户消息，只取其余步骤。带轮号的一层接收轮号、结局与事件，写进展与折叠摘要共用，结局不是 completed 的一轮在轮首注明。入口层与封口不另行构造第二套摘要，否则历史重放、主动生成与导入归档会拥有互相漂移的事实来源。
 
 一轮的段也由感知层从事件推出（`engines/perception/segments.py`，纯函数，输入只有一轮满足不变量的事件）。生成的记忆要能指回一轮中的具体位置：一轮常有几十上百次工具调用，只引用到轮次时同一轮产出的多条记忆全都指向同一处；直接引用事件，模型又要在几十个条目里挑。段介于二者之间，是一个决定连同其后没有正文的若干响应：
 
@@ -81,21 +67,21 @@ InteractionPayload（构造时已校验一轮的不变量）
 
 各段的事件序号区间首尾相接，覆盖整轮。段不保存，读取时计算：切段以原始交互记录为准，生成材料只是它的一个视图；规则以后调整时，已经保存的引用（轮次标识加事件序号区间）不受影响。段只用于生成材料的标签与记忆引用，渲染函数本身不带段标签，token 统计与折叠摘要不受影响。
 
-目标话题属于提交前的路由决定，而不是应用时重新计算的感知结果：任务进程取自 Gateway 的话题路由，Import Bus 取自为这一轮确定的话题或提交前的 `PASSIVE_MEMORY` 路由，以 `target_topic_id` 交来（[短期记忆](../architecture/short-term-memory.md#5-一轮交互属于哪个话题)第 5 节）。目标为 `NEW_TOPIC` 时，Perception 以命名之前的样子建立话题：标题“新建话题”，摘要是这一轮的用户消息，压成一行、截到 200 字；后续轮次的路由依赖候选话题的标题与摘要，它们在这一轮写入之后由命名换成描述这个话题的（[短期记忆](../architecture/short-term-memory.md)第 4.7 节）。Import Bus 拥有外部会话的串行与确认（重复与否以话题时间线的追加结果为准），Gateway 只负责入口判断，两者都不持有话题内容。
+目标话题属于提交前的路由决定，而不是应用时重新计算的感知结果：任务进程取自 Gateway 的话题路由，Import Bus 取自为这一轮确定的话题或提交前的 `PASSIVE_MEMORY` 路由，以 `target_topic_id` 交来（[短期记忆](../architecture/short-term-memory.md#5-一轮交互属于哪个话题)第 5 节）。目标为 `NEW_TOPIC` 时，话题系统以命名之前的样子建立话题：标题“新建话题”，摘要是这一轮的用户消息，压成一行、截到 200 字；后续轮次的路由依赖候选话题的标题与摘要，它们在这一轮写入之后由命名换成描述这个话题的（[短期记忆](../architecture/short-term-memory.md)第 4.7 节）。Import Bus 拥有外部会话的串行与确认（重复与否以话题时间线的追加结果为准），Gateway 只负责入口判断，两者都不持有话题内容。
 
 ## 3. MemoryPerceptionEngine
 
 `MemoryPerceptionEngine` 是短期记忆的摄入与折叠引擎，职责只有两项：
 
 - `build_block`: 把 `InteractionPayload` 转化为不可变 `LogicalBlock` 并估算 token。块的 `total_tokens` 是对整轮渲染材料的估算：用户消息、助手正文、思考、能力调用的一行摘要与外部工具步骤，只有外部工具结果按 `patchouli.generation.transcript.max_result_chars` 截断，折叠阈值因此直接反映生成实际看到的材料；能力调用读回的记忆不渲染，也不计入；
-- `fold`: 为一次性沉淀折叠。输入冻结的交互与感知读到的话题当前的折叠记录：最后一次折叠之后的原文的 token 严格超过 `fold_token_threshold` 时，把其中除最近 `fold_retain_recent_blocks` 轮之外的轮次交给它持有的折叠摘要写作者写摘要，返回这一次的 `TopicFold`；不超过、或都在保留的轮次里时返回 `None`。写作者只在一次性生成且提取器开着时由组合根交给引擎，没有时引擎不提供折叠。感知只在生成任务经 `topic.fold` 请求时调用它。
+- `fold`: 为一次性沉淀折叠。输入冻结的交互与话题当前的折叠记录：最后一次折叠之后的原文的 token 严格超过 `fold_token_threshold` 时，把其中除最近 `fold_retain_recent_blocks` 轮之外的轮次交给它持有的折叠摘要写作者写摘要，返回这一次的 `TopicFold`；不超过、或都在保留的轮次里时返回 `None`。写作者只在一次性生成且提取器开着时由组合根交给引擎，没有时引擎不提供折叠。生成任务经 `topic.fold` 请求折叠，开发线上这条局部路由没有绑定。
 
-什么时候折叠与命名、折叠摘要的写作者（由感知引擎持有）与话题的写作者（写进展记录与命名，由感知持有），见[短期记忆](../architecture/short-term-memory.md#44-折叠)第 4.4、4.7 与 10.1 节。
+什么时候折叠、折叠摘要的写作者（由感知引擎持有）与话题写作者（命名与写进展，由 Patchouli 运行时构造一次、话题命名与短期写作共用），见[短期记忆](../architecture/short-term-memory.md#44-折叠)第 4.3、4.4、4.7 与 10.1 节。
 
 感知没有关闭开关；开发线上的组合根不建立感知引擎与折叠摘要写作者。Engine 不持有 Store / Queue 与话题的写作者，也不导入 `hivememory.patchouli.*`，可被其他 runtime 复用、可单元测试。
 
 ## 4. 当前限制
 
 - token 统计是对整轮材料（只截断工具结果）的估算，不是模型级精确 tokenizer 预算；
-- 块的 token 统计计入完整的思考、工具参数与截断后的工具结果，工具密集的轮次会更早触发按量写进展记录、按量沉淀与一次性沉淀的折叠；单个轮次没有总量上限，写进展记录与用模型写折叠摘要时的输入同样包含这些材料，输入越大越可能触及 `summary_timeout_seconds` 或超出模型窗口：进展记录这一次写不成，折叠摘要只剩代码从原文取出的部分；
+- 块的 token 统计计入完整的思考、工具参数与截断后的工具结果，上一个基线中工具密集的轮次会更早触发按量写进展记录、按量沉淀与一次性沉淀的折叠；单个轮次没有总量上限，写进展与用模型写折叠摘要时的输入同样包含这些材料，输入越大越可能触及 `summary_timeout_seconds` 或超出模型窗口：这一条进展写不成、缺口留着，折叠摘要只剩代码从原文取出的部分；
 - 旧文档中的 `assistant_message` fallback、扁平 `context_messages` 和 Perception 私有 `InteractionPayload` 均已退出主路径。

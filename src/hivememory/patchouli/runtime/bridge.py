@@ -62,26 +62,27 @@ class PatchouliBridge:
         self._local_bus = local_bus
         self._public_api = public_api
         self._global_bus = global_bus
-        self._public_routes_registered = False
+        # 本桥注册过的公开路由，按注册先后；卸下时只注销这些路由。
+        self._public_routes: list[str] = []
         self._local_events_registered = False
 
     @property
     def public_routes_registered(self) -> bool:
-        return self._public_routes_registered
+        return bool(self._public_routes)
 
     def mount(self) -> None:
+        """注册局部事件的转发与公开路由。中途失败时，已完成的部分照样由 ``unmount`` 撤销。"""
         if not self._local_events_registered:
-            self._register_local_event_bridges()
+            # 先记下再订阅：退订只移除本桥的回调，没有订阅上的事件退订时什么也不做。
             self._local_events_registered = True
+            self._register_local_event_bridges()
 
-        if self._global_bus is not None and not self._public_routes_registered:
+        if self._global_bus is not None and not self._public_routes:
             self._register_public_routes()
-            self._public_routes_registered = True
 
     def unmount(self) -> None:
-        if self._global_bus is not None and self._public_routes_registered:
-            self._unregister_public_routes()
-            self._public_routes_registered = False
+        """撤销本次已完成的挂载，不触碰其他组件的注册；没有挂载时什么也不做。"""
+        self._unregister_public_routes()
 
         if self._local_events_registered:
             self._unregister_local_event_bridges()
@@ -228,11 +229,13 @@ class PatchouliBridge:
             return
         for route, handler in self._public_route_bindings():
             self._global_bus.register(route, handler)
+            self._public_routes.append(route)
 
     def _unregister_public_routes(self) -> None:
+        routes, self._public_routes = self._public_routes, []
         if self._global_bus is None:
             return
-        for route, _ in self._public_route_bindings():
+        for route in routes:
             self._global_bus.unregister(route)
 
     def _register_local_event_bridges(self) -> None:
