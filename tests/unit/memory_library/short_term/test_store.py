@@ -1,0 +1,270 @@
+"""短期记忆库 Store 的单元测试：按整轮材料写成下一条进展、按编号读回与提交结果核对。
+
+被测对象：``ShortTermMemoryStore``，以临时目录中的真实 ``SQLiteShortTermStorage`` 为协作者；写入
+结果不明在端口处注入。
+保护的契约：
+- 条目从 1 起连续编号，范围、首末交互标识与末轮最后一个事件的原始序号取自材料，写成时间取时钟；
+  关库重开后各条原样保留，每条独立指向自己的整轮范围；
+- 同一话题标识在不同 Workspace 下各有一份进展；
+- 空白正文、空材料、夹杂其他话题或位置不连续的材料以 ``ValueError`` 拒绝，不写入；
+- 材料不从取材时末条的末轮之后开始，或另一个写作者已经接上同一末端时，以冲突拒绝并带回当前覆盖
+  位置，已存条目不变；两个写作者竞争同一末端只写成一条；
+- 写入结果不明时按原编号回读：没有这一条时报告写入失败，正是这一条时算写成，已是另一条时报告
+  冲突。
+"""
+
+from __future__ import annotations
+
+import asyncio
+
+import pytest
+import pytest_asyncio
+
+from hivememory.core.errors import StorageWriteError, TopicConflictError
+from hivememory.core.models import ProgressEntry, TopicInteraction, TurnEvent, WorkspaceIdentity
+from hivememory.memory_library.short_term import (
+    ShortTermMemoryStore,
+    ShortTermStoragePort,
+    SQLiteShortTermStorage,
+)
+from tests.helpers.sessions import make_interaction
+from tests.helpers.topics import FakeClock
+from tests.helpers.workspace import make_workspace_identity
+
+_WORKSPACE = make_workspace_identity(owner_user_id="u1", workspace_id="ws_a")
+_OTHER = make_workspace_identity(owner_user_id="u1", workspace_id="ws_b")
+
+
+def _turns(first: int, last: int, *, topic_id: str = "A") -> tuple[TopicInteraction, ...]:
+    """话题 ``topic_id`` 第 ``first``～``last`` 轮，每轮是一问一答。"""
+    return tuple(
+        TopicInteraction(
+            topic_id=topic_id,
+            position=position,
+            received_at=float(position),
+            interaction=make_interaction(f"{topic_id}-{position}", f"第 {position} 轮", "好"),
+        )
+        for position in range(first, last + 1)
+    )
+
+
+@pytest_asyncio.fixture
+async def storage(tmp_path):
+    storage = SQLiteShortTermStorage(tmp_path / "short_term.db")
+    await storage.initialize()
+    yield storage
+    await storage.close()
+
+
+@pytest.fixture
+def clock() -> FakeClock:
+    return FakeClock()
+
+
+@pytest.fixture
+def store(storage, clock) -> ShortTermMemoryStore:
+    return ShortTermMemoryStore(storage, clock=clock)
+
+
+async def _write_through_8(store: ShortTermMemoryStore) -> ProgressEntry:
+    """A 的第 1 条覆盖第 1～3 轮，第 2 条覆盖第 4～8 轮；交回第 2 条。"""
+    first = await store.append_entry(
+        _WORKSPACE, "A", previous=None, interactions=_turns(1, 3), text="开始评测"
+    )
+    return await store.append_entry(
+        _WORKSPACE, "A", previous=first, interactions=_turns(4, 8), text="两组实验初步显示提升"
+    )
+
+
+@pytest.mark.asyncio
+async def test_entries_survive_reopen_and_each_points_to_its_own_range(tmp_path, clock):
+    path = tmp_path / "short_term.db"
+    storage = SQLiteShortTermStorage(path)
+    await storage.initialize()
+    store = ShortTermMemoryStore(storage, clock=clock)
+    second = await _write_through_8(store)
+    # 第 13 轮由助手先开口，事件序号从 3 起、间隔不定。
+    *earlier, _ = _turns(9, 13)
+    thirteenth = TopicInteraction(
+        topic_id="A",
+        position=13,
+        received_at=13.0,
+        interaction=make_interaction(
+            "A-13",
+            turn_events=(
+                TurnEvent(kind="assistant_message", sequence=3, content="复测完成"),
+                TurnEvent(kind="user_message", sequence=8, content="好"),
+            ),
+        ),
+    )
+    clock.advance(60)
+    third = await store.append_entry(
+        _WORKSPACE,
+        "A",
+        previous=second,
+        interactions=(*earlier, thirteenth),
+        text="发现两组实验读了旧缓存，需要重跑",
+    )
+    await storage.close()
+
+    reopened = SQLiteShortTermStorage(path)
+    await reopened.initialize()
+    try:
+        entries = await ShortTermMemoryStore(reopened).list_entries(_WORKSPACE, "A")
+        assert [entry.entry_number for entry in entries] == [1, 2, 3]
+        assert await reopened.get_entry(_WORKSPACE, "A", 2) == second
+        assert (
+            entries[2]
+            == third
+            == ProgressEntry(
+                topic_id="A",
+                entry_number=3,
+                text="发现两组实验读了旧缓存，需要重跑",
+                written_at=1060.0,
+                first_position=9,
+                last_position=13,
+                from_interaction_id="A-9",
+                to_interaction_id="A-13",
+                to_event_seq=8,
+            )
+        )
+    finally:
+        await reopened.close()
+
+
+@pytest.mark.asyncio
+async def test_same_topic_id_in_another_workspace_has_its_own_entries(store):
+    await store.append_entry(_WORKSPACE, "A", previous=None, interactions=_turns(1, 2), text="甲")
+    assert await store.list_entries(_OTHER, "A") == ()
+
+    other = await store.append_entry(
+        _OTHER, "A", previous=None, interactions=_turns(1, 5), text="乙"
+    )
+
+    assert (await store.get_entry(_WORKSPACE, "A", 1)).text == "甲"
+    assert await store.list_entries(_OTHER, "A") == (other,)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("interactions", "text"),
+    [
+        (_turns(1, 3), "  \n"),
+        ((), "正文"),
+        ((*_turns(1, 2), *_turns(3, 3, topic_id="B")), "正文"),
+        ((*_turns(1, 2), *_turns(4, 4)), "正文"),
+    ],
+    ids=["blank-text", "no-interactions", "other-topic", "positions-not-contiguous"],
+)
+async def test_invalid_material_is_rejected_without_writing(store, interactions, text):
+    with pytest.raises(ValueError):
+        await store.append_entry(
+            _WORKSPACE, "A", previous=None, interactions=interactions, text=text
+        )
+
+    assert await store.list_entries(_WORKSPACE, "A") == ()
+
+
+@pytest.mark.asyncio
+async def test_material_not_following_the_previous_end_is_a_conflict(store):
+    second = await _write_through_8(store)
+
+    with pytest.raises(TopicConflictError) as raised:
+        await store.append_entry(
+            _WORKSPACE, "A", previous=second, interactions=_turns(10, 13), text="跳过了第 9 轮"
+        )
+
+    assert raised.value.details["reason"] == "progress_not_contiguous"
+    assert raised.value.details["recorded_until"] == 8
+    assert [entry.entry_number for entry in await store.list_entries(_WORKSPACE, "A")] == [1, 2]
+
+
+@pytest.mark.asyncio
+async def test_two_writers_from_the_same_end_write_one_entry(store):
+    second = await _write_through_8(store)
+
+    results = await asyncio.gather(
+        store.append_entry(
+            _WORKSPACE, "A", previous=second, interactions=_turns(9, 13), text="写作者甲"
+        ),
+        store.append_entry(
+            _WORKSPACE, "A", previous=second, interactions=_turns(9, 10), text="写作者乙"
+        ),
+        return_exceptions=True,
+    )
+
+    (written,) = [result for result in results if isinstance(result, ProgressEntry)]
+    (conflict,) = [result for result in results if isinstance(result, TopicConflictError)]
+    assert conflict.details["recorded_until"] == written.last_position
+    entries = await store.list_entries(_WORKSPACE, "A")
+    assert [entry.entry_number for entry in entries] == [1, 2, 3]
+    assert entries[2] == written
+
+
+class _UnconfirmedWrites(ShortTermStoragePort):
+    """真实存储前的一层：追加时按 ``outcome`` 处理后报告写入结果不明。
+
+    ``lost`` 不写；``committed`` 照常写下；``taken`` 先由另一个写作者写下同编号的另一条。
+    """
+
+    def __init__(self, storage: ShortTermStoragePort, outcome: str) -> None:
+        self._storage = storage
+        self._outcome = outcome
+
+    async def initialize(self) -> None:
+        await self._storage.initialize()
+
+    async def close(self) -> None:
+        await self._storage.close()
+
+    async def list_entries(self, belong_to: WorkspaceIdentity, topic_id: str):
+        return await self._storage.list_entries(belong_to, topic_id)
+
+    async def get_entry(self, belong_to: WorkspaceIdentity, topic_id: str, entry_number: int):
+        return await self._storage.get_entry(belong_to, topic_id, entry_number)
+
+    async def append_entry(self, belong_to: WorkspaceIdentity, entry: ProgressEntry) -> None:
+        if self._outcome == "committed":
+            await self._storage.append_entry(belong_to, entry)
+        if self._outcome == "taken":
+            other = entry.model_copy(
+                update={"text": "另一个写作者", "last_position": 9, "to_interaction_id": "A-9"}
+            )
+            await self._storage.append_entry(belong_to, other)
+        raise StorageWriteError("commit not confirmed")
+
+
+async def _append_ninth_to_thirteenth(storage, clock, outcome: str) -> ProgressEntry:
+    """在已写到第 8 轮的 A 上，经结果不明的端口追加第 9～13 轮。"""
+    second = await _write_through_8(ShortTermMemoryStore(storage, clock=clock))
+    store = ShortTermMemoryStore(_UnconfirmedWrites(storage, outcome), clock=clock)
+    return await store.append_entry(
+        _WORKSPACE, "A", previous=second, interactions=_turns(9, 13), text="需要重跑"
+    )
+
+
+@pytest.mark.asyncio
+async def test_unconfirmed_write_that_did_not_land_is_reported_as_a_write_failure(storage, clock):
+    with pytest.raises(StorageWriteError):
+        await _append_ninth_to_thirteenth(storage, clock, "lost")
+
+    entries = await storage.list_entries(_WORKSPACE, "A")
+    assert [(entry.entry_number, entry.last_position) for entry in entries] == [(1, 3), (2, 8)]
+
+
+@pytest.mark.asyncio
+async def test_unconfirmed_write_found_by_its_number_counts_as_written(storage, clock):
+    written = await _append_ninth_to_thirteenth(storage, clock, "committed")
+
+    assert (written.entry_number, written.last_position) == (3, 13)
+    assert (await storage.list_entries(_WORKSPACE, "A"))[2:] == (written,)
+
+
+@pytest.mark.asyncio
+async def test_unconfirmed_write_whose_number_holds_another_entry_is_a_conflict(storage, clock):
+    with pytest.raises(TopicConflictError) as raised:
+        await _append_ninth_to_thirteenth(storage, clock, "taken")
+
+    assert raised.value.details["reason"] == "progress_not_contiguous"
+    assert raised.value.details["recorded_until"] == 9
+    assert (await storage.get_entry(_WORKSPACE, "A", 3)).text == "另一个写作者"

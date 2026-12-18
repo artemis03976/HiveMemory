@@ -126,6 +126,36 @@ class TopicInteraction(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
 
+class ProgressEntry(BaseModel):
+    """短期记忆的一条进展：话题在一段连续整轮上的工作变化，以及指回这段原文的依据。
+
+    同一 Workspace 的同一话题内，条目从 1 起连续编号，各条覆盖的整轮范围首尾相接：第 n 条从
+    第 n−1 条的末轮之后开始。位置是话题时间线上的位置，用来直接回读这段原文；首末交互的标识与
+    末轮最后一个事件的原始序号用来核对回读的两端。覆盖从首轮实际的第一个事件开始，不另存起始
+    序号。条目记录写成时的认识，写成后不改写。Workspace 归属不在条目中，每次存取另行限定。
+    """
+
+    topic_id: str = Field(min_length=1)
+    entry_number: int = Field(ge=1, description="话题内从 1 起连续的编号")
+    text: str = Field(description="这一条的正文，去除首尾空白后非空")
+    written_at: float = Field(description="写成这一条的 Unix 时间戳（秒）")
+    first_position: int = Field(ge=1, description="覆盖的第一轮在话题时间线上的位置")
+    last_position: int = Field(ge=1, description="覆盖的最后一轮在话题时间线上的位置")
+    from_interaction_id: str = Field(min_length=1, description="覆盖的第一轮的交互标识")
+    to_interaction_id: str = Field(min_length=1, description="覆盖的最后一轮的交互标识")
+    to_event_seq: int = Field(ge=0, description="覆盖的最后一轮中最后一个事件的原始序号")
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    @model_validator(mode="after")
+    def _check_text_and_range(self) -> ProgressEntry:
+        if not self.text.strip():
+            raise ValueError("progress entry text must not be blank")
+        if self.first_position > self.last_position:
+            raise ValueError("progress entry must cover at least one interaction")
+        return self
+
+
 @dataclass(frozen=True)
 class TopicOverview:
     """查阅话题的结果：当前的话题，以及从时间线末轮取得的轮数与末轮的首次接收时间。

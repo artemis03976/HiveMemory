@@ -1,0 +1,176 @@
+"""短期记忆库：进展条目的存储端口与 Store。
+
+短期库只保存进展条目，交互原文由话题时间线保管。端口约定条目的存取语义，各种存储介质都须一致；
+Store 在一个 Workspace 下把正文与取回的整轮材料写成下一条进展。
+"""
+
+from __future__ import annotations
+
+import logging
+import time
+from abc import ABC, abstractmethod
+from collections.abc import Callable, Sequence
+
+from hivememory.core.errors import StorageWriteError, TopicConflictError
+from hivememory.core.models import ProgressEntry, TopicInteraction, WorkspaceIdentity
+
+logger = logging.getLogger(__name__)
+
+
+class ShortTermStoragePort(ABC):
+    """短期库的存储端口：按 Workspace 与话题存取进展条目。
+
+    条目以 Workspace、话题与编号定位。读取失败以 ``StorageReadError`` 报告，不当作没有条目；写入
+    未能确认成功时以 ``StorageWriteError`` 报告，这时条目可能已经写下。
+    """
+
+    @abstractmethod
+    async def initialize(self) -> None:
+        """打开存储；已经打开时什么也不做。"""
+
+    @abstractmethod
+    async def close(self) -> None:
+        """关闭存储；已经交给存储执行的读写结束之后才释放。"""
+
+    @abstractmethod
+    async def list_entries(
+        self, belong_to: WorkspaceIdentity, topic_id: str
+    ) -> tuple[ProgressEntry, ...]:
+        """按编号递增返回指定话题的全部条目；尚无条目时为空。"""
+
+    @abstractmethod
+    async def get_entry(
+        self, belong_to: WorkspaceIdentity, topic_id: str, entry_number: int
+    ) -> ProgressEntry | None:
+        """取回指定编号的条目；没有这一条时为 ``None``。"""
+
+    @abstractmethod
+    async def append_entry(self, belong_to: WorkspaceIdentity, entry: ProgressEntry) -> None:
+        """原子地核对已存的末条并追加 ``entry``。
+
+        首条的编号与起始位置都是 1；此后编号比已存末条大 1，起始位置紧接末条的末轮。任一条件不
+        满足时以 ``TopicConflictError`` 拒绝（``reason`` 为 ``progress_not_contiguous``），已存
+        条目不变。
+        """
+
+
+class ShortTermMemoryStore:
+    """在一个 Workspace 下把正文与整轮材料写成下一条进展，并按编号读回。
+
+    材料是调用方从话题时间线取回的一段连续整轮，接续的依据是调用方取材时读到的末条：新条目的
+    编号与起始位置都由它推出。范围、原文依据与写成时间由 Store 从材料与时钟确定，不由调用方
+    给出。提交时端口原子地核对已存末条，另一个写作者已经接上时本次以冲突拒绝。
+    """
+
+    def __init__(
+        self, storage: ShortTermStoragePort, *, clock: Callable[[], float] = time.time
+    ) -> None:
+        self._storage = storage
+        self._clock = clock
+
+    async def list_entries(
+        self, belong_to: WorkspaceIdentity, topic_id: str
+    ) -> tuple[ProgressEntry, ...]:
+        """按编号递增返回指定话题的全部进展；尚无进展时为空。"""
+        return await self._storage.list_entries(belong_to, topic_id)
+
+    async def get_entry(
+        self, belong_to: WorkspaceIdentity, topic_id: str, entry_number: int
+    ) -> ProgressEntry | None:
+        """取回指定编号的进展；没有这一条时为 ``None``。"""
+        return await self._storage.get_entry(belong_to, topic_id, entry_number)
+
+    async def append_entry(
+        self,
+        belong_to: WorkspaceIdentity,
+        topic_id: str,
+        *,
+        previous: ProgressEntry | None,
+        interactions: Sequence[TopicInteraction],
+        text: str,
+    ) -> ProgressEntry:
+        """把 ``text`` 写成紧接 ``previous`` 的一条进展，返回写下的条目。
+
+        ``previous`` 是取材时读到的末条，尚无进展时为 ``None``。``interactions`` 必须是
+        ``topic_id`` 的一段非空、位置连续的整轮，正文去除首尾空白后非空，否则以 ``ValueError``
+        拒绝。材料不从 ``previous`` 的末轮之后开始时以 ``TopicConflictError`` 拒绝。
+
+        端口报告写入结果不明时按原编号回读：读到的正是这一条就算写成；没有这一条时原样报告写入
+        失败；已是另一条时报告冲突。
+        """
+        entry = self._next_entry(topic_id, previous, interactions, text)
+        try:
+            await self._storage.append_entry(belong_to, entry)
+        except StorageWriteError as error:
+            logger.warning(
+                "进展的写入结果不明，按编号回读核对: topic_id=%s, entry_number=%s",
+                topic_id,
+                entry.entry_number,
+            )
+            stored = await self._storage.get_entry(belong_to, topic_id, entry.entry_number)
+            if stored is None:
+                raise
+            if stored != entry:
+                raise TopicConflictError(
+                    details={
+                        "reason": "progress_not_contiguous",
+                        "topic_id": topic_id,
+                        "recorded_until": await self._recorded_until(belong_to, topic_id),
+                    }
+                ) from error
+        logger.info(
+            "写下一条进展: topic_id=%s, entry_number=%s, first_position=%s, last_position=%s",
+            topic_id,
+            entry.entry_number,
+            entry.first_position,
+            entry.last_position,
+        )
+        return entry
+
+    def _next_entry(
+        self,
+        topic_id: str,
+        previous: ProgressEntry | None,
+        interactions: Sequence[TopicInteraction],
+        text: str,
+    ) -> ProgressEntry:
+        """核对材料并构造紧接 ``previous`` 的条目，不访问存储。"""
+        if not interactions:
+            raise ValueError("progress entry needs at least one interaction")
+        if previous is not None and previous.topic_id != topic_id:
+            raise ValueError("previous progress entry belongs to another topic")
+        first = interactions[0]
+        for offset, item in enumerate(interactions):
+            if item.topic_id != topic_id:
+                raise ValueError("interactions must all belong to the topic")
+            if item.position != first.position + offset:
+                raise ValueError("interaction positions must be contiguous")
+        recorded_until = 0 if previous is None else previous.last_position
+        if first.position != recorded_until + 1:
+            raise TopicConflictError(
+                details={
+                    "reason": "progress_not_contiguous",
+                    "topic_id": topic_id,
+                    "recorded_until": recorded_until,
+                }
+            )
+        last = interactions[-1]
+        return ProgressEntry(
+            topic_id=topic_id,
+            entry_number=1 if previous is None else previous.entry_number + 1,
+            text=text,
+            written_at=self._clock(),
+            first_position=first.position,
+            last_position=last.position,
+            from_interaction_id=first.interaction.interaction_id,
+            to_interaction_id=last.interaction.interaction_id,
+            to_event_seq=last.interaction.turn_events[-1].sequence,
+        )
+
+    async def _recorded_until(self, belong_to: WorkspaceIdentity, topic_id: str) -> int:
+        """已存末条的末轮位置，没有条目时为 0。"""
+        entries = await self._storage.list_entries(belong_to, topic_id)
+        return entries[-1].last_position if entries else 0
+
+
+__all__ = ["ShortTermMemoryStore", "ShortTermStoragePort"]

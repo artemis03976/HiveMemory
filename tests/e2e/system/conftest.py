@@ -9,7 +9,6 @@ from typing import Any
 
 import pytest_asyncio
 from hivememory.memory_library.short_term.jsonl_storage import JsonlShortTermStorage
-from hivememory.memory_library.short_term.store import ShortTermMemoryStore
 from hivememory.patchouli.control.interaction_submission import InteractionSubmissionQueue
 from hivememory.patchouli.services.topic_working_set import TopicWorkingSet
 
@@ -50,6 +49,7 @@ from hivememory.memory_library.artifacts.store import ArtifactStore
 from hivememory.memory_library.library import MemoryLibrary
 from hivememory.memory_library.mid_term.sqlite_record_store import SQLiteMemoryRecordStore
 from hivememory.memory_library.mid_term.store import MidTermMemoryStore
+from hivememory.memory_library.short_term.store import ShortTermMemoryStore
 from hivememory.patchouli.application import (
     AgentProfileManagementService,
     InteractionSubmissionService,

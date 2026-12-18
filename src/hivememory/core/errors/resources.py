@@ -125,7 +125,9 @@ class TopicConflictError(WorkspaceDomainError):
 
     - ``initial_metadata_differs``：重复建立话题时，初始请求得出的标题与摘要和建立记录不同；
     - ``metadata_changed``：更新元信息时，调用方上次读到的标题与摘要已经不是当前值；
-    - ``interaction_differs``：同一交互标识下的内容与首次交付的不同，首次交付的记录保留。
+    - ``interaction_differs``：同一交互标识下的内容与首次交付的不同，首次交付的记录保留；
+    - ``progress_not_contiguous``：要追加的进展没有紧接已存的末条（编号不是下一个，或范围不从
+      末条的末轮之后开始），``details["recorded_until"]`` 是已存末条的末轮位置，没有条目时为 0。
     """
 
     code = "workspace.topic.conflict"
