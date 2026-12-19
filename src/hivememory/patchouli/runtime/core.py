@@ -50,7 +50,6 @@ from hivememory.components.work_queue import (
 )
 from hivememory.config.patchouli import (
     LLMSummaryWriterConfig,
-    MemoryPerceptionConfig,
     PatchouliConfig,
 )
 from hivememory.config.shared import SharedConfig
@@ -74,6 +73,7 @@ from hivememory.patchouli.runtime.shutdown_drain import (
     summarize_shutdown_drain_failure,
     summarize_shutdown_drain_result,
 )
+from hivememory.patchouli.services.perception import PerceptionFamiliar
 from hivememory.patchouli.services.topics import TopicFamiliar
 from hivememory.patchouli.short_term.runtime import ShortTermRuntime
 from hivememory.patchouli.topics.runtime import TopicRuntime
@@ -175,9 +175,15 @@ class PatchouliRuntime:
         )
         self.topics = TopicFamiliar(runtime=self.topic_runtime, runtime_events=self._runtime_events)
 
-        # 短期记忆：启用时为整个实例装配一个短期运行时，停用时不构造短期存储与运行时。加工入口的
+        # 短期记忆：启用时为整个实例装配一个短期运行时，停用时不构造短期存储与运行时。短期路由的
         # 绑定在开库之后按实际情况选择。
         self.short_term_runtime = self._build_short_term_runtime()
+
+        # 感知：检查调用方指定的话题，划出进展的范围交给短期记忆；只经局部总线访问话题与短期记忆。
+        # 感知段配置与运行配置是同一个对象，积量阈值在每次检查开始时读取。
+        self.perception = PerceptionFamiliar(
+            bus=self._local_bus, perception=self._patchouli_config.perception
+        )
 
         logger.info("PatchouliRuntime 帕秋莉运行时初始化完成")
 
@@ -349,11 +355,6 @@ class PatchouliRuntime:
     def topic_dir(self) -> Path:
         """话题时间线的根目录；相对路径按工作目录（数据根）解析。"""
         return Path(self._patchouli_config.perception.topic_dir)
-
-    @property
-    def perception_config(self) -> MemoryPerceptionConfig:
-        """感知段配置：与运行配置是同一个对象，立即生效的阈值在用到时读取。"""
-        return self._patchouli_config.perception
 
     @property
     def short_term_path(self) -> Path:

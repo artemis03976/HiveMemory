@@ -377,25 +377,50 @@ class PatchouliLocalRoutes:
         """删除话题的日志与内存中的状态，不沉淀；正被占用时报 ``removed=False``。"""
         raise NotImplementedError  # 仅声明签名，不执行此函数。
 
-    @route("short_term.request_progress")
-    async def SHORT_TERM_REQUEST_PROGRESS(
+    @route("perception.schedule_progress")
+    async def PERCEPTION_SCHEDULE_PROGRESS(
         topic_id: str,
         *,
         belong_to: WorkspaceIdentity,
         force_through: int | Literal["latest"] | None = None,
-        retry_failed: bool = False,
     ) -> tuple[tuple[int, int], ...]:
-        """为话题安排进展的写作，交回本次接纳的整轮闭区间 ``(首位置, 末位置)``，按位置排列。
+        """检查话题，划出接下来要写的进展并整批交给短期记忆，交回本次新安排的整轮闭区间，按位置排列。
 
-        只确认接纳，写成以短期库为准：同一话题依次写成，失败的一项留在原位。普通检查只按停顿与积量
-        划分；``force_through`` 把本次确认的末轮（``"latest"``）或第 N 轮作为明确截止，此前的自然边界
-        不变。``retry_failed`` 只唤醒停止了自动尝试的首项并交回它的范围，没有这样的首项时交回空元组。
-        没有触发、话题为空或截止位置已经安排时交回空元组。
+        普通检查只按停顿与积量划分；``force_through`` 把本次确认的末轮（``"latest"``）或第 N 轮作为明确
+        截止，此前的自然边界不变。没有新范围、话题为空或已安排到截止位置时交回空元组。只确认接纳，写成
+        以短期库为准。截止位置不成立或越过话题末轮时 ``ValueError``；话题不存在时
+        ``ResourceNotFoundError``；已安排到的位置越过话题末轮时 ``TopicConflictError``
+        （``progress_timeline_mismatch``）；短期记忆的拒绝原样报告。
+        """
+        raise NotImplementedError  # 仅声明签名，不执行此函数。
 
-        参数不成立（截止位置不在 1 到末轮之间、明确重试同时给出截止位置）时 ``ValueError``；话题不存在
-        时 ``ResourceNotFoundError``；首项在等明确重试时追加以 ``ResourceUnavailableError``
-        （``progress_retry_required``）拒绝；已安排或已写成的位置越过话题末轮时 ``TopicConflictError``
-        （``progress_timeline_mismatch``）。
+    @route("short_term.get_scheduled_until")
+    async def SHORT_TERM_GET_SCHEDULED_UNTIL(topic_id: str, *, belong_to: WorkspaceIdentity) -> int:
+        """话题已安排到的末轮：待办末项的末轮，没有待办时短期库末条的末轮，都没有时为 0。
+
+        正在关闭或首项在等明确重试时 ``ResourceUnavailableError``（``progress_retry_required``）。
+        """
+        raise NotImplementedError  # 仅声明签名，不执行此函数。
+
+    @route("short_term.enqueue_progress")
+    async def SHORT_TERM_ENQUEUE_PROGRESS(
+        topic_id: str, ranges: tuple[tuple[int, int], ...], *, belong_to: WorkspaceIdentity
+    ) -> None:
+        """把划定的整轮闭区间整批排进话题的待办，依次写成；任何一项不成立时一项都不接纳。
+
+        范围为空、首末位置不成立或段与段不相接时 ``ValueError``；第一段不紧接已安排到的位置时
+        ``TopicConflictError``（``progress_not_contiguous``）；首项在等明确重试时
+        ``ResourceUnavailableError``（``progress_retry_required``）。
+        """
+        raise NotImplementedError  # 仅声明签名，不执行此函数。
+
+    @route("short_term.retry_failed_progress")
+    async def SHORT_TERM_RETRY_FAILED_PROGRESS(
+        topic_id: str, *, belong_to: WorkspaceIdentity
+    ) -> tuple[tuple[int, int], ...]:
+        """恢复停止了自动尝试的首项，交回只含它的范围；没有需要恢复的首项时交回空元组。
+
+        不追加任务，也不直接调用模型；正在执行或等待到期的首项不受影响。
         """
         raise NotImplementedError  # 仅声明签名，不执行此函数。
 
@@ -463,7 +488,10 @@ class PatchouliLocalRoutes:
         TOPIC_RECORD_SETTLED,
         TOPIC_SETTLE_AND_RETIRE,
         TOPIC_DELETE,
-        SHORT_TERM_REQUEST_PROGRESS,
+        PERCEPTION_SCHEDULE_PROGRESS,
+        SHORT_TERM_GET_SCHEDULED_UNTIL,
+        SHORT_TERM_ENQUEUE_PROGRESS,
+        SHORT_TERM_RETRY_FAILED_PROGRESS,
         RUNTIME_MODELS_WARMUP,
         RUNTIME_MODELS_PREFETCH,
         RUNTIME_MODELS_READY,

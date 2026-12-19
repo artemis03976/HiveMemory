@@ -1,20 +1,22 @@
-"""短期记忆加工入口的集成测试：一次请求划出范围，短期运行时依次写成进展。
+"""感知划定范围、短期记忆依次写成进展的集成测试。
 
 驱动真实组件协作：
-    本地总线（生产局部路由表）→ ShortTermFamiliar → ShortTermRuntime → 话题系统（TopicFamiliar →
-    TopicRuntime → 临时目录中的话题库）与短期库（临时目录中的 SQLite）；写作者的模型是可控的替身，
-    不配置命名模型；需要推进重试时间的用例给短期运行时可控的单调时钟与等待。
+    本地总线（生产局部路由表）→ PerceptionFamiliar → 话题系统（TopicFamiliar → TopicRuntime → 临时目录
+    中的话题库）与 ShortTermFamiliar → ShortTermRuntime → 短期库（临时目录中的 SQLite）；写作者的模型是
+    可控的替身，不配置命名模型；需要推进重试时间的用例给短期运行时可控的单调时钟与等待。
 
 保护的契约：
 - 一次检查跨页划出自然的批次，明确截止把余段划到末轮；同题依次写成，后一条的提示词含前面新写的正文；
   话题不在池中也能写，写作不把话题放回池中；重启并重建话题索引后条目原样保留、凭编号能核对原文，
   再检查时从真实末条接续；
+- 同题的普通检查与明确截止同时到达时依次进行，后一个只划尚未安排的余段，另一个话题可以先检查完；
+  取得起点之后队列清空时，接纳从短期库末条确认起点，接不上的一批整批拒绝；接纳之后修改阈值、追加
+  交互都不改变已冻结的范围，下一次检查才用新阈值；
 - 写作中话题被换出、收到新的一轮，都不改变已经取到的材料；接续处只用来核对，不进入提示词；
-- 提供商失败、输出不合格与正文为空都会再试：每次尝试只调用一次模型，三次之后停止；停止期间新增交互
-  与再次检查都不重置次数，明确重试后仍按原来的范围写成，明确截止的位置不变；
+- 提供商失败、输出不合格与正文为空都会再试：每次尝试只调用一次模型，三次之后停止；停止期间新增交互、
+  再次检查与直接接纳都被拒绝且不重置次数，明确重试后仍按原来的范围写成，明确截止的位置不变；
 - 超窗与接续处的依据不符不自动重试；提交结果查不清时停止，明确重试先核对短期库，已经写成就不再生成，
-  不重复写入；
-- 截止位置越过末轮、话题不存在时拒绝，什么都不安排。
+  不重复写入。
 """
 
 from __future__ import annotations
@@ -32,10 +34,10 @@ from hivememory.config.patchouli import GenerationTranscriptConfig, MemoryPercep
 from hivememory.core.errors import (
     ModelContextWindowExceededError,
     ModelProviderError,
-    ResourceNotFoundError,
     ResourceUnavailableError,
     StorageReadError,
     StorageWriteError,
+    TopicConflictError,
 )
 from hivememory.core.models import ProgressEntry
 from hivememory.engines.perception import TopicWriter
@@ -54,7 +56,7 @@ _SCOPE = make_identity_scope(user_id="u1", agent_id="a1", workspace_id="main_wor
 _WORKSPACE = _SCOPE.workspace_identity
 # 每轮约 206 token：四轮不到 900，第五轮越过，自然批次因此每五轮一段。
 _PADDING = "进" * 400
-_PERCEPTION = MemoryPerceptionConfig(progress_record_after_tokens=900)
+_AFTER_TOKENS = 900
 
 
 class _Timer:
@@ -102,9 +104,10 @@ async def _instance(
     pool_capacity: int = 8,
     timer: _Timer | None = None,
     storage: SQLiteShortTermStorage | None = None,
+    perception: MemoryPerceptionConfig | None = None,
 ) -> AsyncIterator[_Instance]:
     """隔离实例：话题库在 ``root / "topics"``，短期库在 ``root / "short_term.db"``；短期运行时随
-    实例启停，加工入口按生产的局部路由表挂载。"""
+    实例启停，感知与短期记忆的路由按生产的局部路由表挂载，阈值缺省为每五轮一段。"""
     storage = storage or SQLiteShortTermStorage(root / "short_term.db")
     writer = TopicWriter(
         llm, DEFAULT_LLM_PARAMS, timeout_seconds=60, transcript_config=GenerationTranscriptConfig()
@@ -118,7 +121,8 @@ async def _instance(
             pool_capacity=pool_capacity,
             short_term_runtime=short_term,
             short_term_writer=writer,
-            perception=_PERCEPTION,
+            perception=perception
+            or MemoryPerceptionConfig(progress_record_after_tokens=_AFTER_TOKENS),
         ) as topics:
             yield _Instance(topics=topics, store=short_term.store, storage=storage)
     finally:
@@ -143,12 +147,18 @@ async def _submit(instance: _Instance, label: str, target: str, *positions: int)
     return topic_id
 
 
-async def _request(instance: _Instance, topic_id: str, **options) -> tuple[tuple[int, int], ...]:
+async def _schedule(instance: _Instance, topic_id: str, **options) -> tuple[tuple[int, int], ...]:
     return await instance.topics.bus.request(
-        PatchouliLocalRoutes.SHORT_TERM_REQUEST_PROGRESS,
+        PatchouliLocalRoutes.PERCEPTION_SCHEDULE_PROGRESS,
         topic_id,
         belong_to=_WORKSPACE,
         **options,
+    )
+
+
+async def _retry(instance: _Instance, topic_id: str) -> tuple[tuple[int, int], ...]:
+    return await instance.topics.bus.request(
+        PatchouliLocalRoutes.SHORT_TERM_RETRY_FAILED_PROGRESS, topic_id, belong_to=_WORKSPACE
     )
 
 
@@ -165,7 +175,7 @@ async def _stopped(instance: _Instance, topic_id: str) -> None:
     async with asyncio.timeout(5):
         while True:
             try:
-                await _request(instance, topic_id)
+                await _schedule(instance, topic_id)
             except ResourceUnavailableError as rejected:
                 if rejected.details["reason"] == "progress_retry_required":
                     return
@@ -207,8 +217,8 @@ async def test_batches_are_written_in_order_out_of_the_pool_and_kept_across_rest
     async with _instance(tmp_path, llm, pool_capacity=1) as instance:
         topic = await _submit(instance, "A", NEW_TOPIC, *range(1, 24))
         other = await _submit(instance, "B", NEW_TOPIC, 1)
-        natural = await _request(instance, topic)
-        forced = await _request(instance, topic, force_through="latest")
+        natural = await _schedule(instance, topic)
+        forced = await _schedule(instance, topic, force_through="latest")
         entries = await _written(instance, topic, 5)
         pool = await _pool(instance)
 
@@ -223,7 +233,7 @@ async def test_batches_are_written_in_order_out_of_the_pool_and_kept_across_rest
     (tmp_path / "topics" / workspace_directory_name(_WORKSPACE) / INDEX_FILE).unlink()
     async with _instance(tmp_path, ScriptedLLMService()) as instance:
         restored = await instance.store.list_entries(_WORKSPACE, topic)
-        again = await _request(instance, topic, force_through="latest")
+        again = await _schedule(instance, topic, force_through="latest")
         last = restored[-1]
         source = await instance.topics.bus.request(
             PatchouliLocalRoutes.TOPIC_READ_INTERACTIONS,
@@ -252,7 +262,7 @@ async def test_eviction_and_a_new_turn_during_writing_leave_the_material_unchang
     llm = CallbackLLMService(complete=complete)
     async with _instance(tmp_path, llm, pool_capacity=1) as instance:
         topic = await _submit(instance, "A", NEW_TOPIC, *range(1, 4))
-        await _request(instance, topic, force_through="latest")
+        await _schedule(instance, topic, force_through="latest")
         await asyncio.wait_for(writing_started.wait(), timeout=5)
         await _submit(instance, "B", NEW_TOPIC, 1)
         await _submit(instance, "A", topic, 4)
@@ -268,10 +278,10 @@ async def test_matching_continuation_reads_the_previous_end_only_to_check_it(tmp
     llm = ScriptedLLMService('{"entry": "开始评测"}', '{"entry": "发现两组实验读了旧缓存"}')
     async with _instance(tmp_path, llm) as instance:
         topic = await _submit(instance, "A", NEW_TOPIC, *range(1, 5))
-        await _request(instance, topic, force_through="latest")
+        await _schedule(instance, topic, force_through="latest")
         await _written(instance, topic, 1)
         await _submit(instance, "A", topic, *range(5, 9))
-        accepted = await _request(instance, topic, force_through="latest")
+        accepted = await _schedule(instance, topic, force_through="latest")
         entries = await _written(instance, topic, 2)
 
     prompt = llm.calls[1].messages[1]["content"]
@@ -279,6 +289,116 @@ async def test_matching_continuation_reads_the_previous_end_only_to_check_it(tmp
     assert "第 4 轮" not in prompt
     assert _prompt_turns(prompt) == [5, 6, 7, 8]
     assert _ranges(entries) == [(1, 4), (5, 8)]
+
+
+# ========== 检查与接纳的交接 ==========
+
+
+class _HeldRead(SQLiteShortTermStorage):
+    """``hold_topic`` 的第一次列出条目停在 ``release`` 之前，开始时设 ``reading``。"""
+
+    def __init__(self, path) -> None:
+        super().__init__(path)
+        self.hold_topic: str | None = None
+        self.reading = asyncio.Event()
+        self.release = asyncio.Event()
+
+    async def list_entries(self, belong_to, topic_id):
+        if topic_id == self.hold_topic and not self.release.is_set():
+            self.reading.set()
+            await self.release.wait()
+        return await super().list_entries(belong_to, topic_id)
+
+
+@pytest.mark.asyncio
+async def test_checks_on_one_topic_take_turns_while_another_topic_goes_ahead(tmp_path):
+    storage = _HeldRead(tmp_path / "short_term.db")
+    async with _instance(tmp_path, _numbered_entries(), storage=storage) as instance:
+        topic = await _submit(instance, "A", NEW_TOPIC, *range(1, 24))
+        other = await _submit(instance, "B", NEW_TOPIC, *range(1, 6))
+        storage.hold_topic = topic
+        natural = asyncio.create_task(_schedule(instance, topic))
+        await asyncio.wait_for(storage.reading.wait(), timeout=5)
+        forced = asyncio.create_task(_schedule(instance, topic, force_through="latest"))
+        other_ranges = await _schedule(instance, other)
+        a_still_checking = not natural.done() and not forced.done()
+        storage.release.set()
+        scheduled = (await natural, await forced)
+        entries = await _written(instance, topic, 5)
+
+    assert a_still_checking
+    assert other_ranges == ((1, 5),)
+    assert scheduled == (((1, 5), (6, 10), (11, 15), (16, 20)), ((21, 23),))
+    assert _ranges(entries) == [*scheduled[0], *scheduled[1]]
+
+
+@pytest.mark.asyncio
+async def test_acceptance_confirms_the_start_from_the_store_once_the_queue_empties(tmp_path):
+    writing, release = asyncio.Event(), asyncio.Event()
+
+    async def complete(messages, params):
+        writing.set()
+        await release.wait()
+        return '{"entry": "整理了这一段"}'
+
+    async with _instance(tmp_path, CallbackLLMService(complete=complete)) as instance:
+        topic = await _submit(instance, "A", NEW_TOPIC, *range(1, 11))
+        await _schedule(instance, topic)
+        await asyncio.wait_for(writing.wait(), timeout=5)
+        start = await instance.topics.bus.request(
+            PatchouliLocalRoutes.SHORT_TERM_GET_SCHEDULED_UNTIL, topic, belong_to=_WORKSPACE
+        )
+        release.set()
+        await _written(instance, topic, 2)
+        await _submit(instance, "A", topic, *range(11, 16))
+        with pytest.raises(TopicConflictError) as gap:
+            await instance.topics.bus.request(
+                PatchouliLocalRoutes.SHORT_TERM_ENQUEUE_PROGRESS,
+                topic,
+                ((12, 15),),
+                belong_to=_WORKSPACE,
+            )
+        await instance.topics.bus.request(
+            PatchouliLocalRoutes.SHORT_TERM_ENQUEUE_PROGRESS,
+            topic,
+            ((11, 15),),
+            belong_to=_WORKSPACE,
+        )
+        entries = await _written(instance, topic, 3)
+
+    assert start == 10
+    assert gap.value.details == {
+        "reason": "progress_not_contiguous",
+        "topic_id": topic,
+        "scheduled_until": 10,
+    }
+    assert _ranges(entries) == [(1, 5), (6, 10), (11, 15)]
+
+
+@pytest.mark.asyncio
+async def test_accepted_ranges_stay_frozen_while_thresholds_and_turns_change(tmp_path):
+    perception = MemoryPerceptionConfig(progress_record_after_tokens=_AFTER_TOKENS)
+    writing, release = asyncio.Event(), asyncio.Event()
+
+    async def complete(messages, params):
+        writing.set()
+        await release.wait()
+        return '{"entry": "整理了这一段"}'
+
+    llm = CallbackLLMService(complete=complete)
+    async with _instance(tmp_path, llm, perception=perception) as instance:
+        topic = await _submit(instance, "A", NEW_TOPIC, *range(1, 11))
+        accepted = await _schedule(instance, topic)
+        await asyncio.wait_for(writing.wait(), timeout=5)
+        perception.progress_record_after_tokens = 100
+        await _submit(instance, "A", topic, 11, 12)
+        release.set()
+        entries = await _written(instance, topic, 2)
+        next_check = await _schedule(instance, topic)
+
+    assert accepted == ((1, 5), (6, 10))
+    assert _ranges(entries) == [(1, 5), (6, 10)]
+    assert next_check == ((11, 11), (12, 12))
 
 
 # ========== 失败与重试 ==========
@@ -299,8 +419,8 @@ async def test_failing_head_is_tried_three_times_and_resumes_its_ranges_on_expli
     )
     async with _instance(tmp_path, llm, timer=timer) as instance:
         topic = await _submit(instance, "A", NEW_TOPIC, *range(1, 15))
-        natural = await _request(instance, topic)
-        forced = await _request(instance, topic, force_through=12)
+        natural = await _schedule(instance, topic)
+        forced = await _schedule(instance, topic, force_through=12)
         await timer.slept(1)
         await timer.advance(30)
         await timer.slept(2)
@@ -309,9 +429,16 @@ async def test_failing_head_is_tried_three_times_and_resumes_its_ranges_on_expli
         stopped_calls = len(llm.calls)
         await _submit(instance, "A", topic, 15)
         with pytest.raises(ResourceUnavailableError):
-            await _request(instance, topic, force_through="latest")
+            await _schedule(instance, topic, force_through="latest")
+        with pytest.raises(ResourceUnavailableError):
+            await instance.topics.bus.request(
+                PatchouliLocalRoutes.SHORT_TERM_ENQUEUE_PROGRESS,
+                topic,
+                ((13, 15),),
+                belong_to=_WORKSPACE,
+            )
 
-        retried = await _request(instance, topic, retry_failed=True)
+        retried = await _retry(instance, topic)
         entries = await _written(instance, topic, 3)
 
     assert (natural, forced) == (((1, 5), (6, 10)), ((11, 12),))
@@ -344,7 +471,7 @@ async def test_window_and_continuation_errors_stop_without_another_attempt(tmp_p
                     to_event_seq=1,
                 ),
             )
-        await _request(instance, topic, force_through="latest")
+        await _schedule(instance, topic, force_through="latest")
         await _stopped(instance, topic)
         entries = await instance.store.list_entries(_WORKSPACE, topic)
 
@@ -378,29 +505,14 @@ async def test_unconfirmed_commit_is_checked_before_writing_again(tmp_path):
     llm = ScriptedLLMService('{"entry": "第 1 条"}', '{"entry": "第 2 条"}')
     async with _instance(tmp_path, llm, storage=storage) as instance:
         topic = await _submit(instance, "A", NEW_TOPIC, *range(1, 11))
-        await _request(instance, topic)
+        await _schedule(instance, topic)
         await _stopped(instance, topic)
         calls_when_stopped = len(llm.calls)
 
-        await _request(instance, topic, retry_failed=True)
+        await _retry(instance, topic)
         entries = await _written(instance, topic, 2)
 
     assert calls_when_stopped == 1
     assert _ranges(entries) == [(1, 5), (6, 10)]
     assert [entry.text for entry in entries] == ["第 1 条", "第 2 条"]
     assert len(llm.calls) == 2
-
-
-@pytest.mark.asyncio
-async def test_requests_that_cannot_be_planned_schedule_nothing(tmp_path):
-    llm = ScriptedLLMService()
-    async with _instance(tmp_path, llm) as instance:
-        topic = await _submit(instance, "A", NEW_TOPIC, *range(1, 4))
-        with pytest.raises(ValueError):
-            await _request(instance, topic, force_through=4)
-        with pytest.raises(ResourceNotFoundError):
-            await _request(instance, "missing")
-        accepted = await _request(instance, topic)
-
-    assert accepted == ()
-    assert llm.calls == []

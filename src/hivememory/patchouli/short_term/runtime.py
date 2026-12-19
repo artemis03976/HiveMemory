@@ -1,8 +1,8 @@
 """短期运行时：一个实例的短期库的生命周期、按话题冻结的进展任务，以及依次写成它们的消费者。
 
-运行时只管理实际资源和进行中的工作，不持有写作者，也不决定能不能写进展：停用、库打不开与没有写作者时
-由局部路由绑定拒绝。划出范围与写成一项都由写作使魔完成：使魔经 ``serve`` 交来写成一项的方法，经
-``accept`` 交来一次划分的结果。
+运行时只管理实际资源和进行中的工作，不持有写作者，也不解释触发信号，不决定能不能写进展：停用、库打不开
+与没有写作者时由局部路由绑定拒绝。范围由感知划定，经写作使魔核对后交给 ``accept``；写成一项也由写作使魔
+完成，它经 ``serve`` 交来写成一项的方法。
 
 - **启动。** 把短期库的初始化作为独立任务，以 ``join_shielded`` 等它真正结束才返回或抛出：启动方被取消时，
   工作线程可能还在建立连接，等它结束之后由关闭交给存储释放。库打不开（``StorageOfflineError``）时只记下
@@ -11,12 +11,10 @@
 - **待办。** 每个有待办的话题一列冻结的任务，按接纳的先后；还记着首项已经失败的次数与下次可以尝试的
   时刻。首项是下一条要写的进展，末项给出已安排到的位置，短期库的末条给出已写成的位置；序列清空就移除
   这个话题。待办只在内存中，关闭时丢弃。
-- **接纳。** 同一归属的同一话题的接纳经按键串行门依次进行，消费者写作不占用这道门。划分前后各检查一次：
-  正在关闭（``shutting_down``）或话题的首项在等明确重试（``progress_retry_required``）时，以
-  ``ResourceUnavailableError`` 拒绝（``resource`` 为 ``short_term``）。划分从已安排的末项之后开始，没有待办时
-  由使魔从短期库的末条之后开始；划分期间末项已经写成、序列随之清空时，重读短期库核对起点，接不上时以
-  ``TopicConflictError``（``progress_not_contiguous``）拒绝。最后一次检查与整批入队之间不等待；划分失败或在
-  入队之前被取消，这次一项都不接纳；入队之后调用方离开也不撤回。
+- **接纳。** 查询已安排到的位置与整批入队都先检查：正在关闭（``shutting_down``）或话题的首项在等明确重试
+  （``progress_retry_required``）时，以 ``ResourceUnavailableError`` 拒绝（``resource`` 为 ``short_term``）。
+  两者都不等待，检查之后立即交回或入队；接续是否成立由写作使魔在入队之前核对。入队之后调用方离开也不
+  撤回。
 - **消费者。** 一个实例至多一个。每次在可以执行的首项中选最早接纳的一项，用使魔的方法写成它，确认写成
   才移除首项并清零失败次数。没有可以执行的首项时等最近一次重试到期，新任务、明确重试与关闭都会提前唤醒
   它；既没有可执行项也没有到期时刻时退出，检查与退出之间不等待，之后有新任务或明确重试时再启动一个。
@@ -24,8 +22,8 @@
   等 30 秒、第二次之后等 5 分钟，第三次失败后停止自动尝试；不可再试的失败与未预期的程序错误直接停止。
   停止自动尝试的首项等调用方明确重试（``retry_failed``），它只重置次数与等待时间，不直接调用模型。延迟按
   单调时钟计。
-- **关闭。** 拒绝新的接纳，取消进行中的接纳与消费者（已经开始的提交由使魔屏蔽取消，提交与核对结束后才
-  传播），丢弃待办，再把关闭交给存储。启动没有记下开库成功时也交给存储：没有打开时直接返回，打开了就等
+- **关闭。** 拒绝新的接纳与明确重试，取消消费者（已经开始的提交由使魔屏蔽取消，提交与核对结束后才
+  传播），不等重试到期，丢弃待办，再把关闭交给存储。启动没有记下开库成功时也交给存储：没有打开时直接返回，打开了就等
   已经交给线程的读写结束后释放连接。可以重复关闭。
 """
 
@@ -35,18 +33,12 @@ import asyncio
 import logging
 import time
 from collections import deque
-from collections.abc import Awaitable, Callable, Coroutine, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 from hivememory.components.cancellation import join_shielded
-from hivememory.components.serial_gate import KeyedSerialGate
-from hivememory.core.errors import (
-    DomainError,
-    ResourceUnavailableError,
-    StorageOfflineError,
-    TopicConflictError,
-)
+from hivememory.core.errors import DomainError, ResourceUnavailableError, StorageOfflineError
 from hivememory.memory_library.short_term import ShortTermMemoryStore
 
 if TYPE_CHECKING:
@@ -111,11 +103,9 @@ class ShortTermRuntime:
         self._sleep = sleep
         self._opened = False
         self._closing = False
-        self._gate: KeyedSerialGate[_Key] = KeyedSerialGate()
         self._pending: dict[_Key, _Pending] = {}
         self._accepted = 0
-        self._admissions: set[asyncio.Task[Any]] = set()
-        self._write_task: Callable[[ProgressTask], Awaitable[None]] | None = None
+        self._write_progress_entry: Callable[[ProgressTask], Awaitable[None]] | None = None
         self._consumer: asyncio.Task[None] | None = None
         self._wake = asyncio.Event()
 
@@ -138,102 +128,57 @@ class ShortTermRuntime:
             return
         self._opened = True
 
-    def serve(self, write_task: Callable[[ProgressTask], Awaitable[None]]) -> None:
-        """此后由 ``write_task`` 写成排队的任务；写作使魔在绑定局部路由时交来，之前不会有任务。
+    def serve(self, write_progress_entry: Callable[[ProgressTask], Awaitable[None]]) -> None:
+        """此后由 ``write_progress_entry`` 写成排队的任务；写作使魔在绑定局部路由时交来，之前不会有任务。
 
-        ``write_task`` 确认写成才正常返回；失败时以 ``ProgressAttemptError`` 说明环节与能否再试。
+        ``write_progress_entry`` 确认写成才正常返回；失败时以 ``ProgressAttemptError`` 说明环节与能否再试。
         """
-        self._write_task = write_task
+        self._write_progress_entry = write_progress_entry
 
-    async def accept(
-        self,
-        belong_to: WorkspaceIdentity,
-        topic_id: str,
-        plan: Callable[[int | None], Awaitable[Sequence[tuple[int, int]]]],
-    ) -> tuple[tuple[int, int], ...]:
-        """为话题接纳一次划分的结果，交回本次入队的整轮闭区间。
-
-        ``plan`` 收到已安排到的末轮，没有待办时收到 None，这时由它从短期库的末条之后划分；它交回接着划出
-        的范围，按位置排列。
-        """
+    def scheduled_until(self, belong_to: WorkspaceIdentity, topic_id: str) -> int | None:
+        """话题已安排到的末轮，即待办末项的末轮；没有待办时为 None，这时以短期库的末条为准。"""
         key = (belong_to, topic_id)
-        return await self._admit(lambda: self._accept(key, plan))
+        self._check_admission(key)
+        pending = self._pending.get(key)
+        return None if pending is None else pending.tasks[-1][1].last_position
 
-    async def retry_failed(
+    def accept(
+        self, belong_to: WorkspaceIdentity, topic_id: str, ranges: Sequence[tuple[int, int]]
+    ) -> None:
+        """把写作使魔核对过的范围整批排在话题的待办之后，按位置依次写成，并唤醒消费者。"""
+        key = (belong_to, topic_id)
+        self._check_admission(key)
+        pending = self._pending.setdefault(key, _Pending())
+        for first, last in ranges:
+            self._accepted += 1
+            pending.tasks.append((self._accepted, ProgressTask(*key, first, last)))
+        self._wake_consumer()
+
+    def retry_failed(
         self, belong_to: WorkspaceIdentity, topic_id: str
     ) -> tuple[tuple[int, int], ...]:
         """唤醒停止了自动尝试的首项，交回它的范围；没有这样的首项（包括正在执行或等待到期）时交回
         空元组，不重置次数，也不提前执行。"""
-        key = (belong_to, topic_id)
-        return await self._admit(lambda: self._retry(key))
+        if self._closing:
+            raise _shutting_down()
+        pending = self._pending.get((belong_to, topic_id))
+        if pending is None or not pending.awaits_explicit_retry:
+            return ()
+        pending.failures = 0
+        self._wake_consumer()
+        head = pending.tasks[0][1]
+        return ((head.first_position, head.last_position),)
 
     async def close(self) -> None:
-        """拒绝新的接纳，取消进行中的接纳与消费者，丢弃待办，再把关闭交给存储。"""
+        """拒绝新的接纳与明确重试，取消消费者，丢弃待办，再把关闭交给存储。"""
         self._closing = True
-        running = list(self._admissions)
-        if self._consumer is not None:
-            running.append(self._consumer)
-        for task in running:
-            task.cancel()
-        await asyncio.gather(*running, return_exceptions=True)
+        consumer = self._consumer
+        if consumer is not None:
+            consumer.cancel()
+            await asyncio.gather(consumer, return_exceptions=True)
         self._pending.clear()
         await self._storage.close()
         self._opened = False
-
-    # ---------------------------------------------------------------- 接纳
-
-    async def _admit[T](self, make_admission: Callable[[], Coroutine[Any, Any, T]]) -> T:
-        """在运行时持有的任务中做一次接纳：关闭时取消它，调用方被取消时它也随之取消。"""
-        if self._closing:
-            raise _shutting_down()
-        task = asyncio.create_task(make_admission())
-        self._admissions.add(task)
-        task.add_done_callback(self._admissions.discard)
-        return await task
-
-    async def _accept(
-        self,
-        key: _Key,
-        plan: Callable[[int | None], Awaitable[Sequence[tuple[int, int]]]],
-    ) -> tuple[tuple[int, int], ...]:
-        async with self._gate.hold(key):
-            self._check_admission(key)
-            pending = self._pending.get(key)
-            scheduled = pending.tasks[-1][1] if pending is not None else None
-            ranges = tuple(await plan(None if scheduled is None else scheduled.last_position))
-            if scheduled is not None and key not in self._pending:
-                # 划分期间末项已经写成、序列随之清空：起点改由短期库确认。
-                entries = await self.store.list_entries(*key)
-                recorded_until = entries[-1].last_position if entries else 0
-                if recorded_until != scheduled.last_position:
-                    raise TopicConflictError(
-                        details={
-                            "reason": "progress_not_contiguous",
-                            "topic_id": key[1],
-                            "recorded_until": recorded_until,
-                        }
-                    )
-            self._check_admission(key)
-            if not ranges:
-                return ()
-            pending = self._pending.setdefault(key, _Pending())
-            for first, last in ranges:
-                self._accepted += 1
-                pending.tasks.append((self._accepted, ProgressTask(*key, first, last)))
-            self._wake_consumer()
-            return ranges
-
-    async def _retry(self, key: _Key) -> tuple[tuple[int, int], ...]:
-        async with self._gate.hold(key):
-            if self._closing:
-                raise _shutting_down()
-            pending = self._pending.get(key)
-            if pending is None or not pending.awaits_explicit_retry:
-                return ()
-            pending.failures = 0
-            self._wake_consumer()
-            head = pending.tasks[0][1]
-            return ((head.first_position, head.last_position),)
 
     def _check_admission(self, key: _Key) -> None:
         if self._closing:
@@ -252,7 +197,7 @@ class ShortTermRuntime:
 
     def _wake_consumer(self) -> None:
         self._wake.set()
-        if self._consumer is None and self._write_task is not None:
+        if self._consumer is None and self._write_progress_entry is not None:
             self._consumer = asyncio.create_task(self._consume())
 
     async def _consume(self) -> None:
@@ -301,9 +246,9 @@ class ShortTermRuntime:
         """尝试写成话题的首项：写成就移除它，失败就按能否再试安排下次尝试或停止自动尝试。"""
         pending = self._pending[key]
         task = pending.tasks[0][1]
-        assert self._write_task is not None
+        assert self._write_progress_entry is not None
         try:
-            await self._write_task(task)
+            await self._write_progress_entry(task)
         except ProgressAttemptError as error:
             self._record_failure(pending, task, error)
             return

@@ -1,16 +1,14 @@
-"""短期运行时的单元测试：接纳、按话题依次写成、失败后的重试与停止，以及关闭时的收尾。
+"""短期运行时的单元测试：以确定的范围驱动队列，按话题依次写成、失败后的重试与停止，以及关闭时的收尾。
 
 被测对象：``ShortTermRuntime``。多数用例以替身写成一项、以可控的单调时钟与等待推进时间；关闭的用例经
 ``ShortTermFamiliar`` 写成一项，短期库是临时目录中的真实 SQLite，话题时间线与模型是边界外的替身。
 保护的契约：
 - 同一时刻至多写一项，同题按接纳顺序依次写成；首项等待重试时其他话题先写，到期后无需新请求就按原范围
-  再试，写成才移除；
+  再试，写成才移除；已安排到的位置是待办末项的末轮，没有待办时交给短期库；
 - 可以再试的失败第一次之后等 30 秒、第二次之后等 5 分钟，第三次后停止；不可再试的失败与程序错误
-  直接停止；停止的首项只由明确重试唤醒，它不重置在等到期的首项；首项停止期间同题拒绝追加；
-- 同题的检查依次进行，从已安排的末项之后划分；检查期间末项写成时由短期库确认起点；检查期间首项停止时
-  整批拒绝；检查被取消时一项都不接纳；关闭之后拒绝新的请求；
-- 关闭不等重试到期；关闭时正在读库的写作在线程中的读取完成后才关库；等待模型时关闭，缺口保留；已经
-  开始提交时关闭，提交照常完成，重开后从它之后接续。
+  直接停止；停止的首项只由明确重试唤醒，它不重置在等到期的首项；首项停止期间同题拒绝查询起点与追加；
+- 关闭之后拒绝查询起点、接纳与明确重试；关闭不等重试到期；关闭时正在读库的写作在线程中的读取完成后
+  才关库；等待模型时关闭，缺口保留；已经开始提交时关闭，提交照常完成，重开后从它之后接续。
 """
 
 from __future__ import annotations
@@ -22,8 +20,8 @@ from collections.abc import Awaitable, Callable, Sequence
 
 import pytest
 
-from hivememory.config.patchouli import GenerationTranscriptConfig, MemoryPerceptionConfig
-from hivememory.core.errors import ResourceUnavailableError, TopicConflictError
+from hivememory.config.patchouli import GenerationTranscriptConfig
+from hivememory.core.errors import ResourceUnavailableError
 from hivememory.core.models import ProgressEntry, TopicInteraction, WorkspaceIdentity
 from hivememory.engines.perception import TopicWriter
 from hivememory.memory_library.short_term import SQLiteShortTermStorage
@@ -95,7 +93,7 @@ class _Writer:
         self.max_running = 0
         self._changed = asyncio.Condition()
 
-    async def write_task(self, task: ProgressTask) -> None:
+    async def write_progress_entry(self, task: ProgressTask) -> None:
         key = (task.topic_id, task.first_position)
         self.calls.append((task.topic_id, task.first_position, task.last_position))
         self.running += 1
@@ -124,17 +122,6 @@ class _Writer:
             )
 
 
-def _plan(*ranges: tuple[int, int], seen: list[int | None] | None = None):
-    """交回固定范围的划分，并记下它收到的已安排位置。"""
-
-    async def plan(scheduled_until: int | None) -> Sequence[tuple[int, int]]:
-        if seen is not None:
-            seen.append(scheduled_until)
-        return ranges
-
-    return plan
-
-
 def _retriable() -> ProgressAttemptError:
     return ProgressAttemptError("generation", retriable=True)
 
@@ -144,7 +131,7 @@ async def _runtime(tmp_path, writer: _Writer, timer: _Timer) -> ShortTermRuntime
         SQLiteShortTermStorage(tmp_path / "st.db"), clock=timer.clock, sleep=timer.sleep
     )
     await runtime.start()
-    runtime.serve(writer.write_task)
+    runtime.serve(writer.write_progress_entry)
     return runtime
 
 
@@ -172,9 +159,11 @@ async def test_one_item_at_a_time_and_other_topics_go_while_the_head_waits(tmp_p
     writer = _Writer({("A", 9): [_retriable()]})
     runtime = await _runtime(tmp_path, writer, timer)
     try:
-        await runtime.accept(_WORKSPACE, "A", _plan((9, 13), (14, 18), (19, 22)))
+        runtime.accept(_WORKSPACE, "A", ((9, 13), (14, 18), (19, 22)))
+        scheduled = runtime.scheduled_until(_WORKSPACE, "A")
+        nothing_scheduled = runtime.scheduled_until(_WORKSPACE, "C")
         await writer.done(1)
-        await runtime.accept(_WORKSPACE, "B", _plan((4, 8)))
+        runtime.accept(_WORKSPACE, "B", ((4, 8),))
         await writer.done(2)
         await timer.slept(2)
         waiting_calls = list(writer.calls)
@@ -184,6 +173,7 @@ async def test_one_item_at_a_time_and_other_topics_go_while_the_head_waits(tmp_p
     finally:
         await runtime.close()
 
+    assert (scheduled, nothing_scheduled) == (22, None)
     assert waiting_calls == [("A", 9, 13), ("B", 4, 8)]
     assert writer.calls == [("A", 9, 13), ("B", 4, 8), ("A", 9, 13), ("A", 14, 18), ("A", 19, 22)]
     assert writer.max_running == 1
@@ -206,22 +196,25 @@ async def test_failed_head_stops_after_its_attempts_until_explicitly_retried(
     writer = _Writer({("A", 9): [failure() for _ in range(attempts)]})
     runtime = await _runtime(tmp_path, writer, timer)
     try:
-        await runtime.accept(_WORKSPACE, "A", _plan((9, 13), (14, 18)))
+        runtime.accept(_WORKSPACE, "A", ((9, 13), (14, 18)))
         for attempt in range(1, attempts):
             await writer.done(attempt)
             await timer.slept(attempt)
             await timer.advance(timer.sleeps[-1])
         await writer.done(attempts)
-        with pytest.raises(ResourceUnavailableError) as rejected:
-            await runtime.accept(_WORKSPACE, "A", _plan((19, 22)))
+        with pytest.raises(ResourceUnavailableError) as querying:
+            runtime.scheduled_until(_WORKSPACE, "A")
+        with pytest.raises(ResourceUnavailableError) as appending:
+            runtime.accept(_WORKSPACE, "A", ((19, 22),))
 
-        retried = await runtime.retry_failed(_WORKSPACE, "A")
+        retried = runtime.retry_failed(_WORKSPACE, "A")
         await writer.done(attempts + 2)
     finally:
         await runtime.close()
 
     assert timer.sleeps == sleeps
-    assert rejected.value.details["reason"] == "progress_retry_required"
+    assert querying.value.details["reason"] == "progress_retry_required"
+    assert appending.value.details["reason"] == "progress_retry_required"
     assert retried == ((9, 13),)
     assert writer.calls[attempts:] == [("A", 9, 13), ("A", 14, 18)]
 
@@ -232,11 +225,11 @@ async def test_explicit_retry_does_not_reset_a_head_waiting_for_its_retry(tmp_pa
     writer = _Writer({("A", 9): [_retriable(), _retriable()]})
     runtime = await _runtime(tmp_path, writer, timer)
     try:
-        await runtime.accept(_WORKSPACE, "A", _plan((9, 13)))
+        runtime.accept(_WORKSPACE, "A", ((9, 13),))
         await writer.done(1)
         await timer.slept(1)
-        waiting = await runtime.retry_failed(_WORKSPACE, "A")
-        nothing_pending = await runtime.retry_failed(_WORKSPACE, "B")
+        waiting = runtime.retry_failed(_WORKSPACE, "A")
+        nothing_pending = runtime.retry_failed(_WORKSPACE, "B")
         await timer.advance(30)
         await writer.done(2)
         await timer.slept(2)
@@ -247,147 +240,7 @@ async def test_explicit_retry_does_not_reset_a_head_waiting_for_its_retry(tmp_pa
     assert timer.sleeps == [30.0, 300.0]
 
 
-# ========== 接纳 ==========
-
-
-@pytest.mark.asyncio
-async def test_checks_on_one_topic_take_turns_and_continue_after_the_scheduled_end(tmp_path):
-    timer = _Timer()
-    writer = _Writer(hold=[("A", 9)])
-    runtime = await _runtime(tmp_path, writer, timer)
-    entered = asyncio.Event()
-    resume = asyncio.Event()
-    seen: list[int | None] = []
-
-    async def slow_plan(scheduled_until: int | None) -> Sequence[tuple[int, int]]:
-        seen.append(scheduled_until)
-        entered.set()
-        await resume.wait()
-        return ((9, 13),)
-
-    try:
-        first = asyncio.create_task(runtime.accept(_WORKSPACE, "A", slow_plan))
-        await asyncio.wait_for(entered.wait(), timeout=5)
-        second = asyncio.create_task(runtime.accept(_WORKSPACE, "A", _plan((14, 18), seen=seen)))
-        other = await runtime.accept(_WORKSPACE, "B", _plan((1, 2), seen=seen))
-        seen_while_first_checks = list(seen)
-        resume.set()
-        accepted = (await first, await second)
-        writer.release[("A", 9)].set()
-        await writer.done(3)
-    finally:
-        await runtime.close()
-
-    assert seen_while_first_checks == [None, None]
-    assert seen == [None, None, 13]
-    assert (accepted, other) == ((((9, 13),), ((14, 18),)), ((1, 2),))
-
-
-@pytest.mark.parametrize(
-    ("written", "accepted"), [(True, True), (False, False)], ids=["confirmed", "not-in-store"]
-)
-@pytest.mark.asyncio
-async def test_scheduled_end_written_during_a_check_is_confirmed_from_the_store(
-    tmp_path, written, accepted
-):
-    timer = _Timer()
-    storage = SQLiteShortTermStorage(tmp_path / "st.db")
-
-    async def store_the_entry(task: ProgressTask) -> None:
-        if written:
-            await storage.append_entry(_WORKSPACE, _entry(2, 9, 13))
-
-    writer = _Writer(hold=[("A", 9)], effect=store_the_entry)
-    runtime = ShortTermRuntime(storage, clock=timer.clock, sleep=timer.sleep)
-    await runtime.start()
-    runtime.serve(writer.write_task)
-    await storage.append_entry(_WORKSPACE, _entry(1, 1, 8))
-    entered = asyncio.Event()
-    resume = asyncio.Event()
-
-    async def slow_plan(scheduled_until: int | None) -> Sequence[tuple[int, int]]:
-        entered.set()
-        await resume.wait()
-        return ((14, 18),)
-
-    try:
-        await runtime.accept(_WORKSPACE, "A", _plan((9, 13)))
-        await asyncio.wait_for(writer.started[("A", 9)].wait(), timeout=5)
-        checking = asyncio.create_task(runtime.accept(_WORKSPACE, "A", slow_plan))
-        await asyncio.wait_for(entered.wait(), timeout=5)
-        writer.release[("A", 9)].set()
-        await writer.done(1)
-        resume.set()
-        if accepted:
-            assert await checking == ((14, 18),)
-            await writer.done(2)
-        else:
-            with pytest.raises(TopicConflictError) as conflict:
-                await checking
-            assert conflict.value.details["recorded_until"] == 8
-    finally:
-        await runtime.close()
-
-    assert writer.calls == [("A", 9, 13)] + ([("A", 14, 18)] if accepted else [])
-
-
-@pytest.mark.asyncio
-async def test_head_stopped_during_a_check_rejects_the_whole_batch(tmp_path):
-    timer = _Timer()
-    writer = _Writer(
-        {("A", 9): [ProgressAttemptError("material", retriable=False)]}, hold=[("A", 9)]
-    )
-    runtime = await _runtime(tmp_path, writer, timer)
-    entered = asyncio.Event()
-    resume = asyncio.Event()
-
-    async def slow_plan(scheduled_until: int | None) -> Sequence[tuple[int, int]]:
-        entered.set()
-        await resume.wait()
-        return ((14, 18),)
-
-    try:
-        await runtime.accept(_WORKSPACE, "A", _plan((9, 13)))
-        checking = asyncio.create_task(runtime.accept(_WORKSPACE, "A", slow_plan))
-        await asyncio.wait_for(entered.wait(), timeout=5)
-        writer.release[("A", 9)].set()
-        await writer.done(1)
-        resume.set()
-        with pytest.raises(ResourceUnavailableError) as rejected:
-            await checking
-        await runtime.retry_failed(_WORKSPACE, "A")
-        await writer.done(2)
-    finally:
-        await runtime.close()
-
-    assert rejected.value.details["reason"] == "progress_retry_required"
-    assert writer.calls == [("A", 9, 13), ("A", 9, 13)]
-
-
-@pytest.mark.asyncio
-async def test_cancelled_check_accepts_nothing(tmp_path):
-    timer = _Timer()
-    writer = _Writer()
-    runtime = await _runtime(tmp_path, writer, timer)
-    entered = asyncio.Event()
-    seen: list[int | None] = []
-
-    async def stuck_plan(scheduled_until: int | None) -> Sequence[tuple[int, int]]:
-        entered.set()
-        await asyncio.Event().wait()
-        return ((9, 13),)
-
-    try:
-        checking = asyncio.create_task(runtime.accept(_WORKSPACE, "A", stuck_plan))
-        await asyncio.wait_for(entered.wait(), timeout=5)
-        checking.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await checking
-        accepted = await runtime.accept(_WORKSPACE, "A", _plan(seen=seen))
-    finally:
-        await runtime.close()
-
-    assert (accepted, seen, writer.calls) == ((), [None], [])
+# ========== 关闭 ==========
 
 
 @pytest.mark.asyncio
@@ -395,16 +248,16 @@ async def test_requests_after_close_are_rejected(tmp_path):
     runtime = await _runtime(tmp_path, _Writer(), _Timer())
     await runtime.close()
 
+    with pytest.raises(ResourceUnavailableError) as querying:
+        runtime.scheduled_until(_WORKSPACE, "A")
     with pytest.raises(ResourceUnavailableError) as accepting:
-        await runtime.accept(_WORKSPACE, "A", _plan((1, 3)))
+        runtime.accept(_WORKSPACE, "A", ((1, 3),))
     with pytest.raises(ResourceUnavailableError) as retrying:
-        await runtime.retry_failed(_WORKSPACE, "A")
+        runtime.retry_failed(_WORKSPACE, "A")
 
-    assert accepting.value.details == {"resource": "short_term", "reason": "shutting_down"}
-    assert retrying.value.details == accepting.value.details
-
-
-# ========== 关闭 ==========
+    assert querying.value.details == {"resource": "short_term", "reason": "shutting_down"}
+    assert accepting.value.details == querying.value.details
+    assert retrying.value.details == querying.value.details
 
 
 @pytest.mark.asyncio
@@ -412,7 +265,7 @@ async def test_closing_does_not_wait_for_a_retry_to_fall_due(tmp_path):
     timer = _Timer()
     writer = _Writer({("A", 9): [_retriable()]})
     runtime = await _runtime(tmp_path, writer, timer)
-    await runtime.accept(_WORKSPACE, "A", _plan((9, 13)))
+    runtime.accept(_WORKSPACE, "A", ((9, 13),))
     await timer.slept(1)
 
     await asyncio.wait_for(runtime.close(), timeout=5)
@@ -458,7 +311,6 @@ async def _started(storage, model: _Model) -> ShortTermRuntime:
     await runtime.start()
     familiar = ShortTermFamiliar(
         runtime=runtime,
-        store=runtime.store,
         topic_writer=TopicWriter(
             CallbackLLMService(complete=model.complete),
             DEFAULT_LLM_PARAMS,
@@ -466,9 +318,8 @@ async def _started(storage, model: _Model) -> ShortTermRuntime:
             transcript_config=GenerationTranscriptConfig(),
         ),
         bus=_Timeline(),
-        perception=MemoryPerceptionConfig(),
     )
-    runtime.serve(familiar.write_task)
+    runtime.serve(familiar.write_progress_entry)
     return runtime
 
 
@@ -528,7 +379,7 @@ async def test_closing_while_a_write_is_reading_the_store_waits_for_the_read(tmp
     runtime = await _started(SQLiteShortTermStorage(tmp_path / "st.db"), _Model())
     (connection,) = connections
     connection.gated = True
-    await runtime.accept(_WORKSPACE, "A", _plan((1, 3)))
+    runtime.accept(_WORKSPACE, "A", ((1, 3),))
     assert await asyncio.to_thread(connection.held.wait, 5)
 
     closing = asyncio.create_task(runtime.close())
@@ -547,7 +398,7 @@ async def test_closing_while_waiting_for_the_model_keeps_the_gap(tmp_path):
     model = _Model(hold=True)
     runtime = await _started(storage, model)
     await storage.append_entry(_WORKSPACE, _entry(1, 1, 8))
-    await runtime.accept(_WORKSPACE, "A", _plan((9, 13)))
+    runtime.accept(_WORKSPACE, "A", ((9, 13),))
     await asyncio.wait_for(model.waiting.wait(), timeout=5)
 
     await runtime.close()
@@ -575,7 +426,7 @@ async def test_closing_after_the_commit_started_keeps_the_committed_entry(tmp_pa
     storage = _GatedCommit(path)
     runtime = await _started(storage, _Model())
     await SQLiteShortTermStorage.append_entry(storage, _WORKSPACE, _entry(1, 1, 8))
-    await runtime.accept(_WORKSPACE, "A", _plan((9, 13)))
+    runtime.accept(_WORKSPACE, "A", ((9, 13),))
     await asyncio.wait_for(storage.committing.wait(), timeout=5)
 
     closing = asyncio.create_task(runtime.close())
@@ -589,7 +440,7 @@ async def test_closing_after_the_commit_started_keeps_the_committed_entry(tmp_pa
 
     restarted = await _started(SQLiteShortTermStorage(path), _Model())
     try:
-        await restarted.accept(_WORKSPACE, "A", _plan((14, 15)))
+        restarted.accept(_WORKSPACE, "A", ((14, 15),))
         await _until_written(restarted, 3)
         continued = (await restarted.store.list_entries(_WORKSPACE, "A"))[-1]
     finally:
