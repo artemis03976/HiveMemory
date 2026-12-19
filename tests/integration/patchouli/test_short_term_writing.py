@@ -15,7 +15,11 @@
   原文缺失不再试，输出不合格可以再试；
 - 接续处那一轮的交互标识或末事件序号与上一条记下的依据不符时拒绝接续，不调用模型，不再试；相符时这一轮
   只用于核对，不进入提示词和新条目的范围；写成之后重交同一范围以冲突拒绝，带回实际覆盖到的位置；
-- 提交其实写成、回读却失败时这一项不再试；重启后感知按短期库的末条核对，这一段不再生成。
+- 提交其实写成、回读却失败时这一项不再试；重启后感知按短期库的末条核对，这一段不再生成；
+- 短期记忆停用期间换出池外的话题，启用之后没有新请求也会被周期检查找到：积压按当时的停顿分段，尾段停够
+  之后才写，之后再检查也不重复写；
+- 写作进行中收到新的一轮并随即重启：重启后的周期检查只从短期库末条之后接续；检查不把池外的话题换回池中，
+  话题照常接收新的一轮。
 """
 
 from __future__ import annotations
@@ -23,7 +27,7 @@ from __future__ import annotations
 import asyncio
 import re
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -49,7 +53,12 @@ from hivememory.patchouli.topics.state import NEW_TOPIC
 from hivememory.utils.json_parser import JSONParseError
 from tests.helpers.llm import DEFAULT_LLM_PARAMS, CallbackLLMService, ScriptedLLMService
 from tests.helpers.sessions import make_interaction
-from tests.helpers.topics import OpenTopicServices, open_topic_services, wait_for_progress
+from tests.helpers.topics import (
+    FakeClock,
+    OpenTopicServices,
+    open_topic_services,
+    wait_for_progress,
+)
 from tests.helpers.workspace import make_identity_scope
 
 _SCOPE = make_identity_scope(user_id="u1", agent_id="a1", workspace_id="main_workspace")
@@ -66,7 +75,12 @@ class _Instance:
 
 @asynccontextmanager
 async def _instance(
-    root: Path, llm, *, pool_capacity: int = 8, storage_type: type = SQLiteShortTermStorage
+    root: Path,
+    llm,
+    *,
+    pool_capacity: int = 8,
+    storage_type: type = SQLiteShortTermStorage,
+    clock: Callable[[], float] = time.time,
 ) -> AsyncIterator[_Instance]:
     """隔离实例：话题库在 ``root / "topics"``，短期库在 ``root / "short_term.db"``；短期运行时随
     实例启停，短期路由与消费者按生产的局部路由表装配。另给一个同样装配的短期使魔，直接写成一项。"""
@@ -82,6 +96,7 @@ async def _instance(
             pool_capacity=pool_capacity,
             short_term_runtime=short_term,
             short_term_writer=writer,
+            clock=clock,
         ) as topics:
             familiar = ShortTermFamiliar(
                 runtime=short_term, store=short_term.store, topic_writer=writer, bus=topics.bus
@@ -383,3 +398,109 @@ async def test_a_commit_written_but_not_confirmed_is_not_written_again_after_a_r
     assert isinstance(failed.value.__cause__, StorageReadError)
     assert finished == frozenset({topic})
     assert [(entry.first_position, entry.last_position) for entry in entries] == [(1, 13)]
+
+
+def _scanning(instance: _Instance, clock: FakeClock) -> PerceptionFamiliar:
+    """以 ``clock`` 为观察时刻的感知使魔：停顿 1,800 秒、积量 32,768。"""
+    return PerceptionFamiliar(
+        bus=instance.topics.bus,
+        engine=MemoryPerceptionEngine(PerceptionEngineConfig()),
+        perception=MemoryPerceptionConfig(
+            progress_record_after_seconds=1800, progress_record_after_tokens=32768
+        ),
+        clock=clock,
+    )
+
+
+async def _receive(services: OpenTopicServices, interaction_id: str, target: str) -> str:
+    result = await services.submissions.submit_interaction(
+        identity_scope=_SCOPE,
+        interaction=make_interaction(interaction_id, f"{interaction_id} 的问题", "回答"),
+        target_topic_id=target,
+        origin="workspace_port",
+    )
+    return result.topic_id
+
+
+async def _evict(services: OpenTopicServices, interaction_id: str) -> None:
+    """新开一个空话题，把容量为 1 的话题池中原来的话题挤出去。"""
+    await services.topics.prepare_topic(
+        identity_scope=_SCOPE,
+        interaction_id=interaction_id,
+        target_topic_id=NEW_TOPIC,
+        user_message="另一件事",
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_backlog_found_after_enabling_short_term_is_split_by_its_past_pauses(tmp_path):
+    """短期停用时 A 收到四轮，第 2、3 轮之间停了一小时，之后被换出池外。启用短期记忆后不再有新请求。"""
+    clock = FakeClock()
+    async with open_topic_services(tmp_path / "topics", pool_capacity=1, clock=clock) as services:
+        topic = await _receive(services, "A-1", NEW_TOPIC)
+        for interaction_id, pause in (("A-2", 60), ("A-3", 3600), ("A-4", 60)):
+            clock.now += pause
+            await _receive(services, interaction_id, topic)
+        await _evict(services, "E-1")
+
+    llm = ScriptedLLMService('{"entry": "第一段"}', '{"entry": "第二段"}')
+    async with _instance(tmp_path, llm, pool_capacity=1, clock=clock) as instance:
+        perception = _scanning(instance, clock)
+        clock.now += 600
+        first = await perception.scan()
+        await wait_for_progress(instance.store, _WORKSPACE, topic, 2)
+        again = await perception.scan()
+        clock.now += 1800
+        second = await perception.scan()
+        entries = await wait_for_progress(instance.store, _WORKSPACE, topic, 4)
+        clock.now += 3600
+        after = await perception.scan()
+        pool = await _pool(instance)
+
+    assert (first, again, second, after) == ([], [], [topic], [])
+    assert [(e.first_position, e.last_position) for e in entries] == [(1, 2), (3, 4)]
+    assert len(llm.calls) == 2
+    assert topic not in pool
+
+
+@pytest.mark.asyncio
+async def test_a_restart_mid_writing_continues_from_the_actual_gap(tmp_path):
+    """第 1～2 轮写成；第 3～4 轮接纳之后写作在等模型，这时收到第 5 轮（距第 4 轮一小时），A 被换出，
+    随即重启。重启后从第 3 轮接续：第 3～4 轮没有写成，按当时的停顿与第 5 轮分开写。"""
+    clock = FakeClock()
+    writing_third = asyncio.Event()
+
+    async def complete(messages, params):
+        turns = _prompt_turns(messages[1]["content"])
+        if turns[0] == 3:
+            writing_third.set()
+            await asyncio.Event().wait()
+        return f'{{"entry": "整理了第 {turns[0]}～{turns[-1]} 轮"}}'
+
+    llm = CallbackLLMService(complete=complete)
+    async with _instance(tmp_path, llm, pool_capacity=1, clock=clock) as instance:
+        perception = _scanning(instance, clock)
+        topic = await _submit(instance, "A", NEW_TOPIC, 1, 2)
+        clock.now += 3600
+        await perception.scan()
+        await wait_for_progress(instance.store, _WORKSPACE, topic, 2)
+        await _submit(instance, "A", topic, 3, 4)
+        clock.now += 3600
+        await perception.scan()
+        await asyncio.wait_for(writing_third.wait(), timeout=5)
+        await _submit(instance, "A", topic, 5)
+        await _evict(instance.topics, "E-1")
+
+    llm = ScriptedLLMService('{"entry": "整理了第 3～4 轮"}', '{"entry": "整理了第 5 轮"}')
+    async with _instance(tmp_path, llm, pool_capacity=1, clock=clock) as instance:
+        clock.now += 3600
+        settled = await _scanning(instance, clock).scan()
+        entries = await wait_for_progress(instance.store, _WORKSPACE, topic, 5)
+        pool = await _pool(instance)
+        received = await _receive(instance.topics, "A-6", topic)
+
+    assert settled == [topic]
+    assert [(e.first_position, e.last_position) for e in entries] == [(1, 2), (3, 4), (5, 5)]
+    assert [_prompt_turns(call.messages[1]["content"]) for call in llm.calls] == [[3, 4], [5]]
+    assert topic not in pool
+    assert received == topic

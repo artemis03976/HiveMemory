@@ -70,6 +70,7 @@ from hivememory.patchouli.runtime.shutdown_drain import (
     summarize_shutdown_drain_failure,
     summarize_shutdown_drain_result,
 )
+from hivememory.patchouli.services.perception import PerceptionFamiliar
 from hivememory.patchouli.services.topics import TopicFamiliar
 from hivememory.patchouli.short_term.runtime import ShortTermRuntime
 from hivememory.patchouli.topics.runtime import TopicRuntime
@@ -175,6 +176,10 @@ class PatchouliRuntime:
         # 绑定在开库之后按实际情况选择。
         self.short_term_runtime = self._build_short_term_runtime()
 
+        # 感知：发现话题的新增交互，划出进展范围交给短期记忆；只经局部总线访问话题与短期记忆。感知段
+        # 配置与运行配置是同一个对象，阈值在每次检查开始时读取。周期检查只在短期可写时注册。
+        self.perception = self._build_perception()
+
         logger.info("PatchouliRuntime 帕秋莉运行时初始化完成")
 
     @property
@@ -184,6 +189,12 @@ class PatchouliRuntime:
     @property
     def local_routes_registered(self) -> bool:
         return bool(self._local_routes)
+
+    @property
+    def short_term_writable(self) -> bool:
+        """短期记忆能否写进展：装配了短期记忆、短期库已经打开、配置了写作者。"""
+        short_term = self.short_term_runtime
+        return short_term is not None and short_term.opened and self.topic_writer is not None
 
     @property
     def pending_atom_settler(self) -> PendingAtomSettler:
@@ -522,6 +533,17 @@ class PatchouliRuntime:
             self._llm_params,
             timeout_seconds=timeout_seconds,
             transcript_config=self._patchouli_config.generation.transcript,
+        )
+
+    def _build_perception(self) -> PerceptionFamiliar:
+        """[私有构建器] 感知使魔与它划批用的感知引擎。"""
+        from hivememory.engines.perception import MemoryPerceptionEngine
+
+        perception = self._patchouli_config.perception
+        return PerceptionFamiliar(
+            bus=self._local_bus,
+            engine=MemoryPerceptionEngine(perception.engine),
+            perception=perception,
         )
 
     def _build_short_term_runtime(self) -> ShortTermRuntime | None:

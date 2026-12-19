@@ -3,7 +3,8 @@
 
 定位：话题与记忆的子系统外壳，负责装配、公共路由与启停。
 职责：
-    - 持有 PatchouliRuntime：话题运行时与话题使魔、启用时的短期运行时与短期使魔、Agent Profile 存储；
+    - 持有 PatchouliRuntime：话题运行时与话题使魔、感知使魔、启用时的短期运行时与短期使魔、Agent Profile
+      存储；
       中期记忆的装配保留在运行时中，不调用
     - 提供 Patchouli 的公开路由；中期记忆与记忆加工没有装配，它们的路由背后没有实现
     - 实现 SubsystemProtocol 契约
@@ -63,6 +64,7 @@ class PatchouliSystem(SubsystemProtocol):
     架构:
         - PatchouliRuntime (帕秋莉运行时)
             - TopicRuntime / TopicFamiliar: 话题时间线的读写、话题命名与它们的启停
+            - PerceptionFamiliar: 发现话题的新增交互，划出进展范围交给短期记忆；短期可写时周期检查
             - ShortTermRuntime / ShortTermFamiliar: 短期库、整批接纳进展任务并依次写成，启用时装配
             - AgentProfileStore: Agent Profile 文件
     """
@@ -184,17 +186,41 @@ class PatchouliSystem(SubsystemProtocol):
             self.runtime.unload_idle_models,
         )
 
+    def _register_perception_scan(self) -> None:
+        """短期可写、给了调度器并且开启了感知扫描时，向全局维护调度器注册感知的周期检查。
+
+        调度器不让它重入：上一轮检查还没结束时跳过这一周期。首次检查在注册之后满一个周期时进行。
+        """
+        tasks = self._scheduler_config.tasks
+        if (
+            self._scheduler is None
+            or not tasks.enable_perception_scan
+            or not self.runtime.short_term_writable
+        ):
+            return
+        self._scheduler.register(
+            MaintenanceTaskSpec(
+                owner=self._MAINTENANCE_OWNER,
+                name="perception_scan",
+                interval_seconds=tasks.perception_scan_interval_seconds,
+            ),
+            self.runtime.perception.scan,
+        )
+        self._maintenance_registered = True
+
     def unregister_maintenance_tasks(self, scheduler: AsyncMaintenanceScheduler) -> int:
         """从全局维护器卸载 Patchouli 子系统的维护任务。"""
         return scheduler.unregister_owner(self._MAINTENANCE_OWNER)
 
     async def start(self) -> None:
         """开启话题运行时（根目录留有旧版本的话题日志时失败），再打开短期库，开库结果确定之后挂载局部
-        路由与公共入口。
+        路由与公共入口，最后注册感知的周期检查。
 
         只有一个失败出口：任一步传出异常或启动被取消时，等自身的 ``stop()`` 按实际取得的资源收尾完成，
         再传出原异常或取消，调用方无须再调用 ``stop()``。短期运行时已经隔离的开库故障不算失败，短期
-        路由绑定为拒绝；短期可写时挂载路由的同时启动短期的消费者。中期记忆没有装配：不开馆、不注册维护任务、不对账向量索引。
+        路由绑定为拒绝；短期可写时挂载路由的同时启动短期的消费者。只有短期可写、给了调度器并且开启了
+        感知扫描时才注册周期检查，不连带注册中期记忆的维护任务。中期记忆没有装配：不开馆、不对账向量
+        索引。
         """
         try:
             await self.runtime.topic_runtime.start()
@@ -203,6 +229,7 @@ class PatchouliSystem(SubsystemProtocol):
             if not self.runtime.local_routes_registered:
                 self.runtime.mount_local_routes(self.service)
             self._bridge.mount()
+            self._register_perception_scan()
         except BaseException:
             # 收尾中各步的错误已由 stop() 记下；传出的仍是最初的启动失败或取消。
             with contextlib.suppress(Exception):
@@ -210,9 +237,10 @@ class PatchouliSystem(SubsystemProtocol):
             raise
 
     async def stop(self) -> None:
-        """依次关闭短期运行时与话题运行时，最后卸下公共入口与局部路由。
+        """依次注销周期检查、关闭短期运行时与话题运行时，最后卸下公共入口与局部路由。
 
-        任务进程与外部导入的收尾由系统在此之前完成。收尾在独立任务中进行，调用方反复取消也等它做完；
+        任务进程与外部导入的收尾由系统在此之前完成，全局维护调度器也已经停下：在途的周期检查已经结束
+        或被取消，注销只移除登记。收尾在独立任务中进行，调用方反复取消也等它做完；
         组件只启动了一部分、或已经关闭时，各步都可以安全返回。某一步失败时记下并继续其余步骤，最后
         抛出第一个错误。短期运行时先拒绝新的接纳，取消消费者并等它退出（已经开始的提交照常完成），丢弃
         待办，再关闭短期库。话题运行时自己决定收尾的次序：先让已接纳的接收与确认处理完结果（包括调用方已经

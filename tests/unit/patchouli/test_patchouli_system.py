@@ -10,6 +10,8 @@
   创建，再次停止可以安全返回；
 - 短期记忆停用时写作以停用拒绝、不创建库文件；启用而没有模型时库照常打开、写作以没有写作者拒绝；库
   打不开时即使没有模型也先报告存储不可用；
+- 只有短期可写、给了调度器并且开启了感知扫描时才注册周期检查（不重入、按配置的周期），停止之后调度器上
+  不留下任务；注册之后调度器自己运行检查，不经任何显式请求就写成进展；
 - 有模型时话题照常命名，与短期记忆是否启用、折叠摘要按规则还是用模型写都无关；
 - 短期库打不开时系统照常启动并记下启动错误，写作以存储不可用拒绝，库文件保持原样，话题照常接收与
   回读；恢复原库并重启后，重交的一轮核对为已收下，显式写作补齐缺口；短期可写时中期存储仍不可用；
@@ -29,7 +31,9 @@ from pathlib import Path
 import pytest
 
 from hivememory.components.bus.global_bus import GlobalSystemBus
+from hivememory.components.scheduler.async_scheduler import AsyncMaintenanceScheduler
 from hivememory.config.patchouli import PatchouliConfig
+from hivememory.config.runtime import MaintenanceTasksConfig, SchedulerConfig
 from hivememory.core.constants import SYSTEM_AGENT_ID
 from hivememory.core.errors import ResourceUnavailableError, StorageReadError
 from hivememory.core.models import ProgressEntry, ProgressTask
@@ -61,11 +65,19 @@ def _config(tmp_path, **sections) -> PatchouliConfig:
 
 
 def _system(
-    tmp_path, bus: GlobalSystemBus | None = None, *, llm=None, **sections
+    tmp_path,
+    bus: GlobalSystemBus | None = None,
+    *,
+    llm=None,
+    scheduler: AsyncMaintenanceScheduler | None = None,
+    scheduler_config: SchedulerConfig | None = None,
+    **sections,
 ) -> PatchouliSystem:
     return PatchouliSystem(
         _config(tmp_path, **sections),
         global_bus=bus or GlobalSystemBus(),
+        scheduler=scheduler,
+        scheduler_config=scheduler_config,
         llm_service=llm,
         llm_params=None if llm is None else DEFAULT_LLM_PARAMS,
     )
@@ -208,6 +220,89 @@ async def test_short_term_writing_is_rejected_by_how_the_instance_assembled_it(
 
     assert rejected.value.details == {"resource": "short_term", "reason": reason}
     assert database.exists() is database_created
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("short_term", "with_model", "damaged", "with_scheduler", "scan_enabled", "registered"),
+    [
+        ({"enabled": False}, True, False, True, True, False),
+        ({"enabled": True}, False, False, True, True, False),
+        ({"enabled": True}, True, True, True, True, False),
+        ({"enabled": True}, True, False, False, True, False),
+        ({"enabled": True}, True, False, True, False, False),
+        ({"enabled": True}, True, False, True, True, True),
+    ],
+    ids=[
+        "short-term-disabled",
+        "without-writer",
+        "store-unopenable",
+        "without-scheduler",
+        "scan-disabled",
+        "writable",
+    ],
+)
+async def test_the_perception_scan_is_registered_only_when_short_term_can_write(
+    tmp_path, short_term, with_model, damaged, with_scheduler, scan_enabled, registered
+):
+    database = tmp_path / "short_term.db"
+    if damaged:
+        database.write_bytes(b"not a database" * 64)
+    scheduler = AsyncMaintenanceScheduler() if with_scheduler else None
+    system = _system(
+        tmp_path,
+        llm=_model() if with_model else None,
+        scheduler=scheduler,
+        scheduler_config=SchedulerConfig(
+            tasks=MaintenanceTasksConfig(
+                enable_perception_scan=scan_enabled, perception_scan_interval_seconds=7.0
+            )
+        ),
+        short_term={**short_term, "db_path": str(database)},
+    )
+    await system.start()
+    try:
+        tasks = [] if scheduler is None else scheduler.list_tasks()
+        specs = [
+            (spec.task_key, spec.interval_seconds, spec.non_reentrant, spec.skip_if_running)
+            for spec in tasks
+        ]
+    finally:
+        await system.stop()
+
+    assert specs == ([("patchouli.perception_scan", 7.0, True, True)] if registered else [])
+    assert scheduler is None or scheduler.list_tasks() == []
+
+
+@pytest.mark.asyncio
+async def test_a_started_system_writes_progress_on_its_own(tmp_path):
+    """积量阈值 1 token：每收下一轮，周期检查就把它划成一段交给短期记忆。"""
+    bus = GlobalSystemBus()
+    scheduler = AsyncMaintenanceScheduler(tick_seconds=0.01)
+    system = _system(
+        tmp_path,
+        bus,
+        llm=_model(),
+        scheduler=scheduler,
+        scheduler_config=SchedulerConfig(
+            tasks=MaintenanceTasksConfig(perception_scan_interval_seconds=0.05)
+        ),
+        short_term={"enabled": True, "db_path": str(tmp_path / "short_term.db")},
+        perception={"progress_record_after_tokens": 1},
+    )
+    await system.start()
+    scheduler.start()
+    try:
+        topic_id = (await _submit(bus, "I1")).topic_id
+        assert system.runtime.short_term_runtime is not None
+        entries = await wait_for_progress(
+            system.runtime.short_term_runtime.store, _WORKSPACE, topic_id, 1
+        )
+    finally:
+        await scheduler.stop()
+        await system.stop()
+
+    assert [(entry.first_position, entry.last_position) for entry in entries] == [(1, 1)]
 
 
 @pytest.mark.asyncio

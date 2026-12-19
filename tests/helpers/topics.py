@@ -3,7 +3,8 @@
 ``wait_for_progress``。"""
 
 import asyncio
-from collections.abc import AsyncIterator
+import time
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -55,12 +56,14 @@ async def open_topic_services(
     runtime_events: RuntimeEventPublisher | None = None,
     short_term_runtime: ShortTermRuntime | None = None,
     short_term_writer: Any = None,
+    clock: Callable[[], float] = time.time,
 ) -> AsyncIterator[OpenTopicServices]:
     """开启真实的话题运行时与话题使魔，本地总线按生产的局部路由表挂载（中期记忆不装配）。
 
     短期记忆写作的绑定与生产一样按 ``short_term_runtime`` 的开库结果与 ``short_term_writer`` 选择，没有
     给出运行时时按停用绑定；短期运行时的启停由调用方负责，挂载前应已启动。命名用 ``topic_writer``，与
-    短期写作分开给出，只测写作的测试因此不必应付命名的模型调用。退出时同 Patchouli 停止，关闭话题运行时。
+    短期写作分开给出，只测写作的测试因此不必应付命名的模型调用。``clock`` 给出各轮的首次接收时间。退出时
+    同 Patchouli 停止，关闭话题运行时。
     """
     runtime = TopicRuntime(
         root,
@@ -68,6 +71,7 @@ async def open_topic_services(
         operation_limit=operation_limit,
         topic_writer=topic_writer,
         runtime_events=runtime_events,
+        clock=clock,
     )
     familiar = TopicFamiliar(runtime=runtime, runtime_events=runtime_events)
     bus = PatchouliBus()
