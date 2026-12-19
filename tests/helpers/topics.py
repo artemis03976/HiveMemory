@@ -9,6 +9,7 @@ from typing import Any
 from unittest.mock import Mock
 
 from hivememory.components.events.publisher import RuntimeEventPublisher
+from hivememory.config.patchouli import MemoryPerceptionConfig
 from hivememory.patchouli.application import InteractionSubmissionService, TopicManagementService
 from hivememory.patchouli.runtime.bus import PatchouliBus
 from hivememory.patchouli.runtime.route_bindings import build_patchouli_route_bindings
@@ -51,11 +52,13 @@ async def open_topic_services(
     runtime_events: RuntimeEventPublisher | None = None,
     short_term_runtime: ShortTermRuntime | None = None,
     short_term_writer: Any = None,
+    perception: MemoryPerceptionConfig | None = None,
 ) -> AsyncIterator[OpenTopicServices]:
     """开启真实的话题运行时与话题使魔，本地总线按生产的局部路由表挂载（中期记忆不装配）。
 
-    短期记忆写作的绑定与生产一样按 ``short_term_runtime`` 的开库结果与 ``short_term_writer`` 选择，没有
-    给出运行时时按停用绑定；短期运行时的启停由调用方负责，挂载前应已启动。命名用 ``topic_writer``，与
+    短期记忆加工入口的绑定与生产一样按 ``short_term_runtime`` 的开库结果与 ``short_term_writer`` 选择，
+    没有给出运行时时按停用绑定，划批阈值取 ``perception``（缺省为配置模型的缺省值）；短期运行时的启停
+    由调用方负责，挂载前应已启动。命名用 ``topic_writer``，与
     短期写作分开给出，只测写作的测试因此不必应付命名的模型调用。退出时同 Patchouli 停止，关闭话题运行时。
     """
     runtime = TopicRuntime(
@@ -73,6 +76,7 @@ async def open_topic_services(
         topic_writer=short_term_writer,
         local_bus=bus,
         mid_term=None,
+        perception_config=perception or MemoryPerceptionConfig(),
     )
     for route, handler in build_patchouli_route_bindings(assembled, Mock()):
         bus.register(route, handler)

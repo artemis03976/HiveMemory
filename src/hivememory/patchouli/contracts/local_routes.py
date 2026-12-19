@@ -25,7 +25,6 @@ if TYPE_CHECKING:
         MemoryAccessPolicy,
         MemoryAtom,
         MemoryType,
-        ProgressEntry,
         TopicData,
         TopicFold,
         TopicInteraction,
@@ -378,15 +377,25 @@ class PatchouliLocalRoutes:
         """删除话题的日志与内存中的状态，不沉淀；正被占用时报 ``removed=False``。"""
         raise NotImplementedError  # 仅声明签名，不执行此函数。
 
-    @route("short_term.write_progress_entry")
-    async def SHORT_TERM_WRITE_PROGRESS_ENTRY(
-        topic_id: str, first_position: int, last_position: int, *, belong_to: WorkspaceIdentity
-    ) -> ProgressEntry:
-        """为话题第 ``first_position``～``last_position`` 轮写下一条进展，返回已提交的条目。
+    @route("short_term.request_progress")
+    async def SHORT_TERM_REQUEST_PROGRESS(
+        topic_id: str,
+        *,
+        belong_to: WorkspaceIdentity,
+        force_through: int | Literal["latest"] | None = None,
+        retry_failed: bool = False,
+    ) -> tuple[tuple[int, int], ...]:
+        """为话题安排进展的写作，交回本次接纳的整轮闭区间 ``(首位置, 末位置)``，按位置排列。
 
-        范围须紧接已有进展的末轮，否则以 ``TopicConflictError``（``progress_not_contiguous``）
-        拒绝；接续处的原文与末条的依据不符时以 ``TopicConflictError``（``progress_timeline_mismatch``）
-        拒绝。话题不存在、范围越过末轮与写作失败都明确报告，不改动已有进展。
+        只确认接纳，写成以短期库为准：同一话题依次写成，失败的一项留在原位。普通检查只按停顿与积量
+        划分；``force_through`` 把本次确认的末轮（``"latest"``）或第 N 轮作为明确截止，此前的自然边界
+        不变。``retry_failed`` 只唤醒停止了自动尝试的首项并交回它的范围，没有这样的首项时交回空元组。
+        没有触发、话题为空或截止位置已经安排时交回空元组。
+
+        参数不成立（截止位置不在 1 到末轮之间、明确重试同时给出截止位置）时 ``ValueError``；话题不存在
+        时 ``ResourceNotFoundError``；首项在等明确重试时追加以 ``ResourceUnavailableError``
+        （``progress_retry_required``）拒绝；已安排或已写成的位置越过话题末轮时 ``TopicConflictError``
+        （``progress_timeline_mismatch``）。
         """
         raise NotImplementedError  # 仅声明签名，不执行此函数。
 
@@ -454,7 +463,7 @@ class PatchouliLocalRoutes:
         TOPIC_RECORD_SETTLED,
         TOPIC_SETTLE_AND_RETIRE,
         TOPIC_DELETE,
-        SHORT_TERM_WRITE_PROGRESS_ENTRY,
+        SHORT_TERM_REQUEST_PROGRESS,
         RUNTIME_MODELS_WARMUP,
         RUNTIME_MODELS_PREFETCH,
         RUNTIME_MODELS_READY,

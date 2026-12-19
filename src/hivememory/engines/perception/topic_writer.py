@@ -88,14 +88,21 @@ class TopicWriter:
         self._transcript_config = transcript_config
 
     async def write_progress_entry(
-        self, entries: Sequence[ProgressEntry], interactions: Sequence[TopicInteraction]
+        self,
+        entries: Sequence[ProgressEntry],
+        interactions: Sequence[TopicInteraction],
+        *,
+        provider_retry: bool = True,
     ) -> str:
         """写出新一条进展的正文。
 
         ``entries`` 是已有进展，按编号排列；``interactions`` 是这一条要整理的整轮原文，按位置排列。
+        ``provider_retry`` 为假时只调用一次模型，提供商失败也不立即再调，由调用方决定什么时候再写。
         """
         messages = self._progress_entry_messages(entries, interactions)
-        output = await self._complete_json(messages, _EntryOutput, self._progress_entry_params)
+        output = await self._complete_json(
+            messages, _EntryOutput, self._progress_entry_params, provider_retry=provider_retry
+        )
         text = output.entry.strip()
         if not text:
             raise ValueError("进展记录的正文为空")
@@ -111,14 +118,23 @@ class TopicWriter:
         return truncate_text(title, NAMING_TITLE_MAX_CHARS), topic_excerpt(summary)
 
     async def _complete_json[T: BaseModel](
-        self, messages: list[dict[str, str]], output_model: type[T], params: LLMRequestParams
+        self,
+        messages: list[dict[str, str]],
+        output_model: type[T],
+        params: LLMRequestParams,
+        *,
+        provider_retry: bool = True,
     ) -> T:
-        """以 ``params`` 在时限内调用一次模型，把回复按 ``output_model`` 解析；两件事共用这一段。
+        """以 ``params`` 在时限内调用模型，把回复按 ``output_model`` 解析；两件事共用这一段。
 
-        提供商报告输出达到上限时，截断的回复不完整，不解析，抛出 ``ModelOutputTruncatedError``。
+        ``provider_retry`` 时提供商失败重试一次，否则只调用一次。提供商报告输出达到上限时，截断的回复
+        不完整，不解析，抛出 ``ModelOutputTruncatedError``。
         """
         async with asyncio.timeout(self._timeout_seconds):
-            completion = await complete_with_provider_retry(self._llm_service, messages, params)
+            if provider_retry:
+                completion = await complete_with_provider_retry(self._llm_service, messages, params)
+            else:
+                completion = await self._llm_service.complete(messages, params)
         if completion.finish_reason == "length":
             raise ModelOutputTruncatedError("话题写作者的输出达到输出上限被截断")
         return parse_llm_json(completion.text, as_model=output_model)
