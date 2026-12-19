@@ -1,6 +1,6 @@
 ---
 title: 进展记录的触发、划批与串行生成队列
-status: planned
+status: active
 owner: patchouli
 scope: short-term-memory-batching
 depends_on: []
@@ -242,3 +242,7 @@ last_reviewed: 2026-12-18
 - [Patchouli](../patchouli/README.md)更新局部路由、接纳与关闭职责、错误和测试入口。[感知](../patchouli/perception.md)说明原文计量与写作渲染的区别。
 - [系统配置](../system/configuration.md)更新两个阈值的用途与生效时机，核对配置示例、开发线帮助和代码说明。保持与旧基线的扫描行为分开。
 - 更新 [ROADMAP](../ROADMAP.md) 与计划索引，按实际结果核对后续草稿的依赖，移除已完成计划并登记归档索引。
+
+## 8. 实施与收尾记录
+
+起始提交为本分支上的 `ff8687ea`（基于 `dev/memory-redesign` 的 `1b321af0`）。
