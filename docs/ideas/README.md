@@ -3,7 +3,7 @@ title: Ideas
 status: current
 owner: project
 scope: unimplemented-design-rules-and-index
-last_reviewed: 2026-12-17
+last_reviewed: 2026-12-18
 ---
 
 # Ideas
@@ -46,6 +46,7 @@ last_reviewed: 2026-12-17
 | [AE2 与 HiveMemory 的架构同构性](./ae2-hivememory-architecture-analogy.md) | 以 AE2 的子网、Pattern 与合成 CPU 类比 HiveMemory 的架构方向 |
 | [生命力分数长期演进](./VitalityScoringLongTermEvolutionIdeas.md) | 生命力评分、衰减与复习时机怎样利用真实使用数据校准 |
 | [记忆核心：三层架构、同构代谢与工作态驱动](./memory-three-tier-architecture.md) | 按工作连续性、跨工作复用和跨周期延续划分三层，说明话题归属、活跃状态与记忆层次的区别 |
+| [MemoryCompiler 如何统一表达话题交互与三层记忆](./memory-compiler-cross-layer-views.md) | 比较不同来源怎样进入统一中间表示，按读取、生成与维护的需要呈现材料和依据 |
 | [记忆核心：记忆的维护与演化](./memory-maintenance.md) | 怎样复核已入库的知识，区分纠错、条件变化与冲突，保留判断的依据 |
 | [Gateway：在工作中发现记忆需求](./gateway-memory-demand-discovery.md) | 工作中出现新线索时，Gateway 能否帮助判断何时值得回查记忆、何时值得提示执行者 |
 | [Agent 轨迹与多 Agent TDA](./TDA_Agent_Research_Ideas.md) | 用拓扑数据分析解释 agent 轨迹的成功、成本与失败 |
