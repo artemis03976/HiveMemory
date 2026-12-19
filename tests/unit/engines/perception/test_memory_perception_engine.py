@@ -5,6 +5,9 @@
   整轮渲染材料的估算（工具输出按截断上限计入，能力调用的结果不计入）
 - fold: 阈值边界（严格大于）、接着已有的折叠折叠除最近几轮之外的轮次、都在保留的轮次里时不折叠、
   没有写作者时拒绝
+- plan_progress_ranges: 积量与停顿划出的边界与原因、两个阈值都是严格大于、时间差为负不算停顿、超长
+  单轮不切开、同一轮几个条件成立只划一段、明确截止只结束尾段、逐轮检查与一次检查积压划出同样的范围、
+  位置不连续或截止不是末轮时拒绝
 
 单元测试：Engine 与按规则写摘要的写作者是真实对象。
 """
@@ -13,11 +16,18 @@ import pytest
 from pydantic import ValidationError
 
 from hivememory.config.patchouli import GenerationTranscriptConfig, PerceptionEngineConfig
-from hivememory.core.models import ActorIdentity, LogicalBlock, TopicFold, TurnEvent
+from hivememory.core.models import (
+    ActorIdentity,
+    InteractionMeasure,
+    LogicalBlock,
+    TopicFold,
+    TurnEvent,
+)
 from hivememory.core.protocol.models import InteractionPayload
 from hivememory.engines.perception.fold_summary import RuleFoldSummaryWriter
 from hivememory.engines.perception.material import render_turn_text
 from hivememory.engines.perception.memory_perception_engine import MemoryPerceptionEngine
+from hivememory.engines.perception.models import ProgressRange
 from hivememory.utils.token_estimator import estimate_tokens
 from tests.helpers.sessions import make_interaction_payload, make_logical_block
 
@@ -195,6 +205,150 @@ class TestFold:
 
         with pytest.raises(RuntimeError, match="no fold summary writer"):
             await engine.fold(_turns(3), ())
+
+
+# ========== 进展范围 ==========
+
+_AFTER_SECONDS = 1800
+_AFTER_TOKENS = 32768
+_MINUTE = 60.0
+
+# 第 9～10 轮相隔 5 分钟，共 7,000；第 11 轮在停顿 55 分钟后到达；第 11～14 轮其间没有长停顿。
+_TIMELINE = (
+    InteractionMeasure(9, 0.0, 3500),
+    InteractionMeasure(10, 5 * _MINUTE, 3500),
+    InteractionMeasure(11, 60 * _MINUTE, 12000),
+    InteractionMeasure(12, 61 * _MINUTE, 15000),
+    InteractionMeasure(13, 62 * _MINUTE, 9000),
+    InteractionMeasure(14, 63 * _MINUTE, 2000),
+)
+
+
+def _plan(
+    measures, *, observed_at: float, force_through: int | None = None
+) -> list[tuple[int, int, str]]:
+    ranges = MemoryPerceptionEngine(PerceptionEngineConfig()).plan_progress_ranges(
+        measures,
+        observed_at=observed_at,
+        after_seconds=_AFTER_SECONDS,
+        after_tokens=_AFTER_TOKENS,
+        force_through=force_through,
+    )
+    return [(item.first_position, item.last_position, item.reason) for item in ranges]
+
+
+class TestPlanProgressRanges:
+    def test_a_pause_and_the_volume_close_ranges_and_the_open_tail_waits(self):
+        """第 10 轮之后停了 55 分钟；第 11～13 轮积到 36,000；第 14 轮刚收到，既没停够也没积够。"""
+        assert _plan(_TIMELINE, observed_at=63 * _MINUTE) == [
+            (9, 10, "idle_timeout"),
+            (11, 13, "volume_threshold"),
+        ]
+
+    def test_an_explicit_cut_closes_only_the_tail(self):
+        assert _plan(_TIMELINE, observed_at=63 * _MINUTE, force_through=14) == [
+            (9, 10, "idle_timeout"),
+            (11, 13, "volume_threshold"),
+            (14, 14, "explicit"),
+        ]
+
+    def test_the_tail_closes_once_the_observation_has_waited_past_the_threshold(self):
+        measures = _TIMELINE[:2]
+
+        assert _plan(measures, observed_at=5 * _MINUTE + _AFTER_SECONDS) == []
+        assert _plan(measures, observed_at=5 * _MINUTE + _AFTER_SECONDS + 1) == [
+            (9, 10, "idle_timeout")
+        ]
+
+    def test_the_volume_threshold_is_strictly_exceeded(self):
+        """两轮恰好积到阈值不止住，第三轮的一个 token 越过阈值，止于越过的这一轮。"""
+        measures = (
+            InteractionMeasure(1, 0.0, _AFTER_TOKENS - 1),
+            InteractionMeasure(2, 1.0, 1),
+            InteractionMeasure(3, 2.0, 1),
+        )
+
+        assert _plan(measures, observed_at=2.0) == [(1, 3, "volume_threshold")]
+
+    def test_an_oversized_turn_stays_whole_and_the_next_range_starts_after_it(self):
+        measures = (
+            InteractionMeasure(1, 0.0, 100),
+            InteractionMeasure(2, 1.0, 10 * _AFTER_TOKENS),
+            InteractionMeasure(3, 2.0, 100),
+        )
+
+        ranges = MemoryPerceptionEngine(PerceptionEngineConfig()).plan_progress_ranges(
+            measures, observed_at=2.0, after_seconds=_AFTER_SECONDS, after_tokens=_AFTER_TOKENS
+        )
+
+        assert ranges == (ProgressRange(1, 2, "volume_threshold", 100 + 10 * _AFTER_TOKENS),)
+
+    def test_a_turn_closing_on_volume_and_pause_together_closes_once_as_volume(self):
+        measures = (
+            InteractionMeasure(1, 0.0, _AFTER_TOKENS + 1),
+            InteractionMeasure(2, _AFTER_SECONDS + 1, 1),
+        )
+
+        assert _plan(measures, observed_at=_AFTER_SECONDS + 1) == [(1, 1, "volume_threshold")]
+
+    def test_a_clock_moving_backwards_is_no_pause(self):
+        """第 2 轮的接收时间早于第 1 轮，观察时刻也早于末轮：都不算停顿，轮次仍按位置排列。"""
+        measures = (
+            InteractionMeasure(1, 10_000.0, 1),
+            InteractionMeasure(2, 0.0, 1),
+        )
+
+        assert _plan(measures, observed_at=-10_000.0) == []
+
+    def test_checking_turn_by_turn_gives_the_ranges_of_one_backlog_check(self):
+        """逐轮检查：每收到一轮、以及第 10 轮之后停满 35 分钟时各检查一次，只交入已安排位置之后已收到
+        的各轮，接纳的范围推进已安排位置。最后在第 14 轮之后 40 分钟检查。一次检查积压只在最后检查。
+        两种方式划出同样的范围。"""
+        engine = MemoryPerceptionEngine(PerceptionEngineConfig())
+        final = 63 * _MINUTE + 40 * _MINUTE
+        observations = sorted(
+            {m.received_at for m in _TIMELINE} | {5 * _MINUTE + 35 * _MINUTE, final}
+        )
+        realtime: list[ProgressRange] = []
+        scheduled = 8
+        for observed_at in observations:
+            pending = [
+                m for m in _TIMELINE if m.received_at <= observed_at and m.position > scheduled
+            ]
+            if not pending:
+                continue
+            ranges = engine.plan_progress_ranges(
+                pending,
+                observed_at=observed_at,
+                after_seconds=_AFTER_SECONDS,
+                after_tokens=_AFTER_TOKENS,
+            )
+            realtime.extend(ranges)
+            if ranges:
+                scheduled = ranges[-1].last_position
+
+        backlog = engine.plan_progress_ranges(
+            _TIMELINE, observed_at=final, after_seconds=_AFTER_SECONDS, after_tokens=_AFTER_TOKENS
+        )
+
+        assert tuple(realtime) == backlog
+        assert [(r.first_position, r.last_position) for r in backlog] == [
+            (9, 10),
+            (11, 13),
+            (14, 14),
+        ]
+
+    @pytest.mark.parametrize(
+        ("measures", "force_through"),
+        [
+            ((InteractionMeasure(1, 0.0, 1), InteractionMeasure(3, 1.0, 1)), None),
+            ((InteractionMeasure(1, 0.0, 1), InteractionMeasure(2, 1.0, 1)), 1),
+        ],
+        ids=["gap-in-positions", "cut-before-the-last-turn"],
+    )
+    def test_measures_that_break_the_contract_are_rejected(self, measures, force_through):
+        with pytest.raises(ValueError):
+            _plan(measures, observed_at=1.0, force_through=force_through)
 
 
 # ========== 配置契约 ==========

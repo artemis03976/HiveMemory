@@ -8,35 +8,38 @@
 
 - ``topics``：从一个 Workspace 的 Artifact 目录导出按话题合并的交互记录（话题文件），每轮带块的
   写入时间；
-- ``plan``：不调用模型，列出生产会在每个话题的哪些位置写进展记录、因为停下还是积量，以及每条覆盖的
-  轮次的 token 估算，用来在调用模型之前估计规模；
-- ``write``：按同样的规则调用生产的写作者写出每一条，可以换提示词、每个话题重复几次。每回放完一个
+- ``plan``：不调用模型，列出每个话题会被划成哪几段、每段因为积量、停顿还是明确截止止住、每段的积量，
+  以及没有划出的余段，用来在调用模型之前估计规模；
+- ``write``：按同样的划分调用生产的写作者写出每一条，可以换提示词、每个话题重复几次。每回放完一个
   话题就追加一行；输出已经存在时跳过写过的话题接着跑（代码与输入必须相同）。输出旁写
-  ``<输出>.run.json``（代码版本、话题文件、模型、阈值与替换的提示词）与 ``<输出>.usage.jsonl``
-  （每次模型调用的耗时与用量）；累计 token 到 ``--stop-tokens`` 时停下。
+  ``<输出>.run.json``（代码版本、话题文件、模型、阈值、是否补齐尾段与替换的提示词）与
+  ``<输出>.usage.jsonl``（每次模型调用的耗时与用量）；累计 token 到 ``--stop-tokens`` 时停下。
 
-回放怎样对应生产（``plan`` 与 ``write`` 走同一段回放，``plan`` 只是不调用模型）：
+回放怎样对应生产（``plan`` 与 ``write`` 用同一次划分，``plan`` 只是不调用模型）：
 
-- 每个话题单独回放，按写入时间逐轮接收。一轮刚写进话题时只看积量；与下一轮的间隔超过停下的阈值时，
-  在停满阈值的时刻再看一次；最后一轮之后视为话题停下，这样写下的一条标出 ``after_last_turn``。是否
-  该写由生产的判定规则决定；同一话题的各条按顺序写，第 k 条的输入含前 k−1 条。
-- 写失败时与生产相同：这一段记下失败，有新的一轮之前不再写。
-- 写作者读上一条覆盖到的位置之后的全部原文，与生产相同。话题文件中的折叠记录出自当时的配置与当时的
-  摘要写法，回放不用它们。
-- ``write`` 交给写作者的各轮按位置排成话题交互：交互标识取轮次标识，接收时间取块的写入时间；导出资料
-  没有来源会话，记为固定的回放标记。已有的各条按覆盖的位置转成进展条目。
+- 每个话题单独回放：各轮按写入时间排成话题交互，位置从 1 起，交互标识取轮次标识，接收时间取块的写入
+  时间；导出资料没有来源会话，记为固定的回放标记。
+- 划分调用生产的感知引擎，各轮按话题索引相同的原文规则计量，不经过生成材料的渲染，换模型或工具结果的
+  展示上限都不改变划分。观察时刻取末轮的接收时间：样本结束只说明没有更多记录，不算停顿，末轮仍可能
+  因积量止住，没有止住的余段写在 ``pending``。给出 ``--force-tail`` 时把末轮当作明确要求的截止，
+  余段也划成一段。
+- ``write`` 按顺序写出各段，第 k 条的输入含前 k−1 条与这一段的原文；写失败时记下这一段并结束这个话题，
+  后面的段不写，也不并入下一段。话题文件中的折叠记录出自当时的配置与摘要写法，回放不用它们。
 - 不模拟话题池、为写入或读当前话题确定话题时的重新计时与重启：话题按导出时的归属与各轮写入时间回放。
-  解码不了旧轮次的话题（``skipped_turns`` 不为 0）交互记录不完整，不回放。
+  解码不了旧轮次的话题（``skipped_turns`` 不为 0）交互记录不完整，不回放。回放不写线上的话题库与
+  短期库。
 
 话题文件每行一个话题：``topic_id``、``topic_title``、``topic_summary``、``snapshots``（合并了几份
 交互快照）、``skipped_turns``、``folds``（每次折叠的 ``folded_block_ids``、``summary`` 与
 ``folded_at``）与按写入时间排列的 ``turns``；每轮有 ``block_id``、``turn_id``、``created_at``
 （块的写入时间，Unix 秒）、``outcome``、``agent_id`` 与 ``events``。
 
-``plan`` 与 ``write`` 的输出每行一个话题，``entries`` 中每条写明覆盖的轮次（``first_turn`` 到
-``last_turn``，话题中从 1 数起）、原因、写下的时刻 ``at``（Unix 秒）与覆盖轮次的 token 估算；
-``write`` 另有正文 ``text`` 与指回原文的 ``from_turn_id``、``to_turn_id``、``to_event_seq``，失败的
-一条 ``text`` 为 null 并带错误类名。
+``plan`` 与 ``write`` 的输出每行一个话题：``turns``、按原文计量的 ``total_tokens`` 与观察时刻
+``observed_at``；``entries`` 中每条写明覆盖的轮次（``first_turn`` 到 ``last_turn``，话题中从 1 数起）、
+原因（``volume_threshold``、``idle_timeout`` 或 ``explicit``）与覆盖轮次的积量 ``covered_tokens``；
+``pending`` 是没有划出的余段（``first_turn`` 与 ``last_turn``，没有时为 null）。``write`` 的每条另有
+正文 ``text`` 与指回原文的 ``from_turn_id``、``to_turn_id``、``to_event_seq``，失败的一条 ``text`` 为
+null 并带错误类名。
 
 替换提示词：``--prompts`` 给出一个目录，其中 ``system_prompt.txt``、``user_prompt.txt`` 与
 ``previous_record_empty.txt`` 有哪个就替换哪个，其余沿用代码中当前语言的版本；``user_prompt`` 的
@@ -50,7 +53,6 @@ import asyncio
 import collections
 import contextlib
 import json
-import math
 import string
 import time
 from collections.abc import AsyncGenerator, Awaitable, Callable, Iterator, Sequence
@@ -61,23 +63,20 @@ from typing import Any
 from pydantic import ValidationError
 
 from hivememory.config.app import load_app_config
-from hivememory.config.patchouli import GenerationTranscriptConfig, LLMSummaryWriterConfig
+from hivememory.config.patchouli import LLMSummaryWriterConfig
 from hivememory.core.errors.model import ModelProviderError
 from hivememory.core.models import (
     ActorIdentity,
     Interaction,
-    LogicalBlock,
+    InteractionMeasure,
     ProgressEntry,
     TopicInteraction,
-    TopicProgressEntry,
     TurnEvent,
-    TurnRecord,
-    WorkspaceIdentity,
+    estimate_turn_tokens,
     validate_turn_events,
 )
+from hivememory.engines.perception import MemoryPerceptionEngine, ProgressRange
 from hivememory.engines.perception import topic_writer as topic_writer_module
-from hivememory.engines.perception.material import render_turn_text
-from hivememory.engines.perception.models import advance_reason
 from hivememory.engines.perception.topic_writer import TopicWriter
 from hivememory.i18n import get_progress_record_prompt_text, set_language
 from hivememory.infrastructure.llm.base import (
@@ -87,7 +86,6 @@ from hivememory.infrastructure.llm.base import (
     LLMStreamChunk,
 )
 from hivememory.utils.json_parser import JSONParseError
-from hivememory.utils.token_estimator import estimate_tokens
 from hivememory_lab.common import (
     append_jsonl,
     code_version,
@@ -95,14 +93,6 @@ from hivememory_lab.common import (
     read_jsonl,
     sha256_hex,
     write_jsonl,
-)
-from hivememory_lab.legacy.topic_log import (
-    TopicCreatedRecord,
-    TopicInteractionRecord,
-    TopicProgressEntryRecord,
-    apply_interaction,
-    apply_progress_entry,
-    topic_from_created,
 )
 from hivememory_lab.models import resolve_model
 
@@ -113,13 +103,8 @@ USER_PROMPT_FIELDS = {"previous_record", "interactions"}
 # 错误，照常抛出。
 WRITE_FAILURES = (TimeoutError, ModelProviderError, JSONParseError, ValueError)
 
-# 写出一条进展记录的正文：参数是已有的进展记录、这一条覆盖的轮次与其中第一轮的轮次号。
-WriteEntry = Callable[[Sequence[TopicProgressEntry], Sequence[LogicalBlock], int], Awaitable[str]]
-
-# 回放构造的话题都放在这个 Workspace 下；归属只用来构造话题的读取值，不影响材料与判定。
-REPLAY_WORKSPACE = WorkspaceIdentity(
-    owner_user_id="replay", workspace_key="replay", workspace_id="replay"
-)
+# 写出一条进展的正文：参数是已经写成的各条与这一条覆盖的整轮。
+WriteEntry = Callable[[Sequence[ProgressEntry], Sequence[TopicInteraction]], Awaitable[str]]
 # 导出资料没有来源会话，回放构造的交互都记为这个会话。
 REPLAY_SESSION_ID = "replay"
 
@@ -273,213 +258,169 @@ def complete_topics(rows: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], i
     return complete, incomplete
 
 
-def topic_blocks(
-    row: dict[str, Any], transcript_config: GenerationTranscriptConfig
-) -> list[LogicalBlock]:
-    """话题文件中一个话题的各轮，按写入时间排列。
-
-    token 与感知引擎建块时的估算相同：渲染生成实际看到的整轮材料再估算。块与轮次沿用导出时的标识，
-    写下的进展记录因此能指回原来的轮次。
-    """
-    blocks = []
-    for turn in row["turns"]:
-        record = TurnRecord(
-            turn_id=turn["turn_id"],
-            outcome=turn["outcome"],
-            identity=ActorIdentity(user_id="replay", agent_id=turn["agent_id"]),
-            turn_events=tuple(TurnEvent.model_validate(event) for event in turn["events"]),
-        )
-        blocks.append(
-            LogicalBlock(
-                block_id=turn["block_id"],
-                turn=record,
-                created_at=turn["created_at"],
-                total_tokens=estimate_tokens(
-                    render_turn_text(record.turn_events, transcript_config)
-                ),
-            )
-        )
-    return blocks
-
-
-async def replay_topic(
-    row: dict[str, Any],
-    blocks: Sequence[LogicalBlock],
-    write: WriteEntry,
-    *,
-    after_seconds: float,
-    after_tokens: int,
-) -> list[dict[str, Any]]:
-    """按写入时间逐轮回放一个话题，返回写下的各条（含失败的）。"""
-    topic = topic_from_created(
-        row["topic_id"],
-        TopicCreatedRecord(
-            at=blocks[0].created_at,
-            workspace_identity=REPLAY_WORKSPACE,
-            topic_title=row["topic_title"],
-            topic_summary=row["topic_summary"],
-        ),
-    )
-    entries: list[dict[str, Any]] = []
-    failed_until = 0
-
-    async def advance(idle_seconds: float, at: float, after_last_turn: bool) -> None:
-        nonlocal topic, failed_until
-        if failed_until >= topic.interaction_count:
-            return
-        # 判定直接调用生产的规则，规则只有一份：上一条之后有交互，并且停下够久或积够了量。
-        reason = advance_reason(
-            topic,
-            topic.recorded_until,
-            idle_seconds,
-            after_seconds=after_seconds,
-            after_tokens=after_tokens,
-        )
-        if reason is None:
-            return
-        start = topic.recorded_until
-        covered = topic.interactions[start:]
-        entry: dict[str, Any] = {
-            "first_turn": start + 1,
-            "last_turn": topic.interaction_count,
-            "reason": reason.value,
-            "after_last_turn": after_last_turn,
-            "at": at,
-            "covered_tokens": sum(block.total_tokens for block in covered),
-        }
-        try:
-            text = await write(topic.progress_record, covered, start + 1)
-        except WRITE_FAILURES as error:
-            failed_until = topic.interaction_count
-            entries.append({**entry, "text": None, "error": type(error).__name__})
-            return
-        last = covered[-1].turn
-        topic = apply_progress_entry(
-            topic,
-            TopicProgressEntryRecord(
-                at=at,
-                text=text,
-                from_turn_id=covered[0].turn.turn_id,
-                to_turn_id=last.turn_id,
-                to_event_seq=last.turn_events[-1].sequence,
-                covered_until=topic.interaction_count,
-            ),
-        )
-        entries.append(
-            {
-                **entry,
-                "text": text,
-                "from_turn_id": covered[0].turn.turn_id,
-                "to_turn_id": last.turn_id,
-                "to_event_seq": last.turn_events[-1].sequence,
-            }
-        )
-
-    for index, block in enumerate(blocks):
-        topic = apply_interaction(topic, TopicInteractionRecord(at=block.created_at, block=block))
-        # 一轮刚写进话题时还没有停顿，只有积量可能满足。
-        await advance(0.0, block.created_at, after_last_turn=False)
-        is_last = index + 1 == len(blocks)
-        gap = math.inf if is_last else blocks[index + 1].created_at - block.created_at
-        if gap > after_seconds:
-            await advance(gap, block.created_at + after_seconds, after_last_turn=is_last)
-    return entries
-
-
-def replay_entries(topic_id: str, record: Sequence[TopicProgressEntry]) -> list[ProgressEntry]:
-    """回放中已有的各条转成进展条目：编号从 1 起，每条从上一条覆盖到的位置之后开始。"""
-    entries = []
-    recorded_until = 0
-    for number, entry in enumerate(record, start=1):
-        entries.append(
-            ProgressEntry(
-                topic_id=topic_id,
-                entry_number=number,
-                text=entry.text,
-                written_at=entry.written_at,
-                first_position=recorded_until + 1,
-                last_position=entry.covered_until,
-                from_interaction_id=entry.from_turn_id,
-                to_interaction_id=entry.to_turn_id,
-                to_event_seq=entry.to_event_seq,
-            )
-        )
-        recorded_until = entry.covered_until
-    return entries
-
-
-def replay_interactions(
-    topic_id: str, blocks: Sequence[LogicalBlock], first_position: int
-) -> list[TopicInteraction]:
-    """一段轮次按位置排成话题交互；交互标识取轮次标识，接收时间取块的写入时间。"""
+def replay_interactions(row: dict[str, Any]) -> list[TopicInteraction]:
+    """话题文件中一个话题的各轮按写入时间排成话题交互：位置从 1 起，交互标识取轮次标识，接收时间取
+    块的写入时间。"""
     return [
         TopicInteraction(
-            topic_id=topic_id,
+            topic_id=row["topic_id"],
             position=position,
-            received_at=block.created_at,
+            received_at=turn["created_at"],
             interaction=Interaction(
-                interaction_id=block.turn.turn_id,
+                interaction_id=turn["turn_id"],
                 session_id=REPLAY_SESSION_ID,
-                identity=block.turn.identity,
-                outcome=block.turn.outcome,
-                turn_events=block.turn.turn_events,
+                identity=ActorIdentity(user_id="replay", agent_id=turn["agent_id"]),
+                outcome=turn["outcome"],
+                turn_events=tuple(TurnEvent.model_validate(event) for event in turn["events"]),
             ),
         )
-        for position, block in enumerate(blocks, start=first_position)
+        for position, turn in enumerate(row["turns"], start=1)
     ]
 
 
-def topic_row(row: dict[str, Any], blocks: Sequence[LogicalBlock]) -> dict[str, Any]:
+def replay_ranges(
+    engine: MemoryPerceptionEngine,
+    interactions: Sequence[TopicInteraction],
+    *,
+    after_seconds: float,
+    after_tokens: int,
+    force_tail: bool,
+) -> tuple[tuple[ProgressRange, ...], tuple[int, int] | None]:
+    """用生产的感知引擎把一个话题从第 1 轮划到末轮，交回划出的各段与余段的首末位置。
+
+    各轮按话题索引相同的原文规则计量；观察时刻取末轮的接收时间，样本结束不算停顿。``force_tail`` 时
+    把末轮当作明确要求的截止。
+    """
+    measures = [
+        InteractionMeasure(
+            item.position, item.received_at, estimate_turn_tokens(item.interaction.turn_events)
+        )
+        for item in interactions
+    ]
+    ranges = engine.plan_progress_ranges(
+        measures,
+        observed_at=interactions[-1].received_at,
+        after_seconds=after_seconds,
+        after_tokens=after_tokens,
+        force_through=len(interactions) if force_tail else None,
+    )
+    covered_until = ranges[-1].last_position if ranges else 0
+    pending = (covered_until + 1, len(interactions)) if covered_until < len(interactions) else None
+    return ranges, pending
+
+
+async def replay_topic(
+    interactions: Sequence[TopicInteraction],
+    ranges: Sequence[ProgressRange],
+    write: WriteEntry,
+) -> list[dict[str, Any]]:
+    """按顺序写出一个话题的各段，返回各条（含失败的一条）。
+
+    第 k 条的输入含前 k−1 条；写成的一条以这一段末轮的接收时间为写成时间，写作者不读它。写失败时记下
+    这一段并结束这个话题：后面的段不写，也不并入下一段。
+    """
+    entries: list[dict[str, Any]] = []
+    written: list[ProgressEntry] = []
+    for item in ranges:
+        covered = interactions[item.first_position - 1 : item.last_position]
+        try:
+            text = await write(written, covered)
+        except WRITE_FAILURES as error:
+            entries.append({**range_row(item), "text": None, "error": type(error).__name__})
+            break
+        last = covered[-1].interaction
+        entry = ProgressEntry(
+            topic_id=covered[0].topic_id,
+            entry_number=len(written) + 1,
+            text=text,
+            written_at=covered[-1].received_at,
+            first_position=item.first_position,
+            last_position=item.last_position,
+            from_interaction_id=covered[0].interaction.interaction_id,
+            to_interaction_id=last.interaction_id,
+            to_event_seq=last.turn_events[-1].sequence,
+        )
+        written.append(entry)
+        entries.append(
+            {
+                **range_row(item),
+                "text": text,
+                "from_turn_id": entry.from_interaction_id,
+                "to_turn_id": entry.to_interaction_id,
+                "to_event_seq": entry.to_event_seq,
+            }
+        )
+    return entries
+
+
+def range_row(item: ProgressRange) -> dict[str, Any]:
+    """输出中的一段：覆盖的轮次、止住的原因与积量。"""
+    return {
+        "first_turn": item.first_position,
+        "last_turn": item.last_position,
+        "reason": item.reason,
+        "covered_tokens": item.tokens,
+    }
+
+
+def pending_row(pending: tuple[int, int] | None) -> dict[str, int] | None:
+    """输出中没有划出的余段。"""
+    return None if pending is None else {"first_turn": pending[0], "last_turn": pending[1]}
+
+
+def topic_row(row: dict[str, Any], interactions: Sequence[TopicInteraction]) -> dict[str, Any]:
     """一个话题的输出行中不随这次回放变化的部分。"""
     return {
         "topic_id": row["topic_id"],
         "topic_title": row["topic_title"],
-        "turns": len(blocks),
-        "total_tokens": sum(block.total_tokens for block in blocks),
+        "turns": len(interactions),
+        "total_tokens": sum(
+            estimate_turn_tokens(item.interaction.turn_events) for item in interactions
+        ),
+        "observed_at": interactions[-1].received_at,
     }
 
 
 # ---------------------------------------------------------------- plan
 
 
-async def plan(args: argparse.Namespace) -> None:
-    """不调用模型地回放，每条进展记录只记位置、原因、时刻与覆盖轮次的 token 估算。"""
+def plan(args: argparse.Namespace) -> None:
+    """不调用模型地划分，每个话题只记划出的各段与余段。"""
     config = load_app_config()
     perception = config.patchouli.perception
+    engine = MemoryPerceptionEngine(perception.engine)
     rows, incomplete = complete_topics(read_jsonl(args.topics))
     rows = rows[: args.limit or None]
 
-    async def placeholder(
-        previous: Sequence[TopicProgressEntry], blocks: Sequence[LogicalBlock], first_turn: int
-    ) -> str:
-        return "(plan)"
-
     results = []
     for row in rows:
-        blocks = topic_blocks(row, config.patchouli.generation.transcript)
-        entries = await replay_topic(
-            row,
-            blocks,
-            placeholder,
+        interactions = replay_interactions(row)
+        ranges, pending = replay_ranges(
+            engine,
+            interactions,
             after_seconds=perception.progress_record_after_seconds,
             after_tokens=perception.progress_record_after_tokens,
+            force_tail=args.force_tail,
         )
         results.append(
             {
-                **topic_row(row, blocks),
-                "entries": [
-                    {key: value for key, value in entry.items() if key != "text"}
-                    for entry in entries
-                ],
+                **topic_row(row, interactions),
+                "entries": [range_row(item) for item in ranges],
+                "pending": pending_row(pending),
             }
         )
     write_jsonl(args.out, results)
     entries = [entry for result in results for entry in result["entries"]]
     reasons = collections.Counter(entry["reason"] for entry in entries)
+    pending_turns = sum(
+        result["pending"]["last_turn"] - result["pending"]["first_turn"] + 1
+        for result in results
+        if result["pending"] is not None
+    )
     print(
         f"topics={len(results)} incomplete_skipped={incomplete} entries={len(entries)} "
-        f"by_reason={dict(reasons)} after_last_turn={sum(e['after_last_turn'] for e in entries)} "
-        f"covered_tokens={sum(e['covered_tokens'] for e in entries)}"
+        f"by_reason={dict(reasons)} covered_tokens={sum(e['covered_tokens'] for e in entries)} "
+        f"pending_turns={pending_turns}"
     )
 
 
@@ -550,7 +491,7 @@ async def write(args: argparse.Namespace) -> None:
     if not isinstance(summary_writer, LLMSummaryWriterConfig):
         raise SystemExit("主配置的 summary_writer 不是 llm：这时生产不写进展记录")
     perception = config.patchouli.perception
-    transcript_config = config.patchouli.generation.transcript
+    engine = MemoryPerceptionEngine(perception.engine)
     set_language(config.i18n.language)
     overrides = load_prompt_overrides(args.prompts) if args.prompts else {}
     rows, incomplete = complete_topics(read_jsonl(args.topics))
@@ -562,7 +503,7 @@ async def write(args: argparse.Namespace) -> None:
         metered,
         params,
         timeout_seconds=summary_writer.summary_timeout_seconds,
-        transcript_config=transcript_config,
+        transcript_config=config.patchouli.generation.transcript,
     )
     write_run_record(
         args.out,
@@ -580,6 +521,7 @@ async def write(args: argparse.Namespace) -> None:
             "language": config.i18n.language.value,
             "progress_record_after_seconds": perception.progress_record_after_seconds,
             "progress_record_after_tokens": perception.progress_record_after_tokens,
+            "force_tail": args.force_tail,
             "summary_timeout_seconds": summary_writer.summary_timeout_seconds,
             "prompt_overrides": {
                 key: sha256_hex(text.encode("utf-8"))[:16] for key, text in overrides.items()
@@ -593,31 +535,23 @@ async def write(args: argparse.Namespace) -> None:
     )
 
     def job(row: dict[str, Any], run: int) -> Callable[[], Awaitable[None]]:
-        topic_id = row["topic_id"]
-
-        async def write_entry(
-            previous: Sequence[TopicProgressEntry], blocks: Sequence[LogicalBlock], first_turn: int
-        ) -> str:
-            return await writer.write_progress_entry(
-                replay_entries(topic_id, previous),
-                replay_interactions(topic_id, blocks, first_turn),
-            )
-
         async def go() -> None:
-            blocks = topic_blocks(row, transcript_config)
-            entries = await replay_topic(
-                row,
-                blocks,
-                write_entry,
+            interactions = replay_interactions(row)
+            ranges, pending = replay_ranges(
+                engine,
+                interactions,
                 after_seconds=perception.progress_record_after_seconds,
                 after_tokens=perception.progress_record_after_tokens,
+                force_tail=args.force_tail,
             )
+            entries = await replay_topic(interactions, ranges, writer.write_progress_entry)
             append_jsonl(
                 args.out,
                 {
-                    **topic_row(row, blocks),
+                    **topic_row(row, interactions),
                     "run": run,
                     "entries": entries,
+                    "pending": pending_row(pending),
                 },
             )
 
@@ -648,6 +582,9 @@ async def write(args: argparse.Namespace) -> None:
 # ---------------------------------------------------------------- cli
 
 
+FORCE_TAIL_HELP = "把末轮当作明确要求的截止：没有止住的余段也划成一段"
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="在已有数据上离线回放短期记忆的进展记录")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -656,10 +593,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("artifacts", type=Path, help="一个 Workspace 的 Artifact 目录，只读")
     p.add_argument("out", type=Path, help="输出的话题 jsonl")
 
-    p = commands.add_parser("plan", help="不调用模型，列出会写进展记录的位置与原因")
+    p = commands.add_parser("plan", help="不调用模型，列出会划出的各段、原因与余段")
     p.add_argument("topics", type=Path, help="topics 导出的话题 jsonl")
     p.add_argument("out", type=Path, help="输出的 jsonl")
     p.add_argument("--limit", type=int, default=0, help="只取前几个话题，0 为全部")
+    p.add_argument("--force-tail", action="store_true", help=FORCE_TAIL_HELP)
 
     p = commands.add_parser("write", help="按生产的规则与写作者写出进展记录")
     p.add_argument("topics", type=Path, help="topics 导出的话题 jsonl")
@@ -675,6 +613,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--repeats", type=int, default=1, help="每个话题回放几次")
     p.add_argument("--limit", type=int, default=0, help="只取前几个话题，0 为全部")
     p.add_argument("--concurrency", type=int, default=4, help="同时回放几个话题")
+    p.add_argument("--force-tail", action="store_true", help=FORCE_TAIL_HELP)
     return parser
 
 
@@ -683,7 +622,7 @@ def main(argv: list[str] | None = None) -> None:
     if args.command == "topics":
         topics(args.artifacts, args.out)
     elif args.command == "plan":
-        asyncio.run(plan(args))
+        plan(args)
     else:
         asyncio.run(write(args))
 

@@ -1,8 +1,10 @@
-"""感知层数据模型：沉淀的触发原因、判断该不该往前推的规则，与交给生成层的沉淀材料。"""
+"""感知层数据模型：沉淀的触发原因与交给生成层的沉淀材料，以及按积量与停顿划出的进展范围。"""
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from enum import Enum
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -31,28 +33,24 @@ class TriggerReason(str, Enum):
     MANUAL_SETTLE = "manual_settle"  # 用户手动沉淀并退役话题
 
 
-def advance_reason(
-    topic: TopicData,
-    position: int,
-    idle_seconds: float,
-    *,
-    after_seconds: float,
-    after_tokens: int,
-) -> TriggerReason | None:
-    """写进展记录与沉淀共用的规则：第 ``position`` 轮之后有交互，并且话题停下超过
-    ``after_seconds``（按驻留记录的访问时间）或这些交互积了超过 ``after_tokens``，就该往前推。
+# ============ 进展范围 ============
 
-    停下够久时返回 ``IDLE_TIMEOUT``（同时积够了也一样），只是积够了时返回 ``VOLUME_THRESHOLD``，
-    不该推时返回 ``None``。两个维度推进的是同一个位置，同一段不会因另一个维度再生成一次。各轮的
-    token 按写入时的估算相加，已经折叠的轮次也算。
+# 一段止住的原因：积量超过阈值、之后停顿超过阈值，或到了明确要求的截止位置。
+type ProgressRangeReason = Literal["volume_threshold", "idle_timeout", "explicit"]
+
+
+@dataclass(frozen=True)
+class ProgressRange:
+    """划出的一段：话题时间线上首尾都包含的整轮范围、它止住的原因与这段的积量。
+
+    同一位置上几个条件同时成立时，原因按积量、停顿、明确截止的顺序取第一个；原因只用来解释边界，
+    不影响范围本身。
     """
-    if position >= topic.interaction_count:
-        return None
-    if idle_seconds > after_seconds:
-        return TriggerReason.IDLE_TIMEOUT
-    if sum(block.total_tokens for block in topic.interactions[position:]) > after_tokens:
-        return TriggerReason.VOLUME_THRESHOLD
-    return None
+
+    first_position: int
+    last_position: int
+    reason: ProgressRangeReason
+    tokens: int
 
 
 # ============ 沉淀材料 (Perception -> Generation) ============
@@ -145,7 +143,8 @@ class TopicSettleMaterial(BaseModel):
 
 
 __all__ = [
+    "ProgressRange",
+    "ProgressRangeReason",
     "TriggerReason",
     "TopicSettleMaterial",
-    "advance_reason",
 ]

@@ -400,6 +400,9 @@ git diff --check
 
 各阶段进度：
 
-- 阶段一（按范围取得交互计量）：已实现、已验证，等待 owner 验收。第 7 节两组定向测试分别 148 项与 86 项通过。后端快速全量（另排除 `real_infra`）3791 项通过、9 项失败、1 项跳过，失败的 9 项都在工作区任务进程，断言开发分支已断开的预检索，起点上同样失败。ruff、black、`status_map.py check` 与 `git diff --check` 无报错；mypy 只报起点已有的 2 处，在工作区读话题句柄处，新加的门禁样例生效。用起点的代码打开升级后的库副本，索引从原文回建到版本 2，近期池为空，原文、从第一轮起的增量与之后的追加都可用。
+- 阶段一（按范围取得交互计量）：已实现、已验证，owner 已验收（提交 `3691cd8b`）。第 7 节两组定向测试分别 148 项与 86 项通过。后端快速全量（另排除 `real_infra`）3791 项通过、9 项失败、1 项跳过，失败的 9 项都在工作区任务进程，断言开发分支已断开的预检索，起点上同样失败。ruff、black、`status_map.py check` 与 `git diff --check` 无报错；mypy 只报起点已有的 2 处，在工作区读话题句柄处，新加的门禁样例生效。用起点的代码打开升级后的库副本，索引从原文回建到版本 2，近期池为空，原文、从第一轮起的增量与之后的追加都可用。
   - 按代码落定：计量函数 `estimate_turn_tokens` 与 `TurnEvent` 同在 `core.models.interaction`，`InteractionMeasure` 是 `core.models.topic` 中的不可变数据类。`TopicStore.read_measures` 与原文读取共用一处范围核对，只读索引。调用函数 `read_topic_interactions` 放在 `patchouli.contracts.local_routes`，短期写作与话题管理改经它读取。
   - 与设计的出入：总线的参数检查不检查 `Literal` 标注，非法的 `view` 值不会在总线处被拒绝。改由使魔穷举分派，第 5.1 节已按此改写。
+- 阶段二（用 Lab 验证感知引擎）：已实现、已验证，等待 owner 验收。第 7 节定向测试 73 项通过。后端快速全量 3803 项通过、9 项失败、1 项跳过，失败的 9 项与起点相同。ruff、black、`status_map.py check` 与 `git diff --check` 无报错；mypy 只报起点已有的 2 处。
+  - 按代码落定：`MemoryPerceptionEngine.plan_progress_ranges` 交回 `ProgressRange`（首末位置、止住的原因与这段的积量），定义在 `engines/perception/models.py`。Lab 的 `plan` 改为同步命令，两个命令都按话题构造逐轮计量、以末轮接收时间为观察时刻调用同一引擎；输出每个话题新增 `observed_at` 与 `pending`，去掉 `at` 与 `after_last_turn`；`write` 的运行记录加入 `force_tail`，换了这个选项不能续写同一份输出。删除只剩 Lab 一个调用方的 `advance_reason`，`TriggerReason` 仍供沉淀材料与旧日志使用。Lab 的命令测试放在 `tests/integration/hivememory_lab/replay/test_short_term.py`。
+  - 留到收尾：短期记忆机制文档的代码参考仍写着 `advance_reason`，按第 8 节随 `updates` 一并改写。
