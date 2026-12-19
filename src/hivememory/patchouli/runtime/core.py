@@ -4,7 +4,7 @@
 定位：记忆域 Runtime 宿主 与 State Manager (状态管理器)
 职责：
     - 装配话题系统（话题运行时与话题使魔）、启用时的短期运行时与 Agent Profile 存储；话题命名与短期
-      记忆写进展共用一个话题写作者，写作使魔在开库之后随局部路由绑定构造
+      记忆写进展共用一个话题写作者，短期使魔在开库之后随局部路由绑定构造
     - 管理 Retrieval/Generation/Lifecycle 使魔与生成协调器
     - 基础设施初始化（存储、Reranker），持有组合根注入的 Librarian LLM
     - 引擎构建（Generation、Lifecycle、Retrieval）
@@ -171,7 +171,7 @@ class PatchouliRuntime:
         )
         self.topics = TopicFamiliar(runtime=self.topic_runtime, runtime_events=self._runtime_events)
 
-        # 短期记忆：启用时为整个实例装配一个短期运行时，停用时不构造短期存储与运行时。写作路由的
+        # 短期记忆：启用时为整个实例装配一个短期运行时，停用时不构造短期存储与运行时。短期路由的
         # 绑定在开库之后按实际情况选择。
         self.short_term_runtime = self._build_short_term_runtime()
 

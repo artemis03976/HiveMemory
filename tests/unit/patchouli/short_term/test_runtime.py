@@ -1,12 +1,13 @@
-"""短期运行时的单元测试：能不能开始一次写作、同题互斥、取消与关闭时的收尾。
+"""短期运行时的单元测试：按话题排队的任务怎样轮转执行、失败怎样只停住一个话题、关闭时怎样收尾。
 
-被测对象：``ShortTermRuntime``，经 ``ShortTermFamiliar`` 的写作驱动；短期库是临时目录中的真实 SQLite，
-提交与读库处按需加等待点；话题时间线与模型是边界外的替身。
+被测对象：``ShortTermRuntime``。轮转与失败用记录调用的写作方法驱动；关闭的收尾经 ``ShortTermFamiliar``
+的写作驱动，短期库是临时目录中的真实 SQLite，提交与读库处按需加等待点；话题时间线与模型是边界外的替身。
 保护的契约：
-- 关闭之后拒绝新的写作；
-- 同一归属的同一话题已有写作时立即拒绝后来的请求，不同话题、不同归属下的同名话题可以并行，写作结束
-  后同一话题可以再写；写作任务还没执行就被取消时登记同样解除；
-- 调用方取消一次正在读库的写作之后立即关闭：留在线程中的那次读取在可用的连接上完成，之后才关库；
+- 一个消费者一次执行一项：各话题按就绪先后轮转，每次取一个话题的首项，同一话题按接纳的先后依次写成；
+- 写成一项失败时这个话题停住：首项留下，后项不执行，队尾照样给出已安排位置，这个话题的新批次以
+  ``progress_paused`` 整批拒绝；其他话题照常执行；
+- 关闭之后接纳与查询队尾都以 ``shutting_down`` 拒绝；
+- 消费者正在读库时关闭：留在线程中的那次读取在可用的连接上完成，之后才关库；
 - 等待模型时关闭，写作放弃，重开后缺口仍在；已经开始提交时关闭，提交照常完成，重开后从它之后接续。
 """
 
@@ -20,7 +21,12 @@ import pytest
 
 from hivememory.config.patchouli import GenerationTranscriptConfig
 from hivememory.core.errors import ResourceUnavailableError
-from hivememory.core.models import ProgressEntry, TopicInteraction, WorkspaceIdentity
+from hivememory.core.models import (
+    ProgressEntry,
+    ProgressTask,
+    TopicInteraction,
+    WorkspaceIdentity,
+)
 from hivememory.engines.perception import TopicWriter
 from hivememory.memory_library.short_term import SQLiteShortTermStorage
 from hivememory.patchouli.contracts.local_routes import PatchouliLocalRoutes
@@ -31,7 +37,6 @@ from tests.helpers.sessions import make_interaction
 from tests.helpers.workspace import make_workspace_identity
 
 _WORKSPACE = make_workspace_identity(owner_user_id="u1", workspace_id="ws_a")
-_OTHER = make_workspace_identity(owner_user_id="u1", workspace_id="ws_b")
 
 
 class _Timeline:
@@ -76,12 +81,25 @@ def _writer(model: _Model) -> TopicWriter:
 
 
 async def _started(storage, writer: TopicWriter) -> tuple[ShortTermRuntime, ShortTermFamiliar]:
+    """开库并以写作使魔写成每一项。"""
     runtime = ShortTermRuntime(storage)
     await runtime.start()
     familiar = ShortTermFamiliar(
         runtime=runtime, store=runtime.store, topic_writer=writer, bus=_Timeline()
     )
+    runtime.serve(familiar.write_progress_entry)
     return runtime, familiar
+
+
+def _task(topic_id: str, first: int, last: int, belong_to=_WORKSPACE) -> ProgressTask:
+    return ProgressTask(
+        belong_to=belong_to, topic_id=topic_id, first_position=first, last_position=last
+    )
+
+
+def _tasks(topic_id: str, count: int) -> list[ProgressTask]:
+    """话题的前 ``count`` 项，每项一轮。"""
+    return [_task(topic_id, position, position) for position in range(1, count + 1)]
 
 
 async def _entries(path, belong_to=_WORKSPACE, topic_id="A") -> tuple[ProgressEntry, ...]:
@@ -109,66 +127,84 @@ def _seed(through: int) -> ProgressEntry:
     )
 
 
-@pytest.mark.asyncio
-async def test_same_topic_is_rejected_at_once_while_other_topics_keep_writing(tmp_path):
-    model = _Model(hold=True)
-    runtime, familiar = await _started(SQLiteShortTermStorage(tmp_path / "st.db"), _writer(model))
-    try:
-        first = asyncio.create_task(familiar.write_progress_entry("A", 1, 3, belong_to=_WORKSPACE))
-        await asyncio.wait_for(model.waiting.wait(), timeout=5)
+class _Recorder:
+    """记下消费者写成每一项的先后；``fail`` 中的项写作失败，写满 ``expected`` 项时置位 ``done``。"""
 
-        with pytest.raises(ResourceUnavailableError) as busy:
-            await familiar.write_progress_entry("A", 1, 5, belong_to=_WORKSPACE)
-        other_topic = await familiar.write_progress_entry("B", 1, 2, belong_to=_WORKSPACE)
-        other_workspace = await familiar.write_progress_entry("A", 1, 2, belong_to=_OTHER)
-        model.release.set()
-        written = await first
-        again = await familiar.write_progress_entry("A", 4, 6, belong_to=_WORKSPACE)
+    def __init__(self, expected: int, fail: frozenset[tuple[str, int]] = frozenset()) -> None:
+        self.order: list[tuple[str, int]] = []
+        self.done = asyncio.Event()
+        self._expected = expected
+        self._fail = fail
+
+    async def write(self, task: ProgressTask) -> None:
+        self.order.append((task.topic_id, task.first_position))
+        if len(self.order) == self._expected:
+            self.done.set()
+        if (task.topic_id, task.first_position) in self._fail:
+            raise TimeoutError
+
+
+@pytest.mark.asyncio
+async def test_topics_take_turns_and_each_topic_keeps_its_order(tmp_path):
+    runtime = ShortTermRuntime(SQLiteShortTermStorage(tmp_path / "st.db"))
+    await runtime.start()
+    recorder = _Recorder(expected=6)
+    runtime.serve(recorder.write)
+    try:
+        for topic_id, count in (("A", 3), ("B", 1), ("C", 2)):
+            runtime.accept(_tasks(topic_id, count))
+        await asyncio.wait_for(recorder.done.wait(), timeout=5)
     finally:
         await runtime.close()
 
-    assert busy.value.details == {
+    assert recorder.order == [("A", 1), ("B", 1), ("C", 1), ("A", 2), ("C", 2), ("A", 3)]
+
+
+@pytest.mark.asyncio
+async def test_a_failed_task_pauses_its_topic_while_other_topics_go_on(tmp_path):
+    runtime = ShortTermRuntime(SQLiteShortTermStorage(tmp_path / "st.db"))
+    await runtime.start()
+    recorder = _Recorder(expected=2, fail=frozenset({("A", 1)}))
+    runtime.serve(recorder.write)
+    try:
+        runtime.accept(_tasks("A", 2))
+        runtime.accept(_tasks("B", 1))
+        await asyncio.wait_for(recorder.done.wait(), timeout=5)
+        tail = runtime.scheduled_tail(_WORKSPACE, "A")
+        with pytest.raises(ResourceUnavailableError) as paused:
+            runtime.accept([_task("A", 3, 3)])
+    finally:
+        await runtime.close()
+
+    assert recorder.order == [("A", 1), ("B", 1)]
+    assert tail == 2
+    assert paused.value.details == {
         "resource": "short_term",
-        "reason": "short_term_busy",
+        "reason": "progress_paused",
         "topic_id": "A",
     }
-    assert (other_topic.topic_id, other_workspace.last_position) == ("B", 2)
-    assert (written.last_position, again.entry_number, again.first_position) == (3, 2, 4)
 
 
 @pytest.mark.asyncio
-async def test_writing_after_close_is_rejected(tmp_path):
-    runtime, familiar = await _started(
-        SQLiteShortTermStorage(tmp_path / "st.db"), _writer(_Model())
-    )
+async def test_accepting_and_asking_for_the_tail_after_close_are_rejected(tmp_path):
+    runtime = ShortTermRuntime(SQLiteShortTermStorage(tmp_path / "st.db"))
+    await runtime.start()
+    runtime.serve(_Recorder(expected=1).write)
     await runtime.close()
 
-    with pytest.raises(ResourceUnavailableError) as rejected:
-        await familiar.write_progress_entry("A", 1, 3, belong_to=_WORKSPACE)
+    with pytest.raises(ResourceUnavailableError) as accepting:
+        runtime.accept([_task("A", 1, 1)])
+    with pytest.raises(ResourceUnavailableError) as asking:
+        runtime.scheduled_tail(_WORKSPACE, "A")
 
-    assert rejected.value.details == {"resource": "short_term", "reason": "shutting_down"}
-
-
-@pytest.mark.asyncio
-async def test_write_cancelled_before_it_ran_releases_the_topic(tmp_path):
-    runtime, familiar = await _started(
-        SQLiteShortTermStorage(tmp_path / "st.db"), _writer(_Model())
+    assert (
+        accepting.value.details
+        == asking.value.details
+        == {
+            "resource": "short_term",
+            "reason": "shutting_down",
+        }
     )
-    try:
-        writing = asyncio.create_task(
-            familiar.write_progress_entry("A", 1, 3, belong_to=_WORKSPACE)
-        )
-        # 让调用方登记写作任务并开始等它；写作任务自己还没执行第一步。
-        await asyncio.sleep(0)
-        writing.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await writing
-
-        written = await familiar.write_progress_entry("A", 1, 3, belong_to=_WORKSPACE)
-    finally:
-        await runtime.close()
-
-    assert (written.entry_number, written.last_position) == (1, 3)
 
 
 class _GatedConnection(sqlite3.Connection):
@@ -197,9 +233,7 @@ class _GatedConnection(sqlite3.Connection):
 
 
 @pytest.mark.asyncio
-async def test_closing_after_cancelling_a_write_that_is_reading_waits_for_the_read(
-    tmp_path, monkeypatch
-):
+async def test_closing_while_the_consumer_reads_waits_for_the_read(tmp_path, monkeypatch):
     connections: list[_GatedConnection] = []
     connect = sqlite3.connect
 
@@ -214,18 +248,15 @@ async def test_closing_after_cancelling_a_write_that_is_reading_waits_for_the_re
     )
     (connection,) = connections
     connection.gated = True
-    writing = asyncio.create_task(familiar.write_progress_entry("A", 1, 3, belong_to=_WORKSPACE))
+    runtime.accept([_task("A", 1, 3)])
     assert await asyncio.to_thread(connection.held.wait, 5)
 
-    writing.cancel()
     closing = asyncio.create_task(runtime.close())
-    # 让关库先交给线程，再放行停住的读取。
+    # 让关闭先取消消费者、把关库交给线程，再放行停住的读取。
     await asyncio.sleep(0)
     connection.release.set()
     await closing
 
-    with pytest.raises(asyncio.CancelledError):
-        await writing
     assert connection.order == ["read", "closed"]
 
 
@@ -236,13 +267,11 @@ async def test_closing_while_waiting_for_the_model_keeps_the_gap(tmp_path):
     model = _Model(hold=True)
     runtime, familiar = await _started(storage, _writer(model))
     await storage.append_entry(_WORKSPACE, _seed(8))
-    writing = asyncio.create_task(familiar.write_progress_entry("A", 9, 13, belong_to=_WORKSPACE))
+    runtime.accept([_task("A", 9, 13)])
     await asyncio.wait_for(model.waiting.wait(), timeout=5)
 
     await runtime.close()
 
-    with pytest.raises(asyncio.CancelledError):
-        await writing
     assert await _entries(path) == (_seed(8),)
 
 
@@ -266,23 +295,22 @@ async def test_closing_after_the_commit_started_keeps_the_committed_entry(tmp_pa
     storage = _GatedCommit(path)
     runtime, familiar = await _started(storage, _writer(_Model()))
     await SQLiteShortTermStorage.append_entry(storage, _WORKSPACE, _seed(8))
-    writing = asyncio.create_task(familiar.write_progress_entry("A", 9, 13, belong_to=_WORKSPACE))
+    runtime.accept([_task("A", 9, 13)])
     await asyncio.wait_for(storage.committing.wait(), timeout=5)
 
     closing = asyncio.create_task(runtime.close())
-    # 让关闭先取消这次写作，再放行提交。
+    # 让关闭先取消消费者，再放行提交。
     await asyncio.sleep(0)
     storage.release.set()
     await closing
 
-    with pytest.raises(asyncio.CancelledError):
-        await writing
     entries = await _entries(path)
     assert [(entry.first_position, entry.last_position) for entry in entries] == [(1, 8), (9, 13)]
 
     restarted, familiar = await _started(SQLiteShortTermStorage(path), _writer(_Model()))
     try:
-        continued = await familiar.write_progress_entry("A", 14, 15, belong_to=_WORKSPACE)
+        await familiar.write_progress_entry(_task("A", 14, 15))
     finally:
         await restarted.close()
+    continued = (await _entries(path))[-1]
     assert (continued.entry_number, continued.first_position) == (3, 14)

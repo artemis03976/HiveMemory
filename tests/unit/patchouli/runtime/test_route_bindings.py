@@ -1,6 +1,6 @@
 """Patchouli 局部路由绑定：当前挂载的绑定与保留的中期记忆、记忆生成绑定合起来，覆盖除旧话题路由
-之外每条声明的局部路由；旧话题路由的实现随话题系统接入不再装配，没有绑定。短期写作在四种启动结果下
-选出的绑定（真实方法或拒绝函数）都按路由声明检查参数类型，倒序范围都先报 ``ValueError``。"""
+之外每条声明的局部路由；旧话题路由的实现随话题系统接入不再装配，没有绑定。短期记忆在四种启动结果下
+选出的绑定（真实方法或拒绝函数）都按路由声明检查参数类型。"""
 
 from unittest.mock import Mock
 
@@ -14,7 +14,6 @@ from hivememory.patchouli.runtime.route_bindings import (
     build_patchouli_route_bindings,
     build_short_term_route_bindings,
 )
-from tests.helpers.workspace import make_workspace_identity
 
 _UNBOUND_TOPIC_ROUTES = {
     PatchouliLocalRoutes.TOPIC_GET,
@@ -50,13 +49,14 @@ def _assembled(state: str) -> Mock:
 @pytest.mark.parametrize(
     "state", ["disabled", "storage-unavailable", "writer-unavailable", "writable"]
 )
-async def test_short_term_write_binding_keeps_the_declared_arguments(state):
-    route = PatchouliLocalRoutes.SHORT_TERM_WRITE_PROGRESS_ENTRY
+async def test_short_term_bindings_keep_the_declared_arguments(state):
     bus = PatchouliBus()
     for bound_route, handler in build_short_term_route_bindings(_assembled(state)):
         bus.register(bound_route, handler)
 
     with pytest.raises(RouteArgumentError):
-        await bus.request(route, "A", 1, 3, belong_to="main_workspace")
-    with pytest.raises(ValueError, match="must not be empty"):
-        await bus.request(route, "A", 5, 3, belong_to=make_workspace_identity())
+        await bus.request(
+            PatchouliLocalRoutes.SHORT_TERM_GET_SCHEDULED_UNTIL, "A", belong_to="main_workspace"
+        )
+    with pytest.raises(RouteArgumentError):
+        await bus.request(PatchouliLocalRoutes.SHORT_TERM_SUBMIT_PROGRESS_TASKS, [])

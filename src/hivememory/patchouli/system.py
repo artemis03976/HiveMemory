@@ -3,7 +3,7 @@
 
 定位：话题与记忆的子系统外壳，负责装配、公共路由与启停。
 职责：
-    - 持有 PatchouliRuntime：话题运行时与话题使魔、启用时的短期运行时与写作使魔、Agent Profile 存储；
+    - 持有 PatchouliRuntime：话题运行时与话题使魔、启用时的短期运行时与短期使魔、Agent Profile 存储；
       中期记忆的装配保留在运行时中，不调用
     - 提供 Patchouli 的公开路由；中期记忆与记忆加工没有装配，它们的路由背后没有实现
     - 实现 SubsystemProtocol 契约
@@ -63,7 +63,7 @@ class PatchouliSystem(SubsystemProtocol):
     架构:
         - PatchouliRuntime (帕秋莉运行时)
             - TopicRuntime / TopicFamiliar: 话题时间线的读写、话题命名与它们的启停
-            - ShortTermRuntime / ShortTermFamiliar: 短期库与按指定范围写进展，启用时装配
+            - ShortTermRuntime / ShortTermFamiliar: 短期库、整批接纳进展任务并依次写成，启用时装配
             - AgentProfileStore: Agent Profile 文件
     """
 
@@ -193,8 +193,8 @@ class PatchouliSystem(SubsystemProtocol):
         路由与公共入口。
 
         只有一个失败出口：任一步传出异常或启动被取消时，等自身的 ``stop()`` 按实际取得的资源收尾完成，
-        再传出原异常或取消，调用方无须再调用 ``stop()``。短期运行时已经隔离的开库故障不算失败，写作
-        路由绑定为拒绝。中期记忆没有装配：不开馆、不注册维护任务、不对账向量索引。
+        再传出原异常或取消，调用方无须再调用 ``stop()``。短期运行时已经隔离的开库故障不算失败，短期
+        路由绑定为拒绝；短期可写时挂载路由的同时启动短期的消费者。中期记忆没有装配：不开馆、不注册维护任务、不对账向量索引。
         """
         try:
             await self.runtime.topic_runtime.start()
@@ -214,8 +214,8 @@ class PatchouliSystem(SubsystemProtocol):
 
         任务进程与外部导入的收尾由系统在此之前完成。收尾在独立任务中进行，调用方反复取消也等它做完；
         组件只启动了一部分、或已经关闭时，各步都可以安全返回。某一步失败时记下并继续其余步骤，最后
-        抛出第一个错误。短期运行时先拒绝新的写作，取消并等候在途的写作（已经开始的提交照常完成），再
-        关闭短期库。话题运行时自己决定收尾的次序：先让已接纳的接收与确认处理完结果（包括调用方已经
+        抛出第一个错误。短期运行时先拒绝新的接纳，取消消费者并等它退出（已经开始的提交照常完成），丢弃
+        待办，再关闭短期库。话题运行时自己决定收尾的次序：先让已接纳的接收与确认处理完结果（包括调用方已经
         离开的），再停止并取消命名，最后等已交出的存储操作结束、关闭各话题库。
         """
         await join_shielded(asyncio.create_task(self._shut_down()))

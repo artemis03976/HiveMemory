@@ -30,7 +30,7 @@ if TYPE_CHECKING:
         MemoryAccessPolicy,
         MemoryAtom,
         MemoryType,
-        ProgressEntry,
+        ProgressTask,
         TopicData,
         TopicFold,
         TopicInteraction,
@@ -388,15 +388,25 @@ class PatchouliLocalRoutes:
         """删除话题的日志与内存中的状态，不沉淀；正被占用时报 ``removed=False``。"""
         raise NotImplementedError  # 仅声明签名，不执行此函数。
 
-    @route("short_term.write_progress_entry")
-    async def SHORT_TERM_WRITE_PROGRESS_ENTRY(
-        topic_id: str, first_position: int, last_position: int, *, belong_to: WorkspaceIdentity
-    ) -> ProgressEntry:
-        """为话题第 ``first_position``～``last_position`` 轮写下一条进展，返回已提交的条目。
+    @route("short_term.get_scheduled_until")
+    async def SHORT_TERM_GET_SCHEDULED_UNTIL(
+        topic_ids: tuple[str, ...], *, belong_to: WorkspaceIdentity
+    ) -> dict[str, int]:
+        """各话题已经连续安排到的位置：有待办时取末项的末轮，否则取短期库末条的末轮，都没有时为 0。
 
-        范围须紧接已有进展的末轮，否则以 ``TopicConflictError``（``progress_not_contiguous``）
-        拒绝；接续处的原文与末条的依据不符时以 ``TopicConflictError``（``progress_timeline_mismatch``）
-        拒绝。话题不存在、范围越过末轮与写作失败都明确报告，不改动已有进展。
+        结果只用来划批，能否接续由接纳时的核对决定。短期记忆不可用或正在关闭时以
+        ``ResourceUnavailableError`` 拒绝。
+        """
+        raise NotImplementedError  # 仅声明签名，不执行此函数。
+
+    @route("short_term.submit_progress_tasks")
+    async def SHORT_TERM_SUBMIT_PROGRESS_TASKS(tasks: tuple[ProgressTask, ...]) -> None:
+        """整批接纳同一话题首尾相接的一批进展任务，要么全部登记，要么一项都不登记。
+
+        批的形状不对时 ``ValueError``；首项不从已安排位置的下一轮开始时 ``TopicConflictError``
+        （``progress_not_contiguous``），带回已安排位置；短期记忆不可用、正在关闭或这个话题已经暂停
+        （``progress_paused``）时 ``ResourceUnavailableError``。成功返回即表示本次运行中短期记忆已经承担
+        整批任务，写成与否由短期记忆逐项完成。
         """
         raise NotImplementedError  # 仅声明签名，不执行此函数。
 
@@ -464,7 +474,8 @@ class PatchouliLocalRoutes:
         TOPIC_RECORD_SETTLED,
         TOPIC_SETTLE_AND_RETIRE,
         TOPIC_DELETE,
-        SHORT_TERM_WRITE_PROGRESS_ENTRY,
+        SHORT_TERM_GET_SCHEDULED_UNTIL,
+        SHORT_TERM_SUBMIT_PROGRESS_TASKS,
         RUNTIME_MODELS_WARMUP,
         RUNTIME_MODELS_PREFETCH,
         RUNTIME_MODELS_READY,

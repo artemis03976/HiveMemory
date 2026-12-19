@@ -1,6 +1,8 @@
-"""话题测试的装配与辅助：可控时钟，以及按生产的局部路由表装配话题运行时、话题使魔与短期记忆写作的
-``open_topic_services``，它交出经本地总线调用它们的应用服务。"""
+"""话题测试的装配与辅助：可控时钟，按生产的局部路由表装配话题运行时、话题使魔与短期记忆的
+``open_topic_services``（它交出经本地总线调用它们的应用服务），以及等短期记忆写成到某一轮的
+``wait_for_progress``。"""
 
+import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -9,6 +11,8 @@ from typing import Any
 from unittest.mock import Mock
 
 from hivememory.components.events.publisher import RuntimeEventPublisher
+from hivememory.core.models import ProgressEntry, WorkspaceIdentity
+from hivememory.memory_library.short_term import ShortTermMemoryStore
 from hivememory.patchouli.application import InteractionSubmissionService, TopicManagementService
 from hivememory.patchouli.runtime.bus import PatchouliBus
 from hivememory.patchouli.runtime.route_bindings import build_patchouli_route_bindings
@@ -89,4 +93,21 @@ async def open_topic_services(
         await runtime.close()
 
 
-__all__ = ["FakeClock", "OpenTopicServices", "open_topic_services"]
+async def wait_for_progress(
+    store: ShortTermMemoryStore,
+    belong_to: WorkspaceIdentity,
+    topic_id: str,
+    last_position: int,
+    *,
+    timeout: float = 5.0,
+) -> tuple[ProgressEntry, ...]:
+    """轮询短期库，等话题的末条写到 ``last_position``，交回这时的全部进展；超时则失败。"""
+    async with asyncio.timeout(timeout):
+        while True:
+            entries = await store.list_entries(belong_to, topic_id)
+            if entries and entries[-1].last_position == last_position:
+                return entries
+            await asyncio.sleep(0.01)
+
+
+__all__ = ["FakeClock", "OpenTopicServices", "open_topic_services", "wait_for_progress"]

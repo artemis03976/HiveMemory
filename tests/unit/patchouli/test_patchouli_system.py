@@ -2,7 +2,7 @@
 短期记忆按配置装配，库打不开时不影响话题。
 
 被测对象：真实装配的 ``PatchouliSystem``（不装配中期记忆与记忆生成，不连向量服务），经全局总线
-调用它的公开路由，短期写作经它的局部路由；话题根目录由测试夹具隔离到临时目录，模型是可控的替身。
+调用它的公开路由，短期写作经它的局部路由提交任务、由短期的消费者写成；话题根目录由测试夹具隔离到临时目录，模型是可控的替身。
 保护的契约：
 - 一轮交互经公开提交路由写进话题时间线；停止之后重新启动，交互的归属与话题池都还在；
 - 重复启停不读回、不保存、也不清理记忆生成的工作：保存的生成工作、任务历史与拒绝文件的字节不变；
@@ -32,12 +32,14 @@ from hivememory.components.bus.global_bus import GlobalSystemBus
 from hivememory.config.patchouli import PatchouliConfig
 from hivememory.core.constants import SYSTEM_AGENT_ID
 from hivememory.core.errors import ResourceUnavailableError, StorageReadError
+from hivememory.core.models import ProgressEntry, ProgressTask
 from hivememory.i18n import get_topic_naming_prompt_text
 from hivememory.patchouli.contracts import PatchouliRoutes
 from hivememory.patchouli.contracts.local_routes import PatchouliLocalRoutes
 from hivememory.patchouli.system import PatchouliSystem
 from tests.helpers.llm import DEFAULT_LLM_PARAMS, CallbackLLMService
 from tests.helpers.sessions import make_interaction
+from tests.helpers.topics import wait_for_progress
 from tests.helpers.workspace import make_identity_scope
 
 _ROOT_SCOPE = make_identity_scope(user_id="u1", agent_id=SYSTEM_AGENT_ID)
@@ -90,14 +92,19 @@ async def _submit(bus: GlobalSystemBus, interaction_id: str, target: str = "NEW_
     )
 
 
-async def _write(system: PatchouliSystem, topic_id: str, first: int, last: int):
-    return await system.runtime.local_bus.request(
-        PatchouliLocalRoutes.SHORT_TERM_WRITE_PROGRESS_ENTRY,
-        topic_id,
-        first,
-        last,
-        belong_to=_WORKSPACE,
+async def _write(system: PatchouliSystem, topic_id: str, first: int, last: int) -> ProgressEntry:
+    """经局部路由提交一项任务，等短期的消费者写成，交回写成的这一条。"""
+    task = ProgressTask(
+        belong_to=_WORKSPACE, topic_id=topic_id, first_position=first, last_position=last
     )
+    await system.runtime.local_bus.request(
+        PatchouliLocalRoutes.SHORT_TERM_SUBMIT_PROGRESS_TASKS, (task,)
+    )
+    assert system.runtime.short_term_runtime is not None
+    entries = await wait_for_progress(
+        system.runtime.short_term_runtime.store, _WORKSPACE, topic_id, last
+    )
+    return entries[-1]
 
 
 @pytest.mark.asyncio

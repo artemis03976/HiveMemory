@@ -170,6 +170,27 @@ class ProgressEntry(BaseModel):
         return self
 
 
+class ProgressTask(BaseModel):
+    """一项进展生成任务：把一个 Workspace 中一个话题首尾都包含的一段整轮写成一条进展。
+
+    范围在感知划定时冻结，之后收到的交互、阈值的变化或时钟回拨都不改变它。任务不带触发原因、交互
+    原文或已有进展：写作时按范围回读原文，从短期库读已有进展。
+    """
+
+    belong_to: WorkspaceIdentity
+    topic_id: str = Field(min_length=1)
+    first_position: int = Field(ge=1, description="这一段第一轮在话题时间线上的位置")
+    last_position: int = Field(ge=1, description="这一段最后一轮在话题时间线上的位置")
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    @model_validator(mode="after")
+    def _check_range(self) -> ProgressTask:
+        if self.first_position > self.last_position:
+            raise ValueError("progress task must cover at least one interaction")
+        return self
+
+
 @dataclass(frozen=True)
 class TopicOverview:
     """查阅话题的结果：当前的话题，以及从时间线末轮取得的轮数与末轮的首次接收时间。

@@ -1,11 +1,13 @@
-"""按指定整轮范围写一条进展的集成测试。
+"""感知检查话题、短期记忆整批接纳并依次写成进展的集成测试，以及写成一项的取材与核对。
 
 驱动真实组件协作：
-    本地总线（生产局部路由表）→ ShortTermFamiliar → ShortTermRuntime → 话题系统（TopicFamiliar →
-    TopicRuntime → 临时目录中的话题库）与短期库（临时目录中的 SQLite）；写作者的模型是可控的替身，
-    不配置命名模型。
+    PerceptionFamiliar 与 ShortTermFamiliar → 本地总线（生产局部路由表）→ ShortTermRuntime 的消费者 →
+    话题系统（TopicFamiliar → TopicRuntime → 临时目录中的话题库）与短期库（临时目录中的 SQLite）；写作者
+    的模型是可控的替身，不配置命名模型。写成一项的契约直接调用短期使魔的写作方法。
 
 保护的契约：
+- 对池外的话题检查一次，查已安排位置、取计量与提交都经局部总线：划出的两段整批接纳，接纳后已安排位置
+  立刻到末轮；消费者依次写成，后一条读到前一条，各条依据指回自己的原文；
 - 话题不在池中也能写：只取指定的几轮，写作不把话题放回池中；写作中话题被换出、收到新的一轮，都不改变
   已经取到的材料；
 - 重启并重建话题索引后，已有进展原样保留，每条凭话题与编号就能核对它覆盖的原文；
@@ -18,6 +20,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -25,20 +28,26 @@ from pathlib import Path
 
 import pytest
 
-from hivememory.config.patchouli import GenerationTranscriptConfig
+from hivememory.config.patchouli import (
+    GenerationTranscriptConfig,
+    MemoryPerceptionConfig,
+    PerceptionEngineConfig,
+)
 from hivememory.core.errors import TopicConflictError
-from hivememory.core.models import ProgressEntry
-from hivememory.engines.perception import TopicWriter
+from hivememory.core.models import ProgressEntry, ProgressTask
+from hivememory.engines.perception import MemoryPerceptionEngine, TopicWriter
 from hivememory.memory_library.short_term import ShortTermMemoryStore, SQLiteShortTermStorage
 from hivememory.memory_library.topics.store import INDEX_FILE
 from hivememory.memory_library.topics.stores import workspace_directory_name
 from hivememory.patchouli.contracts.local_routes import PatchouliLocalRoutes
+from hivememory.patchouli.services.perception import PerceptionFamiliar
+from hivememory.patchouli.services.short_term import ShortTermFamiliar
 from hivememory.patchouli.short_term.runtime import ShortTermRuntime
 from hivememory.patchouli.topics.state import NEW_TOPIC
 from hivememory.utils.json_parser import JSONParseError
 from tests.helpers.llm import DEFAULT_LLM_PARAMS, CallbackLLMService, ScriptedLLMService
 from tests.helpers.sessions import make_interaction
-from tests.helpers.topics import OpenTopicServices, open_topic_services
+from tests.helpers.topics import OpenTopicServices, open_topic_services, wait_for_progress
 from tests.helpers.workspace import make_identity_scope
 
 _SCOPE = make_identity_scope(user_id="u1", agent_id="a1", workspace_id="main_workspace")
@@ -50,12 +59,13 @@ class _Instance:
     topics: OpenTopicServices
     store: ShortTermMemoryStore
     storage: SQLiteShortTermStorage
+    familiar: ShortTermFamiliar
 
 
 @asynccontextmanager
 async def _instance(root: Path, llm, *, pool_capacity: int = 8) -> AsyncIterator[_Instance]:
     """隔离实例：话题库在 ``root / "topics"``，短期库在 ``root / "short_term.db"``；短期运行时随
-    实例启停，写作路由按生产的局部路由表挂载。"""
+    实例启停，短期路由与消费者按生产的局部路由表装配。另给一个同样装配的短期使魔，直接写成一项。"""
     storage = SQLiteShortTermStorage(root / "short_term.db")
     writer = TopicWriter(
         llm, DEFAULT_LLM_PARAMS, timeout_seconds=60, transcript_config=GenerationTranscriptConfig()
@@ -69,7 +79,12 @@ async def _instance(root: Path, llm, *, pool_capacity: int = 8) -> AsyncIterator
             short_term_runtime=short_term,
             short_term_writer=writer,
         ) as topics:
-            yield _Instance(topics=topics, store=short_term.store, storage=storage)
+            familiar = ShortTermFamiliar(
+                runtime=short_term, store=short_term.store, topic_writer=writer, bus=topics.bus
+            )
+            yield _Instance(
+                topics=topics, store=short_term.store, storage=storage, familiar=familiar
+            )
     finally:
         await short_term.close()
 
@@ -91,13 +106,13 @@ async def _submit(instance: _Instance, label: str, target: str, *positions: int)
 
 
 async def _write(instance: _Instance, topic_id: str, first: int, last: int) -> ProgressEntry:
-    return await instance.topics.bus.request(
-        PatchouliLocalRoutes.SHORT_TERM_WRITE_PROGRESS_ENTRY,
-        topic_id,
-        first,
-        last,
-        belong_to=_WORKSPACE,
+    """直接以短期使魔写成一项，交回写成的这一条。"""
+    await instance.familiar.write_progress_entry(
+        ProgressTask(
+            belong_to=_WORKSPACE, topic_id=topic_id, first_position=first, last_position=last
+        )
     )
+    return (await instance.store.list_entries(_WORKSPACE, topic_id))[-1]
 
 
 async def _pool(instance: _Instance) -> list[str]:
@@ -107,6 +122,66 @@ async def _pool(instance: _Instance) -> list[str]:
 
 def _prompt_turns(prompt: str) -> list[int]:
     return [int(number) for number in re.findall(r"^\[Turn (\d+)\]", prompt, re.MULTILINE)]
+
+
+@pytest.mark.asyncio
+async def test_a_checked_topic_out_of_the_pool_is_accepted_whole_then_written_in_order(tmp_path):
+    """A 已经写到第 8 轮，换出池外。第 9、10 轮各约 600 token，第 11～13 轮很短；积量阈值 1,000，观察
+    时刻在一小时后：划出第 9～10 轮（积量）与第 11～13 轮（停顿）。写第 9～10 轮时模型暂缓作答。"""
+    writing_ninth, release = asyncio.Event(), asyncio.Event()
+
+    async def complete(messages, params):
+        turns = _prompt_turns(messages[1]["content"])
+        if turns[0] == 9:
+            writing_ninth.set()
+            await release.wait()
+        return f'{{"entry": "整理了第 {turns[0]}～{turns[-1]} 轮"}}'
+
+    long_question = "长" * 1200
+    llm = CallbackLLMService(complete=complete)
+    async with _instance(tmp_path, llm, pool_capacity=1) as instance:
+        topic = await _submit(instance, "A", NEW_TOPIC, *range(1, 9))
+        for position in (9, 10):
+            await instance.topics.submissions.submit_interaction(
+                identity_scope=_SCOPE,
+                interaction=make_interaction(f"A-{position}", long_question, "回答"),
+                target_topic_id=topic,
+                origin="workspace_port",
+            )
+        await _submit(instance, "A", topic, 11, 12, 13)
+        await _write(instance, topic, 1, 8)
+        await _submit(instance, "B", NEW_TOPIC, 1)
+        perception = PerceptionFamiliar(
+            bus=instance.topics.bus,
+            engine=MemoryPerceptionEngine(PerceptionEngineConfig()),
+            perception=MemoryPerceptionConfig(
+                progress_record_after_seconds=1800, progress_record_after_tokens=1000
+            ),
+        )
+
+        finished = await perception.check_topics(
+            _WORKSPACE, {topic: 13}, observed_at=time.time() + 3600
+        )
+        await asyncio.wait_for(writing_ninth.wait(), timeout=5)
+        scheduled = await instance.topics.bus.request(
+            PatchouliLocalRoutes.SHORT_TERM_GET_SCHEDULED_UNTIL, (topic,), belong_to=_WORKSPACE
+        )
+        written_while_held = await instance.store.list_entries(_WORKSPACE, topic)
+        release.set()
+        entries = await wait_for_progress(instance.store, _WORKSPACE, topic, 13)
+        pool = await _pool(instance)
+
+    assert finished == frozenset({topic})
+    assert scheduled == {topic: 13}
+    assert [entry.last_position for entry in written_while_held] == [8]
+    assert [(e.first_position, e.last_position) for e in entries] == [(1, 8), (9, 10), (11, 13)]
+    assert [(e.from_interaction_id, e.to_interaction_id) for e in entries[1:]] == [
+        ("A-9", "A-10"),
+        ("A-11", "A-13"),
+    ]
+    assert _prompt_turns(llm.calls[-1].messages[1]["content"]) == [11, 12, 13]
+    assert "整理了第 9～10 轮" in llm.calls[-1].messages[1]["content"]
+    assert topic not in pool
 
 
 @pytest.mark.asyncio

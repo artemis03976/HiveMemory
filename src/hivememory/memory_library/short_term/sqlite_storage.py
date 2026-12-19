@@ -14,7 +14,7 @@ from __future__ import annotations
 import asyncio
 import sqlite3
 import threading
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -137,6 +137,22 @@ class SQLiteShortTermStorage(ShortTermStoragePort):
                 (*_topic_params(belong_to, topic_id), entry_number),
             ).fetchone()
             return None if row is None else _entry(row)
+
+        return await self._run(read, StorageReadError)
+
+    async def last_positions(
+        self, belong_to: WorkspaceIdentity, topic_ids: Sequence[str]
+    ) -> dict[str, int]:
+        # 条目首尾相接、编号与末轮一同递增，最大的末轮就是末条的末轮。
+        def read(conn: sqlite3.Connection) -> dict[str, int]:
+            placeholders = ", ".join("?" for _ in topic_ids)
+            rows = conn.execute(
+                "SELECT topic_id, MAX(last_position) FROM progress_entries "
+                f"WHERE owner_user_id = ? AND workspace_id = ? AND topic_id IN ({placeholders}) "
+                "GROUP BY topic_id",
+                (belong_to.owner_user_id, belong_to.workspace_id, *topic_ids),
+            ).fetchall()
+            return {topic_id: last_position for topic_id, last_position in rows}
 
         return await self._run(read, StorageReadError)
 
