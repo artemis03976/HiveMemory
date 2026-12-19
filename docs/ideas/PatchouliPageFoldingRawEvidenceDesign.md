@@ -16,13 +16,12 @@ related_ideas:
   - docs/ideas/topic-system.md
   - docs/ideas/short-term-memory-and-context-compaction.md
   - docs/ideas/long-running-agent-intra-turn-context-folding.md
-  - docs/ideas/tool-results-in-memory-processing.md
   - docs/ideas/external-session-and-topic-projection.md
   - docs/archive/ideas/settlement-multi-memory-extraction-and-dedup.md
 related_docs:
   - docs/archive/plans/v0.7.2-generation-material-and-raw-evidence.md
   - docs/archive/todo/generation-material-filtering-and-truncation.md
-last_reviewed: 2026-12-18
+last_reviewed: 2026-12-15
 ---
 
 # 原始资料保存：交互、话题归属与生成来源
@@ -37,7 +36,7 @@ last_reviewed: 2026-12-18
 
 ### 0.1 已定的设计
 
-- **不截断一轮交互**。保全实际收到的工具调用与结果。生成视图可以限制单次外部工具结果的展示长度（`max_result_chars`），不能据此裁掉保存的原文或截断整轮。展示长度与[记忆加工时的计量、表达与取用](./tool-results-in-memory-processing.md)分别考虑。
+- **不截断一轮交互**：一轮交互的内容不被任何一个上限数字截断，最多只限制单次工具调用的结果（`max_result_chars`）。工具输出可能是整份文件或日志，其余内容是对话与推理本身，任何一个单轮或单条的上限数字都会截掉一轮的过程。
 - **价值不由入口判定**：结算不按入口的价值标记筛选材料，`worth_saving` 已移除；价值体系另行重新设计，不在现有信号上增补。
 - **R-1 不分片**：完整材料超出提取模型的窗口时，不按范围分片生成。话题本来就是用来聚合同一语义的片段，再按范围分片生成，相当于人为打散这一结构；按范围分片、再由后台异步 refinement 的做法同样不采用。单个超大轮次照常接收；一次性生成在沉淀时照常折叠，读各次折叠的摘要与最后一次折叠之后的原文，完整资料只做保存。
 - **R-2 交互原文的保全**。Patchouli 全量保存成功交给话题的每轮交互及其首次归属。进展与折叠是后来根据原文写成的记录，也要保留各自的覆盖范围。即使没有产出任何中期知识，工作历史仍可核对。

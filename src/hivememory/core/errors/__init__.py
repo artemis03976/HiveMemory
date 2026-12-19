@@ -10,12 +10,7 @@ from .access import (
     WorkspaceMismatchError,
 )
 from .base import DomainError, WorkspaceDomainError
-from .model import (
-    ModelContextWindowExceededError,
-    ModelNotFoundError,
-    ModelOutputTruncatedError,
-    ModelProviderError,
-)
+from .model import ModelContextWindowExceededError, ModelNotFoundError, ModelProviderError
 from .resources import (
     AgentProfileExistsError,
     AssetExpiredError,
@@ -67,7 +62,6 @@ __all__ = [
     "ModelNotFoundError",
     "ModelProviderError",
     "ModelContextWindowExceededError",
-    "ModelOutputTruncatedError",
     "StorageOfflineError",
     "StorageReadError",
     "StorageWriteError",

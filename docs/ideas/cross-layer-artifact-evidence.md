@@ -19,9 +19,8 @@ related_current:
 related_ideas:
   - docs/ideas/PatchouliPageFoldingRawEvidenceDesign.md
   - docs/ideas/short-term-memory-and-context-compaction.md
-  - docs/ideas/tool-results-in-memory-processing.md
   - docs/ideas/memory-read-side.md
-last_reviewed: 2026-12-18
+last_reviewed: 2026-12-17
 ---
 
 # Artifact 如何为各层记忆保存证据
@@ -60,7 +59,7 @@ Artifact 校验通过，只能说明这份记录与它的校验值相符。读�
 
 | 读者想知道什么 | 已经可以作为依据的记录 | 可能需要补充的证据 |
 |---|---|---|
-| 第 3 条进展覆盖哪几轮，工具当时返回了什么 | 条目上的原文范围和[已保全的交互](./PatchouliPageFoldingRawEvidenceDesign.md#52-从-topic-资料到-artifact) | 原文完整时可[按问题展开同一次调用的结果](./tool-results-in-memory-processing.md#5-各层怎样取用证据候选)，无须为每条进展复制快照 |
+| 第 3 条进展覆盖哪几轮，工具当时返回了什么 | 条目上的原文范围和[已保全的交互](./PatchouliPageFoldingRawEvidenceDesign.md#52-从-topic-资料到-artifact) | 原文完整时按范围读取，无须为每条进展复制快照 |
 | 当时为什么认为实验成功 | 只追加的第 2 条进展保留当时的判断，第 3 条记录后来的纠正 | 若判断依赖会消失的报告，按需要保存对应版本的片段和定位，或完整快照 |
 | 某一版中期记忆使用了哪些材料 | 记忆版本、原文范围与明确引用的段 | 可分别引用当时可见的进展条目、实际展开的原文和文档片段。看过目录不代表读过全部原文 |
 | 写作者为何漏掉了一个限制条件 | 条目的覆盖范围说明整理了哪段工作 | 有诊断需求时再考虑记录材料选择、截断和模型版本。默认不复制整份提示词和模型输入 |

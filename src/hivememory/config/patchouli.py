@@ -108,17 +108,18 @@ class MemoryPerceptionConfig(BaseModel):
         default=1800,
         gt=0,
         description=(
-            "停下多久就在这里止住一条进展的范围（秒）：相邻两轮、或末轮与检查时刻相隔超过这么久，"
-            "这一条就止于前一轮或末轮；按各轮首次收下的时间计，重交、访问、换出与重启都不重新计时"
+            "话题停下多久后写一条进展记录（秒）：与沉淀看同一个访问时间，自上一条以来有还没整理的"
+            "交互时，以旧进展记录与这些交互的原文写出一段总结；比 settle_after_seconds 短，沉淀时"
+            "通常已经写过一条"
         ),
     )
     progress_record_after_tokens: int = Field(
         default=8192,
         gt=0,
         description=(
-            "一条进展的范围积到多少 token 止住：按各轮原文估算，计入完整一轮后首次超过就止于这一轮，"
-            "超长的一轮不拆开；与 progress_record_after_seconds 任一满足即止，从不停下的话题因此也能"
-            "划出范围"
+            "还没整理的交互积了多少 token 后写一条进展记录：按各轮写入时的估算计，与"
+            "progress_record_after_seconds 任一满足即写，连续进行、从不停下的话题因此也有进展记录；"
+            "比 settle_after_tokens 小时，沉淀时通常已经写过一条"
         ),
     )
     settle_after_tokens: int = Field(

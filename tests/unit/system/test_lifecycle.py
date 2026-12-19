@@ -42,7 +42,7 @@ def _build_runtime_with_local_bus():
     runtime.local_bus = runtime._local_bus
     runtime.topic_runtime.start = AsyncMock()
     runtime.topic_runtime.close = AsyncMock()
-    # 短期记忆按停用装配：没有短期运行时，它的路由照常挂载。
+    # 短期记忆按停用装配：没有短期运行时，写作路由照常挂载。
     runtime.short_term_runtime = None
     runtime.ensure_storage_ready = AsyncMock()
     runtime.stop_inference_workers = AsyncMock()

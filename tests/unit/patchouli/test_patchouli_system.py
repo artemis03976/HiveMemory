@@ -2,17 +2,17 @@
 短期记忆按配置装配，库打不开时不影响话题。
 
 被测对象：真实装配的 ``PatchouliSystem``（不装配中期记忆与记忆生成，不连向量服务），经全局总线
-调用它的公开路由，短期记忆经它的局部感知入口；话题根目录由测试夹具隔离到临时目录，模型是可控的替身。
+调用它的公开路由，短期写作经它的局部路由；话题根目录由测试夹具隔离到临时目录，模型是可控的替身。
 保护的契约：
 - 一轮交互经公开提交路由写进话题时间线；停止之后重新启动，交互的归属与话题池都还在；
 - 重复启停不读回、不保存、也不清理记忆生成的工作：保存的生成工作、任务历史与拒绝文件的字节不变；
 - 话题根目录留有旧版本的话题日志时启动失败，日志字节不变，话题线程已关闭、没有挂载路由、短期库没有
   创建，再次停止可以安全返回；
-- 短期记忆停用时感知检查以停用拒绝、不创建库文件；启用而没有模型时库照常打开、检查以没有写作者拒绝；
-  库打不开时即使没有模型也先报告存储不可用；
+- 短期记忆停用时写作以停用拒绝、不创建库文件；启用而没有模型时库照常打开、写作以没有写作者拒绝；库
+  打不开时即使没有模型也先报告存储不可用；
 - 有模型时话题照常命名，与短期记忆是否启用、折叠摘要按规则还是用模型写都无关；
-- 短期库打不开时系统照常启动并记下启动错误，感知检查以存储不可用拒绝，库文件保持原样，话题照常接收
-  与回读；恢复原库并重启后，重交的一轮核对为已收下，明确截止补齐缺口；短期可写时中期存储仍不可用；
+- 短期库打不开时系统照常启动并记下启动错误，写作以存储不可用拒绝，库文件保持原样，话题照常接收与
+  回读；恢复原库并重启后，重交的一轮核对为已收下，显式写作补齐缺口；短期可写时中期存储仍不可用；
 - 启动在短期库建立连接时被取消（取消一次、两次，或放行后开库失败）：启动等开库真正结束才退出，传出的
   是取消；已经建立的连接随收尾关闭，话题线程已关闭，没有挂载路由；
 - 挂载公共入口到一半失败：传出原来的错误，已挂载的局部路由、事件转发与公共路由都已撤销，其他组件的
@@ -90,22 +90,14 @@ async def _submit(bus: GlobalSystemBus, interaction_id: str, target: str = "NEW_
     )
 
 
-async def _request(system: PatchouliSystem, topic_id: str, **options):
+async def _write(system: PatchouliSystem, topic_id: str, first: int, last: int):
     return await system.runtime.local_bus.request(
-        PatchouliLocalRoutes.PERCEPTION_SCHEDULE_PROGRESS,
+        PatchouliLocalRoutes.SHORT_TERM_WRITE_PROGRESS_ENTRY,
         topic_id,
+        first,
+        last,
         belong_to=_WORKSPACE,
-        **options,
     )
-
-
-async def _written(system: PatchouliSystem, topic_id: str, count: int):
-    """轮询短期库，等话题有 ``count`` 条进展；有上限，不按固定时长推断写成。"""
-    store = system.runtime.short_term_runtime.store
-    async with asyncio.timeout(5):
-        while len(entries := await store.list_entries(_WORKSPACE, topic_id)) < count:
-            await asyncio.sleep(0.01)
-    return entries
 
 
 @pytest.mark.asyncio
@@ -203,7 +195,7 @@ async def test_short_term_writing_is_rejected_by_how_the_instance_assembled_it(
     try:
         topic_id = (await _submit(bus, "I1")).topic_id
         with pytest.raises(ResourceUnavailableError) as rejected:
-            await _request(system, topic_id, force_through="latest")
+            await _write(system, topic_id, 1, 1)
     finally:
         await system.stop()
 
@@ -247,8 +239,7 @@ async def test_unopenable_short_term_store_leaves_topics_working_until_it_is_res
     await system.start()
     try:
         topic_id = (await _submit(bus, "I1")).topic_id
-        await _request(system, topic_id, force_through="latest")
-        await _written(system, topic_id, 1)
+        await _write(system, topic_id, 1, 1)
     finally:
         await system.stop()
     original = database.read_bytes()
@@ -261,7 +252,7 @@ async def test_unopenable_short_term_store_leaves_topics_working_until_it_is_res
     try:
         received = await _submit(bus, "I2", target=topic_id)
         with pytest.raises(ResourceUnavailableError) as rejected:
-            await _request(system, topic_id, force_through="latest")
+            await _write(system, topic_id, 2, 2)
         read_back = await system.runtime.local_bus.request(
             PatchouliLocalRoutes.TOPIC_READ_INTERACTIONS, ((topic_id, 1, 2),), belong_to=_WORKSPACE
         )
@@ -279,8 +270,7 @@ async def test_unopenable_short_term_store_leaves_topics_working_until_it_is_res
     await system.start()
     try:
         resent = await _submit(bus, "I2", target=topic_id)
-        accepted = await _request(system, topic_id, force_through="latest")
-        filled = (await _written(system, topic_id, 2))[-1]
+        filled = await _write(system, topic_id, 2, 2)
         mid_term_available = await system.runtime.local_bus.request(
             PatchouliLocalRoutes.RUNTIME_STORAGE_HEALTH
         )
@@ -288,7 +278,6 @@ async def test_unopenable_short_term_store_leaves_topics_working_until_it_is_res
         await system.stop()
 
     assert resent.appended is False
-    assert accepted == ((2, 2),)
     assert (filled.entry_number, filled.first_position, filled.last_position) == (2, 2, 2)
     assert mid_term_available is False
 
