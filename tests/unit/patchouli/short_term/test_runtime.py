@@ -37,8 +37,8 @@ _OTHER = make_workspace_identity(owner_user_id="u1", workspace_id="ws_b")
 class _Timeline:
     """话题时间线的替身：每个话题都有足够多的轮，第 p 轮的交互标识是 ``话题-p``。"""
 
-    async def request(self, route, ranges, *, belong_to: WorkspaceIdentity):
-        assert route == PatchouliLocalRoutes.TOPIC_READ_INTERACTIONS
+    async def request(self, route, ranges, *, belong_to: WorkspaceIdentity, view: str):
+        assert (route, view) == (PatchouliLocalRoutes.TOPIC_READ_INTERACTIONS, "full")
         return tuple(
             TopicInteraction(
                 topic_id=topic_id,

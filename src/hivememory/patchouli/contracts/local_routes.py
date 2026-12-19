@@ -5,22 +5,27 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Literal, overload
 
 from hivememory.core.contracts.route import route
 
 # 查话题概况的范围：话题池中的话题、指定标识的一个话题、本库全部话题、某一轮之后收到交互的话题。
 type TopicOverviewSelection = Literal["pool", "by_id", "all", "changed"]
 
+# 按位置读取的视图：整轮原文，或只取各轮的计量（位置、首次接收时间与估算 token 数）。
+type TopicInteractionView = Literal["full", "measure"]
+
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Mapping
     from typing import Any
     from uuid import UUID
 
+    from hivememory.components.bus.async_bus import AsyncSystemBus
     from hivememory.core.models import (
         ActorIdentity,
         AgentProfile,
         Interaction,
+        InteractionMeasure,
         LogicalBlock,
         MemoryAccessPolicy,
         MemoryAtom,
@@ -308,12 +313,17 @@ class PatchouliLocalRoutes:
 
     @route("topic.read_interactions")
     async def TOPIC_READ_INTERACTIONS(
-        ranges: tuple[tuple[str, int, int], ...], *, belong_to: WorkspaceIdentity
-    ) -> tuple[TopicInteraction, ...]:
-        """按 ``(topic_id, 首位置, 末位置)`` 读取各段整轮原文，按段的顺序、段内位置递增交回。
+        ranges: tuple[tuple[str, int, int], ...],
+        *,
+        belong_to: WorkspaceIdentity,
+        view: TopicInteractionView = "full",
+    ) -> tuple[TopicInteraction, ...] | tuple[InteractionMeasure, ...]:
+        """按 ``(topic_id, 首位置, 末位置)`` 读取各段，按段的顺序、段内位置递增交回。
 
-        位置从 1 起、两端都含；没有段、倒序、零起点或越过当前末轮时 ``ValueError``，话题不存在时
-        ``ResourceNotFoundError``。任一段失败都不交回部分结果，也不截短或追到最新。
+        ``full`` 交回整轮原文，``measure`` 只交回各轮的计量、不读原文；两种视图的范围规则相同。位置从
+        1 起、两端都含；没有段、倒序、零起点或越过当前末轮时 ``ValueError``，话题不存在时
+        ``ResourceNotFoundError``。任一段失败都不交回部分结果，也不截短或追到最新。调用方经
+        ``read_topic_interactions`` 请求，按视图得到确定的返回类型。
         """
         raise NotImplementedError  # 仅声明签名，不执行此函数。
 
@@ -460,4 +470,39 @@ class PatchouliLocalRoutes:
         RUNTIME_MODELS_READY,
         RUNTIME_MODELS_FAILED,
         RUNTIME_STORAGE_HEALTH,
+    )
+
+
+@overload
+async def read_topic_interactions(
+    bus: AsyncSystemBus,
+    ranges: tuple[tuple[str, int, int], ...],
+    *,
+    belong_to: WorkspaceIdentity,
+    view: Literal["full"] = ...,
+) -> tuple[TopicInteraction, ...]: ...
+@overload
+async def read_topic_interactions(
+    bus: AsyncSystemBus,
+    ranges: tuple[tuple[str, int, int], ...],
+    *,
+    belong_to: WorkspaceIdentity,
+    view: Literal["measure"],
+) -> tuple[InteractionMeasure, ...]: ...
+async def read_topic_interactions(
+    bus: AsyncSystemBus,
+    ranges: tuple[tuple[str, int, int], ...],
+    *,
+    belong_to: WorkspaceIdentity,
+    view: TopicInteractionView = "full",
+) -> tuple[TopicInteraction, ...] | tuple[InteractionMeasure, ...]:
+    """经局部总线请求 ``topic.read_interactions``，按 ``view`` 的字面量给出确定的返回类型。
+
+    路由声明只能有一个返回类型，只好写成两种视图的并集。这个函数只转发请求，存在的理由是用重载把
+    “原文视图得到整轮、计量视图得到计量”交给静态检查：读错视图的字段在检查时就报错，直接请求路由
+    得到的并集也会在读任一侧独有的字段时报错。调用方都经它读取。结果与视图相符由处理函数遵守路由
+    契约保证，这里不另作运行时检查。
+    """
+    return await bus.request(
+        PatchouliLocalRoutes.TOPIC_READ_INTERACTIONS, ranges, belong_to=belong_to, view=view
     )

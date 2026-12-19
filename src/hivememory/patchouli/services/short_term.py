@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING
 from hivememory.components.cancellation import join_shielded
 from hivememory.core.errors import TopicConflictError
 from hivememory.core.models import ProgressEntry, TopicInteraction, WorkspaceIdentity
-from hivememory.patchouli.contracts.local_routes import PatchouliLocalRoutes
+from hivememory.patchouli.contracts.local_routes import read_topic_interactions
 
 if TYPE_CHECKING:
     from hivememory.engines.perception import TopicWriter
@@ -116,14 +116,10 @@ class ShortTermFamiliar:
         """一次取回本段原文；有末条时连同它的末轮一起读，核对接续处之后只交回本段。"""
         requested = (topic_id, first_position, last_position)
         if previous is None:
-            return await self._bus.request(
-                PatchouliLocalRoutes.TOPIC_READ_INTERACTIONS, (requested,), belong_to=belong_to
-            )
+            return await read_topic_interactions(self._bus, (requested,), belong_to=belong_to)
         anchor_range = (topic_id, previous.last_position, previous.last_position)
-        anchor, *material = await self._bus.request(
-            PatchouliLocalRoutes.TOPIC_READ_INTERACTIONS,
-            (anchor_range, requested),
-            belong_to=belong_to,
+        anchor, *material = await read_topic_interactions(
+            self._bus, (anchor_range, requested), belong_to=belong_to
         )
         anchor_basis = (
             anchor.interaction.interaction_id,

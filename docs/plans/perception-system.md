@@ -1,6 +1,6 @@
 ---
 title: 新感知系统的建立
-status: planned
+status: active
 owner: patchouli
 scope: perception-system
 code_paths:
@@ -270,7 +270,7 @@ last_reviewed: 2026-12-19
 
 保留话题系统的六条局部路由。两种读取共用范围校验与话题线程，沿 `TopicFamiliar → TopicRuntime → TopicState → TopicStore` 下达。原文视图交回 `tuple[TopicInteraction, ...]`，计量视图交回 `tuple[InteractionMeasure, ...]`。
 
-路由声明只能有一个返回类型，如实写成这两种元组的并集。路由声明旁另设一个带重载的调用函数 `read_topic_interactions(bus, ranges, *, belong_to, view=...)`，按调用处 `view` 的字面量给出确定的返回类型，调用方都经它读取，不直接请求这条路由。读错视图的字段在静态检查时报错，直接请求得到并集，读任一侧独有的字段同样报错。这个函数只转发请求，存在的理由是携带路由声明表达不了的重载类型，docstring 写明这一点。结果符合所选视图由处理函数遵守契约保证，与总线出口对返回类型的信任相同，运行时不另作检查，非法的 `view` 值由总线的参数检查拒绝。[总线类型门禁](../../scripts/typecheck_bus_routes.py)加一条故意读错视图字段的样例，重载被改宽时门禁失败。
+路由声明只能有一个返回类型，如实写成这两种元组的并集。路由声明旁另设一个带重载的调用函数 `read_topic_interactions(bus, ranges, *, belong_to, view=...)`，按调用处 `view` 的字面量给出确定的返回类型，调用方都经它读取，不直接请求这条路由。读错视图的字段在静态检查时报错，直接请求得到并集，读任一侧独有的字段同样报错。这个函数只转发请求，存在的理由是携带路由声明表达不了的重载类型，docstring 写明这一点。结果符合所选视图由处理函数遵守契约保证，与总线出口对返回类型的信任相同，运行时不另作检查。总线的参数检查不检查 `Literal` 标注，使魔按两种视图穷举分派，其他取值以 `assert_never` 失败，与查询话题概况的范围写法相同。[总线类型门禁](../../scripts/typecheck_bus_routes.py)加一条故意读错视图字段的样例，重载被改宽时门禁失败。
 
 任一段缺失或越界则整次失败，不截短、不刷新访问时间。管理页、路由候选与写作方继续读原文。
 
@@ -393,3 +393,13 @@ git diff --check
 通过代码审查和[文档晋升门禁](../DOCUMENTATION.md#27-开发分支设计稿晋升门禁)后，按实际实现更新 `updates` 中的文档。感知机制归入 Patchouli 感知文档，短期接纳、执行与恢复归入短期记忆，派生计量和重建归入存储文档。其余入口只说明调用关系、启用条件、升级影响与回放方式。复核公共契约、配置示例和 `AGENTS.md` 中的开发线说明。
 
 同一 PR 收尾时更新路线图与下一项工作的前提，移除计划索引和入链，删除本计划，在[已完成计划索引](../archive/plans/README.md)登记一行。重新检查链接、状态图和差异。
+
+## 实施与收尾记录
+
+2026-12-19 在分支 `codex/perception-redesign` 上开始实施，起点为 `857cfabd`，工作树干净。合并目标 `dev/memory-redesign` 上的 PR #293 已由 `f0b66a80` 回退。
+
+各阶段进度：
+
+- 阶段一（按范围取得交互计量）：已实现、已验证，等待 owner 验收。第 7 节两组定向测试分别 148 项与 86 项通过。后端快速全量（另排除 `real_infra`）3791 项通过、9 项失败、1 项跳过，失败的 9 项都在工作区任务进程，断言开发分支已断开的预检索，起点上同样失败。ruff、black、`status_map.py check` 与 `git diff --check` 无报错；mypy 只报起点已有的 2 处，在工作区读话题句柄处，新加的门禁样例生效。用起点的代码打开升级后的库副本，索引从原文回建到版本 2，近期池为空，原文、从第一轮起的增量与之后的追加都可用。
+  - 按代码落定：计量函数 `estimate_turn_tokens` 与 `TurnEvent` 同在 `core.models.interaction`，`InteractionMeasure` 是 `core.models.topic` 中的不可变数据类。`TopicStore.read_measures` 与原文读取共用一处范围核对，只读索引。调用函数 `read_topic_interactions` 放在 `patchouli.contracts.local_routes`，短期写作与话题管理改经它读取。
+  - 与设计的出入：总线的参数检查不检查 `Literal` 标注，非法的 `view` 值不会在总线处被拒绝。改由使魔穷举分派，第 5.1 节已按此改写。

@@ -4,6 +4,7 @@ HiveMemory 核心数据模型 - 交互与流转领域
 定义用户身份标识和在系统中流转的消息模型。
 """
 
+import json
 from collections.abc import Sequence
 from datetime import datetime
 from enum import Enum
@@ -23,6 +24,7 @@ from hivememory.core.models.identity import ActorIdentity
 from hivememory.core.models.immutable import FrozenDict, freeze_mapping
 from hivememory.core.models.workspace_asset import WorkspaceAssetRef
 from hivememory.i18n import get_truncation_marker
+from hivememory.utils.token_estimator import estimate_tokens
 
 InteractionOutcome = Literal["completed", "cancelled", "failed"]
 
@@ -314,6 +316,42 @@ def final_assistant_message(events: Sequence[TurnEvent]) -> str:
     """
     messages = _assistant_messages(events)
     return messages[-1] if messages else ""
+
+
+def estimate_turn_tokens(events: Sequence[TurnEvent]) -> int:
+    """一轮原文的估算 token 数，供按材料积量划分加工范围。
+
+    按事件顺序直接拼接以下内容，整轮只估算一次：
+
+    - 用户、助手与子 Agent 的消息和思考取正文；
+    - 结构化的工具调用取动词或工具名、按原序排列的目标与紧凑 JSON 参数（对象按键排序、数组保持
+      顺序、非 ASCII 字符不转义），不再计调用原文；动词与工具名都没有的调用（解析不了的 MTP
+      指令）取调用原文；
+    - 两种调用都计实际留下的完整结果。没有结果的部分不补占位，标识、时间、角色标签都不计。
+
+    计量只看原文，不经过生成材料的渲染，因此不受工具结果的展示上限、提示词与模型的影响。结果写进
+    话题索引：规则或估算器的结果改变时，须同时提升话题索引的版本，让旧索引从原文重建。
+    """
+    parts: list[str] = []
+    for event in events:
+        if event.kind != "tool_call":
+            parts.append(event.content)
+            continue
+        name = event.verb or event.tool_name
+        if name is None:
+            parts.append(event.content)
+        else:
+            parts.append(name)
+            parts.extend(event.targets)
+            if event.tool_args is not None:
+                parts.append(
+                    json.dumps(
+                        event.tool_args, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+                    )
+                )
+        if event.result is not None:
+            parts.append(event.result)
+    return estimate_tokens("".join(parts))
 
 
 # 查询分析读到的会话最近几轮与命名的材料中，一轮的用户消息与回复各截到这么多字符。

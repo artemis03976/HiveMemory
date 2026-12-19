@@ -126,6 +126,20 @@ class TopicInteraction(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
 
+@dataclass(frozen=True)
+class InteractionMeasure:
+    """时间线上一轮的计量：位置、首次接收时间与原文的估算 token 数，不带交互正文。
+
+    划分加工范围只需要这三项：位置给出顺序，相邻两轮的接收时间给出停顿，估算量累计成积量。
+    ``estimated_tokens`` 由 ``estimate_turn_tokens`` 从这一轮的原文得出，在话题索引收下这一轮时
+    生成，之后与原文一样不变。
+    """
+
+    position: int
+    received_at: float
+    estimated_tokens: int
+
+
 class ProgressEntry(BaseModel):
     """短期记忆的一条进展：话题在一段连续整轮上的工作变化，以及指回这段原文的依据。
 

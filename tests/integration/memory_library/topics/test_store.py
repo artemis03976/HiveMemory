@@ -6,6 +6,8 @@
 - 原始记录同步失败时不确认成功，索引进度不前移；恢复时完整的记录同步之后补入索引，重交不产生第二条
   记录；
 - 原始记录同步成功、索引提交之前中断时，重新打开只补读未索引的尾部，重交返回原来的位置与接收时间；
+- 新写、补读未索引的尾部、旧版本索引的升级与全量重建，从同一份原文得到同样的逐轮计量，估算量就是
+  这一轮原文的估算；
 - 只凭原始记录（删除索引或索引不可读）重建得到相同的话题、元信息、反查、范围原文、从原交互标识
   起的增量与末端，原始文件逐字节不变；等长但来自另一份原始记录的索引不被复用；重建中断时原来的
   索引不被替换；
@@ -15,7 +17,7 @@
 - 进度行完好而话题行或交互行缺失、多出时（提交被撕开），打开时重建索引，之后的建立、追加与重交不让
   原始记录自相矛盾；
 - 正常重开、追加、重交与范围读取从原始文件取用的字节量不随无关的历史增长；只取归属的查询，无论
-  命中与否，以及话题概况、增量与末端的查询都不读原始文件；恢复不了时只取归属的查询报告读取失败，
+  命中与否，以及话题概况、增量、末端与按范围取计量都不读原始文件；恢复不了时只取归属的查询报告读取失败，
   不回答“没有收下”。
 """
 
@@ -30,7 +32,13 @@ from typing import Any
 import pytest
 
 from hivememory.core.errors import StorageReadError, StorageWriteError, WorkspaceMismatchError
-from hivememory.core.models import Topic, TurnEvent, WorkspaceAssetRef
+from hivememory.core.models import (
+    InteractionMeasure,
+    Topic,
+    TurnEvent,
+    WorkspaceAssetRef,
+    estimate_turn_tokens,
+)
 from hivememory.memory_library.topics import TopicStore
 from hivememory.memory_library.topics.index import TopicIndex
 from hivememory.memory_library.topics.records import RecordFile, encode_record
@@ -320,6 +328,55 @@ def test_interrupted_rebuild_keeps_the_previous_index(directory, clock, monkeypa
         assert _snapshot(store) == before
 
 
+def _measures(store: TopicStore) -> dict[str, list[InteractionMeasure]]:
+    """各个非空话题从第 1 轮到末轮的计量。"""
+    return {
+        o.topic.topic_id: store.read_measures(o.topic.topic_id, 1, o.interaction_count)
+        for o in store.list_topics()
+        if o.interaction_count
+    }
+
+
+def test_measures_are_the_same_whichever_way_the_turns_were_indexed(directory, clock, monkeypatch):
+    """I1～I4 经正常追加写进索引，I5 的索引提交被打断、重新打开时从尾部补读；之后把索引标成旧版本
+    再打开（升级时重建），最后显式重建。四种途径给出同样的计量，估算量都来自各轮的原文。"""
+    store = _build(directory, clock)
+    written = _measures(store)
+
+    def interrupted(index: TopicIndex, progress: Any) -> None:
+        raise sqlite3.OperationalError("injected interruption")
+
+    clock.now = 500.0
+    with monkeypatch.context() as patch:
+        patch.setattr(TopicIndex, "set_progress", interrupted)
+        with pytest.raises(StorageWriteError):
+            store.append("X", _rich_interaction("I5", "丙"))
+    store.close()
+
+    with TopicStore.open(directory, _WORKSPACE, clock=clock) as store:
+        caught_up = _measures(store)
+        turns = {topic_id: store.read(topic_id) for topic_id in caught_up}
+    _execute(directory, "PRAGMA user_version = 2")
+    with TopicStore.open(directory, _WORKSPACE, clock=clock) as store:
+        upgraded = _measures(store)
+    with TopicStore.open(directory, _WORKSPACE, rebuild_index=True) as store:
+        rebuilt = _measures(store)
+
+    assert caught_up["X"][:3] == written["X"]
+    assert caught_up["Y"] == written["Y"]
+    assert upgraded == rebuilt == caught_up
+    assert {
+        topic_id: [(m.position, m.received_at, m.estimated_tokens) for m in measures]
+        for topic_id, measures in caught_up.items()
+    } == {
+        topic_id: [
+            (t.position, t.received_at, estimate_turn_tokens(t.interaction.turn_events))
+            for t in placed
+        ]
+        for topic_id, placed in turns.items()
+    }
+
+
 def test_partial_last_line_is_cleared(directory, clock):
     with _build(directory, clock) as store:
         before = _snapshot(store)
@@ -479,6 +536,7 @@ def test_bytes_read_do_not_grow_with_unrelated_history(tmp_path, monkeypatch):
             ("overviews", store.list_topics),
             ("changes", lambda: store.list_topics_changed_after("I1")),
             ("end", store.last_interaction_id),
+            ("measures", lambda: store.read_measures("X", 1, 3)),
             ("append", lambda: store.append("X", make_interaction("I4"))),
         ]:
             reads.reset()
@@ -494,6 +552,7 @@ def test_bytes_read_do_not_grow_with_unrelated_history(tmp_path, monkeypatch):
     assert on_large["range"] == on_small["range"]
     assert on_large["attribution"] == on_large["unknown"] == (0, 0)
     assert on_large["overviews"] == on_large["changes"] == on_large["end"] == (0, 0)
+    assert on_large["measures"] == (0, 0)
     assert on_large["reopen"][0] == 0
     assert on_large["reopen"][1] <= first_line + 4096
     assert on_large["append"][0] == 0
