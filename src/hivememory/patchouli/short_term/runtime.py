@@ -9,26 +9,32 @@
   启动错误，``opened`` 保持为假，库文件保留原样，不清空、不改名重建，也不自动重试；启动被取消时照样传出
   取消，不转成库打不开。其余错误照常传出。
 - **待办。** 每个有待办的话题（按 ``(WorkspaceIdentity, topic_id)`` 区分）一列冻结的任务，按接纳的先后
-  排列，并记着首项失败的次数。首项是下一条要写的进展，末项给出已经安排到的位置；一列写空就移除这个
-  话题，已安排位置改由短期库的末条给出。待办只在内存中，关闭时丢弃。
+  排列，并记着首项失败的次数与下次可以尝试的单调时刻。首项是下一条要写的进展，末项给出已经安排到的
+  位置；一列写空就移除这个话题，已安排位置改由短期库的末条给出。待办只在内存中，关闭时丢弃。
 - **接纳。** 查询队尾与整批登记之前都先检查是否正在关闭（``shutting_down``）；登记时这个话题的首项已经
   失败、暂停接纳时整批拒绝（``progress_paused``），都以 ``ResourceUnavailableError`` 报告（``resource``
   为 ``short_term``）。检查、整批登记与唤醒消费者之间没有 ``await``，取消只会落在登记之前，不会只登记
   半批；登记之后调用方离开也不撤回。
 - **消费者。** 一个实例一个，一次执行一项。各话题按就绪的先后轮转：取一个可以执行的话题的首项尝试一次，
   然后把这个话题排到最后，新工作因此不必等另一个话题的积压全部写完。确认写成才移除首项，队尾转回库中
-  末条时已安排位置不会倒退。没有可以执行的首项时等待唤醒，新任务与关闭都会唤醒它。
-- **失败。** 写成一项失败时首项留在原位、失败次数加一，这个话题停止执行与接纳，后项不越过它，其他话题
-  照常；停到本次运行结束，重启后由感知按短期库末条重新找回缺口。
-- **关闭。** 拒绝新的接纳与查询，取消消费者（已经开始的提交由写作使魔屏蔽取消，提交结束后才传播），丢弃
-  待办，再把关闭交给存储。启动没有记下开库成功时也交给存储：没有打开时直接返回，打开了就等已经交给线程
+  末条时已安排位置不会倒退。没有可以执行的首项时等待唤醒，有等待再试的首项时最多等到最近的到期时刻；
+  新任务与关闭都会提前唤醒它，醒来后重新挑选。
+- **失败。** 写成一项失败时首项留在原位、失败次数加一，后项不越过它，其他话题照常。写作使魔以
+  ``ProgressAttemptError`` 说明失败的环节与能否再试：可以再试时第一次失败后等 30 秒、第二次之后等 5 分钟
+  再试，第三次失败后停止自动尝试；不能再试的失败与意外的程序错误直接停止。等待再试期间这个话题照常
+  接纳新批次；停止自动尝试之后拒绝接纳，停到本次运行结束，重启后由感知按短期库末条重新找回缺口。延迟按
+  单调时钟计。
+- **关闭。** 拒绝新的接纳与查询，取消消费者（已经开始的提交由写作使魔屏蔽取消，提交结束后才传播），不等
+  再试到期，丢弃待办，再把关闭交给存储。启动没有记下开库成功时也交给存储：没有打开时直接返回，打开了就等已经交给线程
   的读写结束后释放连接。可以重复关闭。
 """
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
+import time
 from collections import deque
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
@@ -47,24 +53,45 @@ logger = logging.getLogger(__name__)
 # 写成一项进展的方法：成功返回即确认这一条已经写进短期库。
 type WriteProgressEntry = Callable[[ProgressTask], Awaitable[None]]
 
+# 可以再试的失败之后等多久再试（秒）：第一次失败后、第二次失败后；再失败就停止自动尝试。
+RETRY_DELAYS = (30.0, 300.0)
+
+
+class ProgressAttemptError(Exception):
+    """写成一项的一次尝试失败：``stage`` 是失败的环节，``retriable`` 表示同一项稍后可以再试；原始错误在
+    cause 链中。"""
+
+    def __init__(self, stage: str, *, retriable: bool) -> None:
+        super().__init__(stage)
+        self.stage = stage
+        self.retriable = retriable
+
 
 @dataclass
 class _TopicQueue:
-    """一个话题的待办：按接纳先后排列的任务，与首项已经失败的次数。"""
+    """一个话题的待办：按接纳先后排列的任务，首项已经失败的次数，以及下次可以尝试的单调时刻。"""
 
     tasks: deque[ProgressTask] = field(default_factory=deque)
     failures: int = 0
+    retry_at: float | None = None
 
     @property
     def paused(self) -> bool:
-        return self.failures > 0
+        """首项已经失败并且没有下次尝试的时刻：停止了自动尝试。"""
+        return self.failures > 0 and self.retry_at is None
+
+    def runnable(self, now: float) -> bool:
+        return not self.paused and (self.retry_at is None or self.retry_at <= now)
 
 
 class ShortTermRuntime:
     """一个实例的短期运行时：短期库、按话题排队的任务、唯一的消费者与关闭标记。"""
 
-    def __init__(self, storage: ShortTermStoragePort) -> None:
+    def __init__(
+        self, storage: ShortTermStoragePort, *, clock: Callable[[], float] = time.monotonic
+    ) -> None:
         self._storage = storage
+        self._clock = clock
         self.store = ShortTermMemoryStore(storage)
         self._opened = False
         self._closing = False
@@ -139,18 +166,27 @@ class ShortTermRuntime:
     async def _consume(self) -> None:
         while True:
             key = self._next_runnable()
-            if key is None:
-                self._wake.clear()
-                await self._wake.wait()
+            if key is not None:
+                await self._attempt(key)
                 continue
-            await self._attempt(key)
+            self._wake.clear()
+            due = min(
+                (queue.retry_at for queue in self._queues.values() if queue.retry_at is not None),
+                default=None,
+            )
+            if due is None:
+                await self._wake.wait()
+            else:
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(self._wake.wait(), timeout=max(0.0, due - self._clock()))
 
     def _next_runnable(self) -> tuple[WorkspaceIdentity, str] | None:
-        """轮转顺序中第一个首项可以执行的话题；都暂停或没有待办时为 ``None``。"""
-        return next((key for key, queue in self._queues.items() if not queue.paused), None)
+        """轮转顺序中第一个首项此刻可以执行的话题；没有时为 ``None``。"""
+        now = self._clock()
+        return next((key for key, queue in self._queues.items() if queue.runnable(now)), None)
 
     async def _attempt(self, key: tuple[WorkspaceIdentity, str]) -> None:
-        """尝试写成一个话题的首项：写成则移除，失败则暂停这个话题；之后把它排到轮转的最后。"""
+        """尝试写成一个话题的首项一次：写成则移除，失败则安排再试或停止；之后把它排到轮转的最后。"""
         assert self._write is not None
         queue = self._queues[key]
         task = queue.tasks[0]
@@ -158,26 +194,62 @@ class ShortTermRuntime:
             await self._write(task)
         except asyncio.CancelledError:
             raise
+        except ProgressAttemptError as error:
+            self._failed(queue, task, error.stage, retriable=error.retriable, error=error)
         except Exception as error:
-            queue.failures += 1
-            logger.warning(
-                "进展没有写成，暂停这个话题到本次运行结束: reason=progress_write_failed, "
-                "workspace_id=%s, topic_id=%s, first_position=%s, last_position=%s, "
-                "attempts=%s, error_class=%s",
-                key[0].workspace_id,
-                key[1],
-                task.first_position,
-                task.last_position,
-                queue.failures,
-                type(error).__name__,
-                exc_info=error,
-            )
+            self._failed(queue, task, "unexpected", retriable=False, error=error)
         else:
             queue.tasks.popleft()
             queue.failures = 0
+            queue.retry_at = None
         del self._queues[key]
         if queue.tasks:
             self._queues[key] = queue
+
+    def _failed(
+        self,
+        queue: _TopicQueue,
+        task: ProgressTask,
+        stage: str,
+        *,
+        retriable: bool,
+        error: Exception,
+    ) -> None:
+        """记下首项的一次失败：还能再试时安排下次尝试的时刻，否则停止自动尝试。"""
+        queue.failures += 1
+        cause = error.__cause__ if isinstance(error, ProgressAttemptError) else error
+        error_class = type(cause or error).__name__
+        if retriable and queue.failures <= len(RETRY_DELAYS):
+            delay = RETRY_DELAYS[queue.failures - 1]
+            queue.retry_at = self._clock() + delay
+            logger.warning(
+                "进展没有写成，稍后再试: reason=progress_write_failed, workspace_id=%s, "
+                "topic_id=%s, first_position=%s, last_position=%s, stage=%s, attempts=%s, "
+                "retry_in_seconds=%s, error_class=%s",
+                task.belong_to.workspace_id,
+                task.topic_id,
+                task.first_position,
+                task.last_position,
+                stage,
+                queue.failures,
+                delay,
+                error_class,
+            )
+            return
+        queue.retry_at = None
+        logger.warning(
+            "进展没有写成，停止自动尝试，这个话题暂停到本次运行结束: "
+            "reason=progress_write_stopped, workspace_id=%s, topic_id=%s, first_position=%s, "
+            "last_position=%s, stage=%s, attempts=%s, error_class=%s",
+            task.belong_to.workspace_id,
+            task.topic_id,
+            task.first_position,
+            task.last_position,
+            stage,
+            queue.failures,
+            error_class,
+            exc_info=error if stage == "unexpected" else None,
+        )
 
     def _reject_if_closing(self) -> None:
         if self._closing:
@@ -186,4 +258,4 @@ class ShortTermRuntime:
             )
 
 
-__all__ = ["ShortTermRuntime", "WriteProgressEntry"]
+__all__ = ["RETRY_DELAYS", "ProgressAttemptError", "ShortTermRuntime", "WriteProgressEntry"]

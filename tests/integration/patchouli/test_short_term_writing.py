@@ -11,9 +11,11 @@
 - 话题不在池中也能写：只取指定的几轮，写作不把话题放回池中；写作中话题被换出、收到新的一轮，都不改变
   已经取到的材料；
 - 重启并重建话题索引后，已有进展原样保留，每条凭话题与编号就能核对它覆盖的原文；
-- 取材失败、模型输出不合格或正文为空时，不改动已有进展，取材失败不调用模型；
-- 接续处那一轮的交互标识或末事件序号与上一条记下的依据不符时拒绝接续，不调用模型；相符时这一轮只用于
-  核对，不进入提示词和新条目的范围；写成之后重交同一范围以冲突拒绝，带回实际覆盖到的位置。
+- 取材失败、模型输出不合格或正文为空时，不改动已有进展，取材失败不调用模型；失败说明环节与能否再试：
+  原文缺失不再试，输出不合格可以再试；
+- 接续处那一轮的交互标识或末事件序号与上一条记下的依据不符时拒绝接续，不调用模型，不再试；相符时这一轮
+  只用于核对，不进入提示词和新条目的范围；写成之后重交同一范围以冲突拒绝，带回实际覆盖到的位置；
+- 提交其实写成、回读却失败时这一项不再试；重启后感知按短期库的末条核对，这一段不再生成。
 """
 
 from __future__ import annotations
@@ -33,7 +35,7 @@ from hivememory.config.patchouli import (
     MemoryPerceptionConfig,
     PerceptionEngineConfig,
 )
-from hivememory.core.errors import TopicConflictError
+from hivememory.core.errors import StorageReadError, StorageWriteError, TopicConflictError
 from hivememory.core.models import ProgressEntry, ProgressTask
 from hivememory.engines.perception import MemoryPerceptionEngine, TopicWriter
 from hivememory.memory_library.short_term import ShortTermMemoryStore, SQLiteShortTermStorage
@@ -42,7 +44,7 @@ from hivememory.memory_library.topics.stores import workspace_directory_name
 from hivememory.patchouli.contracts.local_routes import PatchouliLocalRoutes
 from hivememory.patchouli.services.perception import PerceptionFamiliar
 from hivememory.patchouli.services.short_term import ShortTermFamiliar
-from hivememory.patchouli.short_term.runtime import ShortTermRuntime
+from hivememory.patchouli.short_term.runtime import ProgressAttemptError, ShortTermRuntime
 from hivememory.patchouli.topics.state import NEW_TOPIC
 from hivememory.utils.json_parser import JSONParseError
 from tests.helpers.llm import DEFAULT_LLM_PARAMS, CallbackLLMService, ScriptedLLMService
@@ -63,10 +65,12 @@ class _Instance:
 
 
 @asynccontextmanager
-async def _instance(root: Path, llm, *, pool_capacity: int = 8) -> AsyncIterator[_Instance]:
+async def _instance(
+    root: Path, llm, *, pool_capacity: int = 8, storage_type: type = SQLiteShortTermStorage
+) -> AsyncIterator[_Instance]:
     """隔离实例：话题库在 ``root / "topics"``，短期库在 ``root / "short_term.db"``；短期运行时随
     实例启停，短期路由与消费者按生产的局部路由表装配。另给一个同样装配的短期使魔，直接写成一项。"""
-    storage = SQLiteShortTermStorage(root / "short_term.db")
+    storage = storage_type(root / "short_term.db")
     writer = TopicWriter(
         llm, DEFAULT_LLM_PARAMS, timeout_seconds=60, transcript_config=GenerationTranscriptConfig()
     )
@@ -250,23 +254,27 @@ async def test_eviction_and_a_new_turn_during_writing_leave_the_material_unchang
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("last", "output", "error", "model_calls"),
+    ("last", "output", "stage", "retriable", "cause", "model_calls"),
     [
-        (20, None, ValueError, 1),
-        (13, "这一段没有写成 JSON", JSONParseError, 2),
-        (13, '{"entry": "   "}', ValueError, 2),
+        (20, None, "material", False, ValueError, 1),
+        (13, "这一段没有写成 JSON", "generation", True, JSONParseError, 2),
+        (13, '{"entry": "   "}', "generation", True, JSONParseError, 2),
     ],
     ids=["range-beyond-the-last-turn", "unparsable-output", "blank-entry"],
 )
-async def test_failure_before_commit_keeps_the_coverage(tmp_path, last, output, error, model_calls):
+async def test_failure_before_commit_keeps_the_coverage(
+    tmp_path, last, output, stage, retriable, cause, model_calls
+):
     llm = ScriptedLLMService('{"entry": "两组实验初步显示提升"}', *([output] if output else []))
     async with _instance(tmp_path, llm) as instance:
         topic = await _submit(instance, "A", NEW_TOPIC, *range(1, 14))
         await _write(instance, topic, 1, 8)
-        with pytest.raises(error):
+        with pytest.raises(ProgressAttemptError) as failed:
             await _write(instance, topic, 9, last)
         entries = await instance.store.list_entries(_WORKSPACE, topic)
 
+    assert (failed.value.stage, failed.value.retriable) == (stage, retriable)
+    assert type(failed.value.__cause__) is cause
     assert [item.last_position for item in entries] == [8]
     assert len(llm.calls) == model_calls
 
@@ -299,11 +307,13 @@ async def test_previous_entry_that_does_not_match_the_timeline_is_not_continued(
             }
         )
         await instance.storage.append_entry(_WORKSPACE, restored)
-        with pytest.raises(TopicConflictError) as raised:
+        with pytest.raises(ProgressAttemptError) as failed:
             await _write(instance, topic, 9, 13)
         entries = await instance.store.list_entries(_WORKSPACE, topic)
 
-    assert raised.value.details["reason"] == "progress_timeline_mismatch"
+    assert (failed.value.stage, failed.value.retriable) == ("material", False)
+    assert isinstance(failed.value.__cause__, TopicConflictError)
+    assert failed.value.__cause__.details["reason"] == "progress_timeline_mismatch"
     assert entries == (restored,)
     assert llm.calls == []
 
@@ -320,7 +330,7 @@ async def test_matching_continuation_reads_the_previous_end_only_to_check_it(tmp
         await _write(instance, topic, 1, 3)
         await _write(instance, topic, 4, 8)
         third = await _write(instance, topic, 9, 13)
-        with pytest.raises(TopicConflictError) as raised:
+        with pytest.raises(ProgressAttemptError) as failed:
             await _write(instance, topic, 9, 13)
         entries = await instance.store.list_entries(_WORKSPACE, topic)
 
@@ -328,10 +338,48 @@ async def test_matching_continuation_reads_the_previous_end_only_to_check_it(tmp
     assert "第 8 轮" not in prompt
     assert _prompt_turns(prompt) == [9, 10, 11, 12, 13]
     assert third.first_position == 9
-    assert raised.value.details == {
+    assert isinstance(failed.value.__cause__, TopicConflictError)
+    assert failed.value.__cause__.details == {
         "reason": "progress_not_contiguous",
         "topic_id": topic,
         "recorded_until": 13,
     }
     assert [item.entry_number for item in entries] == [1, 2, 3]
     assert len(llm.calls) == 3
+
+
+class _WrittenButUnconfirmed(SQLiteShortTermStorage):
+    """追加照常写下，却报告结果不明；按编号回读也失败。"""
+
+    async def append_entry(self, belong_to, entry) -> None:
+        await super().append_entry(belong_to, entry)
+        raise StorageWriteError("commit not confirmed")
+
+    async def get_entry(self, belong_to, topic_id, entry_number):
+        raise StorageReadError(details={"stage": "read"})
+
+
+@pytest.mark.asyncio
+async def test_a_commit_written_but_not_confirmed_is_not_written_again_after_a_restart(tmp_path):
+    llm = ScriptedLLMService('{"entry": "整理了第 1～13 轮"}')
+    async with _instance(tmp_path, llm, storage_type=_WrittenButUnconfirmed) as instance:
+        topic = await _submit(instance, "A", NEW_TOPIC, *range(1, 14))
+        with pytest.raises(ProgressAttemptError) as failed:
+            await _write(instance, topic, 1, 13)
+
+    # 重启后没有可用的模型结果：再调用模型就会失败。
+    async with _instance(tmp_path, ScriptedLLMService()) as instance:
+        perception = PerceptionFamiliar(
+            bus=instance.topics.bus,
+            engine=MemoryPerceptionEngine(PerceptionEngineConfig()),
+            perception=MemoryPerceptionConfig(),
+        )
+        finished = await perception.check_topics(
+            _WORKSPACE, {topic: 13}, observed_at=time.time() + 3600
+        )
+        entries = await instance.store.list_entries(_WORKSPACE, topic)
+
+    assert (failed.value.stage, failed.value.retriable) == ("commit", False)
+    assert isinstance(failed.value.__cause__, StorageReadError)
+    assert finished == frozenset({topic})
+    assert [(entry.first_position, entry.last_position) for entry in entries] == [(1, 13)]

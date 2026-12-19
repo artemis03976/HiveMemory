@@ -99,9 +99,9 @@ from hivememory_lab.models import resolve_model
 PROMPT_KEYS = ("system_prompt", "user_prompt", "previous_record_empty")
 USER_PROMPT_FIELDS = {"previous_record", "interactions"}
 
-# 写作者的预期失败：超时、提供商失败与不合格的输出（含输出不合模型时的校验错误）；其余异常是程序
-# 错误，照常抛出。
-WRITE_FAILURES = (TimeoutError, ModelProviderError, JSONParseError, ValueError)
+# 写作者的预期失败：超时、提供商失败与不合格的输出（解析不了、不合输出模型或正文为空）；其余异常是
+# 程序错误，照常抛出。
+WRITE_FAILURES = (TimeoutError, ModelProviderError, JSONParseError)
 
 # 写出一条进展的正文：参数是已经写成的各条与这一条覆盖的整轮。
 WriteEntry = Callable[[Sequence[ProgressEntry], Sequence[TopicInteraction]], Awaitable[str]]

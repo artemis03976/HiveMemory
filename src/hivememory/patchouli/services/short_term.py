@@ -4,9 +4,18 @@
 总线向它取一次材料；短期库只保存进展。写作不改变话题池、不刷新话题的访问时间，也不等待命名；模型调用
 期间不占用话题线程或短期库的事务，这时话题收到新的一轮、被换出或改名，都不改变已经取到的材料。
 
+写成一项分三个环节，失败时以 ``ProgressAttemptError`` 告诉运行时是哪一环、能不能再试：
+
+- **取材**：读已有进展、核对接续、取原文。读库或取原文暂时失败（读取失败、话题线程满载）可以再试；
+  原文缺失、接续或依据冲突不再试。
+- **生成**：调用一次模型。超时、提供商失败与输出不合格可以再试；输入超窗不再试。其他错误是程序错误，
+  原样传出，运行时直接停止自动尝试。
+- **提交**：以取材时读到的末条为依据追加。回读确认没有写下可以再试；回读本身失败（结果不明）或被另一条
+  占去不再试，重启后感知按短期库的末条重新核对：写成了就不再提交这一段，没写成就从末条之后重新提交。
+
 只有能写作时才有这个使魔：短期库已经打开、配置了写作者。它取得管理这份库的短期运行时、同一份 Store、
-共享的写作者与局部总线。排队、执行顺序与关闭由运行时决定；已经开始的提交不因关闭而撤回，提交结束后才
-传播取消。
+共享的写作者与局部总线。排队、执行顺序、再试的时机与关闭由运行时决定；已经开始的提交不因关闭而撤回，
+提交结束后才传播取消。
 """
 
 from __future__ import annotations
@@ -17,9 +26,19 @@ from itertools import pairwise
 from typing import TYPE_CHECKING
 
 from hivememory.components.cancellation import join_shielded
-from hivememory.core.errors import TopicConflictError
+from hivememory.core.errors import (
+    DomainError,
+    ModelContextWindowExceededError,
+    ModelProviderError,
+    ResourceUnavailableError,
+    StorageReadError,
+    StorageWriteError,
+    TopicConflictError,
+)
 from hivememory.core.models import ProgressEntry, ProgressTask, TopicInteraction, WorkspaceIdentity
 from hivememory.patchouli.contracts.local_routes import read_topic_interactions
+from hivememory.patchouli.short_term.runtime import ProgressAttemptError
+from hivememory.utils.json_parser import JSONParseError
 
 if TYPE_CHECKING:
     from hivememory.engines.perception import TopicWriter
@@ -102,35 +121,73 @@ class ShortTermFamiliar:
     async def write_progress_entry(self, task: ProgressTask) -> None:
         """把一项任务写成一条进展，成功返回即确认已经写进短期库；只由短期运行时的消费者调用。
 
-        1. 读已有进展。任务不从末条的末轮之后开始时以 ``TopicConflictError``
-           （``progress_not_contiguous``）拒绝，带回已整理到的位置，在取材与调用模型之前。
+        1. 读已有进展。任务不从末条的末轮之后开始时以冲突拒绝（``progress_not_contiguous``），在取材与
+           调用模型之前。
         2. 一次取材。有末条时连同它的末轮一起读，用这一轮的交互标识与末事件序号核对末条记下的依据，
-           不符时以 ``TopicConflictError``（``progress_timeline_mismatch``）拒绝。末轮只用于核对，不
-           进入写作材料。话题不存在或范围越过末轮时，话题系统的错误原样传出。
-        3. 写作者只拿到已有进展与本段原文。
+           不符时以冲突拒绝（``progress_timeline_mismatch``）。末轮只用于核对，不进入写作材料。
+        3. 写作者只拿到已有进展与本段原文，调用一次模型。
         4. 以取材时读到的末条为依据追加，提交在自己的任务中进行，取消要等它结束才传播。
-        """
-        belong_to, topic_id = task.belong_to, task.topic_id
-        entries = await self._store.list_entries(belong_to, topic_id)
-        previous = entries[-1] if entries else None
-        recorded_until = 0 if previous is None else previous.last_position
-        if task.first_position != recorded_until + 1:
-            raise TopicConflictError(
-                details={
-                    "reason": "progress_not_contiguous",
-                    "topic_id": topic_id,
-                    "recorded_until": recorded_until,
-                }
-            )
 
-        material = await self._read_material(
-            topic_id, task.first_position, task.last_position, previous, belong_to=belong_to
-        )
-        text = await self._topic_writer.write_progress_entry(entries, material)
+        失败以 ``ProgressAttemptError`` 报告环节与能否再试，原始错误在 cause 链中。
+        """
+        entries, previous, material = await self._prepare(task)
+        text = await self._generate(entries, material)
+        await self._commit(task, previous, material, text)
+
+    async def _prepare(
+        self, task: ProgressTask
+    ) -> tuple[tuple[ProgressEntry, ...], ProgressEntry | None, tuple[TopicInteraction, ...]]:
+        """读已有进展、核对接续并取材。"""
+        belong_to, topic_id = task.belong_to, task.topic_id
+        try:
+            entries = await self._store.list_entries(belong_to, topic_id)
+            previous = entries[-1] if entries else None
+            recorded_until = 0 if previous is None else previous.last_position
+            if task.first_position != recorded_until + 1:
+                raise TopicConflictError(
+                    details={
+                        "reason": "progress_not_contiguous",
+                        "topic_id": topic_id,
+                        "recorded_until": recorded_until,
+                    }
+                )
+            material = await self._read_material(
+                topic_id, task.first_position, task.last_position, previous, belong_to=belong_to
+            )
+        except (StorageReadError, ResourceUnavailableError) as error:
+            raise ProgressAttemptError("material", retriable=True) from error
+        except (DomainError, ValueError) as error:
+            raise ProgressAttemptError("material", retriable=False) from error
+        return entries, previous, material
+
+    async def _generate(
+        self, entries: tuple[ProgressEntry, ...], material: tuple[TopicInteraction, ...]
+    ) -> str:
+        """调用一次模型写出正文；超窗之外的模型失败都可以再试。"""
+        try:
+            return await self._topic_writer.write_progress_entry(entries, material)
+        except ModelContextWindowExceededError as error:
+            raise ProgressAttemptError("generation", retriable=False) from error
+        except (TimeoutError, ModelProviderError, JSONParseError) as error:
+            raise ProgressAttemptError("generation", retriable=True) from error
+
+    async def _commit(
+        self,
+        task: ProgressTask,
+        previous: ProgressEntry | None,
+        material: tuple[TopicInteraction, ...],
+        text: str,
+    ) -> None:
+        """以读到的末条为依据追加；只有回读确认没有写下时可以再试。"""
         commit = self._store.append_entry(
-            belong_to, topic_id, previous=previous, interactions=material, text=text
+            task.belong_to, task.topic_id, previous=previous, interactions=material, text=text
         )
-        await join_shielded(asyncio.create_task(commit))
+        try:
+            await join_shielded(asyncio.create_task(commit))
+        except StorageWriteError as error:
+            raise ProgressAttemptError("commit", retriable=True) from error
+        except (DomainError, ValueError) as error:
+            raise ProgressAttemptError("commit", retriable=False) from error
 
     async def _read_material(
         self,

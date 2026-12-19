@@ -7,7 +7,9 @@
 - 命名的材料是话题最先 3 轮，每轮只给用户消息与这一轮的回复，各截到 2,000 个字符（回复从最后一条
   助手正文开始往前取），不渲染工具调用；交回的标题截到 50 个字符、摘要截到 200 个字符；截掉了内容
   的地方都写上截断提示；
-- 两件事都请求 JSON 输出：不是 JSON、形状不对或内容为空时抛出；模型调用超过时限时抛出，不回退。
+- 两件事都请求 JSON 输出：不是 JSON、形状不对或内容为空时抛出，写进展的这些情形都是 ``JSONParseError``；
+  模型调用超过时限时抛出，不回退；
+- 提供商失败时命名重试一次，写进展只调用一次模型就把失败交给调用方。
 """
 
 import asyncio
@@ -15,6 +17,7 @@ import asyncio
 import pytest
 
 from hivememory.config.patchouli import GenerationTranscriptConfig
+from hivememory.core.errors import ModelProviderError
 from hivememory.core.models import ProgressEntry, TopicInteraction, TurnEvent
 from hivememory.engines.perception.topic_writer import TopicWriter
 from hivememory.i18n import get_progress_record_prompt_text, get_topic_naming_prompt_text
@@ -172,7 +175,7 @@ def _write_name(writer: TopicWriter):
     ("write", "output", "error"),
     [
         (_write_entry, "这一段讨论了发布", JSONParseError),
-        (_write_entry, '{"entry": "  "}', ValueError),
+        (_write_entry, '{"entry": "  "}', JSONParseError),
         (_write_name, '{"title": "修复失败的测试"}', JSONParseError),
         (_write_name, '{"title": "  ", "summary": "排查并修复单元测试"}', ValueError),
     ],
@@ -194,3 +197,16 @@ async def test_model_call_past_the_time_limit_raises():
 
     with pytest.raises(TimeoutError):
         await asyncio.wait_for(_write_entry(_writer(llm, timeout_seconds=0.01)), timeout=2)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("write", "calls"), [(_write_entry, 1), (_write_name, 2)], ids=["progress-entry", "naming"]
+)
+async def test_a_provider_failure_is_retried_only_when_naming(write, calls):
+    llm = ScriptedLLMService(ModelProviderError("busy"), ModelProviderError("busy"))
+
+    with pytest.raises(ModelProviderError):
+        await write(_writer(llm))
+
+    assert len(llm.calls) == calls

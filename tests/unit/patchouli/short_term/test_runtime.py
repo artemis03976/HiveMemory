@@ -4,8 +4,12 @@
 的写作驱动，短期库是临时目录中的真实 SQLite，提交与读库处按需加等待点；话题时间线与模型是边界外的替身。
 保护的契约：
 - 一个消费者一次执行一项：各话题按就绪先后轮转，每次取一个话题的首项，同一话题按接纳的先后依次写成；
-- 写成一项失败时这个话题停住：首项留下，后项不执行，队尾照样给出已安排位置，这个话题的新批次以
-  ``progress_paused`` 整批拒绝；其他话题照常执行；
+- 可以再试的失败：第一次之后等 30 秒、第二次之后等 5 分钟再试，第三次失败后停止自动尝试；等待期间这个
+  话题照常接纳新批次，后项始终不越过首项；新任务提前唤醒消费者，没到期的首项不提前执行；到期时消费者
+  不靠新任务也会醒来再试；
+- 不能再试的失败与意外的程序错误一次就停止自动尝试；停止之后首项留下，队尾照样给出已安排位置，这个
+  话题的新批次以 ``progress_paused`` 整批拒绝；其他话题照常执行；
+- 等待再试时关闭，不等到期；
 - 关闭之后接纳与查询队尾都以 ``shutting_down`` 拒绝；
 - 消费者正在读库时关闭：留在线程中的那次读取在可用的连接上完成，之后才关库；
 - 等待模型时关闭，写作放弃，重开后缺口仍在；已经开始提交时关闭，提交照常完成，重开后从它之后接续。
@@ -16,6 +20,7 @@ from __future__ import annotations
 import asyncio
 import sqlite3
 import threading
+import time
 
 import pytest
 
@@ -31,9 +36,11 @@ from hivememory.engines.perception import TopicWriter
 from hivememory.memory_library.short_term import SQLiteShortTermStorage
 from hivememory.patchouli.contracts.local_routes import PatchouliLocalRoutes
 from hivememory.patchouli.services.short_term import ShortTermFamiliar
-from hivememory.patchouli.short_term.runtime import ShortTermRuntime
+from hivememory.patchouli.short_term import runtime as runtime_module
+from hivememory.patchouli.short_term.runtime import ProgressAttemptError, ShortTermRuntime
 from tests.helpers.llm import DEFAULT_LLM_PARAMS, CallbackLLMService
 from tests.helpers.sessions import make_interaction
+from tests.helpers.topics import FakeClock
 from tests.helpers.workspace import make_workspace_identity
 
 _WORKSPACE = make_workspace_identity(owner_user_id="u1", workspace_id="ws_a")
@@ -183,6 +190,119 @@ async def test_a_failed_task_pauses_its_topic_while_other_topics_go_on(tmp_path)
         "reason": "progress_paused",
         "topic_id": "A",
     }
+
+
+class _Attempts:
+    """记下每次尝试的话题、首轮与可控时钟的读数；``failing`` 中的话题前 ``times`` 次尝试以给出的错误失败。"""
+
+    def __init__(self, clock, failing: dict[str, Exception], times: int = 99) -> None:
+        self.made: list[tuple[str, int, float]] = []
+        self._clock = clock
+        self._failing = failing
+        self._times = times
+
+    async def write(self, task: ProgressTask) -> None:
+        self.made.append((task.topic_id, task.first_position, self._clock()))
+        error = self._failing.get(task.topic_id)
+        if error is not None and len(self.of(task.topic_id)) <= self._times:
+            raise error
+
+    def of(self, topic_id: str) -> list[tuple[int, float]]:
+        return [(first, at) for topic, first, at in self.made if topic == topic_id]
+
+
+async def _until(condition) -> None:
+    """有界地等条件成立。"""
+    async with asyncio.timeout(5):
+        while not condition():
+            await asyncio.sleep(0.01)
+
+
+@pytest.mark.asyncio
+async def test_retriable_failures_wait_30_seconds_then_5_minutes_then_stop(tmp_path):
+    clock = FakeClock()
+    runtime = ShortTermRuntime(SQLiteShortTermStorage(tmp_path / "st.db"), clock=clock)
+    await runtime.start()
+    attempts = _Attempts(clock, {"A": ProgressAttemptError("generation", retriable=True)})
+    runtime.serve(attempts.write)
+    try:
+        runtime.accept([_task("A", 1, 1)])
+        await _until(lambda: len(attempts.of("A")) == 1)
+        runtime.accept([_task("A", 2, 2)])
+        # 每推进一次时钟就交来 B 的一项，提前唤醒消费者；轮到 A 时 A 排在 B 之前。
+        for b, now in enumerate((1029.0, 1030.0, 1329.0, 1330.0, 9999.0), start=1):
+            clock.now = now
+            runtime.accept([_task("B", b, b)])
+            await _until(lambda b=b: (b, now) in attempts.of("B"))
+        with pytest.raises(ResourceUnavailableError) as paused:
+            runtime.accept([_task("A", 3, 3)])
+    finally:
+        await runtime.close()
+
+    assert attempts.of("A") == [(1, 1000.0), (1, 1030.0), (1, 1330.0)]
+    assert paused.value.details["reason"] == "progress_paused"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "error",
+    [ProgressAttemptError("generation", retriable=False), RuntimeError("程序错误")],
+    ids=["not-retriable", "unexpected"],
+)
+async def test_a_failure_that_cannot_be_retried_stops_at_once(tmp_path, error):
+    clock = FakeClock()
+    runtime = ShortTermRuntime(SQLiteShortTermStorage(tmp_path / "st.db"), clock=clock)
+    await runtime.start()
+    attempts = _Attempts(clock, {"A": error})
+    runtime.serve(attempts.write)
+    try:
+        runtime.accept([_task("A", 1, 1)])
+        await _until(lambda: len(attempts.of("A")) == 1)
+        clock.now += 3600
+        runtime.accept([_task("B", 1, 1)])
+        await _until(lambda: len(attempts.of("B")) == 1)
+        tail = runtime.scheduled_tail(_WORKSPACE, "A")
+        with pytest.raises(ResourceUnavailableError) as paused:
+            runtime.accept([_task("A", 2, 2)])
+    finally:
+        await runtime.close()
+
+    assert len(attempts.of("A")) == 1
+    assert tail == 1
+    assert paused.value.details["reason"] == "progress_paused"
+
+
+@pytest.mark.asyncio
+async def test_a_due_retry_wakes_the_consumer_without_new_tasks(tmp_path, monkeypatch):
+    monkeypatch.setattr(runtime_module, "RETRY_DELAYS", (0.01, 0.01))
+    runtime = ShortTermRuntime(SQLiteShortTermStorage(tmp_path / "st.db"))
+    await runtime.start()
+    attempts = _Attempts(
+        time.monotonic, {"A": ProgressAttemptError("generation", retriable=True)}, times=2
+    )
+    runtime.serve(attempts.write)
+    try:
+        runtime.accept([_task("A", 1, 1), _task("A", 2, 2)])
+        await _until(lambda: [first for first, _ in attempts.of("A")] == [1, 1, 1, 2])
+        tail = runtime.scheduled_tail(_WORKSPACE, "A")
+    finally:
+        await runtime.close()
+
+    assert tail is None
+
+
+@pytest.mark.asyncio
+async def test_closing_does_not_wait_for_a_retry(tmp_path):
+    runtime = ShortTermRuntime(SQLiteShortTermStorage(tmp_path / "st.db"))
+    await runtime.start()
+    attempts = _Attempts(time.monotonic, {"A": ProgressAttemptError("generation", retriable=True)})
+    runtime.serve(attempts.write)
+    runtime.accept([_task("A", 1, 1)])
+    await _until(lambda: len(attempts.of("A")) == 1)
+
+    await asyncio.wait_for(runtime.close(), timeout=2)
+
+    assert len(attempts.of("A")) == 1
 
 
 @pytest.mark.asyncio

@@ -132,7 +132,7 @@ def test_write_stops_the_topic_at_a_failed_segment_and_keeps_its_runs_apart(
         (1, 2, "第一段"),
         (3, 3, None),
     ]
-    assert row["entries"][1]["error"] == "ValueError"
+    assert row["entries"][1]["error"] == "JSONParseError"
     assert "第一段" in llm.calls[1].messages[1]["content"]
     assert json.loads(out.with_suffix(".run.json").read_text(encoding="utf-8"))["force_tail"]
     with pytest.raises(SystemExit):
