@@ -253,7 +253,7 @@ Copy-Item scripts\hivememory-dev.env.example .hivememory\dev.env
 
 ### 4.8 记忆系统重设计开发线上的版本
 
-开发线上的版本指 `dev/memory-redesign` 分支上的版本，它只运行话题接收：Controller 的对话与外部 harness 导入的每一轮都写进话题时间线，话题路由、话题池与新话题的命名照常进行。中期记忆、记忆生成、话题的沉淀，以及 Controller 的预检索都没有装配，后端不连接 Qdrant 也能启动。短期记忆可以用 `patchouli.short_term.enabled` 启用（默认关闭），它只在 Patchouli 内部显式请求时按整轮范围写进展，目前没有入口发起这项请求；开发线上的 Patchouli 装配了哪些能力见 [Patchouli](../patchouli/README.md)。主线上的版本不受影响。
+开发线上的版本指 `dev/memory-redesign` 分支上的版本，它只运行话题接收：Controller 的对话与外部 harness 导入的每一轮都写进话题时间线，话题路由、话题池与新话题的命名照常进行。中期记忆、记忆生成、话题的沉淀，以及 Controller 的预检索都没有装配，后端不连接 Qdrant 也能启动。短期记忆可以用 `patchouli.short_term.enabled` 启用（默认关闭），它只在 Patchouli 内部显式检查一个话题时划出范围、依次写成进展，目前没有入口发起这项检查；开发线上的 Patchouli 装配了哪些能力见 [Patchouli](../patchouli/README.md)。主线上的版本不受影响。
 
 **调用时报错的能力**。下面这些能力的代码仍在，但没有装配，调用时返回错误，而不是空结果：
 

@@ -12,7 +12,7 @@ last_reviewed: 2026-12-18
 
 ## 实施中（`active`）
 
-- [进展记录的触发、划批与串行生成队列](./short-term-memory-batching.md) | 按停顿、积量和明确要求冻结整轮范围，同题依次写成进展，失败后有限重试
+当前没有。
 
 ## 已成型（`planned`）
 

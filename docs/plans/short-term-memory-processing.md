@@ -3,8 +3,7 @@ title: 感知重构与短期记忆自动加工
 status: draft
 owner: patchouli
 scope: short-term-memory-processing
-depends_on:
-  - docs/plans/short-term-memory-batching.md
+depends_on: []
 code_paths:
   - src/hivememory/patchouli/runtime/core.py
   - src/hivememory/patchouli/runtime/route_bindings.py
