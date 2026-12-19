@@ -90,7 +90,7 @@ patchouli:
   llm:
     model_id: "deepseek-chat"
     temperature: 0.3           # 记忆整理用低温，输出稳定
-    max_tokens: 32768          # 一次结算输出多条记忆，需要较大的输出上限
+    max_tokens: 32768          # 一次结算输出多条记忆，需要较大的输出上限；命名与写进展各自设定输出上限
 
   storage:
     host: "127.0.0.1"

@@ -1,7 +1,9 @@
 """话题的写作者：以模型为话题写一条进展，以及为话题命名。
 
-两件事共用一次调用的做法：请求 JSON 输出，在时限内调用（提供商失败重试一次），按各自的输出模型
-解析，内容为空时抛出异常、调用方不写；提示词、材料与校验各自独立。
+两件事共用一份模型服务与一次调用的做法：请求 JSON 输出，在时限内调用（提供商失败重试一次），输出
+被截断时抛出异常，否则按各自的输出模型解析，内容为空时也抛出异常，调用方都不写。两件事的请求参数各自
+从装配交来的基础参数派生，输出上限按各自的输出长度设定，其余参数沿用基础参数；提示词、材料与校验也
+各自独立。
 
 写一条进展：材料是已有进展的正文（只作上下文，不重复整理它们覆盖的原文）与调用方指定的一段整轮
 原文，按感知层的材料渲染，轮次号取各轮在话题时间线上的位置。范围由调用方决定，不读折叠摘要；话题的
@@ -22,6 +24,7 @@ from typing import TYPE_CHECKING
 
 from pydantic import BaseModel
 
+from hivememory.core.errors import ModelOutputTruncatedError
 from hivememory.core.models import (
     TURN_TEXT_MAX_CHARS,
     ProgressEntry,
@@ -44,6 +47,9 @@ if TYPE_CHECKING:
 NAMING_TURN_LIMIT = 3
 # 命名写下的标题截到这么多字符。
 NAMING_TITLE_MAX_CHARS = 50
+# 两件事各自的输出上限，含模型思考的余量：命名只写一个标题与一句摘要，一条进展要写成一段话。
+NAMING_MAX_TOKENS = 4096
+PROGRESS_ENTRY_MAX_TOKENS = 16384
 
 
 class _EntryOutput(BaseModel):
@@ -58,8 +64,8 @@ class _NamingOutput(BaseModel):
 class TopicWriter:
     """以模型为话题写一条进展与命名；无状态，不读写话题与短期库。
 
-    两个写方法超过时限抛出 ``TimeoutError``，提供商失败抛出 ``ModelProviderError``，输出不合格
-    抛出 ``JSONParseError`` 或 ``ValueError``。
+    两个写方法超过时限抛出 ``TimeoutError``，提供商失败抛出 ``ModelProviderError``，其中输出被截断
+    抛出它的子类 ``ModelOutputTruncatedError``；输出不合格抛出 ``JSONParseError`` 或 ``ValueError``。
     """
 
     def __init__(
@@ -72,7 +78,12 @@ class TopicWriter:
     ) -> None:
         self._llm_service = llm_service
         # 输出只有一个 JSON 对象；提供商不支持 JSON 输出时退回普通补全，照样按文本解析。
-        self._llm_params = llm_params.model_copy(update={"json_output": True})
+        self._progress_entry_params = llm_params.model_copy(
+            update={"json_output": True, "max_tokens": PROGRESS_ENTRY_MAX_TOKENS}
+        )
+        self._naming_params = llm_params.model_copy(
+            update={"json_output": True, "max_tokens": NAMING_MAX_TOKENS}
+        )
         self._timeout_seconds = timeout_seconds
         self._transcript_config = transcript_config
 
@@ -84,7 +95,7 @@ class TopicWriter:
         ``entries`` 是已有进展，按编号排列；``interactions`` 是这一条要整理的整轮原文，按位置排列。
         """
         messages = self._progress_entry_messages(entries, interactions)
-        output = await self._complete_json(messages, _EntryOutput)
+        output = await self._complete_json(messages, _EntryOutput, self._progress_entry_params)
         text = output.entry.strip()
         if not text:
             raise ValueError("进展记录的正文为空")
@@ -93,20 +104,23 @@ class TopicWriter:
     async def write_name(self, turns: Sequence[Sequence[TurnEvent]]) -> tuple[str, str]:
         """以话题最先 ``NAMING_TURN_LIMIT`` 轮的事件写出 ``(标题, 摘要)``，交回的两项已经截断。"""
         messages = self._naming_messages(turns[:NAMING_TURN_LIMIT])
-        output = await self._complete_json(messages, _NamingOutput)
+        output = await self._complete_json(messages, _NamingOutput, self._naming_params)
         title, summary = output.title.strip(), output.summary.strip()
         if not title or not summary:
             raise ValueError("话题的标题或摘要为空")
         return truncate_text(title, NAMING_TITLE_MAX_CHARS), topic_excerpt(summary)
 
     async def _complete_json[T: BaseModel](
-        self, messages: list[dict[str, str]], output_model: type[T]
+        self, messages: list[dict[str, str]], output_model: type[T], params: LLMRequestParams
     ) -> T:
-        """在时限内调用一次模型，把回复按 ``output_model`` 解析；两件事共用这一段。"""
+        """以 ``params`` 在时限内调用一次模型，把回复按 ``output_model`` 解析；两件事共用这一段。
+
+        提供商报告输出达到上限时，截断的回复不完整，不解析，抛出 ``ModelOutputTruncatedError``。
+        """
         async with asyncio.timeout(self._timeout_seconds):
-            completion = await complete_with_provider_retry(
-                self._llm_service, messages, self._llm_params
-            )
+            completion = await complete_with_provider_retry(self._llm_service, messages, params)
+        if completion.finish_reason == "length":
+            raise ModelOutputTruncatedError("话题写作者的输出达到输出上限被截断")
         return parse_llm_json(completion.text, as_model=output_model)
 
     def _progress_entry_messages(

@@ -26,4 +26,17 @@ class ModelContextWindowExceededError(ModelProviderError):
     """
 
 
-__all__ = ["ModelContextWindowExceededError", "ModelNotFoundError", "ModelProviderError"]
+class ModelOutputTruncatedError(ModelProviderError):
+    """提供商报告输出达到输出上限而被截断（``finish_reason`` 为 ``length``）。
+
+    截断的输出不完整，不能当作结果使用；同一请求再发一次通常仍会截断。作为提供商失败的一种，按
+    提供商失败处理的调用方无需单独捕获；需要区分截断的调用方必须先于 ``ModelProviderError`` 判断。
+    """
+
+
+__all__ = [
+    "ModelContextWindowExceededError",
+    "ModelNotFoundError",
+    "ModelOutputTruncatedError",
+    "ModelProviderError",
+]
