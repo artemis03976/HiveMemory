@@ -22,6 +22,7 @@ code_paths:
   - src/hivememory/patchouli/short_term/runtime.py
   - src/hivememory/patchouli/system.py
   - src/hivememory/components/serial_gate.py
+  - src/hivememory/engines/perception/progress_ranges.py
   - src/hivememory/engines/perception/models.py
   - src/hivememory/engines/perception/memory_perception_engine.py
   - src/hivememory/engines/perception/material.py
@@ -46,19 +47,21 @@ last_reviewed: 2026-12-18
 
 ## 1. 同一段工作应该留下几条进展
 
-评测 A 已整理到第 8 轮。重新启用短期记忆时，第 9～28 轮都已写进话题时间线，合计约 14 万 token。用户可能希望后台接续整理，也可能明确要求“把刚才的讨论整理一下”。即使写作者还在忙，短期记忆也应该能确定哪些轮次属于同一条进展。
+评测 A 已整理到第 8 轮。重新启用短期记忆时，第 9～28 轮都已写进话题时间线，合计约 14 万 token。用户可能希望后台接续整理，也可能明确要求“把刚才的讨论整理一下”。即使写作者还在忙，感知也应该能判断接下来哪些轮次属于同一条进展。
 
-**先根据原始交互与触发信号划出连续整轮，按范围冻结任务。轮到执行时才读取已有进展和本段原文，确认写成一条后移除任务。** 同一话题可以提前排入多项任务。新交互只参与后续划分，换模型、排队耗时和上一条正文的长短都不能改变已划范围。
+**感知判断何时写、写哪几轮。短期记忆接纳确定的范围，逐条写成进展。** 同一话题可以提前排入多项任务。排队时只冻结范围，轮到执行时才装配已有进展和本段原文。新交互只参与后续划分，换模型、排队耗时和上一条正文的长短都不能改变已划范围。
 
 例如每轮材料估算为 7,006 token，间隔都很短，空间阈值为 32,768。四轮合计 28,024，第五轮达到 35,030。即使第一条尚未生成，也可以依次确定第 9～13、14～18、19～23、24～28 轮四项任务。若只收到第 26 轮且末尾刚有活动，自然触发只划到 23。此时用户明确要求整理到第 26 轮，就再形成第 24～26 轮这一项。
 
 ## 2. 现有链路缺少什么
 
-按 2026-12-18 开发分支提交 `1b321af0` 核对。
+实施起点按 2026-12-18 的开发分支提交 `1b321af0` 核对。
 
 - [话题系统](../patchouli/README.md#35-读取话题概况增量与按位置回读)已有概况和按位置回读。[短期写作入口](../../src/hivememory/patchouli/services/short_term.py)能核对上一条依据、写指定范围并确认提交，但首末位置仍由调用方提供。[短期运行时](../../src/hivememory/patchouli/short_term/runtime.py)同题忙时立即拒绝，跨题可以并行。
 - 旧[触发判断](../../src/hivememory/engines/perception/models.py)只回答整段积压是否值得处理。[旧计量](../../src/hivememory/engines/perception/memory_perception_engine.py)根据生成视图估算，工具截断和展示格式会影响结果。[回放工具](../../src/hivememory_lab/replay/short_term.py)还把样本结束视为无限长停顿。运行中的话题随时可能继续。
 - [局部绑定](../../src/hivememory/patchouli/runtime/route_bindings.py)已在启动时区分停用、开库失败、没有写作者和能够写作。开发线尚无生产调用方持续发起进展写作。短期记忆可以先在一个明确指定的话题上验证整个过程，无须启动感知扫描、中期记忆或前台读取。
+
+第三阶段按 2026-12-18 的 `ffee75c9` 复核。串行消费、有限重试和提交核对已有实现。剩下的缺口在任务形成与接纳的交接处。`ShortTermFamiliar.request_progress` 同时解释触发信号和恢复失败任务，运行时接纳时还要回调 `_plan` 才能取得待写的范围。这样调整触发条件会牵动写作使魔，接纳任务也要负责等待话题分页。第 5 节将单话题检查完整交给感知，短期记忆只接收已划定的范围。
 
 **本次交付限定在 Patchouli 内部。** 发起一次整理，调用方能从接纳结果知道新安排了哪些范围，随后能从独立短期库核对逐条写成的进展及原文依据。先在 Lab 验证划分，再验证单项写作，最后由局部路由交付整条链路。三个阶段都能在隔离实例中验收。
 
@@ -164,34 +167,53 @@ last_reviewed: 2026-12-18
 | 若 A1 到期重试成功 | 短期库确认写到 13 才移除 A1。A2 取到这条新进展后写作，随后才轮到 A3 |
 | 若 A1 用完尝试次数仍失败 | A 仍写到 8，已安排到 22。保留三项任务，包括 A3 的人工截止。其他话题照常执行 |
 
-### 5.1 一个加工入口
+### 5.1 感知形成任务，短期记忆接纳并写成
 
-`ShortTermFamiliar` 经 Patchouli 局部总线提供 `short_term.request_progress(topic_id, *, belong_to, force_through=None, retry_failed=False)`。使魔负责取材、调用划批算法和执行单项写作，短期运行时负责接纳、调度、重试与关闭。调用方无须计算起点、读短期库或查询队列。
+给定话题 A，调用方只须说明是否有明确的截止要求。感知向短期记忆问“已经安排到哪一轮”，向话题系统问“原文到了哪一轮”，按第 3 节划好范围后一次交付。感知不查队列，短期记忆不解释时间、积量或外部触发信号。
 
-| 请求 | 本次做什么 |
-|---|---|
-| 普通检查 | 只按自然条件划分。实时交互和积压共用这一条路径 |
-| `force_through="latest"` 或正整数 N | 将本次确认的末轮或第 N 轮作为明确截止，保留此前的自然边界。N 超出 1 到末轮的范围时以 `ValueError` 拒绝 |
-| `retry_failed=True` | 只唤醒已停止自动尝试的首项，沿用原范围，不接纳新材料。同时指定 `force_through` 时以 `ValueError` 拒绝 |
+| 组件 | 负责的工作 | 需要持有的资源 |
+|---|---|---|
+| `PerceptionFamiliar` | 检查指定话题、解释信号、计量划批、派发新任务 | 局部总线、感知配置、观察时钟、同题检查串行门和在途检查 |
+| `ShortTermFamiliar` | 提供加工进度、接纳任务、恢复失败任务、写成一条进展 | `ShortTermRuntime`、共享的 `TopicWriter`、局部总线。通过 `runtime.store` 访问短期库 |
+| `ShortTermRuntime` | 管理库的启停、冻结任务序列、消费者、重试时刻和关闭 | 短期库与运行中的任务状态。调度时使用单调时钟 |
 
-返回本次安排执行的整轮闭区间序列 `((首位置, 末位置), ...)`，只确认接纳。明确重试只返回被唤醒的那一项。若没有需要明确重试的首项（包括正在执行或等待到期），返回空元组，不重置次数或提前执行。写成以短期库为准。
+在 [services](../../src/hivememory/patchouli/services/) 中恢复 `perception.py`，由 [PatchouliRuntime](../../src/hivememory/patchouli/runtime/core.py) 装配一个感知使魔。本阶段只检查调用方给出的话题，无须感知运行时、候选表或定时任务。感知经局部总线访问话题和短期记忆，不取得它们的使魔、运行时或 Store。
 
-[现有局部路由](../../src/hivememory/patchouli/contracts/local_routes.py) `short_term.write_progress_entry` 返回已提交的条目。与[绑定](../../src/hivememory/patchouli/runtime/route_bindings.py)和调用测试一起换为新契约，按范围写作只留作内部执行过程。停用、开库故障、缺写作者仍在启动时绑定拒绝函数，关闭中沿用原有拒绝原因。同题有任务时不再一律以 `short_term_busy` 拒绝。不增加管理路由、HTTP、MCP 或用户命令。
+[局部路由](../../src/hivememory/patchouli/contracts/local_routes.py)与[绑定](../../src/hivememory/patchouli/runtime/route_bindings.py)按下表一起修改。每条都以 `topic_id` 和关键字参数 `belong_to` 指定同一归属下的话题。范围序列用 `tuple[tuple[int, int], ...]` 表达，按位置递增，每对位置是整轮闭区间。
 
-### 5.2 一次接纳，按话题保存已安排的范围
+| 局部路由 | 绑定方法 | 何时返回、返回什么 |
+|---|---|---|
+| `perception.schedule_progress` | `PerceptionFamiliar.schedule_progress` | 可选关键字参数 `force_through=None`。整批接纳后返回本次新安排的范围，无须生成时返回 `()` |
+| `short_term.get_scheduled_until` | `ShortTermFamiliar.get_scheduled_until` | 返回已安排的末轮位置，无进展也无待办时返回 0 |
+| `short_term.enqueue_progress` | `ShortTermFamiliar.submit_progress_tasks` | 接收本次确定的 `ranges`，整批入队后返回 `None`。失败时不接纳任何一项 |
+| `short_term.retry_failed_progress` | `ShortTermFamiliar.retry_failed_progress` | 只恢复已停止自动尝试的首项。返回只含该项的范围序列，无需恢复时返回 `()` |
 
-[短期运行时](../../src/hivememory/patchouli/short_term/runtime.py)只为有待办的 `(belong_to, topic_id)` 保留任务序列、首项已失败的次数和下次可尝试的时刻。任务保留接纳先后，同一次接纳按位置排序。**首项是下一条要写的进展，末项给出已安排位置，短期库末条给出已写成位置。** 只有首项会被尝试，后续各项无需单独记录状态，序列清空就移除该题。
+普通检查和明确截止共用第一条入口。明确重试直接交给短期使魔。三条短期路由都由使魔解释业务结果，运行时不直接承接路由。移除 `short_term.request_progress` 及其 `retry_failed` 参数，不保留绕过队列的同步写作入口。同步调整路由清单、调用方和测试，不新增公共路由、HTTP、MCP 或用户命令。
 
-普通检查和明确截止按以下步骤接纳。
+### 5.2 从一次检查到整批接纳
 
-1. 用现有[按键串行门](../../src/hivememory/components/serial_gate.py)串行处理同题请求，消费者执行写作不占用这道门。关闭中拒绝接纳。首项需要明确重试时，拒绝为该题追加任务，以 `ResourceUnavailableError`（`resource=short_term`，`reason=progress_retry_required`）说明原因。话题系统仍接收新交互，恢复后另行检查新增材料。
-2. 经 `topic.list_overviews("by_id", topic_id=topic_id, belong_to=belong_to)` 按第 3.2 节确认一次观察范围。话题不存在时报 `ResourceNotFoundError`。若有待办，从末项之后继续，否则从短期库末条之后继续。已安排或已写成的位置超过实际末轮时报告 `progress_timeline_mismatch`。
-3. 经 `topic.read_interactions` 分页计量未安排的部分，读完一页就释放原文。没有触发、话题为空或截止位置已覆盖或已安排时返回空元组。未触发的余段留给下次重新计量。等待自动重试时可以接纳后续范围，但不能改变首项的次数或到期时间。
-4. 若分页期间原来的末项已写成，重读短期库核对起点，接不上时报告 `progress_not_contiguous`。再次检查关闭和首项是否需要明确重试，随即整批入队，中间不等待。分页失败、核对失败或入队前取消，本次一项都不接纳。调用方入队后离开不撤回任务。
+例如 A 原文已到 28，短期库写到 8，待办有 9～13 和 14～18。**已写成位置是 8，已安排位置是 18，感知从 19 开始。** 即使读原文期间两项都写成，已安排位置仍是 18，只是这次由库中末条给出。写作可以继续，不必等待感知读完。
+
+**感知检查。** `PerceptionFamiliar` 是新进展任务的唯一派发方。普通检查和明确截止共用一把[按键串行门](../../src/hivememory/components/serial_gate.py)，按 `(belong_to, topic_id)` 从取得起点一直保护到本次交付返回。第二个同题请求进门后重新取得起点。不同话题可以同时检查，消费者和失败恢复都不占用这道门。
+
+1. 校验截止参数，进门后一次取定两个有效阈值，再向短期使魔取得已安排位置。短期使魔取运行时待办末项的末轮，没有待办时取短期库末条的末轮。读库失败原样报告，短期不可用时不读话题。
+2. 按第 3.2 节在查询 `topic.list_overviews("by_id", ...)` 前记录观察时刻。话题不存在时报 `ResourceNotFoundError`，已安排位置超过话题末轮时报 `TopicConflictError`（`progress_timeline_mismatch`）。
+3. `None` 只按自然条件划批。`"latest"` 固定为这次确认的末轮，正整数 N 固定到第 N 轮，两者都保留此前的自然边界。非法参数或 N 超出末轮时报 `ValueError`。空话题的普通检查和 `"latest"` 请求都返回空序列。已安排到本次截止位置或更远时也返回空序列。
+4. 从已安排位置的下一轮开始，经 `topic.read_interactions` 每页最多读取 20 轮，交给同一个 [ProgressRangeScan](../../src/hivememory/engines/perception/progress_ranges.py) 后释放原文。只在读到配对的末轮时给出观察时刻。所有页读完再交付划出的非空范围序列，未触发的余段留到下次检查。没有新范围时不请求入队。
+
+**短期接纳。** `ShortTermFamiliar.submit_progress_tasks` 只接收确定的范围。运行时的 `accept` 不再接收划批回调。使魔核对序列非空、每段满足 `1 ≤ 首轮 ≤ 末轮`、段间紧邻，参数不成立时报 `ValueError`。接纳时无须再向话题读取原文或复算阈值。
+
+- 短期使魔按查询起点的同一规则核对当前已安排位置。若分页期间该题的队列清空，必须从短期库末条重新确认。第一段须从该位置的下一轮开始。接不上时整批报 `TopicConflictError`（`progress_not_contiguous`），不裁剪、不跳段、不自动重划。
+- 在取得起点和最终接纳时都检查关闭状态和首项能否继续。首项需要明确重试时以 `ResourceUnavailableError`（`resource=short_term`，`reason=progress_retry_required`）拒绝本次安排。等待自动重试时仍可追加，首项的次数和到期时间不变。
+- 短期使魔把核对过的范围交给运行时。运行时按位置构造第 4.1 节的 `ProgressTask`，保留接纳先后并唤醒消费者。最后一次核对与整批入队之间不等待。读页失败、核对失败或入队前取消均不留下部分任务。入队后调用方离开不撤回工作。
 
 ### 5.3 一个消费者只选择可执行的首项
 
-每个 Patchouli 实例最多有一个短期生成消费者。跨 Workspace 和话题，只在可执行的首项中选择最早接纳的一项。按第 4 节执行，重试时保留原接纳顺序。**提交确认后才移除首项并清零该题的尝试记录。** 前项失败、等待重试或需要人工处理时，后项都不能越过它。话题命名不占用这个消费者。
+[短期运行时](../../src/hivememory/patchouli/short_term/runtime.py)只为有待办的话题保存冻结序列、首项的失败次数和下次尝试时刻。序列清空就移除该题。装配时通过 `runtime.serve(familiar.write_progress_entry)` 交给消费者单项写作方法。这个回调只执行已经接纳的一项，不参与划批，也不注册为路由。
+
+[短期使魔](../../src/hivememory/patchouli/services/short_term.py)的 `write_progress_entry(task)` 按第 4.2 节取材、生成和提交，确认已写成后才返回。使魔用 `ProgressAttemptError` 说明失败环节和能否重试，运行时据此安排下次尝试。
+
+每个 Patchouli 实例最多有一个短期生成消费者。跨 Workspace 和话题，只在可执行的首项中选择最早接纳的一项，重试时保留原接纳顺序。**提交确认后才移除首项并清零该题的尝试记录。** 前项失败、等待重试或需要人工处理时，后项都不能越过它。话题命名不占用这个消费者。
 
 延迟用单调时钟计算，与划批使用的接收时间无关。没有可执行项时等最近一次重试到期。新任务、明确重试和关闭都能提前唤醒消费者。既无可执行项也无到期时间时退出，保留等待明确重试的序列。检查与退出之间不等待，新任务或明确重试到来时若没有消费者就启动一个。无需轮询、每题定时协程或中期 WorkQueue。
 
@@ -207,24 +229,36 @@ last_reviewed: 2026-12-18
 
 排队的进展写作每次尝试最多调用一次 `BaseLLMService.complete`，不再叠加[调用级立即重试](../../src/hivememory/infrastructure/llm/base.py)。从首次执行到耗尽，每项最多发起三次模型调用。话题命名、Lab 和其他调用方保留原行为。不细分供应商错误，现有 `ModelContextWindowExceededError` 优先于一般 `ModelProviderError` 判断。代价是某些配置错误也会用完有限次数。
 
-首项已失败且没有下次尝试时间，就等待明确重试，无需另设暂停状态。新交互、普通检查和强制截止都不能清零次数。`retry_failed=True` 在同题串行门内只重置这一项的次数和等待时间，唤醒同一消费者。唤醒不会直接调用模型。
+首项已失败且没有下次尝试时间，就等待明确重试。新交互、普通检查和强制截止都不能清零次数。`ShortTermFamiliar.retry_failed_progress` 通过运行时的 `retry_failed` 恢复原首项。核对、重置次数与唤醒同一消费者之间不等待。没有停止的首项时返回空序列，正在执行或等待到期的任务不受影响。恢复不经过感知，不追加任务，也不直接调用模型。
 
-明确重试时，消费者在执行第 4.2 节之前先核对上次是否已经写成，复用这次读取的短期库结果。若相应编号已有条目且范围、原文依据一致，按库中事实接续，不再生成。确认未提交且仍能接续才重做原任务。冲突或仍查不清时继续保留首项，不调用模型。
+每次尝试开始时，短期使魔复用第 4.2 节读到的进展核对是否已经写成。若末条的范围和原文依据与本项一致，直接确认成功。这样即使上次提交结果不明，明确重试也不会重复生成。确认未提交且仍能接续才重做原任务。冲突或仍查不清时继续保留首项，不调用模型。
 
 消费者记录失败的归属、话题、范围、阶段、原因、尝试次数及下次尝试时间，不记录正文或提示词。取消沿关闭路径传播，程序错误交给运行时报告，不能当作提供商失败反复执行。
 
-### 5.5 关闭与重启
+### 5.5 装配、关闭与重启
 
-[关闭](../../src/hivememory/patchouli/system.py)时先停止接纳和取下一项，立即唤醒等待中的消费者，不等重试到期。当前项在提交前可以取消，已开始提交时等提交与核对结束。检查中的请求与消费者全部退出后再关闭短期库，最后关闭话题运行时。停用或开库失败时不启动消费者。启动中途失败或被取消沿用 Patchouli 的统一关闭路径。
+感知入口始终挂载。开库结果确定后，按短期停用、开库故障、缺写作者的顺序选择首个成立的拒绝原因，分别为 `short_term_disabled`、`short_term_storage_unavailable`、`short_term_writer_unavailable`。不可用时，三条短期路由都按同一原因报告 `ResourceUnavailableError`（`resource=short_term`），参数契约与可用时一致。此时不构造短期写作使魔、不启动消费者，话题仍能独立接收交互。
+
+[PatchouliSystem](../../src/hivememory/patchouli/system.py) 协调关闭。感知管理在途检查，短期运行时管理已经接纳的任务，两边分别收尾。
+
+1. 先拒绝新检查、接纳和明确重试，沿用 `shutting_down`。停止取下一项，唤醒等待中的消费者，不等重试到期。
+2. 感知取消并等候所有检查退出，包括正在等待同题串行门或分页读原文的请求。短期运行时停止消费者。当前项在提交前可以取消，提交已经开始时，短期使魔等写入与核对完成再传播取消。
+3. 检查与消费者均已退出后关闭短期库，最后关闭话题运行时。启动中途失败或被取消沿用 Patchouli 的统一关闭路径。
 
 **冻结范围保留到写成或短期运行时关闭。** 待办、尝试次数和等待时间均不落盘。重启后显式检查从短期库真实末条接续，以同样的条件重算自然边界。未写成的人工截止需重新提供。中断前未提交的模型调用可能重做，已写成的范围不得重复追加。
 
 ### 5.6 第三阶段的交付与验收
 
-- 在[短期运行时测试](../../tests/unit/patchouli/short_term/test_runtime.py)用可控时钟和模型等待点演练 A1、A2、A3、B1。验证同一时刻最多一项执行，B1 在 A1 等待时仍可开始，A1 到期后自动尝试原范围。无新交互也能恢复，未到期不空转。用信号推进测试，不用固定休眠。
-- 在[写作集成测试](../../tests/integration/patchouli/test_short_term_writing.py)核对 A2 读到 A1 的新正文。让 A1 连续失败，核对最多三次模型调用。新增交互不重置次数。明确重试后仍按原三段写成，A3 的截止仍是 22。超窗和接续错误不自动重试，提交不明时先核对、无重复写入。
-- 核对同题并发检查不重叠，跨页期间末项写成仍能接续，首项耗尽则整批拒绝。验证重复唤醒不并发执行，入队后调用方取消不撤回工作。覆盖读页失败、入队前取消、等待重试中关闭、生成与提交中关闭、重开后接续，以及短期不可用时话题照常接收。
-- 运行 `pytest tests/unit/engines/perception tests/unit/patchouli tests/unit/memory_library/short_term tests/integration/patchouli tests/unit/system/test_lifecycle.py -q`，用 `uv run --no-sync mypy --warn-unused-ignores src scripts/typecheck_bus_routes.py` 核对路由和绑定。回退本阶段时一并回退绑定和进展写作的重试方式，恢复第二阶段按指定范围单次执行的入口，保留已提交条目和话题原文。
+**在 `ffee75c9` 上独立提交本阶段的职责重构。** 迁出 `_plan`、感知配置、观察时钟和同题检查保护，重写接纳与路由绑定，将 `write_task` 收束为 `write_progress_entry`。保留现有 `ProgressTask`、单项写作与提交核对、消费者、有限重试和模型调用级重试控制。契约、实现、装配、关闭与测试同次交付。第一阶段的算法和第二阶段的模型参数保持不变。
+
+- **感知与交接。** 在[写作集成测试](../../tests/integration/patchouli/test_short_term_writing.py)走真实局部路由。让普通检查与明确截止同时到达，同题后一次只检查尚未安排的余段，另一话题可先完成检查。用超过一页的原文验证分页期间待办清空仍从库中末条接续，首项耗尽则整批拒绝。读页失败、入队前取消无残留，接纳后修改阈值、追加交互或调用方离开都不改变已冻结范围。
+- **短期写作。** 核对 A2 读到 A1 的新正文。让 A1 连续失败，核对最多三次模型调用。明确重试后仍按原三段写成，A3 的截止仍是 22。超窗和接续错误不自动重试，提交不明时先核对、无重复写入。重开后从库中实际末条继续。
+- **运行时。** 在[短期运行时测试](../../tests/unit/patchouli/short_term/test_runtime.py)以确定范围驱动队列，用可控时钟和等待点演练 A1、A2、A3、B1。验证同一时刻最多一项执行，B1 在 A1 等待时仍可开始，A1 到期后自动尝试原范围。无新交互也能恢复，重复唤醒不并发执行，未到期不空转。
+- **装配与关闭。** 在[绑定测试](../../tests/unit/patchouli/runtime/test_route_bindings.py)和[系统测试](../../tests/unit/patchouli/test_patchouli_system.py)核对各启动结果下的参数、错误和话题独立接收。覆盖等门、分页、等重试、生成与提交期间关闭，确认没有关库后继续取材或提交的任务。
+
+运行 `pytest tests/unit/engines/perception tests/unit/patchouli tests/unit/memory_library/short_term tests/integration/patchouli tests/unit/system/test_lifecycle.py -q`，用 `uv run --no-sync mypy --warn-unused-ignores src scripts/typecheck_bus_routes.py` 核对路由和绑定。
+
+先相对 `ffee75c9` 审查职责重构，再相对第二阶段验收点 `30fa2f39` 审查第三阶段完整交付。只撤销重构提交可回到第三阶段初版。整阶段回退则一并撤销初版，恢复第二阶段按指定范围单次执行的入口。两种回退都保留已提交条目和话题原文。
 
 ## 6. 兼容、风险与最终验收
 
@@ -239,7 +273,7 @@ last_reviewed: 2026-12-18
 按[晋升门禁](../DOCUMENTATION.md#27-开发分支设计稿晋升门禁)在实施收尾时更新下列文档。
 
 - [短期记忆](../architecture/short-term-memory.md)说明一次整理怎样形成多条进展、排队和写成的区别、同题接续和重试边界。
-- [Patchouli](../patchouli/README.md)更新局部路由、接纳与关闭职责、错误和测试入口。[感知](../patchouli/perception.md)说明原文计量与写作渲染的区别。
+- [Patchouli](../patchouli/README.md)更新使魔与运行时的职责、局部路由、接纳与关闭、错误和测试入口。[感知](../patchouli/perception.md)说明单话题检查如何触发和派发任务，以及原文计量与写作渲染的区别。
 - [系统配置](../system/configuration.md)更新两个阈值的用途与生效时机，核对配置示例、开发线帮助和代码说明。保持与旧基线的扫描行为分开。
 - 更新 [ROADMAP](../ROADMAP.md) 与计划索引，按实际结果核对后续草稿的依赖，移除已完成计划并登记归档索引。
 
@@ -262,7 +296,7 @@ last_reviewed: 2026-12-18
 
 偏差：第 4.4 节原写“按不合格输出报告失败”。第 5.4 节要求截断不自动重试，而正文为空或格式不合格会重试，二者必须能区分，所以截断改用单独的错误类型，不归入 `JSONParseError` 或 `ValueError`。变异检查：命名改用写进展的参数、不检查截断、截断报成 `ValueError`、命名的参数不再沿用基础温度，对应测试都失败。
 
-第三阶段已实现、已验证，待 owner 验收。第 5.6 节的测试命令通过 532 项；快速集的失败与起点相同（9 项基线失败），mypy 仍只有起点的 2 项错误。实现中确定的做法：
+第三阶段初版 `ffee75c9` 已实现并完成初次验证。**第 5 节的职责重构尚未实施，第三阶段待重新验证和 owner 验收。** 以下仅记录初版结果。定向测试通过 532 项，快速集的失败与起点相同（9 项基线失败），mypy 仍只有起点的 2 项错误。
 - 局部路由 `short_term.write_progress_entry` 换为 `short_term.request_progress`。拒绝函数与写作使魔共用参数检查 `check_progress_request`，不成立的参数在两边都先报 `ValueError`。阈值经 `PatchouliRuntime.perception_config` 取得，它与运行配置是同一个对象，积量阈值改动从下一次检查起生效。
 - 短期运行时按话题保存带接纳序号的冻结任务、首项失败次数与下次尝试的单调时刻。写作使魔在绑定局部路由时经 `serve` 交来写成一项的方法；接纳与明确重试都在运行时持有的任务中进行，关闭时一并取消。重试间隔是常量 `(30, 300)`，时钟与等待可以注入。
 - 写作使魔按环节把失败报成 `ProgressAttemptError`：取材时话题线程暂时不可用可以再试，原文缺失、接续冲突与读库失败不再试；生成时超窗与输出截断不再试，超时、提供商失败与输出不合格可以再试；提交开始后的失败都不再试。未预期的程序错误由运行时记下堆栈，首项停止自动尝试，其他话题照常。
