@@ -3,7 +3,7 @@ title: Ideas
 status: current
 owner: project
 scope: unimplemented-design-rules-and-index
-last_reviewed: 2026-12-17
+last_reviewed: 2026-12-19
 ---
 
 # Ideas
@@ -22,11 +22,12 @@ last_reviewed: 2026-12-17
 | [Artifact 如何为各层记忆保存证据](./cross-layer-artifact-evidence.md) | 从进展和记忆版本回查同一份证据，区分附件来源校验、记录完整性与原文保全 |
 | [身份与访问体系](./identity-and-access-model.md) | 身份、认证与授权的单独主线 |
 | [长时间运行 Agent 的 Turn 内上下文折叠](./long-running-agent-intra-turn-context-folding.md) | 长 turn 内的原子事件流、分段、封口与恢复 |
+| [工具调用结果在记忆加工中的计量、表达与取用](./tool-results-in-memory-processing.md) | 工具输出怎样影响进展划分，各层先看什么、何时展开原文核对 |
 | [轻量化：模型依赖、运行内存与包体](./lightweight-footprint.md) | 减少模型依赖、常驻内存、安装包体积与启动耗时 |
 | [记忆置信度：起始值与浮动](./memory-confidence.md) | 置信度的起始值由来源推出，并由带证据的事件推动浮动 |
 | [记忆核心：v0.8.2 之后的候选演进切片](./memory-core-evolution-slices.md) | 记忆核心中可以分别验证的问题、各自的依据与前提 |
 | [记忆核心：类型体系](./memory-type-system.md) | 记忆类型的用途、划分与回放检验 |
-| [记忆核心：写入链路](./memory-write-side.md) | 感知如何发现待办并触发加工，中期生成如何接续主动意图和被动沉淀，按任务目的与生成模式取材 |
+| [记忆核心：写入链路](./memory-write-side.md) | 感知如何发现新增交互、按停顿与积量划出加工范围，中期生成如何按任务目的与生成模式取材 |
 | [记忆核心：读取链路](./memory-read-side.md) | 读取与工作的双循环，怎样组合互补的记忆，并在新证据改变问题时重新查证 |
 | [查询长度与分数阈值](./query-length-and-score-thresholds.md) | agent 写的短查询稳不稳，固定的余弦阈值在不同长度的查询上是否还是同一个意思 |
 | [短期记忆：话题的进展及其维护](./short-term-memory-and-context-compaction.md) | 怎样从进展和后续原文恢复当前状态，何时值得写一条，如何处理持续增长的目录和轮内进展 |
@@ -46,6 +47,7 @@ last_reviewed: 2026-12-17
 | [AE2 与 HiveMemory 的架构同构性](./ae2-hivememory-architecture-analogy.md) | 以 AE2 的子网、Pattern 与合成 CPU 类比 HiveMemory 的架构方向 |
 | [生命力分数长期演进](./VitalityScoringLongTermEvolutionIdeas.md) | 生命力评分、衰减与复习时机怎样利用真实使用数据校准 |
 | [记忆核心：三层架构、同构代谢与工作态驱动](./memory-three-tier-architecture.md) | 按工作连续性、跨工作复用和跨周期延续划分三层，说明话题归属、活跃状态与记忆层次的区别 |
+| [MemoryCompiler 如何统一表达话题交互与三层记忆](./memory-compiler-cross-layer-views.md) | 比较不同来源怎样进入统一中间表示，按读取、生成与维护的需要呈现材料和依据 |
 | [记忆核心：记忆的维护与演化](./memory-maintenance.md) | 怎样复核已入库的知识，区分纠错、条件变化与冲突，保留判断的依据 |
 | [Gateway：在工作中发现记忆需求](./gateway-memory-demand-discovery.md) | 工作中出现新线索时，Gateway 能否帮助判断何时值得回查记忆、何时值得提示执行者 |
 | [Agent 轨迹与多 Agent TDA](./TDA_Agent_Research_Ideas.md) | 用拓扑数据分析解释 agent 轨迹的成功、成本与失败 |

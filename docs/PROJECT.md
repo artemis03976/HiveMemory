@@ -13,7 +13,7 @@ related_contracts:
   - docs/contracts/routes-and-events.md
   - docs/contracts/mtp.md
   - docs/contracts/mcp.md
-last_reviewed: 2026-12-18
+last_reviewed: 2026-12-19
 ---
 
 # HiveMemory 项目总览
@@ -82,6 +82,8 @@ Coder、Reviewer、Researcher 或 PM Agent 如果只靠转发 prompt 协作，�
 #### 记忆是资产，不是日志堆积
 
 并非所有 token 都值得成为长期记忆。原始证据、候选记忆和正式记忆需要不同的身份与生命周期；保存一切会迅速把记忆库变成另一种不可检索的聊天记录。
+
+处理这些资产时遵守[记忆材料的客观性与确定性原则](./VISION.md#51-设计原则)。模型对材料的判断可以演化，已经确认的归属和依据应当能够独立核对。
 
 #### Context 是针对任务编译出的工作视图
 

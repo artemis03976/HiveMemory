@@ -3,7 +3,7 @@ title: Plans
 status: current
 owner: project
 scope: plan-rules-and-navigation-by-maturity
-last_reviewed: 2026-12-18
+last_reviewed: 2026-12-19
 ---
 
 # Plans
@@ -20,8 +20,6 @@ last_reviewed: 2026-12-18
 
 ## 未成型（`draft`）
 
-- [进展记录的时空划批与输入预算](./short-term-memory-batching.md) | 按停顿和积量确定下一段，核对完整请求预算，逐条处理单个话题的积压
-- [感知重构与短期记忆自动加工](./short-term-memory-processing.md) | 追踪未整理的话题，按有限名额自动补写进展，重启后接续未完成的范围
 - [短期记忆的读取与交付](./short-term-memory-reading.md) | Agent 按话题句柄读目录和条目依据，Gateway 与管理页按需取得进展
 - [记忆层的开关与记忆加工的暂停](./memory-layer-switch-and-processing-pause.md) | 关闭中期记忆或跨层暂停加工时，交互照常接收，调用方可判断哪些能力可用
 - [旧话题日志迁入话题时间线](./topic-log-migration.md)：日常实例升级时转换旧话题日志，旧话题能接续，旧轮次重发能核对首次结果
@@ -29,7 +27,7 @@ last_reviewed: 2026-12-18
 - [记忆生成的来源引用](./memory-generation-source-references.md)：按版本定位生成时的交互范围，核对实际引用的原话
 - [生成任务的材料引用与按需装配](./memory-generation-task-material.md)：接纳时固定取材范围，执行时按引用装配生成材料
 - [生成任务的持久化与恢复](./memory-generation-task-recovery.md)：重启后按原顺序和范围继续已接纳的工作，避免遗漏或重复提交
-- [短期向中期的有序沉淀](./ordered-short-to-mid-term-settlement.md)：先让进展覆盖本批交互，再交给中期处理，后续交互仍可进入话题
+- [短期向中期的有序沉淀](./ordered-short-to-mid-term-settlement.md) | 只等待本批依赖的在途进展，按沉淀范围交付已有目录与未覆盖原文
 - [话题路由：新话题只由明确的请求开启](./topic-opened-by-explicit-request.md)：消除第一轮没有请求的会话：派生会话接上来源会话，没有请求也无处续接的一轮
 
 ## 规则

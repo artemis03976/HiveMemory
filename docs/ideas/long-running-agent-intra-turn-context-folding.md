@@ -13,11 +13,12 @@ related_current:
 related_ideas:
   - docs/ideas/topic-system.md
   - docs/ideas/short-term-memory-and-context-compaction.md
+  - docs/ideas/tool-results-in-memory-processing.md
   - docs/ideas/PatchouliPageFoldingRawEvidenceDesign.md
   - docs/archive/ideas/pending-intent-migration.md
 related_todos:
   - docs/todo/conversation-compact-command.md
-last_reviewed: 2026-12-15
+last_reviewed: 2026-12-19
 ---
 
 # 长时间运行 Agent 的 Turn 内上下文折叠
@@ -213,6 +214,8 @@ Segment count 只能作为次级容量限制。任何严格的 context 上限都
 ## 5. 单个超大事件与有界表示
 
 超长 turn 最常见的膨胀来源是 tool result、文件、网页、数据库结果和子 Agent transcript。若单个 segment 已超过预算，仅靠总结多个 blocks 无法解决问题。
+
+许多单独放得下的工具结果也会累积成超长的一轮。调用和结局保留在同一个事件中，返回资料可以按需分段取用。工作视图只计算实际放入的内容，记忆加工的触发另有计量规则。两种粒度怎样相互影响，见[整轮与轮内的对照](./tool-results-in-memory-processing.md#2-整轮与轮内的对照)。
 
 候选路径：
 

@@ -16,12 +16,13 @@ related_ideas:
   - docs/ideas/topic-system.md
   - docs/ideas/short-term-memory-and-context-compaction.md
   - docs/ideas/long-running-agent-intra-turn-context-folding.md
+  - docs/ideas/tool-results-in-memory-processing.md
   - docs/ideas/external-session-and-topic-projection.md
   - docs/archive/ideas/settlement-multi-memory-extraction-and-dedup.md
 related_docs:
   - docs/archive/plans/v0.7.2-generation-material-and-raw-evidence.md
   - docs/archive/todo/generation-material-filtering-and-truncation.md
-last_reviewed: 2026-12-15
+last_reviewed: 2026-12-19
 ---
 
 # 原始资料保存：交互、话题归属与生成来源
@@ -32,11 +33,11 @@ last_reviewed: 2026-12-15
 
 ## 0. Topic 之后的原始证据保存与生成材料
 
-[短期记忆](../architecture/short-term-memory.md)保留已接收的原文，折叠只改变生成视图。一次沉淀捕获的[交互快照](../patchouli/artifacts.md#21-interactionartifact)包含已折叠的轮次和已有折叠记录。多次沉淀会重复保存先前的原文，进展目录则只留在话题日志中，随日志清理而消失。保存工作历史和固定某次生成的来源范围需要分别考虑。
+在旧的短期链路中，一次沉淀捕获的[交互快照](../patchouli/artifacts.md#21-interactionartifact)包含已折叠的轮次和已有折叠记录。多次沉淀会重复保存先前的原文，进展目录却随话题日志清理而消失。开发线已由[话题时间线](../patchouli/memory-library.md#16-话题时间线独立保存的交互原文)保留原文，[短期库](../patchouli/README.md#36-短期记忆按范围写进展)独立保存进展。保存工作历史和固定某次生成的来源范围需要分别考虑。
 
 ### 0.1 已定的设计
 
-- **不截断一轮交互**：一轮交互的内容不被任何一个上限数字截断，最多只限制单次工具调用的结果（`max_result_chars`）。工具输出可能是整份文件或日志，其余内容是对话与推理本身，任何一个单轮或单条的上限数字都会截掉一轮的过程。
+- **不截断一轮交互**。保全实际收到的工具调用与结果。生成视图可以限制单次外部工具结果的展示长度（`max_result_chars`），不能据此裁掉保存的原文或截断整轮。展示长度与[记忆加工时的计量、表达与取用](./tool-results-in-memory-processing.md)分别考虑。
 - **价值不由入口判定**：结算不按入口的价值标记筛选材料，`worth_saving` 已移除；价值体系另行重新设计，不在现有信号上增补。
 - **R-1 不分片**：完整材料超出提取模型的窗口时，不按范围分片生成。话题本来就是用来聚合同一语义的片段，再按范围分片生成，相当于人为打散这一结构；按范围分片、再由后台异步 refinement 的做法同样不采用。单个超大轮次照常接收；一次性生成在沉淀时照常折叠，读各次折叠的摘要与最后一次折叠之后的原文，完整资料只做保存。
 - **R-2 交互原文的保全**。Patchouli 全量保存成功交给话题的每轮交互及其首次归属。进展与折叠是后来根据原文写成的记录，也要保留各自的覆盖范围。即使没有产出任何中期知识，工作历史仍可核对。
@@ -58,13 +59,13 @@ last_reviewed: 2026-12-15
 
 ## 2. 当前实现基线与缺口
 
-以代码为准。
+话题接收和进展写作以开发线为准。中期生成与来源记录沿用旧链路作为对照，开发线未装配这两项能力。
 
 | 环节 | 当前证据 | 与全链路目标的差距 |
 |:---|:---|:---|
 | Session | [ConversationSessionService](../../src/hivememory/workspace/sessions/service.py)按封口顺序保存 `ConversationTurn` 与 payload 深拷贝；有容量限制，同会话只允许一个进程认领；删除不级联 Topic/Memory，关闭时清空（[会话资源](../workspace/sessions.md)） | 进程内记录，没有编辑、回退、分支或会话持久化；保存范围受 payload 与生产者实际输出约束 |
 | 主动交接 | [交互封口](../../src/hivememory/core/protocol/sealing.py)组装 `InteractionPayload`。任务进程对有输出的 completed/cancelled/failed 轮次封口，提交交互后写入会话 | 只在轮次封口时交接。Session 写入与 Patchouli 应用没有跨系统原子事务 |
-| Topic | PerceptionFamiliar（`patchouli/services/perception.py`，删除前最后版本见 `0d304b3f`）按顺序保存全部交互记录与折叠记录，折叠只推进折叠位置；一次性生成的材料在沉淀任务里由二者推出 | 每个话题一条只追加的日志，发生时落盘，正常关闭与进程崩溃之后都读回（不 fsync，断电可能丢失最后几行）；退役前保存全部记录，没有容量上限以外的背压（[短期记忆](../architecture/short-term-memory.md#7-保存与重启)） |
+| Topic | [话题系统](../patchouli/README.md#35-读取话题概况增量与按位置回读)按接收顺序保留交互，支持按位置回读。每条进展指向一段完整的轮次 | 范围能定位原文，还要区分一次生成可以读哪些内容、实际读了什么、最终引用了什么 |
 | 沉淀与生成 | [沉淀材料](../../src/hivememory/engines/perception/models.py)冻结全部原文、已有折叠与进展。模型视图由[请求准备](../../src/hivememory/patchouli/control/memory_generation/request_preparer.py)按沉淀方式构建，主动写入另取进展与最近几轮 | 话题扫描（`patchouli/services/perception.py`，删除前最后版本见 `0d304b3f`）启动写进展后即可触发沉淀，冻结时可能还没有这批交互的进展 |
 | 来源 Artifact | [生成协调器](../../src/hivememory/patchouli/control/memory_generation/coordinator.py)把进展交给生成请求。[交互快照](../../src/hivememory/engines/artifacts/interaction.py)保存交互与折叠，未保存进展 | 捕获失败时生成仍能继续，版本记录成功也无法证明原文已保全 |
 
@@ -104,7 +105,7 @@ Alice 压缩执行视图与一次性生成折叠材料可以复用 token 计算�
 
 按[话题的接收边界](./topic-system.md#23-一轮交互何时算收下)，整轮成功追加时一并保存原文、唯一话题归属和话题内的位置。保留交互标识以便重交时核对，保留轮次标识与轮内事件序号以便引用。另一项工作后来引用这一轮，不新增一份归属。外部来源与顺序见[外部会话 Idea](./external-session-and-topic-projection.md#41-分开维护的状态与迟到事件)。
 
-[提交队列](../patchouli/perception.md)的接纳发生在应用之前。成功追加后，短期工作视图才能包含这一轮。只有确认此前没有写成时，才按交接规则重试。回执丢失或队列结果过期，都不能证明这一轮没有写成。普通运行时事件只供观测。
+交互经[话题系统](../patchouli/README.md#34-话题时间线上的交互归属与话题池)成功追加后，短期工作视图才能包含这一轮。回执丢失不能证明这一轮没有写成。原样重交时按交互标识核对首次保存的记录，不重复计算新增材料。普通运行时事件只供观测。
 
 V1 处理已封口且归属明确的整轮交互。若要在归属未定或轮次尚未结束时就保全输入，提前接收的内容如何与最终原文核对，见[长 Turn 的候选数据流](./long-running-agent-intra-turn-context-folding.md#32-候选数据流)。
 

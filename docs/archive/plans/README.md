@@ -3,7 +3,7 @@ title: Archived Plans
 status: current
 owner: project
 scope: completed-or-superseded-plans
-last_reviewed: 2026-12-18
+last_reviewed: 2026-12-19
 ---
 
 # Archived Plans
@@ -164,3 +164,5 @@ last_reviewed: 2026-12-18
 - v0.7.0 期间删除的 A2 未完成部分、A5、A6、WRX-0 清单与计划 A 协调入口与边界宪章：删除前的最后版本见 commit `dda9d9d`，处置记录见 commit `6add90f` 版本的《Workspace 网络与任务进程架构》Idea 第 5.5 节；
 - 占位计划“话题折叠、Actor 上下文与原始证据统一改造”：2026-10-01 退回 Idea 后删除，删除前的最后版本见 commit `74b5056`，后台部分并入 [Page Folding Raw Evidence](../../ideas/PatchouliPageFoldingRawEvidenceDesign.md)，前台部分并入[长时间运行 Agent 的 Turn 内上下文折叠](../../ideas/long-running-agent-intra-turn-context-folding.md)；
 - 未成型的计划“记忆核心：评测集”：它不对应一个 PR，而是随每次评测增长的评测方法与读数，2026-12-11 改为单独的 Evaluation 目录后删除，删除前主线上的最后版本见 commit `f7b65edb`。评判方式、各层的覆盖与未排期的评测工作并入[记忆评测](../../evaluation/memory-evaluation.md)，每次评测的读数写成同目录的评测记录，外部评测集并入[记忆评测集调研](../../research/memory-evaluation-benchmarks-survey.md)。
+- 《进展记录的时空划批与输入预算》于 2026-12-19 撤销。草稿见 `1b321af0`。划分依据保留在[记忆写入链路](../../ideas/memory-write-side.md#3-时空双维触发)，PR #293 的[离线样本对照](../../ideas/tool-results-in-memory-processing.md#2-整轮与轮内的对照)供后续研究。
+- 《感知重构与短期记忆自动加工》于 2026-12-19 撤销。草稿见 `1b321af0`。[感知的职责](../../ideas/memory-write-side.md#11-感知的职责)与新增交互的发现方式留在 Idea 中一并推演。
