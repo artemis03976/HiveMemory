@@ -28,6 +28,7 @@ related_docs:
   - docs/ideas/memory-maintenance.md
   - docs/ideas/memory-type-system.md
   - docs/ideas/long-running-agent-intra-turn-context-folding.md
+  - docs/ideas/tool-results-in-memory-processing.md
   - docs/evaluation/halumem-2026-12-09.md
   - docs/governance/baselines/librarian-cost-and-model-usage-observation-2026-12-09.md
   - docs/research/memory-core-external-references.md
@@ -107,7 +108,7 @@ B、E 可以继续留在前台，后台无须反复检查它们。A、G 即使�
 
 一项工作停下来时，哪怕只新增一句“先别上生产”，下次接手也可能需要它。另一项工作连续运行八小时，一直没有停顿，却已经积累了大量工具结果。只看积量，前者可能一直等不到加工。只等停顿，后者可能在整理之前就失去前台上下文。
 
-这里的**时间**衡量讨论停下了多久，**空间**衡量这一方新积累且尚未安排处理的材料有多少。这个量与话题池容量、原始文件大小和单次模型输入预算分别计算。
+这里的**时间**衡量讨论停下了多久，**空间**衡量这一方新积累且尚未安排处理的材料有多少。这个量与话题池容量、原始文件大小和单次模型输入预算分别计算。[工具结果对积量的贡献](./tool-results-in-memory-processing.md#3-怎样计量工具结果候选)也应独立于写作者一次能看到多少输出。
 
 | 维度 | 何时会发生变化 | 候选检查方式 |
 |---|---|---|

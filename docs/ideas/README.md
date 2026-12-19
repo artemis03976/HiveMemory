@@ -22,6 +22,7 @@ last_reviewed: 2026-12-18
 | [Artifact 如何为各层记忆保存证据](./cross-layer-artifact-evidence.md) | 从进展和记忆版本回查同一份证据，区分附件来源校验、记录完整性与原文保全 |
 | [身份与访问体系](./identity-and-access-model.md) | 身份、认证与授权的单独主线 |
 | [长时间运行 Agent 的 Turn 内上下文折叠](./long-running-agent-intra-turn-context-folding.md) | 长 turn 内的原子事件流、分段、封口与恢复 |
+| [工具调用结果在记忆加工中的计量、表达与取用](./tool-results-in-memory-processing.md) | 工具输出怎样影响进展划分，各层先看什么、何时展开原文核对 |
 | [轻量化：模型依赖、运行内存与包体](./lightweight-footprint.md) | 减少模型依赖、常驻内存、安装包体积与启动耗时 |
 | [记忆置信度：起始值与浮动](./memory-confidence.md) | 置信度的起始值由来源推出，并由带证据的事件推动浮动 |
 | [记忆核心：v0.8.2 之后的候选演进切片](./memory-core-evolution-slices.md) | 记忆核心中可以分别验证的问题、各自的依据与前提 |

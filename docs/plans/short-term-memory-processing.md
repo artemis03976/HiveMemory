@@ -8,14 +8,17 @@ code_paths:
   - src/hivememory/patchouli/runtime/core.py
   - src/hivememory/patchouli/runtime/route_bindings.py
   - src/hivememory/patchouli/system.py
+  - src/hivememory/patchouli/services/perception.py
   - src/hivememory/patchouli/services/short_term.py
   - src/hivememory/patchouli/short_term/runtime.py
   - src/hivememory/components/scheduler/async_scheduler.py
+  - src/hivememory/engines/perception/memory_perception_engine.py
   - src/hivememory/engines/perception/progress_ranges.py
   - src/hivememory/config/patchouli.py
   - src/hivememory/config/runtime.py
 related_contracts:
   - docs/patchouli/README.md
+  - docs/patchouli/perception.md
   - docs/architecture/short-term-memory.md
   - docs/components/runtime-and-bus.md
 last_reviewed: 2026-12-18
@@ -25,19 +28,35 @@ last_reviewed: 2026-12-18
 
 ## 1. 话题收下了第 13 轮，谁来补进展
 
-评测 A 的进展写到了第 8 轮。第 13 轮已经确认属于 A，用户转去处理 B～F，A 被换出了话题池。第 13 轮交回时，工具输出说明两组实验读到了旧缓存，仍需重跑。即使用户再也没有回来，短期记忆也应能发现缺口，等到停顿或积量达标，自动写出这段变化。
+评测 A 的进展写到了第 8 轮。第 13 轮已经确认属于 A，用户转去处理 B～F，A 被换出了话题池。第 13 轮交回时，工具输出说明两组实验读到了旧缓存，仍需重跑。即使用户再也没有回来，感知也应能发现这段缺口，等到停顿或积量达标，交给短期记忆写成进展。
 
 **在中期记忆和中期生成关闭时，池外话题也能自动补写进展。** 短期停用、故障或模型繁忙都不改变原文的接收结果。重新启用时，即使没有新请求，也能接上停机前未完成的工作和停用期间收到的交互。
 
-## 2. 现有扫描缺在哪里
+## 2. 从检查一个话题到持续发现缺口
 
-按 2026-12-18 的开发分支提交 `ffee75c9` 核对。显式给出话题后，[加工入口](../../src/hivememory/patchouli/services/short_term.py)能安排进展写作，还没有持续发现待检查话题的入口。旧感知扫描（`patchouli/services/perception.py`，删除前最后版本见 `0d304b3f`）只检查未被占用的驻留话题，失败位置跟着驻留记录走，重新注册仍会漏掉 A。
+按 2026-12-18 的开发分支提交 `152a6b64` 核对。给出话题后，[感知使魔](../../src/hivememory/patchouli/services/perception.py)的 `schedule_progress` 已能向短期使魔取得已安排位置，分页取回原文，用 [ProgressRangeScan](../../src/hivememory/engines/perception/progress_ranges.py) 划批并派发任务。每次检查都从已安排位置之后重新计量。若第 9～13 轮还未触发写作，检查结束后系统不会主动再看 A。旧扫描（`0d304b3f` 中的 `patchouli/services/perception.py`）只检查未被占用的驻留话题，也会漏掉已经换出的 A。
 
-本计划以按指定话题检查、划批并派发进展任务的能力为前提。这里解决何时检查哪些话题、如何保留未触发的余段及如何找回缺口。自动发现和显式请求共用单话题检查，不另写触发规则或生成队列。
+[MemoryPerceptionEngine](../../src/hivememory/engines/perception/memory_perception_engine.py) 没有装配到这条链路。`build_block` 把交互载荷组装成 `LogicalBlock`，按生成时看到的文本估算积量。`fold` 为一次性沉淀折叠材料。交互现在由话题系统接收，进展按原文计量。若复用旧逻辑块的积量，调整工具结果的展示上限也会改变进展的划分。
+
+本计划让感知使魔持续找到需要检查的话题，并重新划分使魔与引擎的职责。自动扫描、显式整理和重启后补写共用一套判断规则。在材料、观察条件与触发要求相同时，三条路径应划出相同范围。
+
+### 2.1 重新定位感知引擎（候选）
+
+第 13 轮在 10:00 收到，余段未达到积量阈值，停顿阈值为 30 分钟。10:31 扫描时，若 A 仍停在第 13 轮，可以安排 9～13。若第 14 轮已在 10:25 到达，且累计材料仍不足，两轮之间只停了 25 分钟，末尾也只停了 6 分钟。**到期只说明该重新检查，能否划出一段要看重新确认的事实。**
+
+| 职责 | 在这次检查中做什么 |
+|---|---|
+| 感知使魔 `PerceptionFamiliar` | 维护发现位置和候选，唤醒检查，经局部总线核对已安排位置、话题末轮和原文。提供配对的观察时刻与末轮、有效阈值和明确截止要求，按接纳结果更新候选 |
+| 感知引擎 | 根据给定事实判断是否还有未安排的材料、何时值得再检查，按原文计量并判断停顿、积量和明确截止，给出连续范围与未划批余段。计算不自行读时钟、访问总线或保存跨次检查状态 |
+| 短期记忆 | 由短期使魔提供进度、接纳范围并写成进展，运行时管理冻结的任务和失败重试。感知不能用一次划批结果代替已接纳或已写成的事实 |
+
+沿用 `progress_tokens` 和 `ProgressRangeScan` 的计量与边界规则。成型时用跨次保留余段、到期复查和明确截止三个场景，判断哪些计算需要由 `MemoryPerceptionEngine` 统一组织。若现有算法就能清楚表达这些判断，使魔可以继续直接使用它们。统一入口应有实际的计算职责，不增加只转发调用的包装层。
+
+旧建块与折叠均不接入进展加工。收束引擎时核对旧方法及导出的使用方，保留仍需兼容的材料读取能力。折叠的归属留给中期生成取材设计，本次不恢复沉淀，也不要求先清理全部旧模型。
 
 ## 3. 谁来记住哪些话题还没写完
 
-感知发现材料变化、唤醒到期检查，按触发信号划定范围并派发任务。短期使魔提供加工进度、接纳任务并写成进展，短期运行时管理已冻结的任务及其重试。话题系统只提供已接收的事实。三者经 Patchouli 局部总线交接，区分[触发、接纳与加工完成](../ideas/memory-write-side.md#32-达到条件之后怎样交接)。感知不接收交互、管理话题池、发起命名或执行折叠与沉淀。
+[触发、接纳与加工完成](../ideas/memory-write-side.md#32-达到条件之后怎样交接)分别改变不同的进度。比如引擎划出了第 9～13 轮，短期使魔接纳失败，感知仍需从第 9 轮检查。若已接纳但写作失败，则由短期记忆恢复原任务。话题系统只提供已接收的事实，感知不接收交互、管理话题池或发起命名。
 
 ### 3.1 启动核对与增量发现
 
@@ -83,6 +102,7 @@ last_reviewed: 2026-12-18
 
 ## 6. 独立验收与边界
 
+- 在[感知算法测试](../../tests/unit/engines/perception/test_progress_ranges.py)中固定起点、原文与接收时间、观察时刻与末轮、阈值和明确截止，对照一次读完与分次接续的范围、触发原因和余段。改变工具结果的展示上限不改变划批。在[使魔测试](../../tests/unit/patchouli/services/test_perception.py)中验证第 2.1 节的两种到期结果，核对接纳失败后余段仍可找回。
 - 用可控时钟核对少量材料停顿、持续追加、两次检查间发生长停顿、恰好等于阈值和两项同时超过。重复发现同一批交互、估算中断和恢复后都不重复计量。增加已处理完的历史话题，日常检查仍只读新增索引与待加工候选。
 - 在[集成测试](../../tests/integration/patchouli/)中让多个池外话题满足条件。A 的第 9～13 轮正在等待或执行时，前台仍能提交第 14 轮。核对新增交互会被发现、已安排范围保持不变，模型失败后已知积压不引起空转。
 - 分别在原文已写成但未发现、已登记未触发、排队等待、模型调用中、进展已提交但尚未更新内存时重启。无须再交互即可发现缺口，已写成的条目不重复追加。另验证短期停用再启用、仅关闭扫描、新库出现和读取故障恢复。

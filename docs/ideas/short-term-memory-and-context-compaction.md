@@ -30,6 +30,7 @@ related_ideas:
   - docs/ideas/memory-three-tier-architecture.md
   - docs/ideas/memory-read-side.md
   - docs/ideas/long-running-agent-intra-turn-context-folding.md
+  - docs/ideas/tool-results-in-memory-processing.md
   - docs/ideas/external-session-and-topic-projection.md
   - docs/ideas/PatchouliPageFoldingRawEvidenceDesign.md
 related_docs:
@@ -130,7 +131,7 @@ last_reviewed: 2026-12-18
 
 工作暂停时写一条进展，下一次接手就有了起点。持续产生交互的话题可能永远等不到停顿，因此还要看自上一条以来积了多少材料。[现有触发方式](../architecture/short-term-memory.md#43-写进展记录)给出了比较起点。即使话题已经换出，短期记忆也需要知道哪些交互尚未整理。怎样独立找到这些话题、按停顿或积量发起加工，见[写入链路](./memory-write-side.md#2-脏数据追踪怎样发现候选)。
 
-量只反映输入规模。十万 token 的重复日志可能没有改变判断，一句“先别上生产”却足以改变下一步。进度判定要同时考察能否及时反映这些变化，以及为此增加了多少次写作。
+量只反映输入规模。十万 token 的重复日志可能没有改变判断，一句“先别上生产”却足以改变下一步。短期 V2 放宽轮内切点后，同一份工具输出可能更频繁地触发写作。应结合[工具结果的计量与轮内划分对照](./tool-results-in-memory-processing.md#2-整轮与轮内的对照)，同时考察能否及时反映工作变化，以及为此增加了多少次写作。
 
 ### 4.2 除了停顿和数量，还能看什么
 
