@@ -3,7 +3,7 @@ title: Ideas
 status: current
 owner: project
 scope: unimplemented-design-rules-and-index
-last_reviewed: 2026-12-19
+last_reviewed: 2026-12-20
 ---
 
 # Ideas
@@ -28,9 +28,9 @@ last_reviewed: 2026-12-19
 | [记忆核心：v0.8.2 之后的候选演进切片](./memory-core-evolution-slices.md) | 记忆核心中可以分别验证的问题、各自的依据与前提 |
 | [记忆核心：类型体系](./memory-type-system.md) | 记忆类型的用途、划分与回放检验 |
 | [记忆核心：写入链路](./memory-write-side.md) | 感知如何发现新增交互、按停顿与积量划出加工范围，中期生成如何按任务目的与生成模式取材 |
-| [记忆核心：读取链路](./memory-read-side.md) | 读取与工作的双循环，怎样组合互补的记忆，并在新证据改变问题时重新查证 |
+| [记忆核心：读取链路](./memory-read-side.md) | 在读取与工作的双循环中，怎样结合按位置直读、词法查找与语义检索，沿出处核对互补的材料 |
 | [查询长度与分数阈值](./query-length-and-score-thresholds.md) | agent 写的短查询稳不稳，固定的余弦阈值在不同长度的查询上是否还是同一个意思 |
-| [短期记忆：话题的进展及其维护](./short-term-memory-and-context-compaction.md) | 怎样从进展和后续原文恢复当前状态，何时值得写一条，如何处理持续增长的目录和轮内进展 |
+| [短期记忆：话题的进展及其维护](./short-term-memory-and-context-compaction.md) | 怎样用进展和后续原文接续工作，如何判断进展比逐轮浏览多提供了什么，以及何时值得写一条 |
 | [话题命名的更新：话题漂移多少还算原话题](./topic-naming-and-drift.md) | 让话题的标题与摘要随进展更新，先要回答话题漂移到什么程度还算原话题 |
 
 ## 长期方向与概念（`long-term`）
@@ -40,7 +40,7 @@ last_reviewed: 2026-12-19
 | [孵化场、试验场与垃圾回收场：低成本地定型、验证与搁置想法](./experiment-field.md) | 项目的开发规范：孵化场定型模糊的想法，试验场在冻结的真实数据上验证机制并承载 v0.8 评测，垃圾回收场冷藏说不清的想法与失败的方案 |
 | [外部 Actor 的接入登记与运行时访问](./external-actor-registration-and-runtime-access.md) | 外部 harness 与 agent 的接入登记和运行时访问 |
 | [执行环境](./execution-environment.md) | 执行任务的 CPU 与执行环境 |
-| [话题系统：交错对话中的上下文连续性](./topic-system.md) | 统一确认交互归属，用话题池限定近期注意范围，比较跨会话接续时原文回查与记忆加工各自的作用 |
+| [话题系统：交错对话中的上下文连续性](./topic-system.md) | 按话题组织交互，用话题池限定近期注意范围，独立浏览和回查原文，比较记忆加工对工作接续的帮助 |
 | [外部会话消息的接收与 Topic 投影](./external-session-and-topic-projection.md) | 外部会话的输入、交接与话题投影 |
 | [任务进程表与任务请求唯一注册入口](./task-process-table-and-registration-entry.md) | 任务进程表、注册入口与四阶段骨架的演进 |
 | [第五代架构：Workspace 网络](./fifth-generation-architecture.md) | 第五代架构的核心理念及其检验问题 |
