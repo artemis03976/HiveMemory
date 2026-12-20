@@ -46,6 +46,7 @@ from hivememory.core.errors import (
 )
 from hivememory.core.models import (
     Interaction,
+    InteractionMeasure,
     Topic,
     TopicInteraction,
     TopicOverview,
@@ -358,6 +359,19 @@ class TopicStore:
         """
         return self._read(lambda index: self._read_range(index, topic_id, first, last))
 
+    def read_measures(self, topic_id: str, first: int, last: int) -> list[InteractionMeasure]:
+        """按位置递增给出话题中 ``first`` 到 ``last`` 各轮的计量（闭区间），只读索引、不读原始记录。
+
+        范围规则与错误同 ``read``：须满足 ``1 ≤ first ≤ last ≤ 当前轮数``，否则 ``ValueError``；话题
+        不存在时 ``ResourceNotFoundError``。
+        """
+        return self._read(
+            lambda index: [
+                InteractionMeasure(row.position, row.received_at, row.estimated_tokens)
+                for row in _range_rows(index, topic_id, first, last)
+            ]
+        )
+
     def last_interaction_id(self) -> str | None:
         """本库最后追加的一轮的交互标识，按写进原始文件的先后；还没有交互时为 ``None``。不读原始记录。"""
         return self._read(lambda index: index.last_interaction_id())
@@ -447,20 +461,7 @@ class TopicStore:
     def _read_range(
         self, index: TopicIndex, topic_id: str, first: int | None, last: int | None
     ) -> list[TopicInteraction]:
-        row = index.topic(topic_id)
-        if row is None:
-            raise ResourceNotFoundError(details={"resource": "topic", "topic_id": topic_id})
-        count = row.interaction_count
-        if first is None and last is None and count == 0:
-            return []
-        first = 1 if first is None else first
-        last = count if last is None else last
-        if not 1 <= first <= last <= count:
-            raise ValueError(f"range {first}..{last} is outside the topic's positions 1..{count}")
-        rows = index.interactions(topic_id, first, last)
-        if [item.position for item in rows] != list(range(first, last + 1)):
-            raise _IndexMismatchError
-        return [self._load_interaction(item) for item in rows]
+        return [self._load_interaction(row) for row in _range_rows(index, topic_id, first, last)]
 
     def _load_interaction(self, row: InteractionRow) -> TopicInteraction:
         """读回索引指向的一轮，核对记录种类、交互标识、归属、位置与首次接收时间。"""
@@ -677,6 +678,30 @@ class TopicStore:
         start = max(0, offset - _TAIL_HASH_BYTES)
         tail = self._records.read_at(start, offset - start)
         return _sha256(tail) if tail.endswith(b"\n") else ""
+
+
+def _range_rows(
+    index: TopicIndex, topic_id: str, first: int | None, last: int | None
+) -> list[InteractionRow]:
+    """话题中 ``first`` 到 ``last`` 的交互行，核对范围与位置连续；省略的一端取第 1 轮或末轮。
+
+    空话题不指定范围时为零行；范围越界或倒序时 ``ValueError``，话题不存在时
+    ``ResourceNotFoundError``，索引缺行时 ``_IndexMismatchError``。
+    """
+    row = index.topic(topic_id)
+    if row is None:
+        raise ResourceNotFoundError(details={"resource": "topic", "topic_id": topic_id})
+    count = row.interaction_count
+    if first is None and last is None and count == 0:
+        return []
+    first = 1 if first is None else first
+    last = count if last is None else last
+    if not 1 <= first <= last <= count:
+        raise ValueError(f"range {first}..{last} is outside the topic's positions 1..{count}")
+    rows = index.interactions(topic_id, first, last)
+    if [item.position for item in rows] != list(range(first, last + 1)):
+        raise _IndexMismatchError
+    return rows
 
 
 def _first_record(records: RecordFile) -> tuple[Topic, bytes]:

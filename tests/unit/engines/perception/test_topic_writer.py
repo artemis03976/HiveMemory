@@ -7,8 +7,9 @@
 - 命名的材料是话题最先 3 轮，每轮只给用户消息与这一轮的回复，各截到 2,000 个字符（回复从最后一条
   助手正文开始往前取），不渲染工具调用；交回的标题截到 50 个字符、摘要截到 200 个字符；截掉了内容
   的地方都写上截断提示；
-- 两件事都请求 JSON 输出，各带自己的输出上限，其余参数沿用基础参数：不是 JSON、形状不对或内容为空时
-  抛出；提供商报告输出被截断时以截断错误抛出，不解析也不再调用；模型调用超过时限时抛出，不回退。
+- 两件事都请求 JSON 输出：不是 JSON、形状不对或内容为空时抛出，写进展的这些情形都是 ``JSONParseError``；
+  模型调用超过时限时抛出，不回退；
+- 提供商失败时命名重试一次，写进展只调用一次模型就把失败交给调用方。
 """
 
 import asyncio
@@ -16,15 +17,10 @@ import asyncio
 import pytest
 
 from hivememory.config.patchouli import GenerationTranscriptConfig
-from hivememory.core.errors import ModelOutputTruncatedError
+from hivememory.core.errors import ModelProviderError
 from hivememory.core.models import ProgressEntry, TopicInteraction, TurnEvent
-from hivememory.engines.perception.topic_writer import (
-    NAMING_MAX_TOKENS,
-    PROGRESS_ENTRY_MAX_TOKENS,
-    TopicWriter,
-)
+from hivememory.engines.perception.topic_writer import TopicWriter
 from hivememory.i18n import get_progress_record_prompt_text, get_topic_naming_prompt_text
-from hivememory.infrastructure.llm.base import LLMCompletion
 from hivememory.utils.json_parser import JSONParseError
 from tests.helpers.llm import DEFAULT_LLM_PARAMS, CallbackLLMService, ScriptedLLMService
 from tests.helpers.sessions import make_interaction, text_turn_events
@@ -179,7 +175,7 @@ def _write_name(writer: TopicWriter):
     ("write", "output", "error"),
     [
         (_write_entry, "这一段讨论了发布", JSONParseError),
-        (_write_entry, '{"entry": "  "}', ValueError),
+        (_write_entry, '{"entry": "  "}', JSONParseError),
         (_write_name, '{"title": "修复失败的测试"}', JSONParseError),
         (_write_name, '{"title": "  ", "summary": "排查并修复单元测试"}', ValueError),
     ],
@@ -204,40 +200,13 @@ async def test_model_call_past_the_time_limit_raises():
 
 
 @pytest.mark.asyncio
-async def test_each_task_requests_its_own_output_limit_on_the_shared_base():
-    llm = ScriptedLLMService(
-        '{"entry": "讨论了发布顺序"}', '{"title": "发布顺序", "summary": "讨论发布顺序"}'
-    )
-    writer = _writer(llm)
-
-    await _write_entry(writer)
-    await _write_name(writer)
-
-    entry_params, naming_params = (call.params for call in llm.calls)
-    assert (entry_params.max_tokens, naming_params.max_tokens) == (
-        PROGRESS_ENTRY_MAX_TOKENS,
-        NAMING_MAX_TOKENS,
-    )
-    for params in (entry_params, naming_params):
-        assert params.json_output
-        assert (params.model, params.temperature) == (
-            DEFAULT_LLM_PARAMS.model,
-            DEFAULT_LLM_PARAMS.temperature,
-        )
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("write", "output"),
-    [
-        (_write_entry, '{"entry": "讨论了发布顺序"}'),
-        (_write_name, '{"title": "发布顺序", "summary": "讨论发布顺序"}'),
-    ],
-    ids=["progress_entry", "naming"],
+    ("write", "calls"), [(_write_entry, 1), (_write_name, 2)], ids=["progress-entry", "naming"]
 )
-async def test_truncated_output_raises_without_another_call(write, output):
-    llm = ScriptedLLMService(LLMCompletion(text=output, finish_reason="length"))
+async def test_a_provider_failure_is_retried_only_when_naming(write, calls):
+    llm = ScriptedLLMService(ModelProviderError("busy"), ModelProviderError("busy"))
 
-    with pytest.raises(ModelOutputTruncatedError):
+    with pytest.raises(ModelProviderError):
         await write(_writer(llm))
-    assert len(llm.calls) == 1
+
+    assert len(llm.calls) == calls

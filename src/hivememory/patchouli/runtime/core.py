@@ -4,7 +4,7 @@
 定位：记忆域 Runtime 宿主 与 State Manager (状态管理器)
 职责：
     - 装配话题系统（话题运行时与话题使魔）、启用时的短期运行时与 Agent Profile 存储；话题命名与短期
-      记忆写进展共用一个话题写作者，写作使魔在开库之后随局部路由绑定构造
+      记忆写进展共用一个话题写作者；短期使魔与感知使魔同样在这里装配
     - 管理 Retrieval/Generation/Lifecycle 使魔与生成协调器
     - 基础设施初始化（存储、Reranker），持有组合根注入的 Librarian LLM
     - 引擎构建（Generation、Lifecycle、Retrieval）
@@ -48,10 +48,7 @@ from hivememory.components.work_queue import (
     QueuePolicy,
     WorkQueueShutdownSummary,
 )
-from hivememory.config.patchouli import (
-    LLMSummaryWriterConfig,
-    PatchouliConfig,
-)
+from hivememory.config.patchouli import LLMSummaryWriterConfig, PatchouliConfig
 from hivememory.config.shared import SharedConfig
 from hivememory.infrastructure.model_service import ModelLoadState
 from hivememory.memory_library.agent_profiles import AgentProfileStore
@@ -74,6 +71,7 @@ from hivememory.patchouli.runtime.shutdown_drain import (
     summarize_shutdown_drain_result,
 )
 from hivememory.patchouli.services.perception import PerceptionFamiliar
+from hivememory.patchouli.services.short_term import ShortTermFamiliar
 from hivememory.patchouli.services.topics import TopicFamiliar
 from hivememory.patchouli.short_term.runtime import ShortTermRuntime
 from hivememory.patchouli.topics.runtime import TopicRuntime
@@ -175,15 +173,15 @@ class PatchouliRuntime:
         )
         self.topics = TopicFamiliar(runtime=self.topic_runtime, runtime_events=self._runtime_events)
 
-        # 短期记忆：启用时为整个实例装配一个短期运行时，停用时不构造短期存储与运行时。短期路由的
-        # 绑定在开库之后按实际情况选择。
+        # 短期记忆：启用时为整个实例装配一个短期运行时，停用时不构造短期存储与运行时。配置了写作者时
+        # 一并装配短期使魔；构造没有副作用，开库与启动消费者由 PatchouliSystem 按启动顺序进行，短期路由的
+        # 绑定在开库之后按 short_term_unavailable_reason 选择。
         self.short_term_runtime = self._build_short_term_runtime()
+        self.short_term = self._build_short_term()
 
-        # 感知：检查调用方指定的话题，划出进展的范围交给短期记忆；只经局部总线访问话题与短期记忆。
-        # 感知段配置与运行配置是同一个对象，积量阈值在每次检查开始时读取。
-        self.perception = PerceptionFamiliar(
-            bus=self._local_bus, perception=self._patchouli_config.perception
-        )
+        # 感知：发现话题的新增交互，划出进展范围交给短期记忆；只经局部总线访问话题与短期记忆。感知段
+        # 配置与运行配置是同一个对象，阈值在每次检查开始时读取。周期检查只在短期可写时注册。
+        self.perception = self._build_perception()
 
         logger.info("PatchouliRuntime 帕秋莉运行时初始化完成")
 
@@ -194,6 +192,24 @@ class PatchouliRuntime:
     @property
     def local_routes_registered(self) -> bool:
         return bool(self._local_routes)
+
+    @property
+    def short_term_unavailable_reason(self) -> str | None:
+        """短期记忆不能写进展的原因，能写时为 ``None``；依次判断没有装配短期记忆
+        （``short_term_disabled``）、短期库没有打开（``short_term_storage_unavailable``）、没有写作者
+        （``short_term_writer_unavailable``）。开库结果确定之前读到的是库没有打开。"""
+        if self.short_term_runtime is None:
+            return "short_term_disabled"
+        if not self.short_term_runtime.opened:
+            return "short_term_storage_unavailable"
+        if self.short_term is None:
+            return "short_term_writer_unavailable"
+        return None
+
+    @property
+    def short_term_writable(self) -> bool:
+        """短期记忆能否写进展：装配了短期记忆、短期库已经打开、配置了写作者。"""
+        return self.short_term_unavailable_reason is None
 
     @property
     def pending_atom_settler(self) -> PendingAtomSettler:
@@ -532,6 +548,28 @@ class PatchouliRuntime:
             self._llm_params,
             timeout_seconds=timeout_seconds,
             transcript_config=self._patchouli_config.generation.transcript,
+        )
+
+    def _build_perception(self) -> PerceptionFamiliar:
+        """[私有构建器] 感知使魔与它划批用的感知引擎。"""
+        from hivememory.engines.perception import MemoryPerceptionEngine
+
+        perception = self._patchouli_config.perception
+        return PerceptionFamiliar(
+            bus=self._local_bus,
+            engine=MemoryPerceptionEngine(perception.engine),
+            perception=perception,
+        )
+
+    def _build_short_term(self) -> ShortTermFamiliar | None:
+        """[私有构建器] 装配了短期记忆并且配置了写作者时的短期使魔，否则为 None。"""
+        if self.short_term_runtime is None or self.topic_writer is None:
+            return None
+        return ShortTermFamiliar(
+            runtime=self.short_term_runtime,
+            store=self.short_term_runtime.store,
+            topic_writer=self.topic_writer,
+            bus=self._local_bus,
         )
 
     def _build_short_term_runtime(self) -> ShortTermRuntime | None:

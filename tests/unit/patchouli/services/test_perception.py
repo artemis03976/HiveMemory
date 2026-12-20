@@ -1,314 +1,437 @@
-"""感知使魔的单元测试：检查一个话题，划出进展的范围并整批交给短期记忆。
+"""PerceptionFamiliar 的单元测试：检查一个 Workspace 中的几个话题，以及按库发现新增交互的周期检查。
 
-被测对象：``PerceptionFamiliar``，划批算法是真实的；局部总线是替身，代替短期记忆（已安排位置与接纳）与
-话题系统（概况与按位置读原文）。
+被测对象：感知使魔与真实的感知引擎，经真实的局部总线请求；话题系统与短期记忆是挂在总线上的替身，
+按预置的话题库、已安排位置与逐轮计量作答，并记下收到的查询与交来的批。周期检查在检查过程中被取消的
+用例接上真实的短期使魔、短期运行时与临时目录中的短期库（不启动消费者）。阈值为停顿 1,800 秒、积量 1,000。
 保护的契约：
-- 从已安排位置的下一轮起每页读 20 轮，全部读完才把非空的范围一次交给短期记忆；明确截止只读到截止位置，
-  此前的自然边界不变；
-- 观察时刻在查询概况之前记下，只与这次概况的末轮配对判断尾段；
-- 没有新范围、空话题、已安排到截止位置时不交付；截止位置不成立、越过末轮、话题不存在、已安排位置越过
-  末轮与短期记忆的拒绝都原样报告，什么都不交付；
-- 同题的检查依次进行，后一个检查从前一个交付之后的位置开始，其他话题不必等待；读页失败或在交付前取消
-  时一项都不交付；关闭时取消在等串行门与正在读原文的检查，之后拒绝新的检查。
+- 已安排位置等于末轮时不取计量、不提交，话题不再需要检查；超过末轮时不取计量、不提交，留待下次；
+- 只取已安排位置之后到末轮的计量；划出的各段按位置排成一批提交，覆盖到末轮时不再需要检查，还有余段或
+  没有划出范围时留待下次；
+- 这个话题已经暂停接纳时不再需要检查；被其他原因拒绝时留待下次；
+- 一个话题取计量失败不影响其他话题；取不到已安排位置时这次一个话题都不检查；
+- 周期检查第一次取一个库的全部概况，之后从上次读取的末端接续；空话题不登记；
+- 没有新增交互时仍复查还在等停顿的话题，观察时刻推移到停够时提交这一段，之后不再检查它；
+- 取不到话题库清单或一个库的新增交互时保留游标与候选，下次从原来的游标接续；一个库失败不影响其他库；
+- 暂停的话题移出候选，收到新的交互后重新登记；
+- 检查在取已安排位置、取计量或提交接纳时被取消，短期记忆一项都没有登记，下次检查整批提交一次。
 """
 
 from __future__ import annotations
 
 import asyncio
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
-from hivememory.config.patchouli import MemoryPerceptionConfig
-from hivememory.core.errors import (
-    ResourceNotFoundError,
-    ResourceUnavailableError,
-    TopicConflictError,
+from hivememory.config.patchouli import MemoryPerceptionConfig, PerceptionEngineConfig
+from hivememory.core.errors import ResourceUnavailableError, StorageReadError, TopicConflictError
+from hivememory.core.models import (
+    InteractionMeasure,
+    ProgressTask,
+    Topic,
+    TopicOverview,
+    WorkspaceIdentity,
 )
-from hivememory.core.models import TopicInteraction
+from hivememory.engines.perception import MemoryPerceptionEngine
+from hivememory.memory_library.short_term import SQLiteShortTermStorage
 from hivememory.patchouli.contracts.local_routes import PatchouliLocalRoutes
+from hivememory.patchouli.runtime.bus import PatchouliBus
 from hivememory.patchouli.services.perception import PerceptionFamiliar
-from tests.helpers.sessions import make_interaction
+from hivememory.patchouli.services.short_term import ShortTermFamiliar
+from hivememory.patchouli.short_term.runtime import ShortTermRuntime
+from tests.helpers.topics import FakeClock
 from tests.helpers.workspace import make_workspace_identity
 
 _WORKSPACE = make_workspace_identity(owner_user_id="u1", workspace_id="ws_a")
-# 每轮积量 10、相隔 1 秒：五轮越过 45，自然批次每五轮一段。
-_PERCEPTION = MemoryPerceptionConfig(
-    progress_record_after_tokens=45, progress_record_after_seconds=1800
+_OTHER = make_workspace_identity(owner_user_id="u1", workspace_id="ws_b")
+
+# 第 1、2 轮各 600，第 3、4 轮各 10，相邻两轮隔一分钟：第 1～2 轮积到 1,200 止住，第 3～4 轮等停顿。
+_TIMELINE = (
+    InteractionMeasure(1, 0.0, 600),
+    InteractionMeasure(2, 60.0, 600),
+    InteractionMeasure(3, 120.0, 10),
+    InteractionMeasure(4, 180.0, 10),
 )
+_JUST_RECEIVED = 180.0
+_LONG_AFTER = 180.0 + 3600
 
 
-class _Bus:
-    """局部总线的替身：话题 ``turns[topic]`` 轮，第 p 轮在 ``p`` 秒收到、积量 10；记下读取与交付。
-
-    ``hold`` 中的话题第一次读原文时停在对应的 ``release`` 之前，开始时设 ``reading``；``fail`` 中的
-    话题读原文以 ``ResourceUnavailableError`` 失败；``rejected`` 时问已安排位置以它拒绝。
-    """
+class _Collaborators:
+    """挂在局部总线上的话题系统与短期记忆替身。"""
 
     def __init__(
         self,
-        turns: dict[str, int],
+        scheduled: dict[str, int] | Exception,
         *,
-        scheduled: dict[str, int] | None = None,
-        hold: tuple[str, ...] = (),
-        fail: tuple[str, ...] = (),
-        rejected: ResourceUnavailableError | None = None,
+        unreadable: frozenset[str] = frozenset(),
+        rejection: Exception | None = None,
     ) -> None:
-        self.turns = turns
-        self.scheduled = dict(scheduled or {})
-        self.reading = {topic: asyncio.Event() for topic in hold}
-        self.release = {topic: asyncio.Event() for topic in hold}
-        self.fail = fail
-        self.rejected = rejected
-        self.log: list[tuple[Any, ...]] = []
-        self.on_overview: list[Any] = []
+        self.bus = PatchouliBus()
+        self.reads: list[tuple[str, int, int]] = []
+        self.batches: list[tuple[tuple[int, int], ...]] = []
+        self._scheduled = scheduled
+        self._unreadable = unreadable
+        self._rejection = rejection
+        self.bus.register(PatchouliLocalRoutes.SHORT_TERM_GET_SCHEDULED_UNTIL, self.scheduled)
+        self.bus.register(PatchouliLocalRoutes.TOPIC_READ_INTERACTIONS, self.read)
+        self.bus.register(PatchouliLocalRoutes.SHORT_TERM_SUBMIT_PROGRESS_TASKS, self.submit)
 
-    @property
-    def enqueued(self) -> list[tuple[str, tuple[tuple[int, int], ...]]]:
-        return [(topic, ranges) for kind, topic, ranges in self._entries("enqueue")]
+    async def scheduled(
+        self, topic_ids: tuple[str, ...], *, belong_to: WorkspaceIdentity
+    ) -> dict[str, int]:
+        if isinstance(self._scheduled, Exception):
+            raise self._scheduled
+        return {topic_id: self._scheduled[topic_id] for topic_id in topic_ids}
 
-    @property
-    def reads(self) -> list[tuple[str, int, int]]:
-        return [entry[1] for entry in self.log if entry[0] == "read"]
+    async def read(
+        self, ranges: tuple[tuple[str, int, int], ...], *, belong_to: WorkspaceIdentity, view: str
+    ) -> Any:
+        assert view == "measure"
+        (requested,) = ranges
+        self.reads.append(requested)
+        topic_id, first, last = requested
+        if topic_id in self._unreadable:
+            raise StorageReadError(details={"stage": "read"})
+        return tuple(m for m in _TIMELINE if first <= m.position <= last)
 
-    def _entries(self, kind: str) -> list[tuple[Any, ...]]:
-        return [entry for entry in self.log if entry[0] == kind]
-
-    async def request(self, route, *args, **kwargs):
-        if route == PatchouliLocalRoutes.SHORT_TERM_GET_SCHEDULED_UNTIL:
-            (topic_id,) = args
-            self.log.append(("scheduled", topic_id))
-            if self.rejected is not None:
-                raise self.rejected
-            return self.scheduled.get(topic_id, 0)
-        if route == PatchouliLocalRoutes.TOPIC_LIST_OVERVIEWS:
-            for callback in self.on_overview:
-                callback()
-            topic_id = kwargs["topic_id"]
-            if topic_id not in self.turns:
-                return (), None
-            return (SimpleNamespace(interaction_count=self.turns[topic_id]),), None
-        if route == PatchouliLocalRoutes.TOPIC_READ_INTERACTIONS:
-            ((topic_id, first, last),) = args[0]
-            self.log.append(("read", (topic_id, first, last)))
-            if topic_id in self.release and not self.release[topic_id].is_set():
-                self.reading[topic_id].set()
-                await self.release[topic_id].wait()
-            if topic_id in self.fail:
-                raise ResourceUnavailableError(
-                    details={"resource": "topic_thread", "reason": "capacity_rejected"}
-                )
-            return tuple(_turn(topic_id, position) for position in range(first, last + 1))
-        if route == PatchouliLocalRoutes.SHORT_TERM_ENQUEUE_PROGRESS:
-            topic_id, ranges = args
-            self.log.append(("enqueue", topic_id, ranges))
-            self.scheduled[topic_id] = ranges[-1][1]
-            return None
-        raise AssertionError(f"unexpected route {route}")
+    async def submit(self, tasks: tuple[ProgressTask, ...]) -> None:
+        if self._rejection is not None:
+            raise self._rejection
+        self.batches.append(tuple((t.first_position, t.last_position) for t in tasks))
 
 
-def _turn(topic_id: str, position: int) -> TopicInteraction:
-    return TopicInteraction(
-        topic_id=topic_id,
-        position=position,
-        received_at=float(position),
-        interaction=make_interaction(f"{topic_id}-{position}", "a" * 40),
+def _familiar(collaborators, clock=None) -> PerceptionFamiliar:
+    return PerceptionFamiliar(
+        bus=collaborators.bus,
+        engine=MemoryPerceptionEngine(PerceptionEngineConfig()),
+        perception=MemoryPerceptionConfig(
+            progress_record_after_seconds=1800, progress_record_after_tokens=1000
+        ),
+        clock=clock or FakeClock(),
     )
 
 
-class _Clock:
-    """可控的观察时钟。"""
-
-    def __init__(self, now: float) -> None:
-        self.now = now
-
-    def __call__(self) -> float:
-        return self.now
-
-
-def _familiar(bus: _Bus, clock: _Clock | None = None) -> PerceptionFamiliar:
-    """观察时刻默认是第 23 轮之后 7 秒，远不到停下的阈值。"""
-    return PerceptionFamiliar(bus=bus, perception=_PERCEPTION, clock=clock or _Clock(30.0))
-
-
-_NATURAL = ((1, 5), (6, 10), (11, 15), (16, 20))
-
-
-# ========== 划分与交付 ==========
-
-
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("force_through", "ranges", "reads"),
+    ("scheduled", "observed_at", "rejection", "done", "reads", "batches"),
     [
-        (None, _NATURAL, [("A", 1, 20), ("A", 21, 23)]),
-        ("latest", (*_NATURAL, (21, 23)), [("A", 1, 20), ("A", 21, 23)]),
-        (12, ((1, 5), (6, 10), (11, 12)), [("A", 1, 12)]),
+        (4, _LONG_AFTER, None, True, [], []),
+        (5, _LONG_AFTER, None, False, [], []),
+        (0, _LONG_AFTER, None, True, [("A", 1, 4)], [((1, 2), (3, 4))]),
+        (0, _JUST_RECEIVED, None, False, [("A", 1, 4)], [((1, 2),)]),
+        (2, _JUST_RECEIVED, None, False, [("A", 3, 4)], []),
+        (
+            0,
+            _LONG_AFTER,
+            ResourceUnavailableError(
+                details={"resource": "short_term", "reason": "progress_paused"}
+            ),
+            True,
+            [("A", 1, 4)],
+            [],
+        ),
+        (
+            0,
+            _LONG_AFTER,
+            TopicConflictError(details={"reason": "progress_not_contiguous"}),
+            False,
+            [("A", 1, 4)],
+            [],
+        ),
     ],
-    ids=["natural", "latest", "position"],
-)
-@pytest.mark.asyncio
-async def test_check_pages_through_the_unscheduled_turns_and_hands_over_once(
-    force_through, ranges, reads
-):
-    bus = _Bus({"A": 23})
-
-    scheduled = await _familiar(bus).schedule_progress(
-        "A", belong_to=_WORKSPACE, force_through=force_through
-    )
-
-    assert scheduled == ranges
-    assert bus.enqueued == [("A", ranges)]
-    assert bus.reads == reads
-
-
-@pytest.mark.asyncio
-async def test_check_starts_after_the_scheduled_position():
-    bus = _Bus({"A": 23}, scheduled={"A": 10})
-
-    scheduled = await _familiar(bus).schedule_progress(
-        "A", belong_to=_WORKSPACE, force_through="latest"
-    )
-
-    assert scheduled == ((11, 15), (16, 20), (21, 23))
-    assert bus.reads == [("A", 11, 23)]
-
-
-@pytest.mark.parametrize(
-    ("now", "tail"), [(1823.0, None), (1824.0, (21, 23))], ids=["equal", "longer"]
-)
-@pytest.mark.asyncio
-async def test_tail_is_judged_by_the_time_observed_before_the_overview(now, tail):
-    bus = _Bus({"A": 23})
-    clock = _Clock(now)
-    familiar = _familiar(bus, clock)
-    # 查询概况本身花了很久：之后的时刻不能算进停顿。
-    bus.on_overview.append(lambda: setattr(clock, "now", now + 10_000))
-
-    scheduled = await familiar.schedule_progress("A", belong_to=_WORKSPACE)
-
-    assert scheduled == _NATURAL + ((tail,) if tail else ())
-
-
-@pytest.mark.parametrize(
-    ("turns", "scheduled", "force_through"),
-    [(0, 0, None), (0, 0, "latest"), (23, 12, 10), (3, 0, None)],
-    ids=["empty-topic", "empty-topic-latest", "cutoff-already-scheduled", "no-trigger"],
-)
-@pytest.mark.asyncio
-async def test_nothing_new_hands_over_nothing(turns, scheduled, force_through):
-    bus = _Bus({"A": turns}, scheduled={"A": scheduled})
-
-    result = await _familiar(bus).schedule_progress(
-        "A", belong_to=_WORKSPACE, force_through=force_through
-    )
-
-    assert (result, bus.enqueued) == ((), [])
-
-
-@pytest.mark.parametrize(
-    ("topic", "scheduled", "force_through", "error"),
-    [
-        ("A", 0, 24, ValueError),
-        ("missing", 0, None, ResourceNotFoundError),
-        ("A", 30, None, TopicConflictError),
+    ids=[
+        "already-scheduled",
+        "scheduled-beyond-the-timeline",
+        "covered-to-the-end",
+        "tail-still-waiting",
+        "nothing-closed",
+        "paused-topic",
+        "rejected-batch",
     ],
-    ids=["cutoff-beyond-the-end", "missing-topic", "scheduled-beyond-the-end"],
 )
-@pytest.mark.asyncio
-async def test_requests_that_cannot_be_planned_hand_over_nothing(
-    topic, scheduled, force_through, error
+async def test_a_topic_is_checked_from_its_scheduled_position(
+    scheduled, observed_at, rejection, done, reads, batches
 ):
-    bus = _Bus({"A": 23}, scheduled={topic: scheduled})
+    collaborators = _Collaborators({"A": scheduled}, rejection=rejection)
 
-    with pytest.raises(error):
-        await _familiar(bus).schedule_progress(
-            topic, belong_to=_WORKSPACE, force_through=force_through
+    finished = await _familiar(collaborators).check_topics(
+        _WORKSPACE, {"A": 4}, observed_at=observed_at
+    )
+
+    assert finished == (frozenset({"A"}) if done else frozenset())
+    assert collaborators.reads == reads
+    assert collaborators.batches == batches
+
+
+@pytest.mark.asyncio
+async def test_a_topic_whose_measures_cannot_be_read_does_not_stop_the_others():
+    collaborators = _Collaborators({"A": 0, "B": 0}, unreadable=frozenset({"A"}))
+
+    finished = await _familiar(collaborators).check_topics(
+        _WORKSPACE, {"A": 4, "B": 4}, observed_at=_LONG_AFTER
+    )
+
+    assert finished == frozenset({"B"})
+    assert collaborators.batches == [((1, 2), (3, 4))]
+
+
+@pytest.mark.asyncio
+async def test_without_scheduled_positions_no_topic_is_checked():
+    collaborators = _Collaborators(
+        ResourceUnavailableError(details={"resource": "short_term", "reason": "shutting_down"})
+    )
+
+    finished = await _familiar(collaborators).check_topics(
+        _WORKSPACE, {"A": 4}, observed_at=_LONG_AFTER
+    )
+
+    assert finished == frozenset()
+    assert collaborators.reads == []
+
+
+# ========== 周期检查 ==========
+
+
+class _Library:
+    """话题库与短期记忆的替身：各库按追加顺序记着交互，交来的整批推进已安排位置，暂停的话题拒绝接纳。"""
+
+    def __init__(self) -> None:
+        self.bus = PatchouliBus()
+        self.turns: dict[WorkspaceIdentity, list[tuple[str, str, InteractionMeasure]]] = {}
+        self.empty_topics: dict[WorkspaceIdentity, list[str]] = {}
+        self.scheduled: dict[tuple[WorkspaceIdentity, str], int] = {}
+        self.queries: list[tuple[str, str | None]] = []
+        self.reads: list[tuple[str, int, int]] = []
+        self.batches: list[tuple[str, tuple[tuple[int, int], ...]]] = []
+        self.unreachable: set[WorkspaceIdentity | str] = set()
+        self.paused: set[str] = set()
+        self.bus.register(PatchouliLocalRoutes.TOPIC_LIST_WORKSPACES, self.workspaces)
+        self.bus.register(PatchouliLocalRoutes.TOPIC_LIST_OVERVIEWS, self.overviews)
+        self.bus.register(PatchouliLocalRoutes.TOPIC_READ_INTERACTIONS, self.read)
+        self.bus.register(PatchouliLocalRoutes.SHORT_TERM_GET_SCHEDULED_UNTIL, self.scheduled_until)
+        self.bus.register(PatchouliLocalRoutes.SHORT_TERM_SUBMIT_PROGRESS_TASKS, self.submit)
+
+    def append(self, workspace, topic_id: str, received_at: float, tokens: int = 10) -> None:
+        turns = self.turns.setdefault(workspace, [])
+        position = sum(1 for _, topic, _ in turns if topic == topic_id) + 1
+        measure = InteractionMeasure(position, received_at, tokens)
+        turns.append((f"{topic_id}-{position}", topic_id, measure))
+
+    async def workspaces(self) -> tuple[WorkspaceIdentity, ...]:
+        if "workspaces" in self.unreachable:
+            raise StorageReadError(details={"stage": "read"})
+        return tuple(self.turns)
+
+    async def overviews(
+        self, selection, *, belong_to, topic_id=None, after_interaction_id=None
+    ) -> tuple[tuple[TopicOverview, ...], str | None]:
+        self.queries.append((selection, after_interaction_id))
+        if belong_to in self.unreachable:
+            raise StorageReadError(details={"stage": "read"})
+        turns = self.turns[belong_to]
+        ids = [interaction_id for interaction_id, _, _ in turns]
+        start = 0 if after_interaction_id is None else ids.index(after_interaction_id) + 1
+        listed = [topic for _, topic, _ in turns[start:]]
+        if selection == "all":
+            listed = [*self.empty_topics.get(belong_to, []), *listed]
+        overviews = tuple(
+            TopicOverview(
+                topic=Topic.create(topic, belong_to, created_at=0.0, initial_request=""),
+                interaction_count=sum(1 for _, t, _ in turns if t == topic),
+                last_received_at=None,
+                named=False,
+            )
+            for topic in dict.fromkeys(listed)
+        )
+        return overviews, (ids[-1] if ids else None)
+
+    async def read(self, ranges, *, belong_to, view) -> Any:
+        (requested,) = ranges
+        self.reads.append(requested)
+        topic_id, first, last = requested
+        return tuple(
+            m
+            for _, topic, m in self.turns[belong_to]
+            if topic == topic_id and first <= m.position <= last
         )
 
-    assert (bus.reads, bus.enqueued) == ([], [])
+    async def scheduled_until(self, topic_ids, *, belong_to) -> dict[str, int]:
+        return {topic: self.scheduled.get((belong_to, topic), 0) for topic in topic_ids}
 
-
-@pytest.mark.parametrize("force_through", ["soon", 0])
-@pytest.mark.asyncio
-async def test_invalid_cutoff_is_rejected_before_asking_anyone(force_through):
-    bus = _Bus({"A": 23})
-
-    with pytest.raises(ValueError):
-        await _familiar(bus).schedule_progress(
-            "A", belong_to=_WORKSPACE, force_through=force_through
-        )
-
-    assert bus.log == []
+    async def submit(self, tasks: tuple[ProgressTask, ...]) -> None:
+        topic_id = tasks[0].topic_id
+        if topic_id in self.paused:
+            raise ResourceUnavailableError(
+                details={"resource": "short_term", "reason": "progress_paused"}
+            )
+        self.batches.append((topic_id, tuple((t.first_position, t.last_position) for t in tasks)))
+        self.scheduled[(tasks[0].belong_to, topic_id)] = tasks[-1].last_position
 
 
 @pytest.mark.asyncio
-async def test_short_term_rejection_is_reported_without_reading_the_topic():
-    rejection = ResourceUnavailableError(
-        details={"resource": "short_term", "reason": "short_term_disabled"}
+async def test_the_first_scan_reads_the_whole_library_and_later_scans_continue_from_its_end():
+    library, clock = _Library(), FakeClock()
+    for at in (0.0, 60.0, 120.0, 180.0):
+        library.append(_WORKSPACE, "A", at)
+    library.empty_topics[_WORKSPACE] = ["E"]
+    familiar = _familiar(library, clock)
+
+    clock.now = 4000.0
+    first = await familiar.scan()
+    library.append(_WORKSPACE, "B", 5000.0)
+    library.append(_WORKSPACE, "B", 5060.0)
+    clock.now = 9000.0
+    second = await familiar.scan()
+
+    assert (first, second) == (["A"], ["B"])
+    assert library.queries == [("all", None), ("changed", "A-4")]
+    assert library.batches == [("A", ((1, 4),)), ("B", ((1, 2),))]
+
+
+@pytest.mark.asyncio
+async def test_a_waiting_tail_is_checked_again_without_new_turns_until_it_closes():
+    library, clock = _Library(), FakeClock()
+    library.append(_WORKSPACE, "A", 0.0)
+    library.append(_WORKSPACE, "A", 60.0)
+    familiar = _familiar(library, clock)
+
+    clock.now = 100.0
+    waiting = await familiar.scan()
+    clock.now = 2000.0
+    closed = await familiar.scan()
+    clock.now = 5000.0
+    after = await familiar.scan()
+
+    assert (waiting, closed, after) == ([], ["A"], [])
+    assert library.reads == [("A", 1, 2), ("A", 1, 2)]
+    assert library.batches == [("A", ((1, 2),))]
+
+
+@pytest.mark.asyncio
+async def test_failed_queries_keep_the_cursor_and_the_candidates():
+    library, clock = _Library(), FakeClock()
+    library.append(_WORKSPACE, "A", 0.0)
+    library.append(_WORKSPACE, "A", 60.0)
+    familiar = _familiar(library, clock)
+
+    library.unreachable = {"workspaces"}
+    nothing = await familiar.scan()
+    library.unreachable = set()
+    clock.now = 100.0
+    await familiar.scan()
+    library.append(_WORKSPACE, "A", 200.0)
+    library.unreachable = {_WORKSPACE}
+    clock.now = 300.0
+    skipped = await familiar.scan()
+    library.unreachable = set()
+    clock.now = 2500.0
+    resumed = await familiar.scan()
+
+    assert (nothing, skipped, resumed) == ([], [], ["A"])
+    assert library.queries == [("all", None), ("changed", "A-2"), ("changed", "A-2")]
+    assert library.reads == [("A", 1, 2), ("A", 1, 3)]
+
+
+@pytest.mark.asyncio
+async def test_one_unreachable_library_does_not_stop_the_others():
+    library, clock = _Library(), FakeClock()
+    library.append(_OTHER, "B", 0.0)
+    library.append(_WORKSPACE, "A", 0.0)
+    library.unreachable = {_OTHER}
+    clock.now = 4000.0
+
+    settled = await _familiar(library, clock).scan()
+
+    assert settled == ["A"]
+    assert library.batches == [("A", ((1, 1),))]
+
+
+@pytest.mark.asyncio
+async def test_a_paused_topic_leaves_the_candidates_until_new_turns_arrive():
+    library, clock = _Library(), FakeClock()
+    library.append(_WORKSPACE, "A", 0.0)
+    library.paused = {"A"}
+    familiar = _familiar(library, clock)
+
+    clock.now = 4000.0
+    removed = await familiar.scan()
+    clock.now = 5000.0
+    await familiar.scan()
+    library.append(_WORKSPACE, "A", 6000.0)
+    clock.now = 9000.0
+    await familiar.scan()
+
+    assert removed == ["A"]
+    assert library.reads == [("A", 1, 1), ("A", 1, 2)]
+
+
+class _GatedStore(SQLiteShortTermStorage):
+    """第 ``gate`` 次批量查末轮时停在 ``release`` 之前，进入时设 ``held``。"""
+
+    def __init__(self, path, gate: int | None) -> None:
+        super().__init__(path)
+        self.gate = gate
+        self.calls = 0
+        self.held = asyncio.Event()
+        self.release = asyncio.Event()
+
+    async def last_positions(self, belong_to, topic_ids):
+        self.calls += 1
+        if self.calls == self.gate:
+            self.held.set()
+            await self.release.wait()
+        return await super().last_positions(belong_to, topic_ids)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("store_gate", "gate_reads"),
+    [(1, False), (None, True), (2, False)],
+    ids=["reading-the-scheduled-position", "reading-the-measures", "accepting-the-batch"],
+)
+async def test_a_scan_cancelled_mid_check_leaves_no_half_batch(tmp_path, store_gate, gate_reads):
+    """A 的第 1、2 轮各 600、第 3、4 轮各 10，停够之后划出 (1,2) 与 (3,4) 两段。"""
+    library, clock = _Library(), FakeClock()
+    for at, tokens in ((0.0, 600), (60.0, 600), (120.0, 10), (180.0, 10)):
+        library.append(_WORKSPACE, "A", at, tokens)
+    storage = _GatedStore(tmp_path / "st.db", store_gate)
+    runtime = ShortTermRuntime(storage)
+    await runtime.start()
+    short_term = ShortTermFamiliar(
+        runtime=runtime, store=runtime.store, topic_writer=None, bus=library.bus
     )
-    bus = _Bus({"A": 23}, rejected=rejection)
-
-    with pytest.raises(ResourceUnavailableError) as raised:
-        await _familiar(bus).schedule_progress("A", belong_to=_WORKSPACE)
-
-    assert raised.value is rejection
-    assert bus.reads == []
-
-
-# ========== 同题依次检查、失败与关闭 ==========
-
-
-@pytest.mark.asyncio
-async def test_checks_on_one_topic_take_turns_while_other_topics_go_ahead():
-    bus = _Bus({"A": 23, "B": 5}, hold=("A",))
-    familiar = _familiar(bus)
-
-    natural = asyncio.create_task(familiar.schedule_progress("A", belong_to=_WORKSPACE))
-    await asyncio.wait_for(bus.reading["A"].wait(), timeout=5)
-    forced = asyncio.create_task(
-        familiar.schedule_progress("A", belong_to=_WORKSPACE, force_through="latest")
+    library.bus.register(
+        PatchouliLocalRoutes.SHORT_TERM_GET_SCHEDULED_UNTIL, short_term.get_scheduled_until
     )
-    other = await familiar.schedule_progress("B", belong_to=_WORKSPACE)
-    asked_while_a_reads = [entry for entry in bus.log if entry[0] == "scheduled"]
-    bus.release["A"].set()
+    library.bus.register(
+        PatchouliLocalRoutes.SHORT_TERM_SUBMIT_PROGRESS_TASKS, short_term.submit_progress_tasks
+    )
+    read_held, read_release = asyncio.Event(), asyncio.Event()
+    read = library.read
 
-    assert (await natural, await forced, other) == (_NATURAL, ((21, 23),), ((1, 5),))
-    assert asked_while_a_reads == [("scheduled", "A"), ("scheduled", "B")]
-    assert bus.enqueued == [("B", ((1, 5),)), ("A", _NATURAL), ("A", ((21, 23),))]
+    async def gated_read(ranges, *, belong_to, view):
+        if gate_reads and not read_release.is_set():
+            read_held.set()
+            await read_release.wait()
+        return await read(ranges, belong_to=belong_to, view=view)
 
-
-@pytest.mark.asyncio
-async def test_failed_or_cancelled_check_hands_over_nothing():
-    failing = _Bus({"A": 23}, fail=("A",))
-    with pytest.raises(ResourceUnavailableError):
-        await _familiar(failing).schedule_progress("A", belong_to=_WORKSPACE)
-
-    held = _Bus({"A": 23}, hold=("A",))
-    checking = asyncio.create_task(_familiar(held).schedule_progress("A", belong_to=_WORKSPACE))
-    await asyncio.wait_for(held.reading["A"].wait(), timeout=5)
-    checking.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await checking
-
-    assert (failing.enqueued, held.enqueued) == ([], [])
-
-
-@pytest.mark.asyncio
-async def test_closing_cancels_waiting_and_reading_checks_and_rejects_new_ones():
-    bus = _Bus({"A": 23}, hold=("A",))
-    familiar = _familiar(bus)
-    reading = asyncio.create_task(familiar.schedule_progress("A", belong_to=_WORKSPACE))
-    await asyncio.wait_for(bus.reading["A"].wait(), timeout=5)
-    waiting = asyncio.create_task(familiar.schedule_progress("A", belong_to=_WORKSPACE))
-    await asyncio.sleep(0)
-
-    await asyncio.wait_for(familiar.close(), timeout=5)
-
-    for check in (reading, waiting):
+    library.bus.register(PatchouliLocalRoutes.TOPIC_READ_INTERACTIONS, gated_read)
+    familiar = _familiar(library, clock)
+    clock.now = 4000.0
+    try:
+        scanning = asyncio.create_task(familiar.scan())
+        await asyncio.wait_for((read_held if gate_reads else storage.held).wait(), timeout=5)
+        scanning.cancel()
         with pytest.raises(asyncio.CancelledError):
-            await check
-    with pytest.raises(ResourceUnavailableError) as rejected:
-        await familiar.schedule_progress("A", belong_to=_WORKSPACE)
-    assert rejected.value.details == {"resource": "perception", "reason": "shutting_down"}
-    assert bus.enqueued == []
+            await scanning
+        tail_after_cancel = runtime.scheduled_tail(_WORKSPACE, "A")
+        storage.release.set()
+        read_release.set()
+        settled = await familiar.scan()
+        tail = runtime.scheduled_tail(_WORKSPACE, "A")
+    finally:
+        await runtime.close()
+
+    assert tail_after_cancel is None
+    assert settled == ["A"]
+    assert tail == 4

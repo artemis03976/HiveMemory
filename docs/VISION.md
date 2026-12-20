@@ -3,7 +3,7 @@ title: HiveMemory Vision
 status: current
 owner: project
 scope: project-vision-memory-native-runtime-personal-continuity-and-decision-principles
-last_reviewed: 2026-12-18
+last_reviewed: 2026-12-19
 ---
 
 # HiveMemory 项目愿景

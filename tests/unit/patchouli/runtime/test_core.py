@@ -58,8 +58,8 @@ class TestRuntimeLocalRoutes:
         assert not any(route.startswith("patchouli.public.") for route in routes)
 
     def test_mount_local_routes_registers_the_assembled_capabilities(self):
-        """只挂载装配了的能力：话题、感知入口、短期记忆、Agent Profile 与存储可用性；短期记忆停用时
-        它的路由同样挂载，中期记忆与记忆生成没有挂载。"""
+        """只挂载装配了的能力：话题、短期记忆、Agent Profile 与存储可用性；短期记忆停用时
+        短期路由同样挂载，中期记忆与记忆生成没有挂载。"""
         runtime = _create_runtime()
         service = Mock()
 
@@ -74,10 +74,8 @@ class TestRuntimeLocalRoutes:
             PatchouliLocalRoutes.TOPIC_LIST_WORKSPACES,
             PatchouliLocalRoutes.TOPIC_LIST_OVERVIEWS,
             PatchouliLocalRoutes.TOPIC_READ_INTERACTIONS,
-            PatchouliLocalRoutes.PERCEPTION_SCHEDULE_PROGRESS,
             PatchouliLocalRoutes.SHORT_TERM_GET_SCHEDULED_UNTIL,
-            PatchouliLocalRoutes.SHORT_TERM_ENQUEUE_PROGRESS,
-            PatchouliLocalRoutes.SHORT_TERM_RETRY_FAILED_PROGRESS,
+            PatchouliLocalRoutes.SHORT_TERM_SUBMIT_PROGRESS_TASKS,
         }
 
     def test_unmount_local_routes_removes_declared_routes(self):

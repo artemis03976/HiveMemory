@@ -4,8 +4,9 @@ from pydantic import BaseModel, ConfigDict, Field
 
 
 class MaintenanceTasksConfig(BaseModel):
-    # 话题扫描：检查每个话题是否停下或积够了材料、该写一条进展记录或沉淀；阈值是感知配置的
-    # progress_record_after_* 与 settle_after_*。关闭时既不写进展记录，也不按停下或积量沉淀。
+    # 感知的周期检查：在话题池之外发现话题新增的交互，按感知配置的 progress_record_after_* 划出进展
+    # 范围交给短期记忆。只在短期记忆可写时注册；关闭时不自动发现，短期记忆不产生新任务。两项都在重启后
+    # 生效。
     perception_scan_interval_seconds: float = Field(default=30.0)
     enable_perception_scan: bool = Field(default=True)
     lifecycle_gc_interval_hours: int = Field(default=24)

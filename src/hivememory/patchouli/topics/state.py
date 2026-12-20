@@ -31,7 +31,12 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from hivememory.core.errors import ResourceNotFoundError, StorageReadError, StorageWriteError
-from hivememory.core.models import Interaction, TopicInteraction, TopicOverview
+from hivememory.core.models import (
+    Interaction,
+    InteractionMeasure,
+    TopicInteraction,
+    TopicOverview,
+)
 from hivememory.memory_library.topics import TopicStore
 
 logger = logging.getLogger(__name__)
@@ -141,6 +146,13 @@ class TopicState:
         if self._store is None:
             raise ResourceNotFoundError(details={"resource": "topic", "topic_id": topic_id})
         return self._store.read(topic_id, first, last)
+
+    def read_measures(self, topic_id: str, first: int, last: int) -> list[InteractionMeasure]:
+        """话题中 ``first`` 到 ``last`` 各轮的计量，不读原文；话题不在或还没有库时
+        ``ResourceNotFoundError``。不算访问。"""
+        if self._store is None:
+            raise ResourceNotFoundError(details={"resource": "topic", "topic_id": topic_id})
+        return self._store.read_measures(topic_id, first, last)
 
     def determine(
         self, interaction_id: str, target: str, initial_request: str = ""

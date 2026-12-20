@@ -5,7 +5,8 @@
 保护的契约：
 - 条目从 1 起连续编号，范围、首末交互标识与末轮最后一个事件的原始序号取自材料，写成时间取时钟；
   关库重开后各条原样保留，每条独立指向自己的整轮范围；
-- 同一话题标识在不同 Workspace 下各有一份进展；
+- 同一话题标识在不同 Workspace 下各有一份进展；一次查各话题已写成到的末轮时，尚无进展的话题为 0，
+  另一个 Workspace 的同名话题不算；
 - 空白正文、空材料、夹杂其他话题或位置不连续的材料以 ``ValueError`` 拒绝，不写入；
 - 材料不从取材时末条的末轮之后开始，或另一个写作者已经接上同一末端时，以冲突拒绝并带回当前覆盖
   位置，已存条目不变；两个写作者竞争同一末端只写成一条；
@@ -146,6 +147,16 @@ async def test_same_topic_id_in_another_workspace_has_its_own_entries(store):
 
 
 @pytest.mark.asyncio
+async def test_last_positions_come_from_the_last_entry_of_each_topic_in_the_workspace(store):
+    await _write_through_8(store)
+    await store.append_entry(
+        _OTHER, "B", previous=None, interactions=_turns(1, 5, topic_id="B"), text="乙"
+    )
+
+    assert await store.last_positions(_WORKSPACE, ["A", "B"]) == {"A": 8, "B": 0}
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("interactions", "text"),
     [
@@ -222,6 +233,9 @@ class _UnconfirmedWrites(ShortTermStoragePort):
 
     async def get_entry(self, belong_to: WorkspaceIdentity, topic_id: str, entry_number: int):
         return await self._storage.get_entry(belong_to, topic_id, entry_number)
+
+    async def last_positions(self, belong_to: WorkspaceIdentity, topic_ids):
+        return await self._storage.last_positions(belong_to, topic_ids)
 
     async def append_entry(self, belong_to: WorkspaceIdentity, entry: ProgressEntry) -> None:
         if self._outcome == "committed":

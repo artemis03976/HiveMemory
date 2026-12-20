@@ -19,12 +19,16 @@ from hivememory.components.events.publisher import RuntimeEventPublisher
 from hivememory.core.contracts.runtime_events import RuntimeEventType
 from hivememory.core.models import (
     Interaction,
+    InteractionMeasure,
     TopicInteraction,
     TopicOverview,
     WorkspaceIdentity,
 )
 from hivememory.patchouli.contracts.interaction_submission import InteractionSubmitResult
-from hivememory.patchouli.contracts.local_routes import TopicOverviewSelection
+from hivememory.patchouli.contracts.local_routes import (
+    TopicInteractionView,
+    TopicOverviewSelection,
+)
 
 if TYPE_CHECKING:
     from hivememory.patchouli.topics.runtime import TopicRuntime
@@ -117,22 +121,40 @@ class TopicFamiliar:
         )
 
     async def read_interactions(
-        self, ranges: tuple[tuple[str, int, int], ...], *, belong_to: WorkspaceIdentity
-    ) -> tuple[TopicInteraction, ...]:
-        """按 ``(topic_id, 首位置, 末位置)`` 一次读出各段整轮原文，按段的顺序、段内位置递增交回。
+        self,
+        ranges: tuple[tuple[str, int, int], ...],
+        *,
+        belong_to: WorkspaceIdentity,
+        view: TopicInteractionView = "full",
+    ) -> tuple[TopicInteraction, ...] | tuple[InteractionMeasure, ...]:
+        """按 ``(topic_id, 首位置, 末位置)`` 一次读出各段，按段的顺序、段内位置递增交回。
 
-        全部段在同一次话题线程操作中读取；任一段越界、倒序或话题不存在时整次失败，不交回部分结果。
+        ``full`` 交回整轮原文，``measure`` 只交回各轮的计量、不读原文。两种视图共用范围校验，全部段在
+        同一次话题线程操作中读取；任一段越界、倒序或话题不存在时整次失败，不交回部分结果。
         """
         if not ranges:
             raise ValueError("ranges must not be empty")
-        return await self._runtime.run(
-            belong_to,
-            lambda state: tuple(
-                turn
-                for topic_id, first, last in ranges
-                for turn in state.read(topic_id, first, last)
-            ),
-        )
+        match view:
+            case "full":
+                return await self._runtime.run(
+                    belong_to,
+                    lambda state: tuple(
+                        turn
+                        for topic_id, first, last in ranges
+                        for turn in state.read(topic_id, first, last)
+                    ),
+                )
+            case "measure":
+                return await self._runtime.run(
+                    belong_to,
+                    lambda state: tuple(
+                        measure
+                        for topic_id, first, last in ranges
+                        for measure in state.read_measures(topic_id, first, last)
+                    ),
+                )
+            case _:
+                assert_never(view)
 
     def _received(
         self, interaction_id: str, workspace: WorkspaceIdentity, received: ReceivedInteraction

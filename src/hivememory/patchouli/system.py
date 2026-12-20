@@ -3,7 +3,7 @@
 
 定位：话题与记忆的子系统外壳，负责装配、公共路由与启停。
 职责：
-    - 持有 PatchouliRuntime：话题运行时与话题使魔、感知使魔、启用时的短期运行时与写作使魔、Agent Profile
+    - 持有 PatchouliRuntime：话题运行时与话题使魔、感知使魔、启用时的短期运行时与短期使魔、Agent Profile
       存储；
       中期记忆的装配保留在运行时中，不调用
     - 提供 Patchouli 的公开路由；中期记忆与记忆加工没有装配，它们的路由背后没有实现
@@ -64,8 +64,8 @@ class PatchouliSystem(SubsystemProtocol):
     架构:
         - PatchouliRuntime (帕秋莉运行时)
             - TopicRuntime / TopicFamiliar: 话题时间线的读写、话题命名与它们的启停
-            - PerceptionFamiliar: 检查话题，划出进展的范围交给短期记忆
-            - ShortTermRuntime / ShortTermFamiliar: 短期库、接纳划定的范围并依次写成进展，启用时装配
+            - PerceptionFamiliar: 发现话题的新增交互，划出进展范围交给短期记忆；短期可写时周期检查
+            - ShortTermRuntime / ShortTermFamiliar: 短期库、整批接纳进展任务并依次写成，启用时装配
             - AgentProfileStore: Agent Profile 文件
     """
 
@@ -186,25 +186,54 @@ class PatchouliSystem(SubsystemProtocol):
             self.runtime.unload_idle_models,
         )
 
+    def _register_perception_scan(self) -> None:
+        """短期可写、给了调度器并且开启了感知扫描时，向全局维护调度器注册感知的周期检查。
+
+        调度器不让它重入：上一轮检查还没结束时跳过这一周期。首次检查在注册之后满一个周期时进行。
+        """
+        tasks = self._scheduler_config.tasks
+        if (
+            self._scheduler is None
+            or not tasks.enable_perception_scan
+            or not self.runtime.short_term_writable
+        ):
+            return
+        self._scheduler.register(
+            MaintenanceTaskSpec(
+                owner=self._MAINTENANCE_OWNER,
+                name="perception_scan",
+                interval_seconds=tasks.perception_scan_interval_seconds,
+            ),
+            self.runtime.perception.scan,
+        )
+        self._maintenance_registered = True
+
     def unregister_maintenance_tasks(self, scheduler: AsyncMaintenanceScheduler) -> int:
         """从全局维护器卸载 Patchouli 子系统的维护任务。"""
         return scheduler.unregister_owner(self._MAINTENANCE_OWNER)
 
     async def start(self) -> None:
-        """开启话题运行时（根目录留有旧版本的话题日志时失败），再打开短期库，开库结果确定之后挂载局部
-        路由与公共入口。
+        """按顺序启动：开启话题运行时（根目录留有旧版本的话题日志时失败），打开短期库，短期可写时启动
+        短期的消费者，开库结果确定之后挂载局部路由与公共入口，最后注册感知的周期检查。
 
         只有一个失败出口：任一步传出异常或启动被取消时，等自身的 ``stop()`` 按实际取得的资源收尾完成，
-        再传出原异常或取消，调用方无须再调用 ``stop()``。短期运行时已经隔离的开库故障不算失败，短期
-        路由绑定为拒绝。中期记忆没有装配：不开馆、不注册维护任务、不对账向量索引。
+        再传出原异常或取消，调用方无须再调用 ``stop()``，已经启动的消费者随短期运行时关闭。短期运行时
+        已经隔离的开库故障不算失败，短期路由绑定为拒绝。只有短期可写、给了调度器并且开启了感知扫描时才
+        注册周期检查，不连带注册中期记忆的维护任务。中期记忆没有装配：不开馆、不对账向量索引。
         """
         try:
             await self.runtime.topic_runtime.start()
-            if self.runtime.short_term_runtime is not None:
-                await self.runtime.short_term_runtime.start()
+            short_term = self.runtime.short_term_runtime
+            if short_term is not None:
+                await short_term.start()
+            if self.runtime.short_term_writable:
+                # 可写意味着短期运行时与短期使魔都已装配，库也已打开。
+                assert short_term is not None and self.runtime.short_term is not None
+                short_term.serve(self.runtime.short_term.write_progress_entry)
             if not self.runtime.local_routes_registered:
                 self.runtime.mount_local_routes(self.service)
             self._bridge.mount()
+            self._register_perception_scan()
         except BaseException:
             # 收尾中各步的错误已由 stop() 记下；传出的仍是最初的启动失败或取消。
             with contextlib.suppress(Exception):
@@ -212,13 +241,13 @@ class PatchouliSystem(SubsystemProtocol):
             raise
 
     async def stop(self) -> None:
-        """依次关闭感知、短期运行时与话题运行时，最后卸下公共入口与局部路由。
+        """依次注销周期检查、关闭短期运行时与话题运行时，最后卸下公共入口与局部路由。
 
-        任务进程与外部导入的收尾由系统在此之前完成。收尾在独立任务中进行，调用方反复取消也等它做完；
+        任务进程与外部导入的收尾由系统在此之前完成，全局维护调度器也已经停下：在途的周期检查已经结束
+        或被取消，注销只移除登记。收尾在独立任务中进行，调用方反复取消也等它做完；
         组件只启动了一部分、或已经关闭时，各步都可以安全返回。某一步失败时记下并继续其余步骤，最后
-        抛出第一个错误。感知先拒绝新的检查，取消并等候在途的检查（包括在等串行门或正在读原文的）。短期
-        运行时再拒绝新的接纳与明确重试，停止消费者（已经开始的提交照常完成），不等重试到期，然后关闭
-        短期库。话题运行时自己决定收尾的次序：先让已接纳的接收与确认处理完结果（包括调用方已经
+        抛出第一个错误。短期运行时先拒绝新的接纳，取消消费者并等它退出（已经开始的提交照常完成），丢弃
+        待办，再关闭短期库。话题运行时自己决定收尾的次序：先让已接纳的接收与确认处理完结果（包括调用方已经
         离开的），再停止并取消命名，最后等已交出的存储操作结束、关闭各话题库。
         """
         await join_shielded(asyncio.create_task(self._shut_down()))
@@ -228,7 +257,6 @@ class PatchouliSystem(SubsystemProtocol):
         steps: tuple[tuple[str, Callable[[], Awaitable[None] | None]], ...] = (
             ("maintenance_tasks", self._unregister_maintenance),
             ("index_reconcile", self._stop_index_reconcile),
-            ("perception", self.runtime.perception.close),
             ("short_term", self._close_short_term),
             ("topics", self.runtime.topic_runtime.close),
             ("bridge", self._bridge.unmount),

@@ -20,7 +20,7 @@ related_ideas:
   - docs/ideas/memory-read-side.md
   - docs/ideas/memory-write-side.md
   - docs/ideas/tool-results-in-memory-processing.md
-last_reviewed: 2026-12-18
+last_reviewed: 2026-12-19
 ---
 
 # MemoryCompiler 如何统一表达话题交互与三层记忆
@@ -62,7 +62,7 @@ last_reviewed: 2026-12-18
 
 例如第 8 轮只用于核对接续处，不能因为读过就列入第 3 条的新增依据。向 Agent 展示第 3 条时可以[只呈现工具结果的节选](./tool-results-in-memory-processing.md#4-怎样表达一次调用候选)，同时保留省略说明和原文定位。多层都源于同一条工具输出时，展示时可以合并重复内容，不能把三次转述当成三份独立证据。这也为判断[记忆之间的互补性](./memory-read-side.md#32-记忆之间的互补性)提供了线索。
 
-编译器不自行查库、扩展权限、启动生成或提交记忆。任务指令、模型选择、采样参数和最终请求预算由消费方掌握。编译产物随本次任务使用，原始交互、正式条目和知识版本仍由各自的存储负责。
+编译器不自行查库、扩展权限、启动生成或提交记忆。Patchouli 内部可以共用一份 `BaseLLMService` 实例，话题命名与进展写作各自决定任务指令、输出长度和采样参数。编译产物随本次任务使用，原始交互、正式条目和知识版本仍由各自的存储负责。
 
 ## 5. 怎样判断值得收束
 

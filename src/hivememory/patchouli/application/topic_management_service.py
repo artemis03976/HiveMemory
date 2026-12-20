@@ -16,7 +16,10 @@ from hivememory.core.models import (
     topic_excerpt,
     turn_reply_text,
 )
-from hivememory.patchouli.contracts.local_routes import PatchouliLocalRoutes
+from hivememory.patchouli.contracts.local_routes import (
+    PatchouliLocalRoutes,
+    read_topic_interactions,
+)
 from hivememory.patchouli.contracts.topic_management import (
     TopicDeleteResult,
     TopicSettleResult,
@@ -172,9 +175,7 @@ class TopicManagementService:
         """一次读出各段原文；没有要读的段时不发请求。"""
         if not ranges:
             return ()
-        return await self._bus.request(
-            PatchouliLocalRoutes.TOPIC_READ_INTERACTIONS, ranges, belong_to=workspace
-        )
+        return await read_topic_interactions(self._bus, ranges, belong_to=workspace)
 
 
 def _snapshot(

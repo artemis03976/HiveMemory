@@ -2,17 +2,19 @@
 短期记忆按配置装配，库打不开时不影响话题。
 
 被测对象：真实装配的 ``PatchouliSystem``（不装配中期记忆与记忆生成，不连向量服务），经全局总线
-调用它的公开路由，短期记忆经它的局部感知入口；话题根目录由测试夹具隔离到临时目录，模型是可控的替身。
+调用它的公开路由，短期写作经它的局部路由提交任务、由短期的消费者写成；话题根目录由测试夹具隔离到临时目录，模型是可控的替身。
 保护的契约：
 - 一轮交互经公开提交路由写进话题时间线；停止之后重新启动，交互的归属与话题池都还在；
 - 重复启停不读回、不保存、也不清理记忆生成的工作：保存的生成工作、任务历史与拒绝文件的字节不变；
 - 话题根目录留有旧版本的话题日志时启动失败，日志字节不变，话题线程已关闭、没有挂载路由、短期库没有
   创建，再次停止可以安全返回；
-- 短期记忆停用时感知检查以停用拒绝、不创建库文件；启用而没有模型时库照常打开、检查以没有写作者拒绝；
-  库打不开时即使没有模型也先报告存储不可用；
+- 短期记忆停用时写作以停用拒绝、不创建库文件；启用而没有模型时库照常打开、写作以没有写作者拒绝；库
+  打不开时即使没有模型也先报告存储不可用；
+- 只有短期可写、给了调度器并且开启了感知扫描时才注册周期检查（不重入、按配置的周期），停止之后调度器上
+  不留下任务；注册之后调度器自己运行检查，不经任何显式请求就写成进展；
 - 有模型时话题照常命名，与短期记忆是否启用、折叠摘要按规则还是用模型写都无关；
-- 短期库打不开时系统照常启动并记下启动错误，感知检查以存储不可用拒绝，库文件保持原样，话题照常接收
-  与回读；恢复原库并重启后，重交的一轮核对为已收下，明确截止补齐缺口；短期可写时中期存储仍不可用；
+- 短期库打不开时系统照常启动并记下启动错误，写作以存储不可用拒绝，库文件保持原样，话题照常接收与
+  回读；恢复原库并重启后，重交的一轮核对为已收下，显式写作补齐缺口；短期可写时中期存储仍不可用；
 - 启动在短期库建立连接时被取消（取消一次、两次，或放行后开库失败）：启动等开库真正结束才退出，传出的
   是取消；已经建立的连接随收尾关闭，话题线程已关闭，没有挂载路由；
 - 挂载公共入口到一半失败：传出原来的错误，已挂载的局部路由、事件转发与公共路由都已撤销，其他组件的
@@ -29,15 +31,19 @@ from pathlib import Path
 import pytest
 
 from hivememory.components.bus.global_bus import GlobalSystemBus
+from hivememory.components.scheduler.async_scheduler import AsyncMaintenanceScheduler
 from hivememory.config.patchouli import PatchouliConfig
+from hivememory.config.runtime import MaintenanceTasksConfig, SchedulerConfig
 from hivememory.core.constants import SYSTEM_AGENT_ID
 from hivememory.core.errors import ResourceUnavailableError, StorageReadError
+from hivememory.core.models import ProgressEntry, ProgressTask
 from hivememory.i18n import get_topic_naming_prompt_text
 from hivememory.patchouli.contracts import PatchouliRoutes
 from hivememory.patchouli.contracts.local_routes import PatchouliLocalRoutes
 from hivememory.patchouli.system import PatchouliSystem
 from tests.helpers.llm import DEFAULT_LLM_PARAMS, CallbackLLMService
 from tests.helpers.sessions import make_interaction
+from tests.helpers.topics import wait_for_progress
 from tests.helpers.workspace import make_identity_scope
 
 _ROOT_SCOPE = make_identity_scope(user_id="u1", agent_id=SYSTEM_AGENT_ID)
@@ -59,11 +65,19 @@ def _config(tmp_path, **sections) -> PatchouliConfig:
 
 
 def _system(
-    tmp_path, bus: GlobalSystemBus | None = None, *, llm=None, **sections
+    tmp_path,
+    bus: GlobalSystemBus | None = None,
+    *,
+    llm=None,
+    scheduler: AsyncMaintenanceScheduler | None = None,
+    scheduler_config: SchedulerConfig | None = None,
+    **sections,
 ) -> PatchouliSystem:
     return PatchouliSystem(
         _config(tmp_path, **sections),
         global_bus=bus or GlobalSystemBus(),
+        scheduler=scheduler,
+        scheduler_config=scheduler_config,
         llm_service=llm,
         llm_params=None if llm is None else DEFAULT_LLM_PARAMS,
     )
@@ -90,22 +104,19 @@ async def _submit(bus: GlobalSystemBus, interaction_id: str, target: str = "NEW_
     )
 
 
-async def _request(system: PatchouliSystem, topic_id: str, **options):
-    return await system.runtime.local_bus.request(
-        PatchouliLocalRoutes.PERCEPTION_SCHEDULE_PROGRESS,
-        topic_id,
-        belong_to=_WORKSPACE,
-        **options,
+async def _write(system: PatchouliSystem, topic_id: str, first: int, last: int) -> ProgressEntry:
+    """经局部路由提交一项任务，等短期的消费者写成，交回写成的这一条。"""
+    task = ProgressTask(
+        belong_to=_WORKSPACE, topic_id=topic_id, first_position=first, last_position=last
     )
-
-
-async def _written(system: PatchouliSystem, topic_id: str, count: int):
-    """轮询短期库，等话题有 ``count`` 条进展；有上限，不按固定时长推断写成。"""
-    store = system.runtime.short_term_runtime.store
-    async with asyncio.timeout(5):
-        while len(entries := await store.list_entries(_WORKSPACE, topic_id)) < count:
-            await asyncio.sleep(0.01)
-    return entries
+    await system.runtime.local_bus.request(
+        PatchouliLocalRoutes.SHORT_TERM_SUBMIT_PROGRESS_TASKS, (task,)
+    )
+    assert system.runtime.short_term_runtime is not None
+    entries = await wait_for_progress(
+        system.runtime.short_term_runtime.store, _WORKSPACE, topic_id, last
+    )
+    return entries[-1]
 
 
 @pytest.mark.asyncio
@@ -203,12 +214,95 @@ async def test_short_term_writing_is_rejected_by_how_the_instance_assembled_it(
     try:
         topic_id = (await _submit(bus, "I1")).topic_id
         with pytest.raises(ResourceUnavailableError) as rejected:
-            await _request(system, topic_id, force_through="latest")
+            await _write(system, topic_id, 1, 1)
     finally:
         await system.stop()
 
     assert rejected.value.details == {"resource": "short_term", "reason": reason}
     assert database.exists() is database_created
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("short_term", "with_model", "damaged", "with_scheduler", "scan_enabled", "registered"),
+    [
+        ({"enabled": False}, True, False, True, True, False),
+        ({"enabled": True}, False, False, True, True, False),
+        ({"enabled": True}, True, True, True, True, False),
+        ({"enabled": True}, True, False, False, True, False),
+        ({"enabled": True}, True, False, True, False, False),
+        ({"enabled": True}, True, False, True, True, True),
+    ],
+    ids=[
+        "short-term-disabled",
+        "without-writer",
+        "store-unopenable",
+        "without-scheduler",
+        "scan-disabled",
+        "writable",
+    ],
+)
+async def test_the_perception_scan_is_registered_only_when_short_term_can_write(
+    tmp_path, short_term, with_model, damaged, with_scheduler, scan_enabled, registered
+):
+    database = tmp_path / "short_term.db"
+    if damaged:
+        database.write_bytes(b"not a database" * 64)
+    scheduler = AsyncMaintenanceScheduler() if with_scheduler else None
+    system = _system(
+        tmp_path,
+        llm=_model() if with_model else None,
+        scheduler=scheduler,
+        scheduler_config=SchedulerConfig(
+            tasks=MaintenanceTasksConfig(
+                enable_perception_scan=scan_enabled, perception_scan_interval_seconds=7.0
+            )
+        ),
+        short_term={**short_term, "db_path": str(database)},
+    )
+    await system.start()
+    try:
+        tasks = [] if scheduler is None else scheduler.list_tasks()
+        specs = [
+            (spec.task_key, spec.interval_seconds, spec.non_reentrant, spec.skip_if_running)
+            for spec in tasks
+        ]
+    finally:
+        await system.stop()
+
+    assert specs == ([("patchouli.perception_scan", 7.0, True, True)] if registered else [])
+    assert scheduler is None or scheduler.list_tasks() == []
+
+
+@pytest.mark.asyncio
+async def test_a_started_system_writes_progress_on_its_own(tmp_path):
+    """积量阈值 1 token：每收下一轮，周期检查就把它划成一段交给短期记忆。"""
+    bus = GlobalSystemBus()
+    scheduler = AsyncMaintenanceScheduler(tick_seconds=0.01)
+    system = _system(
+        tmp_path,
+        bus,
+        llm=_model(),
+        scheduler=scheduler,
+        scheduler_config=SchedulerConfig(
+            tasks=MaintenanceTasksConfig(perception_scan_interval_seconds=0.05)
+        ),
+        short_term={"enabled": True, "db_path": str(tmp_path / "short_term.db")},
+        perception={"progress_record_after_tokens": 1},
+    )
+    await system.start()
+    scheduler.start()
+    try:
+        topic_id = (await _submit(bus, "I1")).topic_id
+        assert system.runtime.short_term_runtime is not None
+        entries = await wait_for_progress(
+            system.runtime.short_term_runtime.store, _WORKSPACE, topic_id, 1
+        )
+    finally:
+        await scheduler.stop()
+        await system.stop()
+
+    assert [(entry.first_position, entry.last_position) for entry in entries] == [(1, 1)]
 
 
 @pytest.mark.asyncio
@@ -247,8 +341,7 @@ async def test_unopenable_short_term_store_leaves_topics_working_until_it_is_res
     await system.start()
     try:
         topic_id = (await _submit(bus, "I1")).topic_id
-        await _request(system, topic_id, force_through="latest")
-        await _written(system, topic_id, 1)
+        await _write(system, topic_id, 1, 1)
     finally:
         await system.stop()
     original = database.read_bytes()
@@ -261,7 +354,7 @@ async def test_unopenable_short_term_store_leaves_topics_working_until_it_is_res
     try:
         received = await _submit(bus, "I2", target=topic_id)
         with pytest.raises(ResourceUnavailableError) as rejected:
-            await _request(system, topic_id, force_through="latest")
+            await _write(system, topic_id, 2, 2)
         read_back = await system.runtime.local_bus.request(
             PatchouliLocalRoutes.TOPIC_READ_INTERACTIONS, ((topic_id, 1, 2),), belong_to=_WORKSPACE
         )
@@ -279,8 +372,7 @@ async def test_unopenable_short_term_store_leaves_topics_working_until_it_is_res
     await system.start()
     try:
         resent = await _submit(bus, "I2", target=topic_id)
-        accepted = await _request(system, topic_id, force_through="latest")
-        filled = (await _written(system, topic_id, 2))[-1]
+        filled = await _write(system, topic_id, 2, 2)
         mid_term_available = await system.runtime.local_bus.request(
             PatchouliLocalRoutes.RUNTIME_STORAGE_HEALTH
         )
@@ -288,7 +380,6 @@ async def test_unopenable_short_term_store_leaves_topics_working_until_it_is_res
         await system.stop()
 
     assert resent.appended is False
-    assert accepted == ((2, 2),)
     assert (filled.entry_number, filled.first_position, filled.last_position) == (2, 2, 2)
     assert mid_term_available is False
 

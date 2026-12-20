@@ -8,7 +8,13 @@ from typing import assert_type
 
 from hivememory.components.bus import AsyncSystemBus, RouteBinding
 from hivememory.core.contracts.route import route
-from hivememory.core.models import IdentityScope, MemoryAtom, WorkspaceIdentity
+from hivememory.core.models import (
+    IdentityScope,
+    InteractionMeasure,
+    MemoryAtom,
+    TopicInteraction,
+    WorkspaceIdentity,
+)
 from hivememory.core.protocol.gateway import GatewayIngressMode, GatewayProcessResult
 from hivememory.gateway.contracts import GatewayPublicRoutes
 from hivememory.patchouli.contracts import (
@@ -16,6 +22,7 @@ from hivememory.patchouli.contracts import (
     PatchouliRoutes,
     TopicDeleteResult,
 )
+from hivememory.patchouli.contracts.local_routes import read_topic_interactions
 
 
 @route("typecheck.prepare")
@@ -63,6 +70,16 @@ async def check_routes(
         TopicDeleteResult,
     )
     await bus.request(PatchouliLocalRoutes.TOPIC_DELETE, scope, "topic")  # type: ignore[arg-type]
+
+    # 按位置读取的路由只有一个返回类型；调用函数按视图给出确定的类型，读错视图的字段必须报错。
+    ranges = (("topic", 1, 2),)
+    assert_type(
+        await read_topic_interactions(bus, ranges, belong_to=workspace),
+        tuple[TopicInteraction, ...],
+    )
+    measures = await read_topic_interactions(bus, ranges, belong_to=workspace, view="measure")
+    assert_type(measures, tuple[InteractionMeasure, ...])
+    measures[0].interaction  # type: ignore[attr-defined]
 
     # 普通字符串只保留运行时兼容性，不能进入生产代码的静态 API。
     bus.register("typecheck.prepare", prepare_handler)  # type: ignore[arg-type]

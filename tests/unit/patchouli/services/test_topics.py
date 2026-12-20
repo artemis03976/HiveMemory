@@ -11,7 +11,8 @@
 - 池内概况只给话题池中的话题，最近访问的在前，含空话题；按标识查概况池外也可查，不存在时为空；
   全部概况按建立顺序给出，增量从游标接续，两者都带同一次读取的末端；查询与回读都不改变话题池；
 - 范围的参数必须与范围相符：按标识查必须给出标识，标识与起点不能用在别的范围；
-- 回读按段的顺序给出各段整轮原文；没有段、一段越界或话题不存在时整批失败。
+- 回读按段的顺序给出各段整轮原文，计量视图按同样的段给出各轮的位置与首次接收时间；没有段、一段越界
+  或话题不存在时整批失败，两种视图相同。
 """
 
 from __future__ import annotations
@@ -216,11 +217,15 @@ async def test_a_topic_outside_the_pool_is_read_without_changing_the_pool(start_
     found = await familiar.list_topic_overviews("by_id", belong_to=_WORKSPACE, topic_id=swapped)
     missing = await familiar.list_topic_overviews("by_id", belong_to=_WORKSPACE, topic_id="gone")
     turns = await familiar.read_interactions(((swapped, 1, 1),), belong_to=_WORKSPACE)
+    measures = await familiar.read_interactions(
+        ((swapped, 1, 1),), belong_to=_WORKSPACE, view="measure"
+    )
 
     assert swapped not in pool
     assert (_ids(found[0]), found[1]) == ([(swapped, 1)], None)
     assert missing == ((), None)
     assert [turn.interaction.interaction_id for turn in turns] == ["I1"]
+    assert [measure.position for measure in measures] == [1]
     assert await _pool(runtime) == pool
 
 
@@ -282,22 +287,40 @@ async def test_ranges_are_read_as_whole_turns_in_request_order(start_topics):
     ]
 
 
+@pytest.mark.asyncio
+async def test_measures_follow_the_same_segments_as_the_whole_turns(start_topics):
+    runtime, familiar = await start_topics()
+    a = (await _receive(familiar, make_interaction("A1"))).topic_id
+    for interaction_id in ("A2", "A3"):
+        await _receive(familiar, make_interaction(interaction_id), a)
+    b = (await _receive(familiar, make_interaction("B1"))).topic_id
+    ranges = ((b, 1, 1), (a, 2, 3))
+
+    turns = await familiar.read_interactions(ranges, belong_to=_WORKSPACE)
+    measures = await familiar.read_interactions(ranges, belong_to=_WORKSPACE, view="measure")
+
+    assert [(m.position, m.received_at) for m in measures] == [
+        (t.position, t.received_at) for t in turns
+    ]
+
+
 _FIRST = new_topic_id("I1")
 
 
 @pytest.mark.parametrize(
-    ("ranges", "error"),
+    ("ranges", "view", "error"),
     [
-        ((), ValueError),
-        (((_FIRST, 1, 1), (_FIRST, 1, 9)), ValueError),
-        (((_FIRST, 1, 1), ("gone", 1, 1)), ResourceNotFoundError),
+        ((), "full", ValueError),
+        (((_FIRST, 1, 1), (_FIRST, 1, 9)), "full", ValueError),
+        (((_FIRST, 1, 1), ("gone", 1, 1)), "full", ResourceNotFoundError),
+        (((_FIRST, 1, 1), (_FIRST, 1, 9)), "measure", ValueError),
     ],
-    ids=["no-segments", "beyond-the-end", "missing-topic"],
+    ids=["no-segments", "beyond-the-end", "missing-topic", "measures-beyond-the-end"],
 )
 @pytest.mark.asyncio
-async def test_one_bad_segment_fails_the_whole_read(start_topics, ranges, error):
+async def test_one_bad_segment_fails_the_whole_read(start_topics, ranges, view, error):
     runtime, familiar = await start_topics()
     await _receive(familiar, make_interaction("I1"))
 
     with pytest.raises(error):
-        await familiar.read_interactions(ranges, belong_to=_WORKSPACE)
+        await familiar.read_interactions(ranges, belong_to=_WORKSPACE, view=view)

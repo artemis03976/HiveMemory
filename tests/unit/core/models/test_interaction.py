@@ -1,5 +1,5 @@
 """轮次事件与交互的单元测试：单个事件的字段规则、一轮事件集的不变量、封口交互的身份与事件约束、
-回复正文与最后一条助手消息。"""
+回复正文、最后一条助手消息与一轮原文的估算 token 数。"""
 
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ from hivememory.core.models import (
     Interaction,
     TurnEvent,
     WorkspaceAssetRef,
+    estimate_turn_tokens,
     final_assistant_message,
     turn_reply_text,
     validate_turn_events,
@@ -276,3 +277,40 @@ def test_final_assistant_message_is_the_last_assistant_message_by_sequence():
 
     assert final_assistant_message(events) == "结论"
     assert final_assistant_message([_user()]) == ""
+
+
+def test_turn_tokens_count_the_raw_text_and_structured_calls_without_their_instruction():
+    """一轮的估算量只计原文：消息与思考的正文，结构化调用的动词或工具名、目标、紧凑 JSON 参数（非
+    ASCII 字符不转义）与完整的结果，解析不了的调用计原文；不计结构化调用的指令原文，也不受生成材料中
+    工具结果展示上限的影响。"""
+    events = [
+        TurnEvent(kind="user_message", sequence=0, content="u" * 40),
+        TurnEvent(kind="thought", sequence=1, content="t" * 40),
+        TurnEvent(kind="assistant_message", sequence=2, content="a" * 40),
+        # 结构化调用：指令原文不计；结果比生成材料的展示上限（800 个字符）长得多，照样整段计入。
+        TurnEvent(
+            kind="tool_call",
+            sequence=3,
+            content="R" * 400,
+            action_id="c1",
+            verb="READ",
+            targets=("mem_1",),
+            tool_args={"b": [2, 1], "a": "世界"},
+            status="success",
+            result="r" * 4000,
+        ),
+        # 解析不了的调用：计原文与结果。
+        TurnEvent(
+            kind="tool_call",
+            sequence=4,
+            content="x" * 60,
+            action_id="c2",
+            status="error",
+            result="e" * 20,
+        ),
+        TurnEvent(kind="subagent_message", sequence=5, content="s" * 40),
+    ]
+
+    # 其他字符：四段正文 160，READ 4，mem_1 5，参数 {"a":"世界","b":[2,1]} 中除两个汉字外 18，
+    # 结果 4,000，解析不了的调用 60 与它的结果 20，共 4,267；汉字 2。整轮换算一次：4267 // 4 + 2 // 2。
+    assert estimate_turn_tokens(events) == 1066 + 1

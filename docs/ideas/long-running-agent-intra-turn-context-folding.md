@@ -18,7 +18,7 @@ related_ideas:
   - docs/archive/ideas/pending-intent-migration.md
 related_todos:
   - docs/todo/conversation-compact-command.md
-last_reviewed: 2026-12-18
+last_reviewed: 2026-12-19
 ---
 
 # 长时间运行 Agent 的 Turn 内上下文折叠

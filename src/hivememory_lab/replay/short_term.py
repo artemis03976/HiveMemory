@@ -8,35 +8,38 @@
 
 - ``topics``：从一个 Workspace 的 Artifact 目录导出按话题合并的交互记录（话题文件），每轮带块的
   写入时间；
-- ``plan``：不调用模型，列出生产会把每个话题划成哪几段、每段因为停下、积量还是明确截止止住，以及每段
-  的积量，用来在调用模型之前估计规模；
-- ``write``：按同样的规则调用生产的写作者写出每一条，可以换提示词、每个话题重复几次。每回放完一个
+- ``plan``：不调用模型，列出每个话题会被划成哪几段、每段因为积量、停顿还是明确截止止住、每段的积量，
+  以及没有划出的余段，用来在调用模型之前估计规模；
+- ``write``：按同样的划分调用生产的写作者写出每一条，可以换提示词、每个话题重复几次。每回放完一个
   话题就追加一行；输出已经存在时跳过写过的话题接着跑（代码与输入必须相同）。输出旁写
-  ``<输出>.run.json``（代码版本、话题文件、模型、阈值与替换的提示词）与 ``<输出>.usage.jsonl``
-  （每次模型调用的耗时与用量）；累计 token 到 ``--stop-tokens`` 时停下。
+  ``<输出>.run.json``（代码版本、话题文件、模型、阈值、是否补齐尾段与替换的提示词）与
+  ``<输出>.usage.jsonl``（每次模型调用的耗时与用量）；累计 token 到 ``--stop-tokens`` 时停下。
 
 回放怎样对应生产（``plan`` 与 ``write`` 用同一次划分，``plan`` 只是不调用模型）：
 
 - 每个话题单独回放：各轮按写入时间排成话题交互，位置从 1 起，交互标识取轮次标识，接收时间取块的写入
   时间；导出资料没有来源会话，记为固定的回放标记。
-- 划分用生产的划批规则，从第 1 轮扫到末轮：各轮按原文计量，相邻两轮的间隔超过停下的阈值、或积量超过
-  阈值时止住一段。观察时刻取末轮的接收时间，样本结束不算停顿，没有止住的余段写在 ``pending``；给出
-  ``--force-tail`` 时把末轮当作明确要求的截止，余段也划成一段。
+- 划分调用生产的感知引擎，各轮按话题索引相同的原文规则计量，不经过生成材料的渲染，换模型或工具结果的
+  展示上限都不改变划分。观察时刻取末轮的接收时间：样本结束只说明没有更多记录，不算停顿，末轮仍可能
+  因积量止住，没有止住的余段写在 ``pending``。给出 ``--force-tail`` 时把末轮当作明确要求的截止，
+  余段也划成一段。
 - ``write`` 按顺序写出各段，第 k 条的输入含前 k−1 条与这一段的原文；写失败时记下这一段并结束这个话题，
   后面的段不写，也不并入下一段。话题文件中的折叠记录出自当时的配置与摘要写法，回放不用它们。
 - 不模拟话题池、为写入或读当前话题确定话题时的重新计时与重启：话题按导出时的归属与各轮写入时间回放。
-  解码不了旧轮次的话题（``skipped_turns`` 不为 0）交互记录不完整，不回放。
+  解码不了旧轮次的话题（``skipped_turns`` 不为 0）交互记录不完整，不回放。回放不写线上的话题库与
+  短期库。
 
 话题文件每行一个话题：``topic_id``、``topic_title``、``topic_summary``、``snapshots``（合并了几份
 交互快照）、``skipped_turns``、``folds``（每次折叠的 ``folded_block_ids``、``summary`` 与
 ``folded_at``）与按写入时间排列的 ``turns``；每轮有 ``block_id``、``turn_id``、``created_at``
 （块的写入时间，Unix 秒）、``outcome``、``agent_id`` 与 ``events``。
 
-``plan`` 与 ``write`` 的输出每行一个话题：``turns`` 与按原文计量的 ``total_tokens``；``entries`` 中每条
-写明覆盖的轮次（``first_turn`` 到 ``last_turn``，话题中从 1 数起）、原因（``idle_timeout``、
-``volume_threshold`` 或 ``explicit``）与覆盖轮次的积量 ``covered_tokens``；``pending`` 是没有划出的余段
-（``first_turn`` 与 ``last_turn``，没有时为 null）。``write`` 的每条另有正文 ``text`` 与指回原文的
-``from_turn_id``、``to_turn_id``、``to_event_seq``，失败的一条 ``text`` 为 null 并带错误类名。
+``plan`` 与 ``write`` 的输出每行一个话题：``turns``、按原文计量的 ``total_tokens`` 与观察时刻
+``observed_at``；``entries`` 中每条写明覆盖的轮次（``first_turn`` 到 ``last_turn``，话题中从 1 数起）、
+原因（``volume_threshold``、``idle_timeout`` 或 ``explicit``）与覆盖轮次的积量 ``covered_tokens``；
+``pending`` 是没有划出的余段（``first_turn`` 与 ``last_turn``，没有时为 null）。``write`` 的每条另有
+正文 ``text`` 与指回原文的 ``from_turn_id``、``to_turn_id``、``to_event_seq``，失败的一条 ``text`` 为
+null 并带错误类名。
 
 替换提示词：``--prompts`` 给出一个目录，其中 ``system_prompt.txt``、``user_prompt.txt`` 与
 ``previous_record_empty.txt`` 有哪个就替换哪个，其余沿用代码中当前语言的版本；``user_prompt`` 的
@@ -65,17 +68,15 @@ from hivememory.core.errors.model import ModelProviderError
 from hivememory.core.models import (
     ActorIdentity,
     Interaction,
+    InteractionMeasure,
     ProgressEntry,
     TopicInteraction,
     TurnEvent,
+    estimate_turn_tokens,
     validate_turn_events,
 )
+from hivememory.engines.perception import MemoryPerceptionEngine, ProgressRange
 from hivememory.engines.perception import topic_writer as topic_writer_module
-from hivememory.engines.perception.progress_ranges import (
-    ProgressRange,
-    ProgressRangeScan,
-    progress_tokens,
-)
 from hivememory.engines.perception.topic_writer import TopicWriter
 from hivememory.i18n import get_progress_record_prompt_text, set_language
 from hivememory.infrastructure.llm.base import (
@@ -98,9 +99,9 @@ from hivememory_lab.models import resolve_model
 PROMPT_KEYS = ("system_prompt", "user_prompt", "previous_record_empty")
 USER_PROMPT_FIELDS = {"previous_record", "interactions"}
 
-# 写作者的预期失败：超时、提供商失败与不合格的输出（含输出不合模型时的校验错误）；其余异常是程序
-# 错误，照常抛出。
-WRITE_FAILURES = (TimeoutError, ModelProviderError, JSONParseError, ValueError)
+# 写作者的预期失败：超时、提供商失败与不合格的输出（解析不了、不合输出模型或正文为空）；其余异常是
+# 程序错误，照常抛出。
+WRITE_FAILURES = (TimeoutError, ModelProviderError, JSONParseError)
 
 # 写出一条进展的正文：参数是已经写成的各条与这一条覆盖的整轮。
 WriteEntry = Callable[[Sequence[ProgressEntry], Sequence[TopicInteraction]], Awaitable[str]]
@@ -278,25 +279,34 @@ def replay_interactions(row: dict[str, Any]) -> list[TopicInteraction]:
 
 
 def replay_ranges(
+    engine: MemoryPerceptionEngine,
     interactions: Sequence[TopicInteraction],
     *,
     after_seconds: float,
     after_tokens: int,
     force_tail: bool,
 ) -> tuple[tuple[ProgressRange, ...], tuple[int, int] | None]:
-    """用生产的划批规则把一个话题从第 1 轮扫到末轮，交回划出的各段与余段的首末位置。
+    """用生产的感知引擎把一个话题从第 1 轮划到末轮，交回划出的各段与余段的首末位置。
 
-    观察时刻取末轮的接收时间，样本结束不算停顿；``force_tail`` 时把末轮当作明确要求的截止。
+    各轮按话题索引相同的原文规则计量；观察时刻取末轮的接收时间，样本结束不算停顿。``force_tail`` 时
+    把末轮当作明确要求的截止。
     """
-    scan = ProgressRangeScan(
-        1,
+    measures = [
+        InteractionMeasure(
+            item.position, item.received_at, estimate_turn_tokens(item.interaction.turn_events)
+        )
+        for item in interactions
+    ]
+    ranges = engine.plan_progress_ranges(
+        measures,
+        observed_at=interactions[-1].received_at,
         after_seconds=after_seconds,
         after_tokens=after_tokens,
-        through=len(interactions) if force_tail else None,
+        force_through=len(interactions) if force_tail else None,
     )
-    scan.add(interactions)
-    ranges = scan.finish(interactions[-1].received_at)
-    return ranges, scan.pending
+    covered_until = ranges[-1].last_position if ranges else 0
+    pending = (covered_until + 1, len(interactions)) if covered_until < len(interactions) else None
+    return ranges, pending
 
 
 async def replay_topic(
@@ -364,7 +374,10 @@ def topic_row(row: dict[str, Any], interactions: Sequence[TopicInteraction]) -> 
         "topic_id": row["topic_id"],
         "topic_title": row["topic_title"],
         "turns": len(interactions),
-        "total_tokens": sum(progress_tokens(item.interaction.turn_events) for item in interactions),
+        "total_tokens": sum(
+            estimate_turn_tokens(item.interaction.turn_events) for item in interactions
+        ),
+        "observed_at": interactions[-1].received_at,
     }
 
 
@@ -375,6 +388,7 @@ def plan(args: argparse.Namespace) -> None:
     """不调用模型地划分，每个话题只记划出的各段与余段。"""
     config = load_app_config()
     perception = config.patchouli.perception
+    engine = MemoryPerceptionEngine(perception.engine)
     rows, incomplete = complete_topics(read_jsonl(args.topics))
     rows = rows[: args.limit or None]
 
@@ -382,6 +396,7 @@ def plan(args: argparse.Namespace) -> None:
     for row in rows:
         interactions = replay_interactions(row)
         ranges, pending = replay_ranges(
+            engine,
             interactions,
             after_seconds=perception.progress_record_after_seconds,
             after_tokens=perception.progress_record_after_tokens,
@@ -476,7 +491,7 @@ async def write(args: argparse.Namespace) -> None:
     if not isinstance(summary_writer, LLMSummaryWriterConfig):
         raise SystemExit("主配置的 summary_writer 不是 llm：这时生产不写进展记录")
     perception = config.patchouli.perception
-    transcript_config = config.patchouli.generation.transcript
+    engine = MemoryPerceptionEngine(perception.engine)
     set_language(config.i18n.language)
     overrides = load_prompt_overrides(args.prompts) if args.prompts else {}
     rows, incomplete = complete_topics(read_jsonl(args.topics))
@@ -488,7 +503,7 @@ async def write(args: argparse.Namespace) -> None:
         metered,
         params,
         timeout_seconds=summary_writer.summary_timeout_seconds,
-        transcript_config=transcript_config,
+        transcript_config=config.patchouli.generation.transcript,
     )
     write_run_record(
         args.out,
@@ -523,6 +538,7 @@ async def write(args: argparse.Namespace) -> None:
         async def go() -> None:
             interactions = replay_interactions(row)
             ranges, pending = replay_ranges(
+                engine,
                 interactions,
                 after_seconds=perception.progress_record_after_seconds,
                 after_tokens=perception.progress_record_after_tokens,

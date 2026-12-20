@@ -2,10 +2,11 @@
 
 - 话题索引以 ``topic_id`` 为键，保存建立记录在原始文件中的位置与长度、建立时间、当前的标题与摘要，
   以及是否写过元信息更新；列出话题时不解析交互正文。
-- 交互索引对 ``interaction_id`` 与 ``(topic_id, position)`` 分别保证唯一，保存首次接收时间与该行在
-  原始文件中的起始偏移和含 LF 的长度；按话题取最大位置即得末轮。正文只在原始文件中。另按起始偏移
-  建一个辅助索引，用来找出最后追加的一轮和某一轮之后追加的交互；它只加快查找，缺少时查询结果不变，
-  因此不参与判断索引能否接着使用。
+- 交互索引对 ``interaction_id`` 与 ``(topic_id, position)`` 分别保证唯一，保存首次接收时间、原文的
+  估算 token 数与该行在原始文件中的起始偏移和含 LF 的长度；按话题取最大位置即得末轮。正文只在原始
+  文件中，按范围取计量只读索引。估算量在加入一轮时由 ``estimate_turn_tokens`` 算出，正常追加、补读
+  尾部与重建都经过这里，所以三者得到同样的值。另按起始偏移建一个辅助索引，用来找出最后追加的一轮和
+  某一轮之后追加的交互；它只加快查找，缺少时查询结果不变，因此不参与判断索引能否接着使用。
 - 索引进度记下已经连续完成索引的原始文件前缀长度 ``indexed_offset``、首条建立记录的哈希、进度
   之前至多 4 KiB 原始字节的哈希，以及已经索引的话题数与交互数，供打开时判断索引能否接着使用。首条
   建立记录含完整的 Workspace 归属，它的哈希相同即说明索引出自同一归属的原始记录。
@@ -24,10 +25,10 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
-from hivememory.core.models import Topic, TopicInteraction
+from hivememory.core.models import Topic, TopicInteraction, estimate_turn_tokens
 from hivememory.memory_library.topics.records import TopicMetadataUpdate, TopicRecord
 
-INDEX_VERSION = 2
+INDEX_VERSION = 3
 
 _SCHEMA = (
     """
@@ -57,6 +58,7 @@ _SCHEMA = (
         topic_id TEXT NOT NULL REFERENCES topics (topic_id),
         position INTEGER NOT NULL,
         received_at REAL NOT NULL,
+        estimated_tokens INTEGER NOT NULL,
         record_offset INTEGER NOT NULL,
         record_length INTEGER NOT NULL,
         UNIQUE (topic_id, position)
@@ -84,7 +86,8 @@ _TOPIC_SELECT = """
     )
 """
 _INTERACTION_SELECT = """
-    SELECT interaction_id, topic_id, position, received_at, record_offset, record_length
+    SELECT interaction_id, topic_id, position, received_at, estimated_tokens, record_offset,
+        record_length
     FROM interactions
 """
 
@@ -120,12 +123,14 @@ class TopicRow:
 
 @dataclass(frozen=True)
 class InteractionRow:
-    """交互索引的一行：时间线赋予的归属、位置与首次接收时间，以及原文在文件中的位置。"""
+    """交互索引的一行：时间线赋予的归属、位置与首次接收时间，原文的估算 token 数，以及原文在文件中的
+    位置。"""
 
     interaction_id: str
     topic_id: str
     position: int
     received_at: float
+    estimated_tokens: int
     offset: int
     length: int
 
@@ -249,12 +254,13 @@ class TopicIndex:
             if record.position != topic.interaction_count + 1:
                 raise ValueError("interaction positions must increase by one within a topic")
             self._connection.execute(
-                "INSERT INTO interactions VALUES (?, ?, ?, ?, ?, ?)",
+                "INSERT INTO interactions VALUES (?, ?, ?, ?, ?, ?, ?)",
                 (
                     record.interaction.interaction_id,
                     record.topic_id,
                     record.position,
                     record.received_at,
+                    estimate_turn_tokens(record.interaction.turn_events),
                     offset,
                     length,
                 ),
@@ -294,12 +300,17 @@ class TopicIndex:
     def topics_changed_after(self, after_offset: int) -> list[TopicRow]:
         """在原始文件中起始偏移大于 ``after_offset`` 的交互所属的话题，每个话题一行。
 
-        按各话题在这段中最后一轮的先后排列；行中的轮数与末轮接收时间仍取话题当前的末轮。
+        按各话题在这段中最后一轮的先后排列；行中的轮数与末轮接收时间仍取话题当前的末轮。开销与偏移之后
+        的交互数成正比，不随交互索引的总行数增长。
         """
+        # 先单独取出偏移之后的交互再分组：直接在 interactions 上按 topic_id 分组时，查询规划会为了省去
+        # 分组排序改用 (topic_id, position) 索引扫完整张表。MATERIALIZED 让这一步独立选用按偏移的索引；
+        # 辅助索引缺少时退回扫描，结果不变。
         rows = self._connection.execute(
-            f"{_TOPIC_SELECT} JOIN ("
-            "SELECT topic_id, MAX(record_offset) AS last_offset FROM interactions "
-            "WHERE record_offset > ? GROUP BY topic_id"
+            "WITH added AS MATERIALIZED ("
+            "SELECT topic_id, record_offset FROM interactions WHERE record_offset > ?"
+            f") {_TOPIC_SELECT} JOIN ("
+            "SELECT topic_id, MAX(record_offset) AS last_offset FROM added GROUP BY topic_id"
             ") AS changed ON changed.topic_id = t.topic_id ORDER BY changed.last_offset",
             (after_offset,),
         )

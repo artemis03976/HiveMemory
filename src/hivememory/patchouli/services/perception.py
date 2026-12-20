@@ -1,160 +1,256 @@
-"""PerceptionFamiliar：感知的使魔，检查调用方指定的话题，判断何时写、写哪几轮进展，交给短期记忆。
+"""PerceptionFamiliar：感知的使魔，检查话题的新增交互，划出要写进展的范围，交给短期记忆。
 
-感知是新进展任务唯一的派发方。它不查短期记忆的队列，也不持有话题系统或短期记忆的使魔、运行时与库，只经
-局部总线向短期记忆问已经安排到哪一轮，向话题系统问原文到了哪一轮并取原文，再把划出的范围一次交给短期
-记忆。短期记忆不可用时，问已安排位置这一步就以它的原因拒绝，不读话题。
+感知是进展任务唯一的提交方。它不持有话题系统或短期记忆的使魔、运行时与库，只经局部总线向短期记忆问
+已经安排到哪一轮、提交任务，向话题系统取逐轮计量；是否止住一段、止在哪里由感知引擎判断。
 
-- **一次检查。** 同一归属的同一话题的检查经按键串行门依次进行，从取得起点一直保护到交付返回；后一个同题
-  请求进门后重新取得起点，不同话题可以同时检查。进门后一次取定两个阈值，向短期记忆取得已安排到的位置，
-  再在查询话题概况之前记下观察时刻，与这次概况中的末轮配对：查询、排队与读原文的耗时都不算进停顿。从
-  已安排位置的下一轮起每页读 20 轮原文，交给划批算法后释放，读到配对的末轮时才检查尾段的停顿；全部页读完
-  之后把非空的范围一次交给短期记忆，没有新范围时不交付。
-- **明确截止。** ``"latest"`` 固定为这次确认的末轮，正整数 N 固定为第 N 轮，此前的自然边界不变；已安排到
-  截止位置或更远时没有新范围。
-- **关闭。** 拒绝新的检查（``shutting_down``），取消进行中的检查（包括在等串行门或正在读原文的）并等它们
-  退出。检查在交付之前被取消或读页失败时，短期记忆一项都没有接纳。
+一次检查针对一个 Workspace 中的几个话题，以及确认的各自末轮与观察时刻：观察时刻在查询话题概况之前
+记下，与这次概况中的末轮配对，查询、取材与排队花掉的时间都不计入停顿。检查先一次取得这些话题的已安排
+位置，再逐题取已安排位置之后到末轮的计量、划批，把一次划出的各段按位置排成一批提交。两个阈值在每次
+检查开始时从感知配置读取。
+
+周期检查（``scan``，由全局维护调度器按周期调用、不重入）在话题池之外发现新增的交互：
+
+- **发现游标**：每个话题库记着已经登记的最后一轮交互标识。第一次遇到一个库时取全部概况与同一次读取的
+  末端，之后从游标取这之后收到交互的话题。只有时间线实际追加了交互才算新增；空话题不登记。一个库的变化
+  全部登记之后才推进它的游标；拉取失败时保留游标与候选，跳过这个库这一次的检查，下次从原位置重查。
+- **候选**：每个库还没交给短期记忆的话题与已经发现的末轮，重复发现取较大的位置。每次检查都复查全部候选，
+  即使这次没有新增：等停顿的尾段要靠观察时刻向后推移才能止住。检查交回不再需要检查的话题（已覆盖到末轮
+  或已经暂停）时把它移出候选，之后再收到交互时重新登记。
+
+游标与候选只在内存中：重启后第一次检查取全部概况，按短期记忆实际承担的范围重新找回缺口。检查在任一
+``await`` 处被取消都不留下需要收拾的状态：候选只在检查返回之后移出，游标只在登记之后推进。
 """
 
 from __future__ import annotations
 
-import asyncio
+import logging
 import time
-from collections.abc import Callable
-from typing import TYPE_CHECKING, Any, Literal
+from collections.abc import Callable, Mapping
+from typing import TYPE_CHECKING
 
-from hivememory.components.serial_gate import KeyedSerialGate
-from hivememory.core.errors import (
-    ResourceNotFoundError,
-    ResourceUnavailableError,
-    TopicConflictError,
+from hivememory.core.errors import DomainError, ResourceUnavailableError
+from hivememory.core.models import ProgressTask, WorkspaceIdentity
+from hivememory.patchouli.contracts.local_routes import (
+    PatchouliLocalRoutes,
+    read_topic_interactions,
 )
-from hivememory.core.models import WorkspaceIdentity
-from hivememory.engines.perception.progress_ranges import ProgressRangeScan
-from hivememory.patchouli.contracts.local_routes import PatchouliLocalRoutes
 
 if TYPE_CHECKING:
     from hivememory.config.patchouli import MemoryPerceptionConfig
+    from hivememory.engines.perception import MemoryPerceptionEngine
     from hivememory.patchouli.runtime.bus import PatchouliBus
 
-# 检查时每次向话题系统读这么多轮原文，计量之后就释放。
-_PAGE_TURNS = 20
-
-
-def check_force_through(force_through: int | str | None) -> None:
-    """截止位置只能是 ``"latest"`` 或从 1 起的轮次，否则以 ``ValueError`` 拒绝。"""
-    if isinstance(force_through, str) and force_through != "latest":
-        raise ValueError("force_through must be 'latest' or a position")
-    if isinstance(force_through, int) and force_through < 1:
-        raise ValueError("force_through must be a position starting from 1")
+logger = logging.getLogger(__name__)
 
 
 class PerceptionFamiliar:
-    """感知的使魔：检查一个话题，划出接下来要写的进展范围，并交给短期记忆。"""
+    """感知的使魔：检查话题，划出接下来要写的进展范围，并整批交给短期记忆。"""
 
     def __init__(
         self,
         *,
         bus: PatchouliBus,
+        engine: MemoryPerceptionEngine,
         perception: MemoryPerceptionConfig,
         clock: Callable[[], float] = time.time,
     ) -> None:
         self._bus = bus
+        self._engine = engine
         self._perception = perception
+        # 观察时刻与交互的首次接收时间同为 Unix 秒。
         self._clock = clock
-        self._gate: KeyedSerialGate[tuple[WorkspaceIdentity, str]] = KeyedSerialGate()
-        self._checks: set[asyncio.Task[Any]] = set()
-        self._closing = False
+        # 已经核对过的库才有游标；核对过的空库，末端为 None。
+        self._cursors: dict[WorkspaceIdentity, str | None] = {}
+        self._candidates: dict[WorkspaceIdentity, dict[str, int]] = {}
 
-    async def schedule_progress(
-        self,
-        topic_id: str,
-        *,
-        belong_to: WorkspaceIdentity,
-        force_through: int | Literal["latest"] | None = None,
-    ) -> tuple[tuple[int, int], ...]:
-        """检查话题并把划出的范围交给短期记忆，交回本次新安排的整轮闭区间；没有要写的时交回空元组。
+    async def scan(self) -> list[str]:
+        """周期检查：逐个话题库登记新增交互，检查候选，交回这次移出候选的话题标识。
 
-        截止位置不成立或越过话题末轮时 ``ValueError``；话题不存在时 ``ResourceNotFoundError``；已安排到的
-        位置越过话题末轮时 ``TopicConflictError``（``progress_timeline_mismatch``）；短期记忆拒绝时原样报告。
+        取不到话题库的清单时这次什么都不做，保留已有的游标与候选。取消照常传出。
         """
-        check_force_through(force_through)
-        if self._closing:
-            raise ResourceUnavailableError(
-                details={"resource": "perception", "reason": "shutting_down"}
+        try:
+            workspaces = await self._bus.request(PatchouliLocalRoutes.TOPIC_LIST_WORKSPACES)
+        except DomainError as error:
+            logger.warning(
+                "取不到话题库的清单，这次不检查: reason=perception_workspaces_unavailable, "
+                "error_class=%s",
+                type(error).__name__,
             )
-        check = asyncio.create_task(self._check(topic_id, belong_to, force_through))
-        self._checks.add(check)
-        check.add_done_callback(self._checks.discard)
-        return await check
-
-    async def close(self) -> None:
-        """拒绝新的检查，取消进行中的检查并等它们退出。"""
-        self._closing = True
-        checks = list(self._checks)
-        for check in checks:
-            check.cancel()
-        await asyncio.gather(*checks, return_exceptions=True)
-
-    async def _check(
-        self,
-        topic_id: str,
-        belong_to: WorkspaceIdentity,
-        force_through: int | Literal["latest"] | None,
-    ) -> tuple[tuple[int, int], ...]:
-        async with self._gate.hold((belong_to, topic_id)):
-            after_seconds = self._perception.progress_record_after_seconds
-            after_tokens = self._perception.progress_record_after_tokens
-            scheduled = await self._bus.request(
-                PatchouliLocalRoutes.SHORT_TERM_GET_SCHEDULED_UNTIL, topic_id, belong_to=belong_to
-            )
+            return []
+        settled: list[str] = []
+        for workspace in workspaces:
             observed_at = self._clock()
-            overviews, _ = await self._bus.request(
-                PatchouliLocalRoutes.TOPIC_LIST_OVERVIEWS,
-                "by_id",
-                belong_to=belong_to,
-                topic_id=topic_id,
-            )
-            if not overviews:
-                raise ResourceNotFoundError(details={"resource": "topic", "topic_id": topic_id})
-            latest = overviews[0].interaction_count
-            if scheduled > latest:
-                raise TopicConflictError(
-                    details={
-                        "reason": "progress_timeline_mismatch",
-                        "topic_id": topic_id,
-                        "position": scheduled,
-                    }
+            if not await self._discover(workspace):
+                continue
+            candidates = self._candidates.get(workspace)
+            if not candidates:
+                continue
+            done = await self.check_topics(workspace, dict(candidates), observed_at=observed_at)
+            for topic_id in done:
+                del candidates[topic_id]
+            settled.extend(sorted(done))
+        return settled
+
+    async def _discover(self, workspace: WorkspaceIdentity) -> bool:
+        """登记一个库自游标以来的新增交互并推进游标；拉取失败时什么都不改，交回假。"""
+        try:
+            if workspace in self._cursors:
+                overviews, end = await self._bus.request(
+                    PatchouliLocalRoutes.TOPIC_LIST_OVERVIEWS,
+                    "changed",
+                    belong_to=workspace,
+                    after_interaction_id=self._cursors[workspace],
                 )
-            through = latest if force_through == "latest" else force_through
-            if isinstance(through, int) and through > latest:
-                raise ValueError("force_through is beyond the topic's last turn")
-            last = latest if through is None else through
-            if last <= scheduled:
-                return ()
-            scan = ProgressRangeScan(
-                scheduled + 1,
+            else:
+                overviews, end = await self._bus.request(
+                    PatchouliLocalRoutes.TOPIC_LIST_OVERVIEWS, "all", belong_to=workspace
+                )
+        except DomainError as error:
+            logger.warning(
+                "取不到话题库的新增交互，这次跳过这个库: reason=perception_changes_unavailable, "
+                "workspace_id=%s, error_class=%s",
+                workspace.workspace_id,
+                type(error).__name__,
+            )
+            return False
+        candidates = self._candidates.setdefault(workspace, {})
+        for overview in overviews:
+            if overview.interaction_count:
+                topic_id = overview.topic.topic_id
+                candidates[topic_id] = max(candidates.get(topic_id, 0), overview.interaction_count)
+        self._cursors[workspace] = end
+        return True
+
+    async def check_topics(
+        self, belong_to: WorkspaceIdentity, ends: Mapping[str, int], *, observed_at: float
+    ) -> frozenset[str]:
+        """检查 ``ends`` 中的话题，交回已经不需要再检查的话题。
+
+        ``ends`` 是各话题在观察时确认的末轮，``observed_at`` 是同一次观察的时刻。对每个话题：
+
+        - 已安排位置等于末轮时，没有待检查的材料，不再需要检查；
+        - 已安排位置超过末轮时，短期库与话题时间线不一致，记下 ``progress_timeline_mismatch``，不改写
+          任何一侧，留待下次检查；
+        - 否则取已安排位置之后到末轮的计量交给感知引擎划批。没有划出范围时留待下次检查；划出时整批提交，
+          接纳后覆盖到末轮的话题不再需要检查，还有余段的留待下次。
+
+        这个话题已经暂停接纳时（``progress_paused``）也不再需要检查：暂停持续到本次运行结束。取已安排
+        位置失败时这次一个话题都不检查；单个话题取计量或提交失败只留下这个话题，不阻止其他话题。程序错误
+        与取消照常传出。
+        """
+        try:
+            scheduled = await self._bus.request(
+                PatchouliLocalRoutes.SHORT_TERM_GET_SCHEDULED_UNTIL,
+                tuple(ends),
+                belong_to=belong_to,
+            )
+        except DomainError as error:
+            logger.warning(
+                "取不到已安排位置，这次不检查: reason=progress_schedule_unavailable, "
+                "workspace_id=%s, topics=%s, error_class=%s",
+                belong_to.workspace_id,
+                len(ends),
+                type(error).__name__,
+            )
+            return frozenset()
+        after_seconds = self._perception.progress_record_after_seconds
+        after_tokens = self._perception.progress_record_after_tokens
+        done: set[str] = set()
+        for topic_id, end in ends.items():
+            covered = await self._check_topic(
+                belong_to,
+                topic_id,
+                scheduled[topic_id],
+                end,
+                observed_at=observed_at,
                 after_seconds=after_seconds,
                 after_tokens=after_tokens,
-                through=through,
             )
-            for first in range(scheduled + 1, last + 1, _PAGE_TURNS):
-                page = await self._bus.request(
-                    PatchouliLocalRoutes.TOPIC_READ_INTERACTIONS,
-                    ((topic_id, first, min(first + _PAGE_TURNS - 1, last)),),
-                    belong_to=belong_to,
-                )
-                scan.add(page)
-            # 读到的是观察时确认的末轮时才检查尾段；只读到截止位置时，余段已经止于截止位置。
-            finished = scan.finish(observed_at if last == latest else None)
-            ranges = tuple((item.first_position, item.last_position) for item in finished)
-            if ranges:
-                await self._bus.request(
-                    PatchouliLocalRoutes.SHORT_TERM_ENQUEUE_PROGRESS,
-                    topic_id,
-                    ranges,
-                    belong_to=belong_to,
-                )
-            return ranges
+            if covered:
+                done.add(topic_id)
+        return frozenset(done)
+
+    async def _check_topic(
+        self,
+        belong_to: WorkspaceIdentity,
+        topic_id: str,
+        scheduled: int,
+        end: int,
+        *,
+        observed_at: float,
+        after_seconds: float,
+        after_tokens: int,
+    ) -> bool:
+        """检查一个话题；交回这个话题是否不再需要检查。"""
+        if scheduled == end:
+            return True
+        if scheduled > end:
+            logger.warning(
+                "短期已安排位置超过时间线末轮，不改写任何一侧: reason=progress_timeline_mismatch, "
+                "workspace_id=%s, topic_id=%s, scheduled_until=%s, last_position=%s",
+                belong_to.workspace_id,
+                topic_id,
+                scheduled,
+                end,
+            )
+            return False
+        try:
+            measures = await read_topic_interactions(
+                self._bus, ((topic_id, scheduled + 1, end),), belong_to=belong_to, view="measure"
+            )
+        except DomainError as error:
+            logger.warning(
+                "取不到待检查的计量，留待下次: reason=progress_measure_unavailable, "
+                "workspace_id=%s, topic_id=%s, first_position=%s, last_position=%s, "
+                "error_class=%s",
+                belong_to.workspace_id,
+                topic_id,
+                scheduled + 1,
+                end,
+                type(error).__name__,
+            )
+            return False
+        ranges = self._engine.plan_progress_ranges(
+            measures,
+            observed_at=observed_at,
+            after_seconds=after_seconds,
+            after_tokens=after_tokens,
+        )
+        if not ranges:
+            return False
+        tasks = tuple(
+            ProgressTask(
+                belong_to=belong_to,
+                topic_id=topic_id,
+                first_position=item.first_position,
+                last_position=item.last_position,
+            )
+            for item in ranges
+        )
+        try:
+            await self._bus.request(PatchouliLocalRoutes.SHORT_TERM_SUBMIT_PROGRESS_TASKS, tasks)
+        except ResourceUnavailableError as error:
+            if error.details.get("reason") == "progress_paused":
+                return True
+            self._log_rejected(tasks, error)
+            return False
+        except DomainError as error:
+            self._log_rejected(tasks, error)
+            return False
+        return ranges[-1].last_position == end
+
+    @staticmethod
+    def _log_rejected(tasks: tuple[ProgressTask, ...], error: DomainError) -> None:
+        logger.warning(
+            "进展任务没有被接纳，留待下次: reason=progress_tasks_rejected, workspace_id=%s, "
+            "topic_id=%s, first_position=%s, last_position=%s, rejection=%s, error_class=%s",
+            tasks[0].belong_to.workspace_id,
+            tasks[0].topic_id,
+            tasks[0].first_position,
+            tasks[-1].last_position,
+            error.details.get("reason"),
+            type(error).__name__,
+        )
 
 
-__all__ = ["PerceptionFamiliar", "check_force_through"]
+__all__ = ["PerceptionFamiliar"]

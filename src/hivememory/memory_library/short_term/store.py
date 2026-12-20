@@ -50,6 +50,12 @@ class ShortTermStoragePort(ABC):
         """取回指定编号的条目；没有这一条时为 ``None``。"""
 
     @abstractmethod
+    async def last_positions(
+        self, belong_to: WorkspaceIdentity, topic_ids: Sequence[str]
+    ) -> dict[str, int]:
+        """一次给出各话题末条覆盖到的末轮位置，不加载正文；尚无条目的话题不在结果中。"""
+
+    @abstractmethod
     async def append_entry(self, belong_to: WorkspaceIdentity, entry: ProgressEntry) -> None:
         """原子地核对已存的末条并追加 ``entry``。
 
@@ -84,6 +90,15 @@ class ShortTermMemoryStore:
     ) -> ProgressEntry | None:
         """取回指定编号的进展；没有这一条时为 ``None``。"""
         return await self._storage.get_entry(belong_to, topic_id, entry_number)
+
+    async def last_positions(
+        self, belong_to: WorkspaceIdentity, topic_ids: Sequence[str]
+    ) -> dict[str, int]:
+        """各话题已写成到的末轮位置；尚无进展的话题为 0，不加载正文。"""
+        if not topic_ids:
+            return {}
+        found = await self._storage.last_positions(belong_to, topic_ids)
+        return {topic_id: found.get(topic_id, 0) for topic_id in topic_ids}
 
     async def append_entry(
         self,

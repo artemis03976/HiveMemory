@@ -3,7 +3,7 @@ title: Todo
 status: current
 owner: project
 scope: small-defects-and-technical-debt-rules-and-index
-last_reviewed: 2026-12-18
+last_reviewed: 2026-12-19
 ---
 
 # Todo
@@ -27,6 +27,7 @@ last_reviewed: 2026-12-18
 - [重排模型 int8 与 ONNX 内存池](./reranker-int8-and-onnx-memory.md)：重排模型 int8 的质量与内存评估；
 - [丢弃话题前告知它已经生成的记忆](./topic-discard-shows-generated-memories.md)：丢弃确认写明话题已经生成的记忆，删除后不再生成后续记忆；
 - [会话 `/compact` 指令](./conversation-compact-command.md)：由 CPU 会话上下文承担的 compact 指令；
+- [中期记忆重新接入时复核通用工作队列的职责](./work-queue-runtime-responsibilities.md) | 对照短期与中期的接纳、顺序和失败恢复要求，判断哪些执行机制值得共享
 - [Work Queue Runtime 多 lane 拓扑技术债](./work-queue-runtime-lane-topology.md)：唯一的业务队列（记忆生成）自己一套 Runtime 与 Store 的拓扑；
 - [补齐 Alice Runtime 健康探针](./alice-health-probes.md)：健康检查只返回装配状态，不验证模型端点与运行中的 frame；
 - [UPDATE 登记的基础版本与“基础已变”的提示](./update-base-version-and-base-changed-hint.md)：登记时的基础版本只作记录却仍是意图模型的必填字段，读取句柄的失败提示与实际条件不符；
@@ -34,6 +35,7 @@ last_reviewed: 2026-12-18
 - [HiveMemorySystem 启动失败时的收尾](./system-startup-failure-cleanup.md) | 启动中断后，顶层停止流程会跳过已经启动和启动到一半的子系统。
 - [日常实例迁移旧话题日志之后删除 Lab 中的旧日志读取](./legacy-topic-log-reader-removal.md)：解码旧话题日志的代码只为迁移保留在 Lab；
 - [中期生成重新接入时合并两种进展模型](./progress-entry-model-merge.md)：短期库的 `ProgressEntry` 与 `TopicData` 上的 `TopicProgressEntry` 并存；
+- [使魔统一在 _register_services 注册](./patchouli-familiar-registration.md)：话题、感知与短期使魔在构造函数里直接构造，其他使魔在生产中不调用的 `_register_services` 里；
 
 已完成的事项，以及升级为计划、并入计划或删除的事项，登记在 [Archived Todo](../archive/todo/README.md)。
 

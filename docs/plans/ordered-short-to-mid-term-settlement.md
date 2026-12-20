@@ -9,7 +9,7 @@ code_paths:
   - src/hivememory/patchouli/control/memory_generation/coordinator.py
   - src/hivememory/patchouli/control/memory_generation/controller.py
   - src/hivememory/memory_library/short_term/store.py
-last_reviewed: 2026-12-18
+last_reviewed: 2026-12-19
 ---
 
 # 短期向中期的有序沉淀

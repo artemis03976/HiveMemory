@@ -12,7 +12,7 @@ related_docs:
   - docs/research/memory-evaluation-benchmarks-survey.md
   - docs/ideas/memory-type-system.md
   - docs/ideas/lightweight-footprint.md
-last_reviewed: 2026-12-11
+last_reviewed: 2026-12-19
 ---
 
 # 记忆评测
@@ -83,7 +83,7 @@ last_reviewed: 2026-12-11
 - **提示词小评测集**：在两份冻结的小切片上同时运行几组代码、每组几次，用来对照提示词的改动（[提示词小评测集](../help/prompt-evaluation.md)）。
 - **MERIT**：HiveMemory 作为 MERIT 的一个记忆条件，每个 episode 之后导入并结算，下一个 episode 之前检索交给 agent（[在 MERIT 上评测记忆是否改变行动](../help/merit-evaluation.md)）。
 - **历史导入**：把本机 Claude Code 与 Codex 的历史会话记录按先后导入试验实例的话题（[把历史会话记录导入试验实例的话题](../help/history-import.md)）。
-- **离线回放**：在 `src/hivememory_lab/replay/` 下，只读已有数据，不启动后端，也不写记忆，都没有标准答案。[中期回放](../../src/hivememory_lab/replay/mid_term.py)从一个 Workspace 的 Artifact 目录导出生成材料与建成的记忆，重放被动提取、按提示词分类、统计多次运行是否一致；[短期回放](../../src/hivememory_lab/replay/short_term.py)在导出的话题交互记录上重新写出每个话题的进展记录。
+- **离线回放**：在 `src/hivememory_lab/replay/` 下，只读已有数据，不启动后端，也不写记忆，都没有标准答案。[中期回放](../../src/hivememory_lab/replay/mid_term.py)从一个 Workspace 的 Artifact 目录导出生成材料与建成的记忆，重放被动提取、按提示词分类、统计多次运行是否一致；[短期回放](../../src/hivememory_lab/replay/short_term.py)在导出的话题交互记录上，用线上感知的同一套规则划分进展范围（`plan` 只列出范围、不调用模型），再按范围写出每个话题的进展记录（`write`）；样本结束不算停顿，没止住的尾段列为余段，给出 `--force-tail` 时才把末轮当作截止。
 
 **接入公开评测集的共同约束**：
 - **评测壳**：HiveMemory 只交出记忆，评测需要“检索 → 由一个模型作答 → 判分”这一层；检索要用到 Qdrant 与向量，要跑在试验实例上，不能像回放那样完全离线。判分若用 LLM，要先校准它的宽严。

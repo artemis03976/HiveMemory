@@ -5,26 +5,32 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Literal, overload
 
 from hivememory.core.contracts.route import route
 
 # 查话题概况的范围：话题池中的话题、指定标识的一个话题、本库全部话题、某一轮之后收到交互的话题。
 type TopicOverviewSelection = Literal["pool", "by_id", "all", "changed"]
 
+# 按位置读取的视图：整轮原文，或只取各轮的计量（位置、首次接收时间与估算 token 数）。
+type TopicInteractionView = Literal["full", "measure"]
+
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Mapping
     from typing import Any
     from uuid import UUID
 
+    from hivememory.components.bus.async_bus import AsyncSystemBus
     from hivememory.core.models import (
         ActorIdentity,
         AgentProfile,
         Interaction,
+        InteractionMeasure,
         LogicalBlock,
         MemoryAccessPolicy,
         MemoryAtom,
         MemoryType,
+        ProgressTask,
         TopicData,
         TopicFold,
         TopicInteraction,
@@ -307,12 +313,17 @@ class PatchouliLocalRoutes:
 
     @route("topic.read_interactions")
     async def TOPIC_READ_INTERACTIONS(
-        ranges: tuple[tuple[str, int, int], ...], *, belong_to: WorkspaceIdentity
-    ) -> tuple[TopicInteraction, ...]:
-        """按 ``(topic_id, 首位置, 末位置)`` 读取各段整轮原文，按段的顺序、段内位置递增交回。
+        ranges: tuple[tuple[str, int, int], ...],
+        *,
+        belong_to: WorkspaceIdentity,
+        view: TopicInteractionView = "full",
+    ) -> tuple[TopicInteraction, ...] | tuple[InteractionMeasure, ...]:
+        """按 ``(topic_id, 首位置, 末位置)`` 读取各段，按段的顺序、段内位置递增交回。
 
-        位置从 1 起、两端都含；没有段、倒序、零起点或越过当前末轮时 ``ValueError``，话题不存在时
-        ``ResourceNotFoundError``。任一段失败都不交回部分结果，也不截短或追到最新。
+        ``full`` 交回整轮原文，``measure`` 只交回各轮的计量、不读原文；两种视图的范围规则相同。位置从
+        1 起、两端都含；没有段、倒序、零起点或越过当前末轮时 ``ValueError``，话题不存在时
+        ``ResourceNotFoundError``。任一段失败都不交回部分结果，也不截短或追到最新。调用方经
+        ``read_topic_interactions`` 请求，按视图得到确定的返回类型。
         """
         raise NotImplementedError  # 仅声明签名，不执行此函数。
 
@@ -377,50 +388,25 @@ class PatchouliLocalRoutes:
         """删除话题的日志与内存中的状态，不沉淀；正被占用时报 ``removed=False``。"""
         raise NotImplementedError  # 仅声明签名，不执行此函数。
 
-    @route("perception.schedule_progress")
-    async def PERCEPTION_SCHEDULE_PROGRESS(
-        topic_id: str,
-        *,
-        belong_to: WorkspaceIdentity,
-        force_through: int | Literal["latest"] | None = None,
-    ) -> tuple[tuple[int, int], ...]:
-        """检查话题，划出接下来要写的进展并整批交给短期记忆，交回本次新安排的整轮闭区间，按位置排列。
-
-        普通检查只按停顿与积量划分；``force_through`` 把本次确认的末轮（``"latest"``）或第 N 轮作为明确
-        截止，此前的自然边界不变。没有新范围、话题为空或已安排到截止位置时交回空元组。只确认接纳，写成
-        以短期库为准。截止位置不成立或越过话题末轮时 ``ValueError``；话题不存在时
-        ``ResourceNotFoundError``；已安排到的位置越过话题末轮时 ``TopicConflictError``
-        （``progress_timeline_mismatch``）；短期记忆的拒绝原样报告。
-        """
-        raise NotImplementedError  # 仅声明签名，不执行此函数。
-
     @route("short_term.get_scheduled_until")
-    async def SHORT_TERM_GET_SCHEDULED_UNTIL(topic_id: str, *, belong_to: WorkspaceIdentity) -> int:
-        """话题已安排到的末轮：待办末项的末轮，没有待办时短期库末条的末轮，都没有时为 0。
+    async def SHORT_TERM_GET_SCHEDULED_UNTIL(
+        topic_ids: tuple[str, ...], *, belong_to: WorkspaceIdentity
+    ) -> dict[str, int]:
+        """各话题已经连续安排到的位置：有待办时取末项的末轮，否则取短期库末条的末轮，都没有时为 0。
 
-        正在关闭或首项在等明确重试时 ``ResourceUnavailableError``（``progress_retry_required``）。
+        结果只用来划批，能否接续由接纳时的核对决定。短期记忆不可用或正在关闭时以
+        ``ResourceUnavailableError`` 拒绝。
         """
         raise NotImplementedError  # 仅声明签名，不执行此函数。
 
-    @route("short_term.enqueue_progress")
-    async def SHORT_TERM_ENQUEUE_PROGRESS(
-        topic_id: str, ranges: tuple[tuple[int, int], ...], *, belong_to: WorkspaceIdentity
-    ) -> None:
-        """把划定的整轮闭区间整批排进话题的待办，依次写成；任何一项不成立时一项都不接纳。
+    @route("short_term.submit_progress_tasks")
+    async def SHORT_TERM_SUBMIT_PROGRESS_TASKS(tasks: tuple[ProgressTask, ...]) -> None:
+        """整批接纳同一话题首尾相接的一批进展任务，要么全部登记，要么一项都不登记。
 
-        范围为空、首末位置不成立或段与段不相接时 ``ValueError``；第一段不紧接已安排到的位置时
-        ``TopicConflictError``（``progress_not_contiguous``）；首项在等明确重试时
-        ``ResourceUnavailableError``（``progress_retry_required``）。
-        """
-        raise NotImplementedError  # 仅声明签名，不执行此函数。
-
-    @route("short_term.retry_failed_progress")
-    async def SHORT_TERM_RETRY_FAILED_PROGRESS(
-        topic_id: str, *, belong_to: WorkspaceIdentity
-    ) -> tuple[tuple[int, int], ...]:
-        """恢复停止了自动尝试的首项，交回只含它的范围；没有需要恢复的首项时交回空元组。
-
-        不追加任务，也不直接调用模型；正在执行或等待到期的首项不受影响。
+        批的形状不对时 ``ValueError``；首项不从已安排位置的下一轮开始时 ``TopicConflictError``
+        （``progress_not_contiguous``），带回已安排位置；短期记忆不可用、正在关闭或这个话题已经暂停
+        （``progress_paused``）时 ``ResourceUnavailableError``。成功返回即表示本次运行中短期记忆已经承担
+        整批任务，写成与否由短期记忆逐项完成。
         """
         raise NotImplementedError  # 仅声明签名，不执行此函数。
 
@@ -488,13 +474,46 @@ class PatchouliLocalRoutes:
         TOPIC_RECORD_SETTLED,
         TOPIC_SETTLE_AND_RETIRE,
         TOPIC_DELETE,
-        PERCEPTION_SCHEDULE_PROGRESS,
         SHORT_TERM_GET_SCHEDULED_UNTIL,
-        SHORT_TERM_ENQUEUE_PROGRESS,
-        SHORT_TERM_RETRY_FAILED_PROGRESS,
+        SHORT_TERM_SUBMIT_PROGRESS_TASKS,
         RUNTIME_MODELS_WARMUP,
         RUNTIME_MODELS_PREFETCH,
         RUNTIME_MODELS_READY,
         RUNTIME_MODELS_FAILED,
         RUNTIME_STORAGE_HEALTH,
+    )
+
+
+@overload
+async def read_topic_interactions(
+    bus: AsyncSystemBus,
+    ranges: tuple[tuple[str, int, int], ...],
+    *,
+    belong_to: WorkspaceIdentity,
+    view: Literal["full"] = ...,
+) -> tuple[TopicInteraction, ...]: ...
+@overload
+async def read_topic_interactions(
+    bus: AsyncSystemBus,
+    ranges: tuple[tuple[str, int, int], ...],
+    *,
+    belong_to: WorkspaceIdentity,
+    view: Literal["measure"],
+) -> tuple[InteractionMeasure, ...]: ...
+async def read_topic_interactions(
+    bus: AsyncSystemBus,
+    ranges: tuple[tuple[str, int, int], ...],
+    *,
+    belong_to: WorkspaceIdentity,
+    view: TopicInteractionView = "full",
+) -> tuple[TopicInteraction, ...] | tuple[InteractionMeasure, ...]:
+    """经局部总线请求 ``topic.read_interactions``，按 ``view`` 的字面量给出确定的返回类型。
+
+    路由声明只能有一个返回类型，只好写成两种视图的并集。这个函数只转发请求，存在的理由是用重载把
+    “原文视图得到整轮、计量视图得到计量”交给静态检查：读错视图的字段在检查时就报错，直接请求路由
+    得到的并集也会在读任一侧独有的字段时报错。调用方都经它读取。结果与视图相符由处理函数遵守路由
+    契约保证，这里不另作运行时检查。
+    """
+    return await bus.request(
+        PatchouliLocalRoutes.TOPIC_READ_INTERACTIONS, ranges, belong_to=belong_to, view=view
     )

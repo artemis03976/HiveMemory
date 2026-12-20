@@ -6,7 +6,8 @@
 
 测试验证话题的全局身份、Workspace 归属校验、为一轮确认话题（确认已有话题、建立新话题）的
 可观察结果，读取选中话题不改变话题池，公开读取以取得概况时的事实为准（两次请求之间的追加、改名与
-换出不改变结果），以及后台读者经局部路由在重启后发现池外话题的新轮次、按固定位置回读。
+换出不改变结果），以及后台读者经局部路由在重启后发现池外话题的新轮次、按固定位置回读原文与计量，
+计量只在给出的 Workspace 中读取。
 """
 
 from collections.abc import AsyncIterator
@@ -19,7 +20,10 @@ from hivememory.patchouli.application import (
     InteractionSubmissionService,
     TopicManagementService,
 )
-from hivememory.patchouli.contracts.local_routes import PatchouliLocalRoutes
+from hivememory.patchouli.contracts.local_routes import (
+    PatchouliLocalRoutes,
+    read_topic_interactions,
+)
 from hivememory.patchouli.topics.state import NEW_TOPIC
 from tests.helpers.sessions import make_interaction
 from tests.helpers.topics import open_topic_services
@@ -187,7 +191,7 @@ async def test_the_pool_list_keeps_what_its_overview_said_when_the_topic_changes
         a = await _submit(services.submissions, "I1", NEW_TOPIC)
         read_interactions = services.familiar.read_interactions
 
-        async def changing_read(ranges, *, belong_to):
+        async def changing_read(ranges, *, belong_to, view="full"):
             await _submit(services.submissions, "I2", a)
             await services.runtime.run(
                 workspace,
@@ -200,7 +204,7 @@ async def test_the_pool_list_keeps_what_its_overview_said_when_the_topic_changes
                 ),
             )
             await _new_topic(services.topics, MAIN, "i-other")
-            return await read_interactions(ranges, belong_to=belong_to)
+            return await read_interactions(ranges, belong_to=belong_to, view=view)
 
         services.bus.unregister(PatchouliLocalRoutes.TOPIC_READ_INTERACTIONS)
         services.bus.register(PatchouliLocalRoutes.TOPIC_READ_INTERACTIONS, changing_read)
@@ -237,8 +241,9 @@ async def test_a_background_reader_finds_new_turns_outside_the_pool_after_a_rest
             after_interaction_id=end,
         )
         await _submit(services.submissions, "A5", a)
-        turns = await bus.request(
-            PatchouliLocalRoutes.TOPIC_READ_INTERACTIONS, ((a, 2, 4),), belong_to=workspace
+        turns = await read_topic_interactions(bus, ((a, 2, 4),), belong_to=workspace)
+        measures = await read_topic_interactions(
+            bus, ((a, 2, 4),), belong_to=workspace, view="measure"
         )
 
     assert libraries == (workspace,)
@@ -246,4 +251,23 @@ async def test_a_background_reader_finds_new_turns_outside_the_pool_after_a_rest
     assert end == "A3"
     assert ([(o.topic.topic_id, o.interaction_count) for o in changed], cursor) == ([(a, 4)], "A4")
     assert [turn.interaction.interaction_id for turn in turns] == ["A2", "A3", "A4"]
+    assert [(m.position, m.received_at) for m in measures] == [
+        (t.position, t.received_at) for t in turns
+    ]
     assert a not in pool
+
+
+@pytest.mark.asyncio
+async def test_measures_are_read_only_in_the_given_workspace(tmp_path):
+    """计量与原文一样按给出的 Workspace 读取：另一个 Workspace 中没有这个话题。"""
+    async with open_topic_services(tmp_path / "topics") as services:
+        a = await _submit(services.submissions, "A1", NEW_TOPIC)
+        own = await read_topic_interactions(
+            services.bus, ((a, 1, 1),), belong_to=MAIN.workspace_identity, view="measure"
+        )
+        with pytest.raises(ResourceNotFoundError):
+            await read_topic_interactions(
+                services.bus, ((a, 1, 1),), belong_to=ISOLATED.workspace_identity, view="measure"
+            )
+
+    assert [m.position for m in own] == [1]

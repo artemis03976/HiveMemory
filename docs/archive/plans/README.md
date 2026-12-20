@@ -3,7 +3,7 @@ title: Archived Plans
 status: current
 owner: project
 scope: completed-or-superseded-plans
-last_reviewed: 2026-12-18
+last_reviewed: 2026-12-19
 ---
 
 # Archived Plans
@@ -14,8 +14,8 @@ last_reviewed: 2026-12-18
 
 ## v0.8.2 之后（版本未定）
 
-- 进展记录的触发、划批与串行生成队列：按原文计量与停顿、积量和明确截止把连续整轮划成范围，Lab 回放用同一套划分；话题命名与写进展各自派生请求参数，输出截断按写作失败报告；感知检查指定的话题并把范围一次交给短期记忆，短期记忆按话题冻结范围、依次写成，写不成时有限重试并保留已安排的范围：2026-12-18，PR #293（合入 `dev/memory-redesign`）；删除前最后一版在该 PR 的提交 `152a6b64`；[短期记忆](../../architecture/short-term-memory.md#43-写进展记录)、[Patchouli](../../patchouli/README.md#36-感知与短期记忆划出范围依次写成)、[感知](../../patchouli/perception.md#4-进展的划批原文计量与单话题检查)
-- 短期记忆库与独立运行时：删除已断线的旧短期存储与加工链路，旧话题日志的读取移到 Lab；进展以条目为单位保存在独立的 SQLite 短期库，按 Workspace、话题与编号定位，按指定整轮范围接续写成、用上一条的末轮核对原文；短期记忆按配置装配，开库失败只让写作以存储不可用拒绝，话题照常运行；Patchouli 启动失败与正常停止共用关闭流程：2026-12-18，PR #292（合入 `dev/memory-redesign`）；删除前最后一版在该 PR 的提交 `2c88a6fd`；[短期记忆](../../architecture/short-term-memory.md#43-写进展记录)、[MemoryLibrary 与存储层](../../patchouli/memory-library.md#11-短期进展条目)、[Patchouli](../../patchouli/README.md#36-感知与短期记忆划出范围依次写成)
+- 新感知系统的建立：感知按周期发现话题时间线上新增的交互，按原文积量与停顿划出整轮范围，整批交给短期记忆；短期记忆按话题依次写成、跨话题轮转，失败按原范围有限再试，重启后按短期库末条找回缺口；话题索引保存每轮的估算 token 数，可按范围只取计量；Lab 回放与线上共用同一套划分规则：2026-12-19，PR #294（合入 `dev/memory-redesign`）；删除前最后一版在该 PR 的提交 `e1c7dfc3`；[感知](../../patchouli/perception.md#4-发现新增交互与划出进展范围)、[短期记忆](../../architecture/short-term-memory.md#43-写进展记录)、[MemoryLibrary 与存储层](../../patchouli/memory-library.md#16-话题时间线独立保存的交互原文)
+- 短期记忆库与独立运行时：删除已断线的旧短期存储与加工链路，旧话题日志的读取移到 Lab；进展以条目为单位保存在独立的 SQLite 短期库，按 Workspace、话题与编号定位，按指定整轮范围接续写成、用上一条的末轮核对原文；短期记忆按配置装配，开库失败只让写作以存储不可用拒绝，话题照常运行；Patchouli 启动失败与正常停止共用关闭流程：2026-12-18，PR #292（合入 `dev/memory-redesign`）；删除前最后一版在该 PR 的提交 `2c88a6fd`；[短期记忆](../../architecture/short-term-memory.md#43-写进展记录)、[MemoryLibrary 与存储层](../../patchouli/memory-library.md#11-短期进展条目)、[Patchouli](../../patchouli/README.md#36-短期记忆按范围写进展)
 - 话题系统：读取契约的收束与增量发现：话题系统只回答交互归属、话题概况与指定范围的原文，局部话题路由收束为六项；前台两项公开读取由概况与按位置回读组合，返回值不变；后台可列出建过话题库的 Workspace、取全部概况、从末端接续增量并固定回读；物理话题库改由存储层的话题库管理统一负责：2026-12-18，PR #291（合入 `dev/memory-redesign`）；删除前最后一版在该 PR 的提交 `57ce8279`，主线上的成型版本在 `bd3fc5b4`；[Patchouli](../../patchouli/README.md#35-读取话题概况增量与按位置回读)、[MemoryLibrary 与存储层](../../patchouli/memory-library.md#16-话题时间线独立保存的交互原文)
 - 话题系统：Patchouli 内部系统的组织与话题运行时：话题运行时以一个话题线程执行全部 Workspace 的话题读写，统一管理交接、调用方离开之后的收尾、命名与启停，Patchouli 只调用一次启动与关闭；每个 Workspace 一份话题状态，建库与建题在同一次确认中判断，线上与回放共用同一套确认、查询与接收：2026-12-17，PR #289（合入 `dev/memory-redesign`）；删除前最后一版在提交 `be216a17`；[Patchouli](../../patchouli/README.md#34-话题时间线上的交互归属与话题池)
 - 话题系统：独立接入：Controller 与外部 harness 交回的每一轮直接交给话题系统，经串行的话题线程写进话题时间线，调用方区分交接被拒、等待到期与存储故障，重启后按原交互核对重发；交互提交队列移除，开发分支上中期记忆、记忆加工与预检索断开装配：2026-12-16，PR #288（合入 `dev/memory-redesign`）；删除前最后一版在提交 `7872d52a`；[Patchouli](../../patchouli/README.md#34-话题时间线上的交互归属与话题池)、[Import Bus](../../system/import-bus.md)
@@ -165,3 +165,5 @@ last_reviewed: 2026-12-18
 - v0.7.0 期间删除的 A2 未完成部分、A5、A6、WRX-0 清单与计划 A 协调入口与边界宪章：删除前的最后版本见 commit `dda9d9d`，处置记录见 commit `6add90f` 版本的《Workspace 网络与任务进程架构》Idea 第 5.5 节；
 - 占位计划“话题折叠、Actor 上下文与原始证据统一改造”：2026-10-01 退回 Idea 后删除，删除前的最后版本见 commit `74b5056`，后台部分并入 [Page Folding Raw Evidence](../../ideas/PatchouliPageFoldingRawEvidenceDesign.md)，前台部分并入[长时间运行 Agent 的 Turn 内上下文折叠](../../ideas/long-running-agent-intra-turn-context-folding.md)；
 - 未成型的计划“记忆核心：评测集”：它不对应一个 PR，而是随每次评测增长的评测方法与读数，2026-12-11 改为单独的 Evaluation 目录后删除，删除前主线上的最后版本见 commit `f7b65edb`。评判方式、各层的覆盖与未排期的评测工作并入[记忆评测](../../evaluation/memory-evaluation.md)，每次评测的读数写成同目录的评测记录，外部评测集并入[记忆评测集调研](../../research/memory-evaluation-benchmarks-survey.md)。
+- 《进展记录的时空划批与输入预算》于 2026-12-19 撤销。草稿见 `1b321af0`。划分依据保留在[记忆写入链路](../../ideas/memory-write-side.md#3-时空双维触发)，PR #293 的[离线样本对照](../../ideas/tool-results-in-memory-processing.md#2-整轮与轮内的对照)供后续研究。
+- 《感知重构与短期记忆自动加工》于 2026-12-19 撤销。草稿见 `1b321af0`。[感知的职责](../../ideas/memory-write-side.md#11-感知的职责)与新增交互的发现方式留在 Idea 中一并推演。

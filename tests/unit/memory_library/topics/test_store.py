@@ -13,7 +13,8 @@
 - 元信息成组更新：当前值已等于新值时直接成功、不再写；上次读到的值过期时报告冲突；写成过一次
   更新的话题算已命名，没有写成的不算；
 - 近期话题表随话题池写入，重新打开后按原顺序读回，索引重建时清空，原文不受影响；
-- 读取范围须满足 1 ≤ 首位置 ≤ 末位置 ≤ 当前轮数，话题不存在与话题为空分开报告；
+- 读取范围须满足 1 ≤ 首位置 ≤ 末位置 ≤ 当前轮数，话题不存在与话题为空分开报告；按范围取计量用同样的
+  范围规则，给出各轮的位置、首次接收时间与原文的估算 token 数；
 - 增量从起点那一轮之后算起，起点为空时从第一轮算起，只列出收到交互的话题；建立话题、更新元信息与
   重交都不算新交互，也不移动末端；起点不是本库收下的交互时报告不存在；
 - 同一目录同一时间只能由一个 Store 打开；建库要求目录尚不存在；不打开索引也能从首条建立记录读出
@@ -314,6 +315,23 @@ class TestRead:
             store.read("Y", 1, 1)
         with pytest.raises(ResourceNotFoundError):
             store.read("Z")
+
+    def test_measures_give_each_turn_its_position_receive_time_and_estimate(self, store, clock):
+        for interaction_id, chars in (("I1", 40), ("I2", 400), ("I3", 4000)):
+            clock.now += 10
+            store.append("X", make_interaction(interaction_id, "a" * chars))
+
+        measures = store.read_measures("X", 2, 3)
+
+        # 每轮只有一条 ASCII 用户消息，估算量是字符数的四分之一。
+        assert [(m.position, m.received_at, m.estimated_tokens) for m in measures] == [
+            (2, 120.0, 100),
+            (3, 130.0, 1000),
+        ]
+
+    def test_measure_ranges_outside_the_timeline_are_rejected(self, three_turns):
+        with pytest.raises(ValueError, match="outside the topic"):
+            three_turns.read_measures("X", 2, 4)
 
 
 def _changes(store, after: str | None) -> list[tuple[str, int]]:

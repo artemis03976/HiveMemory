@@ -31,7 +31,7 @@ related_docs:
   - docs/workspace/sessions.md
 related_decisions:
   - docs/architecture/decisions/0002-unique-identities-and-minimal-concurrency.md
-last_reviewed: 2026-12-18
+last_reviewed: 2026-12-19
 ---
 
 # HiveMemory 当前系统架构
@@ -70,7 +70,7 @@ HiveMemory 因而保留了原项目“双系统”的核心思想：热路径负
 - v0.8.0 升级生成核心：记忆类型收敛，Agent Profile 移出中期库、改为全局的 Profile 文件；生成的记忆指向具体的交互轮次与段；话题结算可选 Patchouli 馆长 agent，先看本话题生成的记忆与库中相关记忆，再新建或修订；馆长的修订、主动 UPDATE 与查重提名的合并都以编辑集只改变化的部分；
 - v0.8.1 让短期记忆以话题为载体：话题停下或积够一定的量时写一条进展记录；停下只沉淀、话题留在池中，每个话题一条只追加的日志、跨重启读回；折叠只为读材料的模型服务；agent 经话题句柄读回进展，会话压缩之后只推送句柄；沉淀时馆长按进展记录组成的目录读原文（[短期记忆](./short-term-memory.md)）；
 - v0.8.2 让一轮交互归进正确的话题：话题路由只做选择，新话题收到第一轮交互之后由 Patchouli 命名；路由按上下文独立性判断、单列本会话上一轮所在的话题，候选话题带最后一轮，提示词按前缀缓存排布；交互提交队列只管交互，折叠只为一次性生成服务；后端重启之后上一轮所在的话题由话题日志回答，由另一个会话开出的会话以开始请求开启第一轮（[短期记忆](./short-term-memory.md#5-一轮交互属于哪个话题)、[Gateway 分析](../gateway/analysis.md#3-topic-router只做选择)）；
-- 开发线上的版本（`dev/memory-redesign` 分支上的版本）只运行话题接收与按配置启用的短期记忆，Controller 与 Import Bus 交回的每一轮直接写进话题时间线，进展只按内部显式请求按整轮范围写；中期记忆、记忆生成、话题的沉淀以及预检索的代码保留、不装配（[Patchouli](../patchouli/README.md)）；
+- 开发线上的版本（`dev/memory-redesign` 分支上的版本）只运行话题接收与按配置启用的短期记忆，Controller 与 Import Bus 交回的每一轮直接写进话题时间线；启用短期记忆时，感知周期检查新增的交互、按积量与停顿划出整轮范围，短期记忆依次写成进展；中期记忆、记忆生成、话题的沉淀以及预检索的代码保留、不装配（[Patchouli](../patchouli/README.md)）；
 - Python 包、FastAPI/OpenAPI、health 响应和前端包清单保持同一版本；Git tag 仍是“已经发布”的唯一判断依据。
 
 版本规划与完成度以[路线图](../ROADMAP.md)为准，系统当前由什么组件组成则以本文和代码为准。
@@ -286,7 +286,7 @@ POST /mcp（插件 .mcp.json 声明；请求头带 principal、接入凭据、us
 
 ## 7. 短期记忆：话题是前台与中期之间由 HiveMemory 持有的一环
 
-长上下文的遗忘与注意力衰减是短期记忆的问题。controller 模式下 agent 由 HiveMemory 自己运行，它的上下文由 HiveMemory 构建，记忆系统本身就是对 agent 的上下文管理；plugin 模式下前台上下文属于外部 harness，HiveMemory 只能提供信息。两种模式共有的是话题这一环。交互从会话流进话题，话题记下进展、沉淀进中期，回到话题的 agent 再按句柄把话题的进展读回前台：拉取是基线，会话压缩之后只推送一个指针；话题的归属按需确定，每轮至多一次。整条链、话题的生命周期与跨层不变量见[短期记忆](./short-term-memory.md)。记忆系统重设计开发线上的版本只保留交互进入话题这一段：话题时间线收下原文，话题池维护近期的候选；启用短期记忆时进展按内部显式请求写进独立的短期库，沉淀与按句柄读回都不装配（[Patchouli](../patchouli/README.md)）。
+长上下文的遗忘与注意力衰减是短期记忆的问题。controller 模式下 agent 由 HiveMemory 自己运行，它的上下文由 HiveMemory 构建，记忆系统本身就是对 agent 的上下文管理；plugin 模式下前台上下文属于外部 harness，HiveMemory 只能提供信息。两种模式共有的是话题这一环。交互从会话流进话题，话题记下进展、沉淀进中期，回到话题的 agent 再按句柄把话题的进展读回前台：拉取是基线，会话压缩之后只推送一个指针；话题的归属按需确定，每轮至多一次。整条链、话题的生命周期与跨层不变量见[短期记忆](./short-term-memory.md)。记忆系统重设计开发线上的版本只保留交互进入话题这一段：话题时间线收下原文，话题池维护近期的候选；启用短期记忆时，感知按积量与停顿划出范围，进展依次写进独立的短期库，沉淀与按句柄读回都不装配（[Patchouli](../patchouli/README.md)）。
 
 ## 8. 生命周期顺序与设计理由
 
@@ -345,7 +345,7 @@ Gateway -> Patchouli -> Alice -> Scheduler
 - 主动链路：`src/hivememory/workspace/process/`；
 - Import Bus：`src/hivememory/server/routers/import_bus.py`、`src/hivememory/system/application/import_bus_service.py`、`src/hivememory/system/services/import_bus/`，连接器插件 `integrations/hivememory/`；
 - 话题系统：`src/hivememory/patchouli/services/topics.py`（局部路由背后的话题用例），`src/hivememory/patchouli/topics/` 的 `runtime.py`（话题运行时：话题线程、交接与启停）、`state.py`（各 Workspace 的归属与话题池）、`naming.py`（命名），`src/hivememory/memory_library/topics/`（话题时间线）；
-- 短期记忆：`src/hivememory/patchouli/services/perception.py`（检查话题、划出进展的范围）、`src/hivememory/patchouli/services/short_term.py`（接纳范围、写成进展）、`src/hivememory/patchouli/short_term/runtime.py`（短期运行时：待办、写作者与重试）、`src/hivememory/memory_library/short_term/`（短期库）、`src/hivememory/workspace/resolution/memory.py`（话题句柄的解析）、`src/hivememory/engines/memory_compiler/handlers/topic.py`（话题的渲染）、`integrations/hivememory/connector/claude_code/hooks.py`（压缩之后的注入）；
+- 短期记忆：`src/hivememory/patchouli/services/perception.py`（感知的周期检查与划批）、`src/hivememory/patchouli/services/short_term.py`（接纳与写成一项）、`src/hivememory/patchouli/short_term/runtime.py`（短期运行时：待办、写作的执行者与再试）、`src/hivememory/memory_library/short_term/`（短期库）、`src/hivememory/workspace/resolution/memory.py`（话题句柄的解析）、`src/hivememory/engines/memory_compiler/handlers/topic.py`（话题的渲染）、`integrations/hivememory/connector/claude_code/hooks.py`（压缩之后的注入）；
 - 子系统宿主：`src/hivememory/{gateway,patchouli,alice}/system.py`；
 - 主要测试：`tests/unit/system/`、`tests/unit/gateway/`、`tests/e2e/pipeline/`。
 

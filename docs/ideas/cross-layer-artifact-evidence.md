@@ -21,7 +21,7 @@ related_ideas:
   - docs/ideas/short-term-memory-and-context-compaction.md
   - docs/ideas/tool-results-in-memory-processing.md
   - docs/ideas/memory-read-side.md
-last_reviewed: 2026-12-18
+last_reviewed: 2026-12-19
 ---
 
 # Artifact 如何为各层记忆保存证据

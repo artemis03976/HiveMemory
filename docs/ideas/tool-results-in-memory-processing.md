@@ -6,10 +6,8 @@ owner: patchouli
 scope: tool-results-in-memory-processing
 code_paths:
   - src/hivememory/core/models/interaction.py
-  - src/hivememory/engines/perception/progress_ranges.py
   - src/hivememory/engines/perception/material.py
   - src/hivememory/engines/perception/topic_writer.py
-  - src/hivememory_lab/replay/short_term.py
   - src/hivememory/utils/token_estimator.py
 related_current:
   - docs/VISION.md
@@ -24,7 +22,7 @@ related_ideas:
   - docs/ideas/cross-layer-artifact-evidence.md
   - docs/ideas/memory-compiler-cross-layer-views.md
   - docs/ideas/memory-three-tier-architecture.md
-last_reviewed: 2026-12-18
+last_reviewed: 2026-12-19
 ---
 
 # 工具调用结果在记忆加工中的计量、表达与取用
@@ -49,7 +47,7 @@ last_reviewed: 2026-12-18
 
 从日常样本 `daily-20261125` 的 `topics.jsonl` 中取 239 个有交互且没有跳过轮次的话题，共 1,566 轮、35,553 个事件。样本文件 SHA-256 前缀为 `574184902fd80f37`。以下读数来自离线划分，没有调用模型写正文。token 均按[固定字符规则](../../src/hivememory/utils/token_estimator.py)估算，不能据此推算实际计费量。
 
-固定[整轮划批](../../src/hivememory/engines/perception/progress_ranges.py)规则，只改变每轮的计量口径。轮间停顿超过 1,800 秒，或计入整轮后积量超过 32,768 才形成自然边界。[回放](../../src/hivememory_lab/replay/short_term.py)用样本写入时间模拟接收时间，以末轮接收时刻为观察时刻，不把样本结束当成停顿。另算一次明确要求每个话题整理到末轮的结果。
+整轮对照采用 PR #293（`ffc53d30`）的划分与回放方法。该版本的实现见 `src/hivememory/engines/perception/progress_ranges.py` 和 `src/hivememory_lab/replay/short_term.py`。下表只改变每轮的计量口径。轮间停顿超过 1,800 秒，或计入整轮后积量超过 32,768 才形成自然边界。回放用样本写入时间模拟接收时间，以末轮接收时刻为观察时刻，不把样本结束当成停顿。另算一次明确要求每个话题整理到末轮的结果。
 
 | 计量口径 | 材料总量 | 自然划出的段数 | 其中因积量单轮成段 | 全部整理到末轮的段数 |
 |---|---:|---:|---:|---:|
