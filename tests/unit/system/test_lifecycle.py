@@ -44,6 +44,7 @@ def _build_runtime_with_local_bus():
     runtime.topic_runtime.close = AsyncMock()
     # 短期记忆按停用装配：没有短期运行时，写作路由照常挂载。
     runtime.short_term_runtime = None
+    runtime.short_term_writable = False
     runtime.ensure_storage_ready = AsyncMock()
     runtime.stop_inference_workers = AsyncMock()
     runtime.close_storage = AsyncMock()
@@ -78,6 +79,7 @@ def mock_patchouli():
     runtime.topic_runtime.start = AsyncMock()
     runtime.topic_runtime.close = AsyncMock()
     runtime.short_term_runtime = None
+    runtime.short_term_writable = False
     runtime.ensure_storage_ready = AsyncMock()
     runtime.stop_inference_workers = AsyncMock()
     runtime.close_storage = AsyncMock()

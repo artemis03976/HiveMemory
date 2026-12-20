@@ -83,7 +83,7 @@ async def _instance(
     clock: Callable[[], float] = time.time,
 ) -> AsyncIterator[_Instance]:
     """隔离实例：话题库在 ``root / "topics"``，短期库在 ``root / "short_term.db"``；短期运行时随
-    实例启停，短期路由与消费者按生产的局部路由表装配。另给一个同样装配的短期使魔，直接写成一项。"""
+    实例启停，短期使魔、消费者与短期路由按生产的分工装配，测试也可以直接以这个短期使魔写成一项。"""
     storage = storage_type(root / "short_term.db")
     writer = TopicWriter(
         llm, DEFAULT_LLM_PARAMS, timeout_seconds=60, transcript_config=GenerationTranscriptConfig()
@@ -98,9 +98,8 @@ async def _instance(
             short_term_writer=writer,
             clock=clock,
         ) as topics:
-            familiar = ShortTermFamiliar(
-                runtime=short_term, store=short_term.store, topic_writer=writer, bus=topics.bus
-            )
+            familiar = topics.short_term
+            assert familiar is not None
             yield _Instance(
                 topics=topics, store=short_term.store, storage=storage, familiar=familiar
             )

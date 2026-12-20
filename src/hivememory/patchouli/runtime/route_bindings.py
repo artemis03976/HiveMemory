@@ -1,7 +1,8 @@
 """PatchouliRuntime 的声明式局部路由绑定。
 
-只挂载运行时实际装配了的能力：话题、短期记忆、Agent Profile 的解析与存储可用性。短期记忆的路由在启动
-成功的实例上始终挂载，绑定在开库之后按实际情况选择（:func:`build_short_term_route_bindings`）。
+只挂载运行时实际装配了的能力：话题、短期记忆、Agent Profile 的解析与存储可用性。绑定只选择处理函数并
+完成绑定，不构造使魔、不启动任何任务：装配归运行时，启动顺序归 Patchouli 系统。短期记忆的路由在启动成功
+的实例上始终挂载，绑定在开库之后按实际情况选择（:func:`build_short_term_route_bindings`）。
 中期记忆与记忆生成的绑定保留在 :func:`build_memory_route_bindings`，它们没有装配时不挂载。
 """
 
@@ -14,7 +15,6 @@ from hivememory.core.errors import ResourceUnavailableError
 from hivememory.core.models import AgentProfile, ProgressTask, WorkspaceIdentity
 from hivememory.patchouli.contracts.local_routes import PatchouliLocalRoutes
 from hivememory.patchouli.services.agent_profiles import resolve_agent_profile
-from hivememory.patchouli.services.short_term import ShortTermFamiliar
 
 if TYPE_CHECKING:
     from hivememory.patchouli.runtime.core import PatchouliRuntime
@@ -50,27 +50,16 @@ def build_patchouli_route_bindings(
 
 
 def build_short_term_route_bindings(runtime: PatchouliRuntime) -> tuple[RouteBinding, ...]:
-    """短期记忆两条局部路由的绑定，在短期库的开库结果确定之后、运行中的事件循环里构建。
+    """短期记忆两条局部路由的绑定，在短期库的开库结果确定之后构建。
 
-    依次判断没有装配短期记忆（``short_term_disabled``）、短期库没有打开
-    （``short_term_storage_unavailable``）、没有写作者（``short_term_writer_unavailable``），第一个成立的原因
-    决定两条路由都绑定按这个原因拒绝的函数：不能接纳时不以空结果代替。都可用时才构造短期使魔，把它写成
-    一项的方法交给短期运行时、启动消费者，再绑定它的两个方法。
+    运行时给出不能写的原因时，两条路由都绑定按这个原因拒绝的函数：不能接纳时不以空结果代替。能写时绑定
+    运行时装配的短期使魔的两个方法。
     """
-    short_term = runtime.short_term_runtime
-    if short_term is None:
-        return _rejected_short_term("short_term_disabled")
-    if not short_term.opened:
-        return _rejected_short_term("short_term_storage_unavailable")
-    if runtime.topic_writer is None:
-        return _rejected_short_term("short_term_writer_unavailable")
-    familiar = ShortTermFamiliar(
-        runtime=short_term,
-        store=short_term.store,
-        topic_writer=runtime.topic_writer,
-        bus=runtime.local_bus,
-    )
-    short_term.serve(familiar.write_progress_entry)
+    reason = runtime.short_term_unavailable_reason
+    if reason is not None:
+        return _rejected_short_term(reason)
+    familiar = runtime.short_term
+    assert familiar is not None
     return (
         RouteBinding.of(
             PatchouliLocalRoutes.SHORT_TERM_GET_SCHEDULED_UNTIL, familiar.get_scheduled_until

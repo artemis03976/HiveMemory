@@ -3,6 +3,8 @@
 被测对象：``ShortTermRuntime``。轮转与失败用记录调用的写作方法驱动；关闭的收尾经 ``ShortTermFamiliar``
 的写作驱动，短期库是临时目录中的真实 SQLite，提交与读库处按需加等待点；话题时间线与模型是边界外的替身。
 保护的契约：
+- 消费者只在库已打开、还没开始关闭时启动一次：库没打开、再启动一次或关闭之后启动都以 ``RuntimeError``
+  拒绝，始终只有一个消费者在执行；
 - 一个消费者一次执行一项：各话题按就绪先后轮转，每次取一个话题的首项，同一话题按接纳的先后依次写成；
 - 可以再试的失败：第一次之后等 30 秒、第二次之后等 5 分钟再试，第三次失败后停止自动尝试；等待期间这个
   话题照常接纳新批次，后项始终不越过首项；新任务提前唤醒消费者，没到期的首项不提前执行；到期时消费者
@@ -149,6 +151,25 @@ class _Recorder:
             self.done.set()
         if (task.topic_id, task.first_position) in self._fail:
             raise TimeoutError
+
+
+@pytest.mark.asyncio
+async def test_the_consumer_starts_once_and_only_on_an_open_store(tmp_path):
+    runtime = ShortTermRuntime(SQLiteShortTermStorage(tmp_path / "st.db"))
+    recorder, second = _Recorder(expected=1), _Recorder(expected=1)
+    with pytest.raises(RuntimeError):
+        runtime.serve(recorder.write)
+    await runtime.start()
+    runtime.serve(recorder.write)
+    with pytest.raises(RuntimeError):
+        runtime.serve(second.write)
+    runtime.accept([_task("A", 1, 1)])
+    await asyncio.wait_for(recorder.done.wait(), timeout=5)
+    await runtime.close()
+
+    with pytest.raises(RuntimeError):
+        runtime.serve(recorder.write)
+    assert (recorder.order, second.order) == ([("A", 1)], [])
 
 
 @pytest.mark.asyncio

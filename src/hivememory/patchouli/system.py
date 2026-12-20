@@ -213,19 +213,23 @@ class PatchouliSystem(SubsystemProtocol):
         return scheduler.unregister_owner(self._MAINTENANCE_OWNER)
 
     async def start(self) -> None:
-        """开启话题运行时（根目录留有旧版本的话题日志时失败），再打开短期库，开库结果确定之后挂载局部
-        路由与公共入口，最后注册感知的周期检查。
+        """按顺序启动：开启话题运行时（根目录留有旧版本的话题日志时失败），打开短期库，短期可写时启动
+        短期的消费者，开库结果确定之后挂载局部路由与公共入口，最后注册感知的周期检查。
 
         只有一个失败出口：任一步传出异常或启动被取消时，等自身的 ``stop()`` 按实际取得的资源收尾完成，
-        再传出原异常或取消，调用方无须再调用 ``stop()``。短期运行时已经隔离的开库故障不算失败，短期
-        路由绑定为拒绝；短期可写时挂载路由的同时启动短期的消费者。只有短期可写、给了调度器并且开启了
-        感知扫描时才注册周期检查，不连带注册中期记忆的维护任务。中期记忆没有装配：不开馆、不对账向量
-        索引。
+        再传出原异常或取消，调用方无须再调用 ``stop()``，已经启动的消费者随短期运行时关闭。短期运行时
+        已经隔离的开库故障不算失败，短期路由绑定为拒绝。只有短期可写、给了调度器并且开启了感知扫描时才
+        注册周期检查，不连带注册中期记忆的维护任务。中期记忆没有装配：不开馆、不对账向量索引。
         """
         try:
             await self.runtime.topic_runtime.start()
-            if self.runtime.short_term_runtime is not None:
-                await self.runtime.short_term_runtime.start()
+            short_term = self.runtime.short_term_runtime
+            if short_term is not None:
+                await short_term.start()
+            if self.runtime.short_term_writable:
+                # 可写意味着短期运行时与短期使魔都已装配，库也已打开。
+                assert short_term is not None and self.runtime.short_term is not None
+                short_term.serve(self.runtime.short_term.write_progress_entry)
             if not self.runtime.local_routes_registered:
                 self.runtime.mount_local_routes(self.service)
             self._bridge.mount()

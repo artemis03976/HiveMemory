@@ -15,7 +15,8 @@
   失败、暂停接纳时整批拒绝（``progress_paused``），都以 ``ResourceUnavailableError`` 报告（``resource``
   为 ``short_term``）。检查、整批登记与唤醒消费者之间没有 ``await``，取消只会落在登记之前，不会只登记
   半批；登记之后调用方离开也不撤回。
-- **消费者。** 一个实例一个，一次执行一项。各话题按就绪的先后轮转：取一个可以执行的话题的首项尝试一次，
+- **消费者。** 一个实例一个，由 ``serve`` 在开库成功之后启动一次；再次启动、库没有打开或已经开始关闭时
+  ``serve`` 以 ``RuntimeError`` 拒绝，不会出现第二个消费者，也不会在库关着时启动。一次执行一项。各话题按就绪的先后轮转：取一个可以执行的话题的首项尝试一次，
   然后把这个话题排到最后，新工作因此不必等另一个话题的积压全部写完。确认写成才移除首项，队尾转回库中
   末条时已安排位置不会倒退。没有可以执行的首项时等待唤醒，有等待再试的首项时最多等到最近的到期时刻；
   新任务与关闭都会提前唤醒它，醒来后重新挑选。
@@ -121,7 +122,15 @@ class ShortTermRuntime:
         self._opened = True
 
     def serve(self, write: WriteProgressEntry) -> None:
-        """以 ``write`` 写成每一项，启动唯一的消费者；在运行中的事件循环里、开库成功之后调用一次。"""
+        """以 ``write`` 写成每一项，启动唯一的消费者；须在运行中的事件循环里调用。
+
+        消费者已经启动过、短期库没有打开或已经开始关闭时以 ``RuntimeError`` 拒绝：这些都是启动顺序的
+        错误，拒绝而不忽略，免得留下第二个或关闭时收不回的消费者。
+        """
+        if self._consumer is not None:
+            raise RuntimeError("short-term consumer is already started")
+        if not self._opened or self._closing:
+            raise RuntimeError("short-term consumer needs an open store that is not closing")
         self._write = write
         self._consumer = asyncio.create_task(self._consume(), name="short-term-consumer")
 

@@ -16,7 +16,9 @@ from hivememory.core.models import ProgressEntry, WorkspaceIdentity
 from hivememory.memory_library.short_term import ShortTermMemoryStore
 from hivememory.patchouli.application import InteractionSubmissionService, TopicManagementService
 from hivememory.patchouli.runtime.bus import PatchouliBus
+from hivememory.patchouli.runtime.core import PatchouliRuntime
 from hivememory.patchouli.runtime.route_bindings import build_patchouli_route_bindings
+from hivememory.patchouli.services.short_term import ShortTermFamiliar
 from hivememory.patchouli.services.topics import TopicFamiliar
 from hivememory.patchouli.short_term.runtime import ShortTermRuntime
 from hivememory.patchouli.topics.runtime import TopicRuntime
@@ -37,13 +39,14 @@ class FakeClock:
 
 @dataclass(frozen=True)
 class OpenTopicServices:
-    """经真实本地总线连到话题使魔的两个应用服务，及其背后的话题运行时。"""
+    """经真实本地总线连到话题使魔的两个应用服务，及其背后的话题运行时；短期可写时还有短期使魔。"""
 
     runtime: TopicRuntime
     familiar: TopicFamiliar
     bus: PatchouliBus
     submissions: InteractionSubmissionService
     topics: TopicManagementService
+    short_term: ShortTermFamiliar | None
 
 
 @asynccontextmanager
@@ -60,8 +63,9 @@ async def open_topic_services(
 ) -> AsyncIterator[OpenTopicServices]:
     """开启真实的话题运行时与话题使魔，本地总线按生产的局部路由表挂载（中期记忆不装配）。
 
-    短期记忆写作的绑定与生产一样按 ``short_term_runtime`` 的开库结果与 ``short_term_writer`` 选择，没有
-    给出运行时时按停用绑定；短期运行时的启停由调用方负责，挂载前应已启动。命名用 ``topic_writer``，与
+    与生产相同的分工：这里像 Patchouli 运行时一样装配短期使魔（给了短期运行时与 ``short_term_writer``
+    时），像 Patchouli 系统一样在短期可写时启动消费者，再按不可用原因选择短期路由的绑定；没有给出运行时
+    时按停用绑定。短期运行时的开库与关闭由调用方负责，挂载前应已开库，关闭时消费者随之结束。命名用 ``topic_writer``，与
     短期写作分开给出，只测写作的测试因此不必应付命名的模型调用。``clock`` 给出各轮的首次接收时间。退出时
     同 Patchouli 停止，关闭话题运行时。
     """
@@ -75,13 +79,29 @@ async def open_topic_services(
     )
     familiar = TopicFamiliar(runtime=runtime, runtime_events=runtime_events)
     bus = PatchouliBus()
+    short_term = (
+        None
+        if short_term_runtime is None or short_term_writer is None
+        else ShortTermFamiliar(
+            runtime=short_term_runtime,
+            store=short_term_runtime.store,
+            topic_writer=short_term_writer,
+            bus=bus,
+        )
+    )
     assembled = Mock(
         topics=familiar,
         short_term_runtime=short_term_runtime,
-        topic_writer=short_term_writer,
+        short_term=short_term,
         local_bus=bus,
         mid_term=None,
     )
+    # 不可用原因用生产运行时的同一个判断，替身只提供它读的三项。
+    assembled.short_term_unavailable_reason = PatchouliRuntime.short_term_unavailable_reason.fget(
+        assembled
+    )
+    if assembled.short_term_unavailable_reason is None:
+        short_term_runtime.serve(short_term.write_progress_entry)
     for route, handler in build_patchouli_route_bindings(assembled, Mock()):
         bus.register(route, handler)
     await runtime.start()
@@ -92,6 +112,7 @@ async def open_topic_services(
             bus=bus,
             submissions=InteractionSubmissionService(bus=bus),
             topics=TopicManagementService(bus=bus),
+            short_term=short_term,
         )
     finally:
         await runtime.close()
