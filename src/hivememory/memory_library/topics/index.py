@@ -300,12 +300,17 @@ class TopicIndex:
     def topics_changed_after(self, after_offset: int) -> list[TopicRow]:
         """在原始文件中起始偏移大于 ``after_offset`` 的交互所属的话题，每个话题一行。
 
-        按各话题在这段中最后一轮的先后排列；行中的轮数与末轮接收时间仍取话题当前的末轮。
+        按各话题在这段中最后一轮的先后排列；行中的轮数与末轮接收时间仍取话题当前的末轮。开销与偏移之后
+        的交互数成正比，不随交互索引的总行数增长。
         """
+        # 先单独取出偏移之后的交互再分组：直接在 interactions 上按 topic_id 分组时，查询规划会为了省去
+        # 分组排序改用 (topic_id, position) 索引扫完整张表。MATERIALIZED 让这一步独立选用按偏移的索引；
+        # 辅助索引缺少时退回扫描，结果不变。
         rows = self._connection.execute(
-            f"{_TOPIC_SELECT} JOIN ("
-            "SELECT topic_id, MAX(record_offset) AS last_offset FROM interactions "
-            "WHERE record_offset > ? GROUP BY topic_id"
+            "WITH added AS MATERIALIZED ("
+            "SELECT topic_id, record_offset FROM interactions WHERE record_offset > ?"
+            f") {_TOPIC_SELECT} JOIN ("
+            "SELECT topic_id, MAX(record_offset) AS last_offset FROM added GROUP BY topic_id"
             ") AS changed ON changed.topic_id = t.topic_id ORDER BY changed.last_offset",
             (after_offset,),
         )

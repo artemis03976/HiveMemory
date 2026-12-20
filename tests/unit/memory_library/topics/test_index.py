@@ -7,7 +7,8 @@
 - 话题的轮数与末轮的首次接收时间取自位置最大的一轮，不按接收时间取最大；列出话题按建立记录在
   原始文件中的先后；
 - 某一偏移之后有交互的话题各列一次，不含偏移处的那一轮，按各话题最后一轮在原始文件中的先后排列；
-  最后追加的一轮同样按原始文件的先后取，都不按接收时间。
+  最后追加的一轮同样按原始文件的先后取，都不按接收时间；查询只按偏移范围读取交互，不扫完整张交互
+  索引，开销不随历史长度增长。
 """
 
 from __future__ import annotations
@@ -158,3 +159,31 @@ def test_changes_and_the_end_follow_the_order_records_were_written(tmp_path):
     ]
     assert index.last_interaction_id() == "B3"
     index.close()
+
+
+def test_changes_after_an_offset_do_not_scan_the_whole_interaction_index(tmp_path):
+    """周期检查每次都按偏移查新增交互；查询计划扫完整张交互表时，开销随全部历史增长。"""
+    path = tmp_path / "topics.db"
+    TopicIndex.create(path).close()
+    connection = sqlite3.connect(path, isolation_level=None)
+    index = TopicIndex(connection)
+    with index.transaction():
+        index.add(_topic("A"), 0, 10)
+        index.add(_placed("A", 1, "A1"), 10, 10)
+        index.add(_placed("A", 2, "A2"), 20, 10)
+    statements: list[str] = []
+    connection.set_trace_callback(statements.append)
+    index.topics_changed_after(10)
+    connection.set_trace_callback(None)
+
+    plan = [
+        detail
+        for statement in statements
+        for *_, detail in connection.execute(
+            f"EXPLAIN QUERY PLAN {statement}", [10] * statement.count("?")
+        )
+    ]
+    index.close()
+
+    assert plan
+    assert not [detail for detail in plan if detail.startswith("SCAN interactions")]
