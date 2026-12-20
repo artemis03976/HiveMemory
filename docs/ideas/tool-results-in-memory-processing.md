@@ -11,9 +11,11 @@ code_paths:
   - src/hivememory/utils/token_estimator.py
 related_current:
   - docs/VISION.md
+  - docs/system/import-bus.md
   - docs/patchouli/memory-library.md
   - docs/patchouli/perception.md
 related_ideas:
+  - docs/ideas/topic-system.md
   - docs/ideas/long-running-agent-intra-turn-context-folding.md
   - docs/ideas/short-term-memory-and-context-compaction.md
   - docs/ideas/memory-write-side.md
@@ -22,7 +24,7 @@ related_ideas:
   - docs/ideas/cross-layer-artifact-evidence.md
   - docs/ideas/memory-compiler-cross-layer-views.md
   - docs/ideas/memory-three-tier-architecture.md
-last_reviewed: 2026-12-19
+last_reviewed: 2026-12-20
 ---
 
 # 工具调用结果在记忆加工中的计量、表达与取用
@@ -99,6 +101,16 @@ last_reviewed: 2026-12-19
 - **让省略的部分仍可核对。** 以原交互和事件序号定位同一次调用，需要时再给出该次结果内的片段位置。长日志可以分页展开，页边界不增加事件，也不自动形成进展。原文已经保全时无需按记忆层重复存档，容易失效的外部资料另按[跨层证据保存](./cross-layer-artifact-evidence.md#3-哪些资料值得另外保存候选)判断。
 
 [长 Turn 的有界表示](./long-running-agent-intra-turn-context-folding.md#5-单个超大事件与有界表示)解决单次工作视图的容量。[MemoryCompiler 的跨层表达](./memory-compiler-cross-layer-views.md#4-编译与选材的分工候选)可以研究怎样让不同视图对齐到同一来源。计量规则可以独立验证，无须先统一编译器或新增资料库。
+
+### 4.1 通用执行工具留下了哪些行为线索（候选）
+
+找出“哪一轮真的跑过测试”时，专用工具的名称可能已经给出线索。换成 `Bash` 或 `exec_command`，搜索文件、编写用例与执行测试都可能留下相同的工具名。执行者可以组合命令完成工作，读者却需要更多依据才能辨认其中的操作。
+
+日常实例 2026 年 12 月 13～14 日留存的 5 个话题共 86 轮，1,955 次工具调用中有 477 次 `Bash`、975 次 `exec_command`。这批 `Bash` 调用都有操作说明，`exec_command` 没有。可用线索取决于来源交付了什么，以及[连接器怎样映射命令](../system/import-bus.md#103-轮次的切分与映射)。这些比例只描述这批记录。
+
+其中一轮有 142 次 `Bash` 调用，30 条命令文本包含 `pytest`。有的在编写带 `@pytest.mark` 的用例，有的在搜索标记，还有的运行了 `pytest --collect-only`。名字和次数可供[浏览历史](./topic-system.md#63-从话题概况到一轮原文候选)时定位。命令里出现了什么词、执行者说打算做什么、实际启动了什么、结果证明了什么，各自需要不同的证据。
+
+值得比较的是，先看名称与统计、再按需读原文，和提前提供来源已有的操作说明或命令片段，各能少翻多少轮。固定同一任务，分别用专用工具和通用命令完成，混入只编写用例、只收集用例和执行失败的记录。比较能否找到正确调用、是否把意图当作结论，以及增加的阅读量和敏感参数暴露风险。若额外线索仍不足以区分这些情况，再评估解释命令行为的成本。推断出的用途须能回到原事件核实，不改写原始记录。
 
 ## 5. 各层怎样取用证据（候选）
 
