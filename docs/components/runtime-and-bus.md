@@ -23,7 +23,7 @@ related_docs:
   - docs/patchouli/generation.md
   - docs/governance/reliability/durability-and-recovery.md
   - docs/archive/plans/v0.6.1-local-work-queue-runtime.md
-last_reviewed: 2026-12-16
+last_reviewed: 2026-12-19
 ---
 
 # 运行时机制：总线、调度器与 Work Queue
@@ -102,7 +102,7 @@ jitter_seconds     -> 可选启动抖动
 
 调度器每个 tick 检查已注册任务。默认非重入；上一轮尚未结束且 `skip_if_running` 时，本轮增加 `skip_count` 并推迟下一次执行，不积压无限任务。注册相同 `task_key` 会覆盖旧 callback 并记录 warning，因此 owner/name 必须由业务所有者稳定命名。
 
-当前 System 通过同一调度器承载已经实现的 subsystem maintenance callbacks。Patchouli 的 memory gardening 与 model idle unload 都服务于中期记忆，开发线上的 Patchouli 不装配中期记忆，也不注册它们；写进展记录与沉淀的话题扫描 `perception_scan` 随短期记忆的加工一起不装配（见 [Patchouli](../patchouli/README.md)）。
+当前 System 通过同一调度器承载已经实现的 subsystem maintenance callbacks。Patchouli 的 memory gardening 与 model idle unload 都服务于中期记忆，开发线上的 Patchouli 不装配中期记忆，也不注册它们；它只注册感知的周期检查 `perception_scan`：短期记忆能写并且开启了感知扫描时注册，检查话题新增的交互、划出进展范围交给短期记忆，有话题离开候选的周期以这些话题的标识为结果（见 [Patchouli](../patchouli/README.md#42-维护任务与关闭)）。System 关闭时先停调度器、再停 Patchouli，在途的检查在关闭等待的时限内结束或被取消。
 
 System 自身不注册维护任务：Import Bus 一次请求导入一轮完整记录，不在服务端累积待封口的轮次，因此没有需要定时冲刷的缓冲。
 

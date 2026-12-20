@@ -22,7 +22,7 @@ related_contracts:
 related_docs:
   - docs/workspace/README.md
   - docs/system/import-bus.md
-last_reviewed: 2026-12-18
+last_reviewed: 2026-12-19
 ---
 
 # System 配置与注册表
@@ -42,7 +42,7 @@ last_reviewed: 2026-12-18
 | 区域 | 模块 | 主要内容 | 责任边界 |
 |:---|:---|:---|:---|
 | `system` / `logging` / `i18n` | `config.app` | server 自身的 principal 标识 `server_principal_id`、预设 Agent 写入标记的路径 `preset_agent_profiles_marker`（默认 `.hivememory/preset_agent_profiles_seeded`，相对工作目录）、插件服务记下各 harness 安装版本的文件 `plugin_install_record`（默认 `.hivememory/plugin_installs.json`，相对工作目录）、是否代为安装插件 `plugin_installation_enabled`（默认关闭，只有桌面安装版以环境变量打开）；日志级别、格式、控制台与文件输出及 WebSocket 日志广播（第 4 节）；默认语言 | System / 全局文本解析 |
-| `scheduler` / `runtime_events` | `config.runtime` | tick、关闭等待，话题扫描（`perception_scan`，写进展记录与沉淀）、lifecycle GC 与推理模型空闲卸载任务的开关与间隔；事件 ring buffer 与订阅队列大小 | 共享运行时设施 |
+| `scheduler` / `runtime_events` | `config.runtime` | tick、关闭等待，感知的周期检查（`perception_scan`，发现话题新增的交互、划出进展范围）、lifecycle GC 与推理模型空闲卸载任务的开关与间隔；事件 ring buffer 与订阅队列大小 | 共享运行时设施 |
 | `shared` | `config.shared` | 默认 embedding 模型 | 共享模型能力 |
 | `gateway` | `config.gateway` | 模型选择与生成参数（`llm`）、interceptor、commands、workflow、topic router、query analysis | Gateway |
 | `import_bus` | `config.import_bus` | 导入请求体上限、等待一轮写进话题时间线的时限 | System Import Bus |
@@ -53,7 +53,7 @@ last_reviewed: 2026-12-18
 
 访问登记不在 `HiveMemoryConfig` 中，见下文“访问登记文件”。System 只直接拥有顶层设施、接入登记和 Import Bus 配置；Gateway 的 workflow timeout、Patchouli 的 retrieval 和 Alice 的 MTP 权限仍由各自所有者解释。当前没有用于创建、切换或复制 Workspace 的配置项；默认 `main_workspace` 由入口按用户身份解析，Workspace 资源边界和 AssetStore 生命周期见 [Workspace](../workspace/README.md)。
 
-开发线上的 Patchouli 只装配话题系统、按配置启用的短期记忆与 Agent Profile 存储，中期记忆与记忆加工的装配代码保留、不调用（[Patchouli](../patchouli/README.md)）。`patchouli` 段中实际起作用的只有：`perception.topic_dir`（话题时间线的根目录）、`perception.max_resident_topics`（每个 Workspace 话题池的容量）、`short_term.enabled` 与 `short_term.db_path`（短期记忆的开关与短期库）、为话题命名与写进展的 `llm`（配置了模型才命名、写进展）与 `perception.engine.summary_writer.summary_timeout_seconds`（每次命名或写一条进展的时限，选 `simple` 时为 60 秒）、`generation.transcript.max_result_chars`（命名与写进展材料中单条工具结果的上限），以及 `agent_profiles.root_dir`。其余各项，包括 `storage`、`record_store`、`retrieval`、`generation` 的其他项、`lifecycle`、`artifacts`、`shutdown`、`perception` 中沉淀、进展记录与折叠的各项，以及 `shared.embedding`，照常加载、校验与保存，但没有使用方；Patchouli 也不向调度器注册维护任务，`scheduler.tasks` 中话题扫描、lifecycle GC 与模型空闲卸载的开关与周期都不起作用。下文对这些配置的说明是它们所属机制的语义。
+开发线上的 Patchouli 只装配话题系统、按配置启用的短期记忆与 Agent Profile 存储，中期记忆与记忆加工的装配代码保留、不调用（[Patchouli](../patchouli/README.md)）。`patchouli` 段中实际起作用的只有：`perception.topic_dir`（话题时间线的根目录）、`perception.max_resident_topics`（每个 Workspace 话题池的容量）、`short_term.enabled` 与 `short_term.db_path`（短期记忆的开关与短期库）、`perception.progress_record_after_seconds` 与 `perception.progress_record_after_tokens`（感知划分进展范围的停顿与积量阈值）、为话题命名与写进展的 `llm`（配置了模型才命名、写进展）与 `perception.engine.summary_writer.summary_timeout_seconds`（每次命名或写一条进展的时限，选 `simple` 时为 60 秒）、`generation.transcript.max_result_chars`（命名与写进展材料中单条工具结果的上限），以及 `agent_profiles.root_dir`。其余各项，包括 `storage`、`record_store`、`retrieval`、`generation` 的其他项、`lifecycle`、`artifacts`、`shutdown`、`perception` 中沉淀与折叠的各项，以及 `shared.embedding`，照常加载、校验与保存，但没有使用方。Patchouli 只向调度器注册感知的周期检查，`scheduler.tasks` 中只有 `enable_perception_scan` 与 `perception_scan_interval_seconds` 起作用，lifecycle GC 与模型空闲卸载的开关与周期都不起作用。下文对这些配置的说明是它们所属机制的语义。
 
 主动写入的背景是话题的进展记录，加上交互记录中最近 N 轮的原文，不读折叠摘要；N 由 `patchouli.generation.active_recent_blocks` 控制，默认 5、最小 0，不含当前轮。该项与 `patchouli.perception.engine.fold_retain_recent_blocks` 的折叠保留轮数独立，见[Patchouli 生成](../patchouli/generation.md)。
 
@@ -67,7 +67,11 @@ last_reviewed: 2026-12-18
 
 折叠摘要的写法由 `patchouli.perception.engine.summary_writer` 决定：`type: llm`（随附配置）用 `patchouli.llm` 的模型写，`type: simple`（代码缺省）的折叠摘要只有标题与代码从原文取出的部分。话题的命名与写进展不看这一项，只看 `patchouli.llm` 有没有配置模型，两者共用一个话题写作者。`llm` 时另有 `summary_timeout_seconds`（默认 60，大于 0），是每次写折叠摘要的时限，也是话题写作者每次命名或写一条进展的时限，选 `simple` 时写作者的时限取同样的 60 秒；超时与提供商失败一样，这一次的折叠摘要只写代码取出的部分。`engine.fold_token_threshold` 与 `engine.fold_retain_recent_blocks` 是一次性生成沉淀时材料的上限与折叠时保留原文的轮数：冻结材料中最后一次折叠之后的原文超过阈值时，在生成队列执行沉淀任务时先折叠再生成；馆长沉淀与记忆提取关闭时不折叠。阈值要小于 `patchouli.llm` 模型的上下文窗口，启动时不校验。一次写摘要计入沉淀任务的时限（`patchouli.generation.queue_timeout_seconds`），这一项决定一次折叠最多占用多久。随仓库发布的 `configs/config.yaml` 不写 `summary_timeout_seconds`，按默认值运行，语义见[短期记忆](../architecture/short-term-memory.md#44-折叠)。
 
-话题停下多久按驻留话题的访问时间计（接收交互、为写入或读当前话题预先确定话题，以及启动读回，都会刷新它），沉淀与写进展记录两个阈值都看它：话题停下 `patchouli.perception.settle_after_seconds`（代码缺省与随附配置都是 3600）秒之后，把上次沉淀之后的新交互交给记忆生成，话题仍留在话题池；停下 `progress_record_after_seconds`（默认 1800，大于 0，随附配置 1800）秒之后，有还没整理的交互时写一条进展记录，这个阈值比沉淀的短，沉淀时通常已经写过一条。话题一直不停时，两件事也按积了多少触发：进展记录写到的位置之后各轮写入时估算的 token 之和超过 `progress_record_after_tokens`（代码缺省 8192，随附配置 32768）时写一条，已完成与在途的沉淀中较远的那个位置之后超过 `settle_after_tokens`（代码缺省 16384，随附配置 65536）时沉淀，两个键都要求大于 0；停下与积量满足一个就触发。两个按量的键与折叠阈值之间没有大小要求，加载时不校验；写进展记录的量比沉淀的量小时，沉淀时通常已经写过一条。写一条与命名用同一个模型与时限（`summary_timeout_seconds`），只在 `patchouli.llm` 配置了模型时写。两件事由同一个话题扫描检查：每个话题先看写进展记录、再看沉淀，周期与开关在 `scheduler.tasks.perception_scan_interval_seconds`、`enable_perception_scan`（周期默认 30 秒，默认开启）；关闭时既不写进展记录，也不按停下或积量沉淀。`patchouli.perception.max_resident_topics`（默认 5，随附配置 5）是每个 Workspace 话题池的容量：池满时最久没有访问的话题换出话题池，不沉淀、不退役，它的交互原文仍留在话题时间线上。`patchouli.perception.topic_dir`（默认 `.hivememory/topics`，相对工作目录即数据根）是话题时间线的根目录，每个 Workspace 一个子目录；根目录下直接留有旧版本的话题日志时 Patchouli 拒绝启动。语义见 [Patchouli](../patchouli/README.md#34-话题时间线上的交互归属与话题池)。
+写进展的范围由感知划定，两个阈值都按严格大于判断：相邻两轮首次收到的时间相隔、或末轮到检查时刻相隔超过 `patchouli.perception.progress_record_after_seconds`（默认 1800，大于 0，随附配置 1800）秒时，止住一段；一段按各轮原文的估算累计（工具结果整段计入）超过 `progress_record_after_tokens`（代码缺省 8192，随附配置 32768，大于 0）时止于这一轮，超长的单轮也不切开，所以写一条的输入略多于这个值，它要小于 `patchouli.llm` 模型的上下文窗口。时间按每轮首次收到的时刻计，重交、访问、换出与重启都不重新计时。感知的周期检查由 `scheduler.tasks.perception_scan_interval_seconds`（默认 30 秒）与 `enable_perception_scan`（默认开启）控制，只在短期记忆能写时注册；关闭时不自动发现，短期记忆不产生新任务。`progress_record_after_tokens` 从下一次检查生效，停顿阈值、扫描的开关与周期在重启后生效。写一条与命名用同一个模型与时限（`summary_timeout_seconds`），只在 `patchouli.llm` 配置了模型时写。语义见[感知](../patchouli/perception.md#45-划分规则)。
+
+沉淀没有装配，下面是它所属机制的语义：话题停下多久按驻留话题的访问时间计（接收交互、为写入或读当前话题预先确定话题，以及启动读回，都会刷新它）；话题停下 `patchouli.perception.settle_after_seconds`（代码缺省与随附配置都是 3600）秒之后，把上次沉淀之后的新交互交给记忆生成，话题仍留在话题池；话题一直不停时，已完成与在途的沉淀中较远的那个位置之后超过 `settle_after_tokens`（代码缺省 16384，随附配置 65536，大于 0）时沉淀；停下与积量满足一个就触发。两个按量的键与折叠阈值之间没有大小要求，加载时不校验；写进展的量比沉淀的量小时，沉淀时通常已经写过一条。
+
+`patchouli.perception.max_resident_topics`（默认 5，随附配置 5）是每个 Workspace 话题池的容量：池满时最久没有访问的话题换出话题池，不沉淀、不退役，它的交互原文仍留在话题时间线上。`patchouli.perception.topic_dir`（默认 `.hivememory/topics`，相对工作目录即数据根）是话题时间线的根目录，每个 Workspace 一个子目录；根目录下直接留有旧版本的话题日志时 Patchouli 拒绝启动。语义见 [Patchouli](../patchouli/README.md#34-话题时间线上的交互归属与话题池)。
 
 推理模型的驻留方式按模型配置：`shared.embedding.default` 与 `patchouli.retrieval.reranker` 各有 `residency` 与 `idle_timeout_seconds`。`residency` 取 `resident`（加载后一直驻留到进程结束）或 `idle_unload`（空闲超过时限即卸载，下一次使用时重新加载），两处默认都是 `idle_unload`；`idle_timeout_seconds` 是空闲时限（大于 0），嵌入模型默认 1800 秒、重排模型默认 600 秒。检查周期与开关在 `scheduler.tasks.model_idle_unload_interval_seconds`（默认 60 秒）与 `enable_model_idle_unload`（默认开启）；关闭该任务时模型不卸载。内存充足的机器可以把两处 `residency` 设为 `resident`。语义见 [Patchouli](../patchouli/README.md#41-模型驻留与空闲卸载)。
 
@@ -92,6 +96,8 @@ last_reviewed: 2026-12-18
 升级注意（短期话题配置改名）：`patchouli.perception.idle_timeout_seconds` 改名为 `settle_after_seconds`，`progress_record_pause_seconds` 改名为 `progress_record_after_seconds`；`engine.max_resident_topics` 移到 `patchouli.perception.max_resident_topics`；`engine.relay` 改为 `engine.summary_writer`，去掉它的 `enable` 与中间的 `engine` 一层，`type` 直接写在 `summary_writer` 下；`engine.enable` 删除，感知总是开启。调度器的 `perception_idle_flush_interval_seconds`、`enable_perception_idle_flush` 改名为 `perception_scan_interval_seconds`、`enable_perception_scan`，这个话题扫描同时写进展记录。个人覆盖文件或环境变量中留有旧键时，因未知键启动失败，需要改为新键或删除；随附配置已改。
 
 升级注意（馆长按目录读取）：`librarian.max_steps` 的默认值从 12 改为 50，读回原文也计一步；个人覆盖中写了它的按写的值运行。
+
+升级注意（感知的周期检查）：已启用短期记忆并配置了模型的实例升级后，感知按周期检查话题新增的交互，第一次检查会为全部话题的历史缺口划批并调用模型；想先看规模时，先关闭 `scheduler.tasks.enable_perception_scan`，用 Lab 的短期回放 `plan` 离线核对导出样本的范围。话题索引的格式升到 3，每个 Workspace 的话题库第一次打开时从原始记录重建，话题池从空开始。运行环境的 SQLite 要在 3.35 及以上。
 
 升级注意（短期记忆）：新增的 `patchouli.short_term` 段默认关闭，旧配置无需修改即可加载。话题的命名与写进展不再看 `summary_writer.type`，只看 `patchouli.llm`：选 `simple` 且配置了模型的实例升级后会开始调用模型为话题命名。选 `librarian` 时不再要求 `summary_writer.type` 为 `llm`，此前因此加载失败的配置现在可以加载。
 

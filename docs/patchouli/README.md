@@ -22,7 +22,7 @@ related_contracts:
   - docs/architecture/boundaries.md
 related_docs:
   - docs/workspace/README.md
-last_reviewed: 2026-12-18
+last_reviewed: 2026-12-19
 ---
 
 # Patchouli
@@ -42,7 +42,7 @@ Patchouli 不拥有 `WorkspaceAssetStore`；它只随一轮交互收下实际交
 Patchouli 当前拥有：
 
 - 话题系统：话题时间线上的交互归属、话题池与话题命名，任务进程与 Import Bus 交回的每一轮都经它写进话题时间线（第 3.4 节）；
-- 短期记忆：按指定的整轮范围为话题写进展，进展保存在独立的短期库（第 3.6 节）；
+- 短期记忆与感知：感知发现话题新增的交互、按积量与停顿划出整轮范围，短期记忆依次写成进展，保存在独立的短期库（第 3.6 节）；
 - `MemoryAtom` 的中期持久化（SQLite 记录系统为唯一真相，Qdrant 向量索引从它派生）、检索、创建、更新和删除；
 - 中期记忆在活跃与休眠之间的 archive/revive 状态转移；
 - Interaction、Document、Memory Creation 与 Memory Version artifacts；
@@ -246,7 +246,7 @@ RetrievalRequest
 
 其余五项都只在调用方给出的 Workspace 内解析标识。话题的**概况**是话题当前的元信息，加上轮数、末轮的首次接收时间与是否命名过，只查索引。概况有四种范围，由一个参数选择：话题池（最近访问的在前，含空话题）；指定标识的一个话题（池外也可查，不存在时为空）；全部话题（按建立顺序，含空话题，同时交回同一次读取时本库最后追加的一轮作为末端）；以及某一轮之后的**增量**（起点之后收到交互的话题的当前概况与新的末端，一次覆盖起点之后的全部追加，起点不是本库收下的交互时报告不存在；先后与重查的规则见[记忆存储层](./memory-library.md#16-话题时间线独立保存的交互原文)）。参数与范围不符时，例如按标识查却没给标识，或把标识、起点用在别的范围，在交给话题线程之前就拒绝。
 
-**按位置回读**接收一组（话题，首位置，末位置），位置从 1 起、两端都含，一次交给话题线程，按段的顺序、段内位置递增交回整轮原文，保留原始标识、来源会话、参与者、事件序号、结局与附件引用。没有段、倒序、零起点或越过当前末轮时拒绝，话题不存在时报告不存在；任一段失败都不交回部分结果，也不截短或追到最新。
+**按位置回读**接收一组（话题，首位置，末位置），位置从 1 起、两端都含，一次交给话题线程，按段的顺序、段内位置递增交回整轮原文，保留原始标识、来源会话、参与者、事件序号、结局与附件引用。同一次读取也可以只取各轮的计量（位置、首次接收时间与估算 token 数），只读索引、不读原文，感知划分进展范围用它；一次读取只选一种，调用方经一个带重载的调用函数请求，按所选的一种得到确定的结果类型。没有段、倒序、零起点或越过当前末轮时拒绝，话题不存在时报告不存在；任一段失败都不交回部分结果，也不截短或追到最新。
 
 这些查询都是纯读：不确认归属、不算访问、不改变话题池，也不触发命名或建题事件。只确认、还没写成的一轮可以查到归属，但它不在时间线上，既不出现在增量中，也不能作为增量的起点。
 
@@ -265,17 +265,17 @@ RetrievalRequest
 
 ### 3.6 短期记忆：按范围写进展
 
-短期记忆按调用方指定的整轮范围为话题写一条进展，保存在独立的短期库中；何时写、写哪几轮由调用方决定，写作本身见[短期记忆](../architecture/short-term-memory.md#43-写进展记录)第 4.3 节，短期库见[MemoryLibrary](./memory-library.md#11-短期进展条目)第 1.1 节。Patchouli 以三部分提供这项能力：
+短期记忆为话题写进展，保存在独立的短期库中。哪几轮写成一条由感知决定：感知按周期发现话题新增的交互，按积量与停顿划出整轮范围，整批交给短期记忆（[感知](./perception.md#4-发现新增交互与划出进展范围)第 4 节）；短期记忆接纳之后按话题依次写成，失败时按原范围再试（[短期记忆](../architecture/short-term-memory.md#43-写进展记录)第 4.3 节）。短期库见[MemoryLibrary](./memory-library.md#11-短期进展条目)第 1.1 节。Patchouli 以下面几部分提供这项能力：
 
-- **装配**：`patchouli.short_term.enabled` 为真时，运行时为整个实例装配一个短期运行时与它的短期库；停用时不构造它们，也不创建库文件。开关与库路径只在装配时读取，重启后生效。
-- **局部路由**：`short_term.write_progress_entry(topic_id, first_position, last_position, *, belong_to)` 返回已提交的进展条目。启动成功的实例总挂载这条路由，绑定在开库之后选一次：停用、短期库没有打开、没有配置模型时，依次绑定按原因拒绝的函数（`ResourceUnavailableError`，`resource` 为 `short_term`，`reason` 为 `short_term_disabled`、`short_term_storage_unavailable` 或 `short_term_writer_unavailable`），它和真实的写作一样先把倒序的范围报为参数错误，此外不取原文、不调用模型、不写库；都可用时才构造写作使魔（`ShortTermFamiliar`），绑定它的方法。写进展一旦成功返回就承诺条目已经写成，所以不能写时只拒绝，不以空结果代替。其他使魔只经这条路由请求写作，不持有短期运行时或短期库。
-- **短期运行时**：管理短期库的生命周期、同一 Workspace 同一话题上进行中的写作与关闭标记。同一话题已有写作时立即以 `short_term_busy` 拒绝，正在关闭时以 `shutting_down` 拒绝；写作在运行时持有的任务中执行，调用方离开时，还在取原文或等模型的写作随之放弃，已经开始的提交等它完成。
+- **装配**：`patchouli.short_term.enabled` 为真时，运行时为整个实例装配一个短期运行时与它的短期库，配置了模型时再装配短期使魔；停用时不构造它们，也不创建库文件。感知使魔总是装配，只在短期记忆能写时才被周期调用。开关与库路径只在装配时读取，重启后生效。
+- **局部路由**：`short_term.get_scheduled_until(topic_ids, *, belong_to)` 回答各话题的已安排位置，`short_term.submit_progress_tasks(tasks)` 整批接纳一个话题的几项任务，只有感知调用它们。启动成功的实例总挂载这两条路由，绑定在开库之后按不能写的原因选一次：停用、短期库没有打开、没有配置模型时，依次绑定按原因拒绝的函数（`ResourceUnavailableError`，`resource` 为 `short_term`，`reason` 为 `short_term_disabled`、`short_term_storage_unavailable` 或 `short_term_writer_unavailable`），不读库、不排队；都可用时绑定运行时装配好的短期使魔的方法。接纳一旦成功返回就承诺本次运行承担整批任务，所以不能接纳时只拒绝，不以空结果代替。写成一项不挂路由，只由写作的执行者调用。
+- **短期运行时**：管理短期库的生命周期、每个话题的待办、唯一的写作执行者与关闭标记。执行者在开库成功之后由 Patchouli 启动一次，运行时自己拒绝第二次启动、库没打开或已经开始关闭时的启动；它只在关闭时退出，意外结束时记下错误，此后的查询与接纳以 `consumer_stopped` 拒绝。正在关闭时以 `shutting_down` 拒绝，话题停止了自动尝试时以 `progress_paused` 拒绝这个话题的新批次。
 
-启动时短期库打不开（文件不可访问或不是可用的数据库）是唯一被隔离的故障：记下启动错误，写作路由绑定为存储不可用的拒绝，实例与话题系统照常启动；库文件不清空、不改名重建，也不自动重试，修复后重启即可接续。启用短期记忆不装配中期记忆、预检索或话题扫描，存储可用性仍回答不可用。
+启动时短期库打不开（文件不可访问或不是可用的数据库）是唯一被隔离的故障：记下启动错误，两条路由绑定为存储不可用的拒绝，不启动执行者、不注册感知的周期检查，实例与话题系统照常启动；库文件不清空、不改名重建，也不自动重试，修复后重启即可接续。启用短期记忆不装配中期记忆、预检索、沉淀或退役，存储可用性仍回答不可用。
 
 ## 4. 运行、维护与关闭
 
-`PatchouliSystem.start()` 先开启话题运行时（根目录留有旧版本的话题日志时启动失败，第 3.4 节），再打开已装配的短期库，开库结果确定之后挂载 local routes 与公开 bridge（第 3.6 节）。启动只有一个失败出口：任一步出错或启动被取消，都先等自身的停止按实际取得的资源收尾，再传出原来的错误或取消，调用方不必再调用停止；短期库打不开不算失败。开发线上的版本不装配中期记忆：启动时不等 Qdrant、不开馆、不注册维护任务，也不在后台对账向量索引，本节其余关于推理模型的规则都不运行（第 4.3 节）。模型预热是独立能力：服务启动后在各模型的推理线程中依次加载一次，尽早暴露模型文件或配置错误；一个模型预热失败只记录日志，不跳过其他模型，也不阻止子系统启动，失败的模型在下一次使用时重新加载。
+`PatchouliSystem.start()` 协调启动顺序：先开启话题运行时（根目录留有旧版本的话题日志时启动失败，第 3.4 节），再打开已装配的短期库，短期记忆能写时启动它的写作执行者，开库结果确定之后挂载 local routes 与公开 bridge，最后注册感知的周期检查（第 3.6、4.2 节）。装配归运行时，局部路由的绑定只选择可用或拒绝的处理函数，不构造使魔、不启动任务。启动只有一个失败出口：任一步出错或启动被取消，都先等自身的停止按实际取得的资源收尾，再传出原来的错误或取消，调用方不必再调用停止；短期库打不开不算失败。开发线上的版本不装配中期记忆：启动时不等 Qdrant、不开馆、不注册维护任务，也不在后台对账向量索引，本节其余关于推理模型的规则都不运行（第 4.3 节）。模型预热是独立能力：服务启动后在各模型的推理线程中依次加载一次，尽早暴露模型文件或配置错误；一个模型预热失败只记录日志，不跳过其他模型，也不阻止子系统启动，失败的模型在下一次使用时重新加载。
 
 嵌入模型与重排模型各持有一个推理线程（`InferenceWorker`），模型的加载、推理与卸载都在其中执行：同一模型的调用按提交顺序逐个进行，并行推理不会叠加激活内存；推理期间事件循环继续调度其他请求与后台队列。调用方被取消时取消照常传播，尚未开始的推理不再执行，已经开始的推理在线程中跑完后结果被丢弃。onnxruntime 创建推理会话时持有 GIL，模型加载期间事件循环仍会停顿；空闲卸载之后的每次重新加载都会出现一次这样的停顿（实测见第 7 节）。
 
@@ -296,14 +296,14 @@ RetrievalRequest
 
 ### 4.2 维护任务与关闭
 
-Patchouli 保留两个中期记忆维护任务的注册，开发线上的版本启动时不注册它们（第 4.3 节）：
+开发线上的 Patchouli 只注册一个维护任务：短期记忆能写、给了全局维护调度器并且开启了感知扫描（`scheduler.tasks.enable_perception_scan`，默认开）时，注册感知的周期检查 `patchouli.perception_scan`，默认每 30 秒一次，上一轮还没结束时跳过这一周期；有话题离开候选的周期以这些话题的标识为结果（[感知](./perception.md#44-周期检查)第 4.4 节）。两个中期记忆维护任务的注册保留，启动时不注册（第 4.3 节）：
 
 - `memory_gardening`：刷新生命力并归档低生命力中期记忆，返回归档数与耗时；
 - `model_idle_unload`：卸载空闲超过各自时限的 `idle_unload` 模型（第 4.1 节），返回本次卸载的模型名。
 
-返回空列表的周期没有做事，调度器不为它发事件（[运行时机制](../components/runtime-and-bus.md#22-运行结果与事件)第 2.2 节）。调度器只拥有时钟、非重入与停止语义，Lifecycle 与模型服务仍拥有各自的业务规则。话题没有周期扫描：进展只按显式请求写（第 3.6 节），沉淀与退役都不装配。
+返回空列表的周期没有做事，调度器不为它发事件（[运行时机制](../components/runtime-and-bus.md#22-运行结果与事件)第 2.2 节）。调度器只拥有时钟、非重入与停止语义，感知、Lifecycle 与模型服务仍拥有各自的业务规则。沉淀与退役都不装配。
 
-关闭时，系统已经先让任务进程与外部导入收尾。Patchouli 先关闭短期运行时：拒绝新的写作，取消还在取原文或等模型的写作，等已经开始的提交写完，再关闭短期库。随后调用一次话题运行时的关闭：它先处理完已接纳的接收与确认，再取消在途的命名，最后等已交出的操作写完、关闭各话题库；最后 Patchouli 卸载 bridge 与 local routes，顺序与理由见第 3.4 节。停止在独立任务中进行，调用方反复取消也等它做完；组件只启动了一部分、挂载到一半或已经关闭时，各步都安全返回；某一步失败时记下日志、继续其余步骤，最后报告第一个错误。话题随时写进时间线，关闭时不需要保存什么：话题池在每次访问时已经写进近期话题表。
+关闭时，系统已经先让任务进程与外部导入收尾，并先停下全局维护调度器：它在关闭等待的时限内等在途的感知检查结束，到期就取消它，感知的检查在任何一步被取消都不留下需要收拾的状态，所以 Patchouli 注销周期检查时只移除登记。Patchouli 先关闭短期运行时：拒绝新的接纳，取消写作的执行者（还在取原文或等模型的这一项放弃，已经开始的提交写完），丢弃排着的任务，不等再试到期，再关闭短期库。随后调用一次话题运行时的关闭：它先处理完已接纳的接收与确认，再取消在途的命名，最后等已交出的操作写完、关闭各话题库；最后 Patchouli 卸载 bridge 与 local routes，顺序与理由见第 3.4 节。停止在独立任务中进行，调用方反复取消也等它做完；组件只启动了一部分、挂载到一半或已经关闭时，各步都安全返回；某一步失败时记下日志、继续其余步骤，最后报告第一个错误。话题随时写进时间线，关闭时不需要保存什么：话题池在每次访问时已经写进近期话题表。
 
 记忆生成在关闭时保存未执行的工作、在启动时读回继续（[记忆生成](./generation.md#62-提交阶段关闭时保存与启动时继续)），已结束任务的快照写进任务历史。开发线上的版本不装配生成队列，这些都不运行：上次保存的工作与任务历史文件不读回，也不改写，原样留在磁盘上。
 
@@ -314,7 +314,7 @@ Patchouli 保留两个中期记忆维护任务的注册，开发线上的版本�
 装配并运行的：
 
 - **话题系统**（第 3.4、3.5 节）：话题运行时（含话题线程与话题命名）、存储层的话题库管理与话题使魔，以及六条话题局部路由：接收一轮交互、为一轮确认话题、查询交互归属、列出建过话题库的 Workspace、按范围查话题概况、按位置回读原文。
-- **短期记忆**（第 3.6 节，`patchouli.short_term.enabled`，默认关闭）：短期运行时、短期库与写进展的局部路由；停用时这条路由仍然挂载，以停用拒绝。
+- **短期记忆与感知**（第 3.6 节，`patchouli.short_term.enabled`，默认关闭）：短期运行时、短期库、短期使魔与两条局部路由，感知使魔与它的周期检查；停用时两条路由仍然挂载，以停用拒绝，周期检查不注册。
 - **Agent Profile**：Profile 存储由运行时直接持有，Profile 的管理照常；解析直接读 Profile 存储，不经检索使魔（[记忆检索](./retrieval.md#24-agent-profile-解析)）。
 - **存储可用性**：固定回答不可用。任务进程据此在提示词中加入离线提示，Agent 不再发出依赖记忆存储的操作。
 
@@ -322,7 +322,7 @@ Patchouli 保留两个中期记忆维护任务的注册，开发线上的版本�
 
 - **中期记忆**：记录系统、Qdrant 向量索引、嵌入与重排模型，检索、生成与生命周期使魔；开馆与闭馆、向量索引的对账、两个维护任务，以及模型的预热、预取、驻留与卸载。
 - **记忆生成**：生成协调、任务控制，关闭时保存的工作与任务历史（第 4.2 节）。
-- **话题的折叠、沉淀与退役**：感知引擎的折叠、折叠摘要的写作者与触发判断保留在 `engines/perception`；按停下与积量自动写进展、话题扫描、沉淀与退役的编排已经删除，由后续工作重新设计。
+- **话题的折叠、沉淀与退役**：感知引擎的折叠与折叠摘要的写作者保留在 `engines/perception`；上一个基线的话题扫描、沉淀与退役的编排已经删除，由后续工作重新设计。
 
 任务进程的 PREPARE 也不调用预检索，交给 Agent 的输入不带检索到的记忆（[任务进程](../workspace/task-process.md)）。
 
@@ -338,7 +338,7 @@ Patchouli 保留两个中期记忆维护任务的注册，开发线上的版本�
 
 - [MemoryLibrary 与存储层](./memory-library.md)：中期存储、artifact store 与 Agent Profile 的所有权与状态转移，以及不由书库装配、独立保存交互原文的话题时间线；
 - [Artifacts 与来源追踪](./artifacts.md)：原始交互、外源文档、创建记录和版本快照；
-- [感知](./perception.md)：一轮交互的材料渲染、折叠与写作者等感知层算法；话题的进展、生命周期、折叠与读出见[短期记忆](../architecture/short-term-memory.md)，开发线上只装配按范围写进展（第 3.6、4.3 节）；
+- [感知](./perception.md)：一轮交互的材料渲染、折叠与写作者等感知层算法，以及发现新增交互、划出进展范围的周期检查；话题的进展、生命周期、折叠与读出见[短期记忆](../architecture/short-term-memory.md)；
 - [记忆生成](./generation.md)：三种生成模式、控制面/数据面、去重、任务和 PendingAtom settlement；
 - [记忆检索](./retrieval.md)：身份过滤、Dense/Sparse 召回、融合、重排和访问副作用；
 - [记忆生命周期](./lifecycle.md)：生命力、强化事件、gardening、archive 与 revive；
@@ -353,10 +353,10 @@ Patchouli 保留两个中期记忆维护任务的注册，开发线上的版本�
 | 子系统容器与启停 | `src/hivememory/patchouli/system.py` |
 | 引用、检索命中与存储健康门面 | `src/hivememory/patchouli/service.py` |
 | 公开 route/event 桥接 | `src/hivememory/patchouli/runtime/bridge.py` |
-| 内部装配与 local routes | `src/hivememory/patchouli/runtime/core.py`、`route_bindings.py`（`build_patchouli_route_bindings` 为当前挂载的路由，其中短期写作的绑定由 `build_short_term_route_bindings` 在开库之后选择；`build_memory_route_bindings` 为保留、不挂载的中期与生成路由） |
+| 内部装配与 local routes | `src/hivememory/patchouli/runtime/core.py`（`PatchouliRuntime` 装配话题、短期与感知使魔，`short_term_unavailable_reason` 唯一地给出短期不能写的原因）、`route_bindings.py`（`build_patchouli_route_bindings` 为当前挂载的路由，其中短期两条路由的绑定由 `build_short_term_route_bindings` 按这个原因选择；`build_memory_route_bindings` 为保留、不挂载的中期与生成路由） |
 | 公开管理、交互提交与话题准备用例 | `src/hivememory/patchouli/application/` |
 | 内部业务服务 | `src/hivememory/patchouli/services/`、`control/` |
-| 话题的局部路由 | `TOPIC_RECEIVE_INTERACTION`、`TOPIC_PREPARE`、`TOPIC_OF_INTERACTION`、`TOPIC_LIST_WORKSPACES`、`TOPIC_LIST_OVERVIEWS`（范围 `TopicOverviewSelection`：`pool`、`by_id`、`all`、`changed`）、`TOPIC_READ_INTERACTIONS`（`src/hivememory/patchouli/contracts/local_routes.py`） |
+| 话题的局部路由 | `TOPIC_RECEIVE_INTERACTION`、`TOPIC_PREPARE`、`TOPIC_OF_INTERACTION`、`TOPIC_LIST_WORKSPACES`、`TOPIC_LIST_OVERVIEWS`（范围 `TopicOverviewSelection`：`pool`、`by_id`、`all`、`changed`）、`TOPIC_READ_INTERACTIONS`（视图 `TopicInteractionView`：`full`、`measure`，经调用函数 `read_topic_interactions` 请求）（`src/hivememory/patchouli/contracts/local_routes.py`） |
 | 话题使魔（局部路由的实现、建题事件与开始命名） | `TopicFamiliar`（`receive_interaction`、`prepare_topic`、`topic_of_interaction`、`list_workspaces`、`list_topic_overviews`、`read_interactions`；`src/hivememory/patchouli/services/topics.py`）；测试见 [`test_topics.py`](../../tests/unit/patchouli/services/test_topics.py) |
 | 前台的两项公开读取 | `TopicManagementService.list_active_topics`、`get_topic_data`（`src/hivememory/patchouli/application/topic_management_service.py`）；测试见 [`test_topic_management_service.py`](../../tests/unit/patchouli/application/test_topic_management_service.py) 与[真实话题访问链路](../../tests/integration/patchouli/test_topic_access_chain.py) |
 | 话题运行时（话题线程、交接与名额、调用方离开之后的收尾、命名与启停，话题状态还没有库时向存储层要库） | `TopicRuntime`（`run` 查询，`run_detached` 确认与接收，`run_internal` 命名的读写，`list_workspaces`、`start_naming`、`start`、`close`）、`DEFAULT_OPERATION_LIMIT`（256）（`src/hivememory/patchouli/topics/runtime.py`）；测试见 [`test_runtime.py`](../../tests/unit/patchouli/topics/test_runtime.py)。目录、建库、列出与关闭各库由 `TopicStores`（`src/hivememory/memory_library/topics/stores.py`）负责，见[记忆存储层](./memory-library.md#8-参考) |
@@ -365,11 +365,12 @@ Patchouli 保留两个中期记忆维护任务的注册，开发线上的版本�
 | 话题的事件与错误 | `topic.created`（`data.created_by` 为 `prepare` 或 `interaction`）、`topic.named`（`started`、`completed`、`failed`，失败原因 `topic_naming_failed`）；话题线程拒绝交接为 `ResourceUnavailableError`（`resource=topic_thread`，`reason` 为 `capacity_rejected` 或 `shutting_down`）；查概况的参数与范围不符、回读的范围非法为 `ValueError`，增量起点不在本库与回读的话题不存在为 `ResourceNotFoundError`；交互提交把它转为 `InteractionAdmissionUnavailableError`，把等待到期与存储故障转为 `InteractionApplyUnavailableError`（`wait_timeout`、`storage_unavailable`）；旧日志拒绝启动为 `StorageReadError`（`stage=open`，`reason=legacy_topic_logs`） |
 | 话题系统的日志原因码 | `topic_pool_save_failed`、`topic_pool_restore_failed`（近期话题表写不进、读不回）、`topic_naming_failed`、`legacy_topic_logs`；交互提交没能确认写成时 `topic_storage_unavailable` |
 | 话题池容量与话题根目录 | `patchouli.perception.max_resident_topics`（默认 5）、`patchouli.perception.topic_dir`（默认 `.hivememory/topics`）；命名与写进展用 `patchouli.llm` 的模型，没有配置时不命名、不写进展，每次调用的时限取 `patchouli.perception.engine.summary_writer.summary_timeout_seconds`（选 `simple` 时为 60 秒） |
-| 短期记忆的写作入口与局部路由 | `ShortTermFamiliar.write_progress_entry`（`src/hivememory/patchouli/services/short_term.py`），局部路由 `SHORT_TERM_WRITE_PROGRESS_ENTRY`；测试见[短期写作集成测试](../../tests/integration/patchouli/test_short_term_writing.py)与[局部路由绑定](../../tests/unit/patchouli/runtime/test_route_bindings.py) |
-| 短期运行时 | `ShortTermRuntime`（`start`、`run`、`close`、`opened`、`store`；`src/hivememory/patchouli/short_term/runtime.py`）；测试见 [`test_runtime.py`](../../tests/unit/patchouli/short_term/test_runtime.py)。短期库见[记忆存储层](./memory-library.md#8-参考) |
-| 短期记忆的错误与日志原因码 | `ResourceUnavailableError`（`resource=short_term`，`reason` 为 `short_term_disabled`、`short_term_storage_unavailable`、`short_term_writer_unavailable`、`short_term_busy` 或 `shutting_down`）、`TopicConflictError`（`progress_not_contiguous`、`progress_timeline_mismatch`）；日志原因码 `short_term_storage_unavailable`、`progress_timeline_mismatch`，停止时一步收尾失败为 `patchouli_stop_step_failed` |
-| 短期记忆的配置 | `patchouli.short_term.enabled`（默认 `false`）、`patchouli.short_term.db_path`（默认 `.hivememory/short_term.db`） |
-| Patchouli 启停与话题系统的整体验证 | [`test_patchouli_system.py`](../../tests/unit/patchouli/test_patchouli_system.py)（含短期记忆的四种启动结果、启动取消、部分启动与停止中的单步失败） |
+| 感知 | `PerceptionFamiliar`（`scan`、`check_topics`；`src/hivememory/patchouli/services/perception.py`），划分 `MemoryPerceptionEngine.plan_progress_ranges`；测试见 [`test_perception.py`](../../tests/unit/patchouli/services/test_perception.py)。机制与参考见[感知](./perception.md#46-参考)第 4.6 节 |
+| 短期使魔与局部路由 | `ShortTermFamiliar`（`get_scheduled_until`、`submit_progress_tasks`、`write_progress_entry`；`src/hivememory/patchouli/services/short_term.py`），局部路由 `SHORT_TERM_GET_SCHEDULED_UNTIL`、`SHORT_TERM_SUBMIT_PROGRESS_TASKS`；测试见 [`test_short_term.py`](../../tests/unit/patchouli/services/test_short_term.py)、[短期写作集成测试](../../tests/integration/patchouli/test_short_term_writing.py)与[局部路由绑定](../../tests/unit/patchouli/runtime/test_route_bindings.py) |
+| 短期运行时 | `ShortTermRuntime`（`start`、`serve`、`accept`、`scheduled_tail`、`close`、`opened`、`store`，`RETRY_DELAYS`、`ProgressAttemptError`；`src/hivememory/patchouli/short_term/runtime.py`）；测试见 [`test_runtime.py`](../../tests/unit/patchouli/short_term/test_runtime.py)。短期库见[记忆存储层](./memory-library.md#8-参考) |
+| 短期记忆的错误与日志原因码 | `ResourceUnavailableError`（`resource=short_term`，`reason` 为 `short_term_disabled`、`short_term_storage_unavailable`、`short_term_writer_unavailable`、`shutting_down`、`consumer_stopped` 或 `progress_paused`）、`TopicConflictError`（`progress_not_contiguous`、`progress_timeline_mismatch`）；日志原因码 `short_term_storage_unavailable`、`progress_write_failed`、`progress_write_stopped`、`short_term_consumer_stopped`、`progress_timeline_mismatch`，停止时一步收尾失败为 `patchouli_stop_step_failed` |
+| 短期记忆与感知的配置 | `patchouli.short_term.enabled`（默认 `false`）、`patchouli.short_term.db_path`（默认 `.hivememory/short_term.db`）；`patchouli.perception.progress_record_after_seconds`、`progress_record_after_tokens`；`scheduler.tasks.enable_perception_scan`、`perception_scan_interval_seconds` |
+| Patchouli 启停与话题系统的整体验证 | [`test_patchouli_system.py`](../../tests/unit/patchouli/test_patchouli_system.py)（含短期记忆的四种启动结果与周期检查的注册条件、启动之后自己写成进展、启动取消、部分启动与停止中的单步失败） |
 | Agent Profile 解析 | `resolve_agent_profile`（`src/hivememory/patchouli/services/agent_profiles.py`） |
 | 存储协调 | `src/hivememory/memory_library/` |
 | 推理模型服务与驻留 | `src/hivememory/infrastructure/model_service.py`、`inference_worker.py`、`embedding/`、`rerank/` |

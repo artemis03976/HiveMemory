@@ -21,7 +21,7 @@ related_docs:
   - docs/help/deepseek-harness-plugin.md
   - docs/help/codex-plugin.md
   - docs/help/pi-plugin.md
-last_reviewed: 2026-12-18
+last_reviewed: 2026-12-19
 ---
 
 # 安装与启动 HiveMemory
@@ -40,7 +40,7 @@ HiveMemory 当前提供两条明确运行路径：Docker 将前端、后端与 Q
 
 Docker 路径还需要 Docker Engine 与 Compose v2。开发路径需要：
 
-- Python 3.12 或更高版本；
+- Python 3.12 或更高版本，它使用的 SQLite 为 3.35 或更高：`python -c "import sqlite3; print(sqlite3.sqlite_version)"` 可以查看。Windows 上 python.org 的安装包与 uv 管理的 Python 都满足；在较旧的 Linux 发行版上使用链接系统库的 Python 时要先确认；
 - Node.js 20 LTS 或更高版本，以及 npm；
 - 可访问的 Qdrant，本文使用 Docker 单独启动。
 
@@ -253,7 +253,7 @@ Copy-Item scripts\hivememory-dev.env.example .hivememory\dev.env
 
 ### 4.8 记忆系统重设计开发线上的版本
 
-开发线上的版本指 `dev/memory-redesign` 分支上的版本，它只运行话题接收：Controller 的对话与外部 harness 导入的每一轮都写进话题时间线，话题路由、话题池与新话题的命名照常进行。中期记忆、记忆生成、话题的沉淀，以及 Controller 的预检索都没有装配，后端不连接 Qdrant 也能启动。短期记忆可以用 `patchouli.short_term.enabled` 启用（默认关闭），它只在 Patchouli 内部显式请求时按整轮范围写进展，目前没有入口发起这项请求；开发线上的 Patchouli 装配了哪些能力见 [Patchouli](../patchouli/README.md)。主线上的版本不受影响。
+开发线上的版本指 `dev/memory-redesign` 分支上的版本，它只运行话题接收：Controller 的对话与外部 harness 导入的每一轮都写进话题时间线，话题路由、话题池与新话题的命名照常进行。中期记忆、记忆生成、话题的沉淀，以及 Controller 的预检索都没有装配，后端不连接 Qdrant 也能启动。短期记忆可以用 `patchouli.short_term.enabled` 启用（默认关闭）：配置了 `patchouli.llm` 时，感知每 30 秒检查话题新增的交互，按积量与停顿划出整轮范围，由短期记忆依次写成进展，第一次检查会为已有话题的全部历史缺口调用模型（[短期记忆](../architecture/short-term-memory.md#43-写进展记录)）；开发线上的 Patchouli 装配了哪些能力见 [Patchouli](../patchouli/README.md)。主线上的版本不受影响。
 
 **调用时报错的能力**。下面这些能力的代码仍在，但没有装配，调用时返回错误，而不是空结果：
 
@@ -267,6 +267,7 @@ Copy-Item scripts\hivememory-dev.env.example .hivememory\dev.env
 **与日常实例隔离**。
 
 - 日常使用继续运行主线上的版本，不要用开发线上的版本打开日常的数据根。开发实例从空的话题库开始。
+- 开发线上的话题索引格式为 3（每轮多记一个估算 token 数）：已有的开发实例升级后，每个话题库第一次打开时从原始记录重建索引，话题池从空开始；回退到上一个版本时同样重建一次。
 - `.hivememory/topics` 下直接留有旧版本的话题日志（`.jsonl` 文件）时，后端拒绝启动。按第 4.7 节从日常数据根复制数据时，不要复制这个目录。
 - 开发实例与日常实例不能共用连接器的状态目录。连接器在状态目录中按会话记下哪些轮次已经得到确认，一端确认过的轮次不会再交给另一端。让 harness 连开发实例时，除了第 4.7 节的地址与凭据，还要在这个 harness 进程的环境中把 `HIVEMEMORY_CONNECTOR_STATE_DIR` 设为单独的目录，各个 harness 的连接器都读这个变量。
 
