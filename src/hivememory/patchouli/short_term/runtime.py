@@ -11,20 +11,23 @@
 - **待办。** 每个有待办的话题（按 ``(WorkspaceIdentity, topic_id)`` 区分）一列冻结的任务，按接纳的先后
   排列，并记着首项失败的次数与下次可以尝试的单调时刻。首项是下一条要写的进展，末项给出已经安排到的
   位置；一列写空就移除这个话题，已安排位置改由短期库的末条给出。待办只在内存中，关闭时丢弃。
-- **接纳。** 查询队尾与整批登记之前都先检查是否正在关闭（``shutting_down``）；登记时这个话题的首项已经
-  失败、暂停接纳时整批拒绝（``progress_paused``），都以 ``ResourceUnavailableError`` 报告（``resource``
-  为 ``short_term``）。检查、整批登记与唤醒消费者之间没有 ``await``，取消只会落在登记之前，不会只登记
-  半批；登记之后调用方离开也不撤回。
+- **接纳。** 查询队尾与整批登记之前都先检查是否正在关闭（``shutting_down``）、消费者是否已经意外结束
+  （``consumer_stopped``）；登记时这个话题的首项已经失败、暂停接纳时整批拒绝（``progress_paused``），都以
+  ``ResourceUnavailableError`` 报告（``resource`` 为 ``short_term``）。检查、整批登记与唤醒消费者之间
+  没有 ``await``，取消只会落在登记之前，不会只登记半批；登记之后调用方离开也不撤回。
 - **消费者。** 一个实例一个，由 ``serve`` 在开库成功之后启动一次；再次启动、库没有打开或已经开始关闭时
-  ``serve`` 以 ``RuntimeError`` 拒绝，不会出现第二个消费者，也不会在库关着时启动。一次执行一项。各话题按就绪的先后轮转：取一个可以执行的话题的首项尝试一次，
-  然后把这个话题排到最后，新工作因此不必等另一个话题的积压全部写完。确认写成才移除首项，队尾转回库中
+  ``serve`` 以 ``RuntimeError`` 拒绝，不会出现第二个消费者，也不会在库关着时启动。它只在关闭取消它时
+  退出；不在关闭中却结束（循环本身的程序错误）时记下错误日志，之后的接纳与查询队尾都拒绝，不把任务排进
+  没有人执行的队列，也不自动重启。一次执行一项。各话题按就绪的先后轮转：取一个可以执行的话题的首项
+  尝试一次，然后把这个话题排到最后，新工作因此不必等另一个话题的积压全部写完。确认写成才移除首项，队尾转回库中
   末条时已安排位置不会倒退。没有可以执行的首项时等待唤醒，有等待再试的首项时最多等到最近的到期时刻；
   新任务与关闭都会提前唤醒它，醒来后重新挑选。
 - **失败。** 写成一项失败时首项留在原位、失败次数加一，后项不越过它，其他话题照常。写作使魔以
   ``ProgressAttemptError`` 说明失败的环节与能否再试：可以再试时第一次失败后等 30 秒、第二次之后等 5 分钟
-  再试，第三次失败后停止自动尝试；不能再试的失败与意外的程序错误直接停止。等待再试期间这个话题照常
-  接纳新批次；停止自动尝试之后拒绝接纳，停到本次运行结束，重启后由感知按短期库末条重新找回缺口。延迟按
-  单调时钟计。
+  再试，第三次失败后停止自动尝试；不能再试的失败与意外的程序错误直接停止。写作中传出的取消如果不是冲着
+  消费者来的（消费者没有被取消，取消来自写作所等待的依赖），按这一项的意外错误处理，不让消费者退出。
+  等待再试期间这个话题照常接纳新批次；停止自动尝试之后拒绝接纳，停到本次运行结束，重启后由感知按短期库
+  末条重新找回缺口。延迟按单调时钟计。
 - **关闭。** 拒绝新的接纳与查询，取消消费者（已经开始的提交由写作使魔屏蔽取消，提交结束后才传播），不等
   再试到期，丢弃待办，再把关闭交给存储。启动没有记下开库成功时也交给存储：没有打开时直接返回，打开了就等已经交给线程
   的读写结束后释放连接。可以重复关闭。
@@ -133,19 +136,21 @@ class ShortTermRuntime:
             raise RuntimeError("short-term consumer needs an open store that is not closing")
         self._write = write
         self._consumer = asyncio.create_task(self._consume(), name="short-term-consumer")
+        self._consumer.add_done_callback(self._consumer_ended)
 
     def scheduled_tail(self, belong_to: WorkspaceIdentity, topic_id: str) -> int | None:
-        """话题待办的末项覆盖到的末轮；没有待办时为 ``None``。正在关闭时以 ``shutting_down`` 拒绝。"""
-        self._reject_if_closing()
+        """话题待办的末项覆盖到的末轮；没有待办时为 ``None``。正在关闭或消费者已经意外结束时拒绝。"""
+        self._reject_if_unavailable()
         queue = self._queues.get((belong_to, topic_id))
         return None if queue is None else queue.tasks[-1].last_position
 
     def accept(self, tasks: Sequence[ProgressTask]) -> None:
         """把同一话题已经核对过接续的一批任务整批登记到队尾，并唤醒消费者。
 
-        正在关闭或这个话题已经暂停时整批拒绝，不登记任何一项。检查与登记之间没有 ``await``。
+        正在关闭、消费者已经意外结束或这个话题已经暂停时整批拒绝，不登记任何一项。检查与登记之间没有
+        ``await``。
         """
-        self._reject_if_closing()
+        self._reject_if_unavailable()
         key = (tasks[0].belong_to, tasks[0].topic_id)
         queue = self._queues.get(key)
         if queue is not None and queue.paused:
@@ -201,8 +206,14 @@ class ShortTermRuntime:
         task = queue.tasks[0]
         try:
             await self._write(task)
-        except asyncio.CancelledError:
-            raise
+        except asyncio.CancelledError as error:
+            # 只有关闭取消消费者本身时才退出；消费者没有被取消时，取消来自写作所等待的依赖，
+            # 按这一项的意外错误处理，免得一次泄漏的取消停住所有话题。
+            consumer = asyncio.current_task()
+            assert consumer is not None
+            if consumer.cancelling():
+                raise
+            self._failed(queue, task, "unexpected", retriable=False, error=error)
         except ProgressAttemptError as error:
             self._failed(queue, task, error.stage, retriable=error.retriable, error=error)
         except Exception as error:
@@ -222,7 +233,7 @@ class ShortTermRuntime:
         stage: str,
         *,
         retriable: bool,
-        error: Exception,
+        error: BaseException,
     ) -> None:
         """记下首项的一次失败：还能再试时安排下次尝试的时刻，否则停止自动尝试。"""
         queue.failures += 1
@@ -260,10 +271,26 @@ class ShortTermRuntime:
             exc_info=error if stage == "unexpected" else None,
         )
 
-    def _reject_if_closing(self) -> None:
+    def _consumer_ended(self, consumer: asyncio.Task[None]) -> None:
+        """消费者结束时调用：不在关闭中却结束了就记下错误；拒绝由 ``_reject_if_unavailable`` 负责。"""
+        if self._closing:
+            return
+        error = None if consumer.cancelled() else consumer.exception()
+        logger.error(
+            "短期消费者意外结束，本次运行不再写进展，拒绝新的接纳: "
+            "reason=short_term_consumer_stopped, error_class=%s",
+            type(error).__name__ if error is not None else "CancelledError",
+            exc_info=error,
+        )
+
+    def _reject_if_unavailable(self) -> None:
         if self._closing:
             raise ResourceUnavailableError(
                 details={"resource": "short_term", "reason": "shutting_down"}
+            )
+        if self._consumer is not None and self._consumer.done():
+            raise ResourceUnavailableError(
+                details={"resource": "short_term", "reason": "consumer_stopped"}
             )
 
 

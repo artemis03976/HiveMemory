@@ -35,6 +35,7 @@ last_reviewed: 2026-12-19
 - [HiveMemorySystem 启动失败时的收尾](./system-startup-failure-cleanup.md) | 启动中断后，顶层停止流程会跳过已经启动和启动到一半的子系统。
 - [日常实例迁移旧话题日志之后删除 Lab 中的旧日志读取](./legacy-topic-log-reader-removal.md)：解码旧话题日志的代码只为迁移保留在 Lab；
 - [中期生成重新接入时合并两种进展模型](./progress-entry-model-merge.md)：短期库的 `ProgressEntry` 与 `TopicData` 上的 `TopicProgressEntry` 并存；
+- [使魔统一在 _register_services 注册](./patchouli-familiar-registration.md)：话题、感知与短期使魔在构造函数里直接构造，其他使魔在生产中不调用的 `_register_services` 里；
 
 已完成的事项，以及升级为计划、并入计划或删除的事项，登记在 [Archived Todo](../archive/todo/README.md)。
 

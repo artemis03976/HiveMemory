@@ -9,8 +9,10 @@
 - 可以再试的失败：第一次之后等 30 秒、第二次之后等 5 分钟再试，第三次失败后停止自动尝试；等待期间这个
   话题照常接纳新批次，后项始终不越过首项；新任务提前唤醒消费者，没到期的首项不提前执行；到期时消费者
   不靠新任务也会醒来再试；
-- 不能再试的失败与意外的程序错误一次就停止自动尝试；停止之后首项留下，队尾照样给出已安排位置，这个
-  话题的新批次以 ``progress_paused`` 整批拒绝；其他话题照常执行；
+- 不能再试的失败与意外的程序错误一次就停止自动尝试，写作中传出、却不是冲着消费者来的取消也一样；停止
+  之后首项留下，队尾照样给出已安排位置，这个话题的新批次以 ``progress_paused`` 整批拒绝；其他话题照常
+  执行，消费者不因此退出；
+- 消费者不在关闭中却结束时记下错误日志，之后接纳与查询队尾都以 ``consumer_stopped`` 拒绝；
 - 等待再试时关闭，不等到期；
 - 关闭之后接纳与查询队尾都以 ``shutting_down`` 拒绝；
 - 消费者正在读库时关闭：留在线程中的那次读取在可用的连接上完成，之后才关库；
@@ -20,6 +22,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import sqlite3
 import threading
 import time
@@ -216,7 +219,7 @@ async def test_a_failed_task_pauses_its_topic_while_other_topics_go_on(tmp_path)
 class _Attempts:
     """记下每次尝试的话题、首轮与可控时钟的读数；``failing`` 中的话题前 ``times`` 次尝试以给出的错误失败。"""
 
-    def __init__(self, clock, failing: dict[str, Exception], times: int = 99) -> None:
+    def __init__(self, clock, failing: dict[str, BaseException], times: int = 99) -> None:
         self.made: list[tuple[str, int, float]] = []
         self._clock = clock
         self._failing = failing
@@ -267,8 +270,12 @@ async def test_retriable_failures_wait_30_seconds_then_5_minutes_then_stop(tmp_p
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "error",
-    [ProgressAttemptError("generation", retriable=False), RuntimeError("程序错误")],
-    ids=["not-retriable", "unexpected"],
+    [
+        ProgressAttemptError("generation", retriable=False),
+        RuntimeError("程序错误"),
+        asyncio.CancelledError(),
+    ],
+    ids=["not-retriable", "unexpected", "leaked-cancellation"],
 )
 async def test_a_failure_that_cannot_be_retried_stops_at_once(tmp_path, error):
     clock = FakeClock()
@@ -291,6 +298,40 @@ async def test_a_failure_that_cannot_be_retried_stops_at_once(tmp_path, error):
     assert len(attempts.of("A")) == 1
     assert tail == 1
     assert paused.value.details["reason"] == "progress_paused"
+
+
+@pytest.mark.asyncio
+async def test_a_consumer_that_ends_outside_close_is_reported_and_rejects_new_work(
+    tmp_path, caplog
+):
+    def broken_clock() -> float:
+        raise RuntimeError("时钟坏了")
+
+    runtime = ShortTermRuntime(SQLiteShortTermStorage(tmp_path / "st.db"), clock=broken_clock)
+    await runtime.start()
+    recorder = _Recorder(expected=1)
+    try:
+        with caplog.at_level(logging.ERROR, logger=runtime_module.__name__):
+            runtime.serve(recorder.write)
+            await _until(
+                lambda: any(
+                    "reason=short_term_consumer_stopped" in record.getMessage()
+                    for record in caplog.records
+                )
+            )
+        with pytest.raises(ResourceUnavailableError) as accepting:
+            runtime.accept([_task("A", 1, 1)])
+        with pytest.raises(ResourceUnavailableError) as asking:
+            runtime.scheduled_tail(_WORKSPACE, "A")
+    finally:
+        await runtime.close()
+
+    assert (
+        accepting.value.details
+        == asking.value.details
+        == {"resource": "short_term", "reason": "consumer_stopped"}
+    )
+    assert recorder.order == []
 
 
 @pytest.mark.asyncio
