@@ -30,9 +30,11 @@ _MCP_TEXT_ZH = {
     "read_description": (
         "按 alias 读取 HiveMemory 记忆的全文，alias 来自 memory_search 的结果，"
         "或 memory_write、memory_update 返回的句柄。\n"
-        "也可以读 topic: 开头的话题句柄：topic:current 读这个会话这一轮所在的话题；"
-        "topic:<id> 读话题的进展记录索引，topic:<id>#n 读第 n 条的全文与它覆盖的原文，"
-        "这两种句柄来自读到的索引或系统注入的指针。\n"
+        "也可以读 topic: 开头的话题目标：topic:current 打开这个会话这一轮所在的话题；"
+        "topic:<id> 打开话题，看概况与最近几轮的节选；topic:<id>#browse:<首轮>-<末轮> "
+        "浏览这几轮的节选；topic:<id>#raw:<首轮>-<末轮> 展开这几轮的原文，"
+        "topic:<id>#raw:<轮号>:e<事件序号> 只读一轮中的一个事件；只看一轮时写一个轮号。话题句柄来自读到的结果或系统注入的指针，话题结果中给出可以直接读取的"
+        "目标。\n"
         "结果按请求顺序给出；找不到的 alias 列在末尾，全部找不到时返回错误。"
         "读到的内容同样是带日期的历史证据，引用前先核实。"
     ),
@@ -53,7 +55,7 @@ _MCP_TEXT_ZH = {
     ),
     "turn_description": "当前一轮的标识与上文，由 HiveMemory 插件在调用前自动填写；不要自行填写",
     "query_description": "用自然语言描述要找的内容",
-    "aliases_description": "要读取的记忆 alias 或话题句柄；topic:current 是这个会话这一轮所在的话题",
+    "aliases_description": "要读取的记忆 alias 或话题目标；topic:current 是这个会话这一轮所在的话题",
     "write_content_description": "要保存的完整正文",
     "title_description": "正式记忆沿用的标题：具体、可检索，带项目或组件名",
     "reason_description": "为什么值得保存",
@@ -106,10 +108,14 @@ _MCP_TEXT_EN = {
     "read_description": (
         "Read the full text of HiveMemory memories by alias. Aliases come from memory_search "
         "results, or are handles returned by memory_write or memory_update.\n"
-        "Topic handles starting with topic: can be read too: topic:current reads the topic this "
-        "turn of the session belongs to; topic:<id> reads a topic's progress record index and "
-        "topic:<id>#n reads the full text of entry n and the original turns it covers, and these "
-        "two come from an index you read or a pointer the system injects.\n"
+        "Topic targets starting with topic: can be read too: topic:current opens the topic this "
+        "turn of the session belongs to; topic:<id> opens a topic, showing its overview and "
+        "excerpts of the latest turns; topic:<id>#browse:<first>-<last> browses excerpts of "
+        "those turns; topic:<id>#raw:<first>-<last> expands the original text of those turns, "
+        "and topic:<id>#raw:<turn>:e<event> reads one event of a turn; write a single turn "
+        "number for one turn. Topic handles come from results "
+        "you read or a pointer the system injects, and topic results give targets you can read "
+        "directly.\n"
         "Results follow the requested order; aliases that are not found are listed at the end, and "
         "an error is returned when none is found. What you read is also dated historical evidence; "
         "verify it before relying on it."
@@ -141,7 +147,7 @@ _MCP_TEXT_EN = {
     ),
     "query_description": "What to find, described in natural language",
     "aliases_description": (
-        "Aliases of the memories or topic handles to read; topic:current is the topic this turn "
+        "Aliases of the memories or topic targets to read; topic:current is the topic this turn "
         "of the session belongs to"
     ),
     "write_content_description": "The complete text to keep",

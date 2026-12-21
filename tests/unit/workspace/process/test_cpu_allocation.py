@@ -344,7 +344,7 @@ async def test_cpu_allocation_resolves_profile_via_public_route_and_fills_manife
     assert manifest.topic_id == "topic-1"
     assert manifest.language == "zh"
     assert manifest.instructions == (
-        "[系统通知] 记忆存储当前离线。依赖记忆存储的操作将失败。"
+        "[系统通知] 记忆存储当前离线。检索、读取与写入记忆的操作将失败，已知的话题仍可以读取。"
         "请使用已有上下文继续对话。\n\n### 角色设定 ###\n\nallocated-persona"
     )
     assert manifest.turn_context == ""

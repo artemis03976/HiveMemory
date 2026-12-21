@@ -1,10 +1,10 @@
 """话题测试的装配与辅助：可控时钟，按生产的局部路由表装配话题运行时、话题使魔与短期记忆的
-``open_topic_services``（它交出经本地总线调用它们的应用服务），以及等短期记忆写成到某一轮的
-``wait_for_progress``。"""
+``open_topic_services``（它交出经本地总线调用它们的应用服务），等短期记忆写成到某一轮的
+``wait_for_progress``，以及构造一次话题读取结果的 ``make_topic_reading``。"""
 
 import asyncio
 import time
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -12,7 +12,16 @@ from typing import Any
 from unittest.mock import Mock
 
 from hivememory.components.events.publisher import RuntimeEventPublisher
-from hivememory.core.models import ProgressEntry, WorkspaceIdentity
+from hivememory.core.models import (
+    Interaction,
+    ProgressEntry,
+    Topic,
+    TopicInteraction,
+    TopicOverview,
+    TopicReading,
+    TopicReadTarget,
+    WorkspaceIdentity,
+)
 from hivememory.memory_library.short_term import ShortTermMemoryStore
 from hivememory.patchouli.application import InteractionSubmissionService, TopicManagementService
 from hivememory.patchouli.runtime.bus import PatchouliBus
@@ -135,4 +144,52 @@ async def wait_for_progress(
             await asyncio.sleep(0.01)
 
 
-__all__ = ["FakeClock", "OpenTopicServices", "open_topic_services", "wait_for_progress"]
+def make_topic_reading(
+    *,
+    workspace_identity: WorkspaceIdentity,
+    topic_id: str = "topic-1",
+    title: str = "话题",
+    summary: str = "",
+    interactions: Sequence[Interaction] = (),
+    first_position: int = 1,
+    count: int | None = None,
+    browse: tuple[int, int] | None = None,
+) -> TopicReading:
+    """一次话题读取的结果：``interactions`` 从 ``first_position`` 起依次排在时间线上。
+
+    ``count`` 是取材时话题的轮数，缺省为最后一轮的位置；``browse`` 给出浏览的首末轮，缺省为打开。
+    """
+    last_position = first_position + len(interactions) - 1
+    target = (
+        TopicReadTarget(topic_id=topic_id, mode="open")
+        if browse is None
+        else TopicReadTarget(topic_id=topic_id, mode="browse", first=browse[0], last=browse[1])
+    )
+    overview = TopicOverview(
+        topic=Topic(
+            topic_id=topic_id,
+            workspace_identity=workspace_identity,
+            created_at=1.0,
+            topic_title=title,
+            topic_summary=summary,
+        ),
+        interaction_count=last_position if count is None else count,
+        last_received_at=None,
+        named=True,
+    )
+    placed = tuple(
+        TopicInteraction(
+            topic_id=topic_id, position=position, received_at=float(position), interaction=turn
+        )
+        for position, turn in enumerate(interactions, start=first_position)
+    )
+    return TopicReading(target=target, overview=overview, interactions=placed)
+
+
+__all__ = [
+    "FakeClock",
+    "OpenTopicServices",
+    "make_topic_reading",
+    "open_topic_services",
+    "wait_for_progress",
+]

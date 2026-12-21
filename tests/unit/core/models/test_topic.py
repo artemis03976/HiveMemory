@@ -9,7 +9,8 @@
 - 判空看是否接收过交互：全部折叠之后仍不为空；
 - 快照带进展记录还没有覆盖到的交互中最近至多 3 轮的节选，取自交互记录（被折叠的轮次也算），
   用户消息与回复各截到固定长度，回复从最后一条助手正文开始往前取；
-- 话题句柄的格式化与解析互逆，不合语法的句柄解析不出话题；
+- 话题读取目标（打开、浏览、整轮原文与单个事件）的格式化与解析互逆，单轮范围写成一个轮号，事件
+  序号按原值可以是 0；旧的进展条目句柄单独识别，其余不合写法的目标不猜测含义；
 - 时间线上的话题建立时标题为“新建话题”，摘要是初始请求合并空白后的节选，没有请求时为空。
 """
 
@@ -21,16 +22,19 @@ from hivememory.core.models import (
     TopicData,
     TopicFold,
     TopicProgressEntry,
+    TopicReadTarget,
     TopicTurnExcerpt,
     TurnEvent,
-    format_topic_handle,
-    parse_topic_handle,
+    format_topic_target,
+    parse_topic_target,
     topic_fold_summary,
 )
 from hivememory.core.models.topic import TURN_EXCERPT_MAX_CHARS
 from hivememory.i18n import get_truncation_marker
 from tests.helpers.sessions import make_logical_block
 from tests.helpers.workspace import make_identity_scope
+
+_TOPIC_ID = "6f1c2d3e-0a1b-4c5d-8e9f-001122334455"
 
 
 def _topic(interactions=(), folds=(), progress_record=()) -> TopicData:
@@ -192,33 +196,71 @@ class TestSnapshotTurnExcerpts:
         )
 
 
-class TestTopicHandle:
-    @pytest.mark.parametrize("entry_number", [None, 1, 12])
-    def test_parse_reverses_format(self, entry_number):
-        topic_id = "6f1c2d3e-0a1b-4c5d-8e9f-001122334455"
-
-        handle = format_topic_handle(topic_id, entry_number)
-
-        assert parse_topic_handle(handle) == (topic_id, entry_number)
-
+class TestTopicReadTarget:
     @pytest.mark.parametrize(
-        "handle",
+        "target",
         [
-            "topic:",
-            "topic:t1#",
-            "topic:t1#0",
-            "topic:t1#2a",
-            "topic:t1#2#3",
-            "topic:t 1",
-            "fact_x",
-            "topic:current",
-            "topic:current#1",
+            TopicReadTarget(topic_id=_TOPIC_ID, mode="open"),
+            TopicReadTarget(topic_id=_TOPIC_ID, mode="browse", first=21, last=25),
+            TopicReadTarget(topic_id=_TOPIC_ID, mode="browse", first=24, last=24),
+            TopicReadTarget(topic_id=_TOPIC_ID, mode="raw", first=24, last=24),
+            TopicReadTarget(topic_id=_TOPIC_ID, mode="raw", first=23, last=25),
+            TopicReadTarget(topic_id=_TOPIC_ID, mode="raw", first=24, last=24, event=0),
+            TopicReadTarget(topic_id=_TOPIC_ID, mode="raw", first=24, last=24, event=7),
+        ],
+        ids=[
+            "open",
+            "browse-range",
+            "browse-one-turn",
+            "raw-turn",
+            "raw-range",
+            "raw-event-0",
+            "raw-event",
         ],
     )
-    def test_malformed_handles_are_not_parsed(self, handle):
-        """没有话题 id、条目序号不是正整数、带空白、不是话题句柄，或是当前话题的句柄（不论带不带
-        条目序号）时解析不出话题。"""
-        assert parse_topic_handle(handle) is None
+    def test_parse_reverses_format(self, target):
+        assert parse_topic_target(format_topic_target(target)) == target
+
+    def test_a_one_turn_range_is_written_as_a_single_turn(self):
+        target = TopicReadTarget(topic_id="t1", mode="browse", first=24, last=24)
+
+        assert format_topic_target(target) == "topic:t1#browse:24"
+        assert parse_topic_target("topic:t1#browse:24-24") == target
+        assert parse_topic_target("topic:t1#raw:24-24:e7") == TopicReadTarget(
+            topic_id="t1", mode="raw", first=24, last=24, event=7
+        )
+
+    def test_an_old_progress_entry_handle_is_recognised_apart_from_malformed_targets(self):
+        """旧的进展条目句柄单独给出原因，不把条目序号当作轮号。"""
+        assert parse_topic_target("topic:t1#3") == "progress_entry"
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "topic:",
+            "topic:t1#browse:25-21",
+            "topic:t1#browse:0-3",
+            "topic:t1#browse:03",
+            "topic:t1#Browse:3",
+            "topic:t1#browse: 3",
+            "topic:t1#browse:3-",
+            "topic:t1#turn:24",
+            "topic:t1#browse:24:e7",
+            "topic:t1#raw:23-25:e7",
+            "topic:t1#raw:24:e07",
+            "topic:t1#raw:24:E7",
+            "topic:t1#raw:24:e",
+            "topic:t1#0",
+            "topic:t 1",
+            "topic:current",
+            "topic:current#browse:1-5",
+            "fact_x",
+        ],
+    )
+    def test_malformed_targets_are_rejected_without_guessing(self, text):
+        """倒置或从 0 起的范围、前导零、大小写不符、带空白、未知读法、浏览或跨轮范围中指定事件、
+        不是话题目标，或是当前话题（不论带不带后缀）时都是写法不对。"""
+        assert parse_topic_target(text) == "malformed"
 
 
 class TestTopicCreate:

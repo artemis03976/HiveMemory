@@ -30,7 +30,8 @@ from hivememory.core.models import (
     IdentityScope,
     MemoryAtom,
     StoredAgentProfile,
-    TopicData,
+    TopicReading,
+    TopicReadTarget,
 )
 from hivememory.core.protocol.models import RetrievalRequest
 from hivememory.patchouli.contracts import PatchouliRoutes
@@ -75,9 +76,11 @@ class BusCanonicalReadBackend:
             request,
         )
 
-    async def get_topic(self, topic_id: str, *, scope: IdentityScope) -> TopicData | None:
+    async def read_topic_history(
+        self, target: TopicReadTarget, *, scope: IdentityScope
+    ) -> TopicReading | None:
         return await self._request(
-            PatchouliRoutes.TOPIC_GET_DATA, identity_scope=scope, topic_id=topic_id
+            PatchouliRoutes.TOPIC_READ_HISTORY, identity_scope=scope, target=target
         )
 
     async def get_agent_profile(self, agent_alias: str | None) -> AgentProfile:

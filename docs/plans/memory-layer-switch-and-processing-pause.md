@@ -11,7 +11,7 @@ code_paths:
   - src/hivememory/workspace/resolution/memory.py
   - src/hivememory/system/application/readiness_service.py
   - src/hivememory/prompts/compilation.py
-last_reviewed: 2026-12-17
+last_reviewed: 2026-12-20
 ---
 
 # 记忆层的开关与记忆加工的暂停
@@ -20,7 +20,7 @@ last_reviewed: 2026-12-17
 
 按 2026-12-17 的开发分支提交 `58bcd0ad` 核对，[运行时](../../src/hivememory/patchouli/runtime/core.py)未装配中期与生成，[局部路由](../../src/hivememory/patchouli/runtime/route_bindings.py)也未挂载这些能力。调用方遇到未注册的路由，没有相应的启停配置和统一说明。
 
-一层关闭时，用到它的地方分散在各处：[任务进程](../../src/hivememory/workspace/process/runner.py)要解析 Profile、读取存储可用性、做预检索；[提示词](../../src/hivememory/prompts/compilation.py)按存储可用性注入离线提示；[就绪检查](../../src/hivememory/system/application/readiness_service.py)等待推理模型；[actor API](../../src/hivememory/workspace/capability/actor/memory.py) 的写入与更新、[引用解析](../../src/hivememory/workspace/resolution/memory.py)的话题句柄，以及管理页的记忆、任务与沉淀操作，都依赖中期或记忆加工。逐个调用方补判断会让开关散落各处，也会让新接入的链路跟着变复杂。
+一层关闭时，受影响的调用方各有需求。[任务进程](../../src/hivememory/workspace/process/runner.py)和[提示词](../../src/hivememory/prompts/compilation.py)要判断预检索和离线提示，[就绪检查](../../src/hivememory/system/application/readiness_service.py)要判断是否等待推理模型。[actor API](../../src/hivememory/workspace/capability/actor/memory.py) 的写入与更新和管理页的沉淀操作依赖记忆加工，[引用解析](../../src/hivememory/workspace/resolution/memory.py)面对的原始交互、进展和中期记忆却可能分别可读。逐个调用方补判断会让开关散落各处，也会让新接入的链路跟着变复杂。
 
 完成后，使用者能以配置关闭中期记忆或暂停记忆加工，各入口明确说明哪些操作还能用，恢复后能接续已接纳的工作。
 
@@ -30,7 +30,7 @@ last_reviewed: 2026-12-17
 
 - **候选：中期记忆的启用配置。** 新增 `patchouli.mid_term_enabled`，默认 `true`，只决定是否装配中期记忆。关闭时不创建记录库、Qdrant 客户端、索引、嵌入与重排模型，不启动预热、对账与维护；Profile、会话、附件、路由与命名仍可用，Profile 解析不依赖检索使魔。组合根把同一个启用值交给 Patchouli 与任务进程，关闭时任务进程不预检索；单次请求的 `enable_memory_retrieval` 只能进一步关闭预检索。“启用”是配置，存储可用性是运行时健康，两者分开表达。
 - **候选：关闭的能力明确拒绝。** 中期访问经授权后以 `ResourceUnavailableError`（`mid_term_disabled`）拒绝，不返回空库或零命中。没有装配的能力在局部路由上统一由一个拒绝处理器回应，应用服务不判断配置。错误投影为关闭中期、暂停生成与暂停进展分别放行安全原因，并附说明。
-- **候选：暂停写入时调用方能看到什么。** WRITE 与 UPDATE 在授权之后、解析基础记忆、派发话题、意图登记、缓存失效与任务提交之前，以 `memory_generation_disabled` 拒绝，不返回 ACK、pending alias 或任务标识，未经授权仍返回原拒绝。MCP 与 MTP 说明本实例暂停生成，工具说明与 Agent 提示同步，不引导模型立即重试。话题句柄按短期资料的实际可读性处理，核实不了的写入句柄在逐项解析中标为暂不可读。普通记忆照常交付，没有可交付项时整次不可用。任务管理、手动沉淀与丢弃明确不可用，不改动原文。
+- **候选做法是暂停写入后继续交付可读的资料。** WRITE 与 UPDATE 在授权之后、解析基础记忆、派发话题、意图登记、缓存失效与任务提交之前，以 `memory_generation_disabled` 拒绝，不返回 ACK、pending alias 或任务标识，未经授权仍返回原拒绝。MCP 与 MTP 说明本实例暂停生成，工具说明与 Agent 提示同步，不引导模型立即重试。话题原文与短期进展分别按权限和实际可读性处理。即使短期停用，仍能核对获准查阅的原文。核实不了的写入句柄在逐项解析中标为暂不可读。普通记忆照常交付，没有可交付项时整次不可用。任务管理、手动沉淀与丢弃明确不可用，不改动原文。
 - **候选：已接纳的工作留在原处。** 暂停期间不读回、不保存、不清理写入意图登记、待生成工作、任务历史与拒绝文件，重复启停后字节不变。旧的写入句柄无法核实时提示暂不可读，不伪造已结算或已过期；正式 alias 的解析优先于按句柄前缀判断。暂停期间新增的原文不记为已经处理。
 
 ## 阻塞问题

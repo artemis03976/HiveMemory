@@ -6,7 +6,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
-from hivememory.core.models import TopicData
+from hivememory.core.models import TopicReading
 from hivememory.engines.memory_compiler.models import (
     CompiledMemoryArtifact,
     MemoryEnvelopeTarget,
@@ -45,10 +45,9 @@ class MemoryUnitIR(BaseModel):
     content: MemoryContentIR
     status: MemoryStatusIR
     metadata: dict[str, Any] = {}
-    # 话题句柄的读取：读到的话题与句柄中的条目序号（读索引时为空）。索引与条目的内容都由
-    # 话题的交互记录与进展记录派生，渲染时直接从话题取，不另投影一份。
-    topic: TopicData | None = None
-    topic_entry: int | None = None
+    # 话题读取目标的结果：目标、取材时的概况与取回的整轮交互。节选与导航都在渲染时从交互派生，
+    # 不另投影一份。
+    topic: TopicReading | None = None
 
 
 class MemorySectionIR(BaseModel):

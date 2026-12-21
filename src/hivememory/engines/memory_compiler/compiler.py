@@ -16,6 +16,8 @@ from hivememory.engines.memory_compiler.builders import (
 )
 from hivememory.engines.memory_compiler.envelopes import compile_envelope_from_ir
 from hivememory.engines.memory_compiler.handlers import compile_unit_from_ir
+from hivememory.engines.memory_compiler.handlers.common import build_artifact
+from hivememory.engines.memory_compiler.handlers.topic import render_topic_reads
 from hivememory.engines.memory_compiler.ir import MemoryBundleIR, MemorySectionIR, MemoryUnitIR
 from hivememory.engines.memory_compiler.models import (
     CompiledMemory,
@@ -146,11 +148,22 @@ class MemoryCompiler:
         """
         单记忆编译处理管线。
 
-        负责将 MemoryUnitIR 编译为 Agent 可读文本。
+        负责将 MemoryUnitIR 编译为 Agent 可读文本。话题只编译为读取结果，同一次编译中的话题
+        单元一起渲染，共用一份篇幅，按原位置放回；其余单元逐个编译。
         """
-        if len(unit_irs) == 1:
-            return compile_unit_from_ir(unit_irs[0], target, options)
-        return [compile_unit_from_ir(unit_ir, target, options) for unit_ir in unit_irs]
+        readings = [unit.topic for unit in unit_irs if unit.topic is not None]
+        if readings and target is not MemoryCompileTarget.READ_RESULT:
+            raise ValueError(f"Topic readings compile only to READ_RESULT, not {target!r}.")
+        topic_texts = iter(render_topic_reads(readings, options.language))
+        compiled = [
+            (
+                build_artifact(unit, target, next(topic_texts), options)
+                if unit.topic is not None
+                else compile_unit_from_ir(unit, target, options)
+            )
+            for unit in unit_irs
+        ]
+        return compiled[0] if len(compiled) == 1 else compiled
 
     def _handle_envelope_target(
         self,
@@ -227,13 +240,13 @@ class MemoryCompiler:
     def _build_unit_irs(
         self, source, options: MemoryCompileOptions
     ) -> tuple[list[MemoryUnitIR], MemoryCompileOptions]:
+        """建立各单元；单个源可以从解析结果补上请求别名，列表源各项共用调用方给出的选项。
+
+        列表中每项的请求别名已经写在各自的单元里（重定向的原名、终态句柄）；把某一项的别名补进
+        共用的选项，会让它落到后面各项上。
+        """
         if isinstance(source, list):
-            units: list[MemoryUnitIR] = []
-            effective_options = options
-            for item in source:
-                unit, effective_options = self._build_unit_ir(item, effective_options)
-                units.append(unit)
-            return units, effective_options
+            return [self._build_unit_ir(item, options)[0] for item in source], options
 
         unit, effective_options = self._build_unit_ir(source, options)
         return [unit], effective_options
@@ -285,6 +298,31 @@ def readable_source(
         return result if result.atom is not None else None
     if result.kind == "atom":
         return result.atom
-    if result.kind in {"topic", "discarded", "failed", "expired"}:
+    if result.kind == "topic":
+        return result if result.topic is not None else None
+    if result.kind in {"discarded", "failed", "expired"}:
         return result
     return None
+
+
+def compile_read_results(
+    compiler: MemoryCompiler, results: Sequence[ReferenceResolution]
+) -> tuple[list[str], list[int]]:
+    """READ 的交付：按请求顺序一起编译可读的结果，交回各段文本与未解析项在请求中的位置。
+
+    MTP READ 与 MCP 的读取工具共用。可读性按 ``readable_source`` 判断；同一次读取中的话题结果
+    共用一份篇幅，放不下而没有交付的话题项不占一段。未解析项怎样提示由调用方按自己的协议决定。
+    """
+    sources: list[PendingAtom | ReferenceResolution | MemoryAtom] = []
+    unresolved: list[int] = []
+    for index, result in enumerate(results):
+        source = readable_source(result)
+        if source is None:
+            unresolved.append(index)
+        else:
+            sources.append(source)
+    if not sources:
+        return [], unresolved
+    compiled = compiler.compile(sources, MemoryCompileTarget.READ_RESULT)
+    artifacts = compiled if isinstance(compiled, list) else [compiled]
+    return [artifact.text for artifact in artifacts if artifact.text], unresolved

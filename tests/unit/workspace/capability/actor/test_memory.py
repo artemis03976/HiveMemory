@@ -1,4 +1,5 @@
-"""actor Memory 能力入口的读取授权与引用、读当前话题时确定话题、检索命中副作用测试。"""
+"""actor Memory 能力入口的读取授权与引用、读当前话题时确定话题、RUN 与 UPDATE 不读话题、检索命中
+副作用测试。"""
 
 from uuid import uuid4
 
@@ -7,6 +8,7 @@ import pytest_asyncio
 
 from hivememory.components.bus.global_bus import GlobalSystemBus
 from hivememory.core.access import WorkspaceOperation
+from hivememory.core.errors import ResourceNotFoundError
 from hivememory.core.models import (
     ActorIdentity,
     IndexLayer,
@@ -23,6 +25,7 @@ from hivememory.workspace.contracts import (
     ResolveReferencesRequest,
     ResolveRunTargetRequest,
     RetrieveRequest,
+    SubmitUpdateIntentRequest,
 )
 from tests.helpers.memory import make_memory_metadata
 from tests.helpers.workspace import (
@@ -366,3 +369,57 @@ class TestCurrentTopicRead:
             )
 
         assert reader.requests == []
+
+
+class TestTopicTargetsOutsideRead:
+    """话题只能由 READ 读取：RUN 与 UPDATE 授权之后识别话题目标，不进入读取视图。"""
+
+    @pytest_asyncio.fixture
+    async def actor(self):
+        composition = make_access_composition(
+            [make_actor_access_record(owner_user_id="u1", agent_id="test_agent")]
+        )
+        actor = await composition.authenticate(agent_id="test_agent", user_id="u1")
+        return composition, actor
+
+    def _service(self, composition, reader) -> ActorMemoryService:
+        return ActorMemoryService(
+            global_bus=GlobalSystemBus(),
+            operation_authorizer=composition.authorizer,
+            memory_reader=reader,
+            threads=composition.threads,
+        )
+
+    @pytest.mark.asyncio
+    async def test_run_target_that_is_a_topic_is_answered_without_reading_it(self, actor):
+        """RUN 的话题目标只交回不带话题的 ``topic`` 结果，供运行时说明话题不能运行。"""
+        composition, working_actor = actor
+        reader = _RecordingReader()
+
+        result = await self._service(composition, reader).resolve_run_target(
+            ResolveRunTargetRequest(alias="topic:t1#browse:1-5"), actor=working_actor
+        )
+
+        assert (result.kind, result.requested_alias, result.topic) == (
+            "topic",
+            "topic:t1#browse:1-5",
+            None,
+        )
+        assert reader.requests == []
+
+    @pytest.mark.asyncio
+    async def test_update_based_on_a_topic_is_not_found_without_reading_or_placing(self, actor):
+        """话题不能作为更新的基础：按基础不存在拒绝，不读话题，也不为这一轮确定话题。"""
+        composition, working_actor = actor
+        reader = _RecordingReader()
+        dispatch_topic = _CountingDispatchTopic()
+
+        with pytest.raises(ResourceNotFoundError):
+            await self._service(composition, reader).submit_update_intent(
+                SubmitUpdateIntentRequest(base_alias="topic:t1", instruction="改一改"),
+                actor=working_actor,
+                dispatch_topic=dispatch_topic,
+            )
+
+        assert reader.requests == []
+        assert dispatch_topic.calls == 0

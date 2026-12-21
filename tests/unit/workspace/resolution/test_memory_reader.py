@@ -2,9 +2,10 @@
 
 被测对象：L1 命中不回源且逐次授权、L2 冷读受 Workspace 代次守护（代次变化
 拒绝旧值回填与成功返回）、归属纵深防御、不写负缓存、alias 批读的顺序与
-去重、语义检索的协作预热，以及关闭语义；话题句柄按形态分派到话题读取，读不到为
-已过期、条目越界与不合语法为 not_found。backing 以内存替身实现（被测单元边界之外的
-Patchouli），按 backing 契约只返回当前 Actor 可读的原子与 scope 的 Workspace 中的话题。
+去重、语义检索的协作预热，以及关闭语义；话题读取目标按形态分派到话题读取，读不到为
+已过期，写法不对、旧的进展条目句柄与不在话题中的轮次或事件为 not_found，只有打开允许没有
+材料的空话题。backing 以内存替身实现（被测单元边界之外的 Patchouli），按 backing 契约只返回当前
+Actor 可读的原子与 scope 的 Workspace 中的话题。
 
 resolver 与 backing 位于授权点以下：只流动
 授权点组装的可信 ``IdentityScope``，不接收工作 actor。
@@ -27,7 +28,9 @@ from hivememory.core.models import (
     PayloadLayer,
     PendingAtomResolution,
     PendingAtomSettlement,
-    TopicData,
+    TopicReading,
+    TopicReadTarget,
+    TurnEvent,
     UpdateFocus,
     WorkspaceIdentity,
     WriteFocus,
@@ -38,7 +41,8 @@ from hivememory.workspace.cache.epoch import WorkspaceEpochs
 from hivememory.workspace.resolution.guard import ColdReadGuard
 from hivememory.workspace.resolution.memory import MemoryReader
 from tests.helpers.memory import make_memory_metadata
-from tests.helpers.sessions import make_topic_data
+from tests.helpers.sessions import make_interaction
+from tests.helpers.topics import make_topic_reading
 from tests.helpers.workspace import make_identity_scope, make_write_intent_registry
 
 A1 = make_identity_scope(user_id="u1", agent_id="a1")
@@ -79,7 +83,8 @@ class _FakeBacking:
 
     def __init__(self) -> None:
         self.atoms: dict[tuple[WorkspaceIdentity, UUID], MemoryAtom] = {}
-        self.topics: dict[str, TopicData] = {}
+        self.topic_readings: dict[TopicReadTarget, TopicReading] = {}
+        self.topic_reads: list[TopicReadTarget] = []
         self.search_results: list[MemoryAtom] = []
         self.calls = 0
         self.on_fetch: Callable[[], None] | None = None
@@ -123,11 +128,16 @@ class _FakeBacking:
         self._fetched()
         return results
 
-    async def get_topic(self, topic_id, *, scope):
-        topic = self.topics.get(topic_id)
-        if topic is None or topic.workspace_identity != scope.workspace_identity:
+    def add_reading(self, reading: TopicReading) -> TopicReading:
+        self.topic_readings[reading.target] = reading
+        return reading
+
+    async def read_topic_history(self, target, *, scope):
+        self.topic_reads.append(target)
+        reading = self.topic_readings.get(target)
+        if reading is None or reading.overview.topic.workspace_identity != scope.workspace_identity:
             return None
-        return topic
+        return reading
 
     async def get_agent_profile(self, agent_alias):  # pragma: no cover
         raise AssertionError("alias resolver 不读取 Profile")
@@ -540,42 +550,81 @@ async def test_update_intent_on_readable_base_stays_visible_to_other_actors():
 
 
 @pytest.mark.asyncio
-async def test_topic_handles_resolve_to_topics_in_request_order_beside_memories():
-    """话题句柄按形态分派：读索引、读条目各得到话题与条目序号，与记忆混在一次请求里时保持顺序。"""
+async def test_topic_targets_resolve_to_readings_in_request_order_beside_memories():
+    """话题读取目标按形态分派：打开与浏览各得到 backing 读到的话题历史，与记忆混在一次请求里时
+    保持顺序，前后空白不影响分派。"""
     backing = _FakeBacking()
     backing.store(_atom("fact_x"))
-    backing.topics["t1"] = make_topic_data(
-        workspace_identity=MAIN, topic_id="t1", turns=[("q1", "a1")], progress=[("进展", 1)]
+    turns = [make_interaction("i1"), make_interaction("i2")]
+    opened = backing.add_reading(
+        make_topic_reading(workspace_identity=MAIN, topic_id="t1", interactions=turns)
     )
-    resolver, _, _ = _resolver(backing)
-
-    results = await resolver.resolve_references(["topic:t1#1", "fact_x", " topic:t1 "], scope=A2)
-
-    assert [(r.kind, r.topic_entry) for r in results] == [
-        ("topic", 1),
-        ("atom", None),
-        ("topic", None),
-    ]
-    assert [r.topic.topic_id for r in results if r.topic is not None] == ["t1", "t1"]
-
-
-@pytest.mark.asyncio
-async def test_unreadable_topics_are_expired_and_bad_handles_not_found():
-    """话题读不到时（不在话题池、属于别的 Workspace）按已过期交付；条目序号越界与不合语法的句柄
-    是 not_found。以 topic: 开头的引用不查正式记忆，即使存量记忆占用了这个 alias。"""
-    backing = _FakeBacking()
-    backing.store(_atom("topic:legacy"))
-    backing.topics["t1"] = make_topic_data(
-        workspace_identity=MAIN, topic_id="t1", turns=[("q1", "a1")], progress=[("进展", 1)]
-    )
-    backing.topics["foreign"] = make_topic_data(
-        workspace_identity=make_identity_scope(workspace_id="other_workspace").workspace_identity,
-        topic_id="foreign",
+    browsed = backing.add_reading(
+        make_topic_reading(
+            workspace_identity=MAIN, topic_id="t1", interactions=turns[:1], browse=(1, 1)
+        )
     )
     resolver, _, _ = _resolver(backing)
 
     results = await resolver.resolve_references(
-        ["topic:gone", "topic:foreign", "topic:t1#2", "topic:t1#0", "topic:legacy"], scope=A2
+        ["topic:t1#browse:1", "fact_x", " topic:t1 "], scope=A2
+    )
+
+    assert [(r.kind, r.requested_alias) for r in results] == [
+        ("topic", "topic:t1#browse:1"),
+        ("atom", "fact_x"),
+        ("topic", " topic:t1 "),
+    ]
+    assert [results[0].topic, results[2].topic] == [browsed, opened]
+
+
+@pytest.mark.asyncio
+async def test_only_opening_reads_a_topic_without_material():
+    """空话题可以打开；浏览的轮次或单读的事件不在话题中时 backing 只交回概况，按未命中交付。"""
+    backing = _FakeBacking()
+    empty = backing.add_reading(make_topic_reading(workspace_identity=MAIN, topic_id="empty"))
+    backing.add_reading(
+        make_topic_reading(workspace_identity=MAIN, topic_id="t1", count=4, browse=(5, 6))
+    )
+    event_target = TopicReadTarget(topic_id="t1", mode="raw", first=2, last=2, event=7)
+    missing_target = TopicReadTarget(topic_id="t1", mode="raw", first=2, last=2, event=9)
+    overview = empty.overview
+    found = backing.add_reading(
+        TopicReading(
+            target=event_target,
+            overview=overview,
+            event=TurnEvent(kind="assistant_message", sequence=7, content="答"),
+        )
+    )
+    backing.add_reading(TopicReading(target=missing_target, overview=overview))
+    resolver, _, _ = _resolver(backing)
+
+    results = await resolver.resolve_references(
+        ["topic:empty", "topic:t1#browse:5-6", "topic:t1#raw:2:e7", "topic:t1#raw:2:e9"],
+        scope=A2,
+    )
+
+    assert [(r.kind, r.topic) for r in results] == [
+        ("topic", empty),
+        ("not_found", None),
+        ("topic", found),
+        ("not_found", None),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_unreadable_topics_are_expired_and_bad_targets_not_found_without_reading():
+    """话题读不到时（不存在、属于别的 Workspace）按已过期交付；写法不对与旧的进展条目句柄是
+    not_found，在读取之前识别，不读话题。以 topic: 开头的引用不查正式记忆，即使存量记忆占用了
+    这个 alias。"""
+    backing = _FakeBacking()
+    backing.store(_atom("topic:legacy"))
+    other = make_identity_scope(workspace_id="other_workspace").workspace_identity
+    backing.add_reading(make_topic_reading(workspace_identity=other, topic_id="foreign"))
+    resolver, _, _ = _resolver(backing)
+
+    results = await resolver.resolve_references(
+        ["topic:gone", "topic:foreign", "topic:t1#2", "topic:t1#turn:2", "topic:legacy"], scope=A2
     )
 
     assert [result.kind for result in results] == [
@@ -586,3 +635,4 @@ async def test_unreadable_topics_are_expired_and_bad_handles_not_found():
         "expired",
     ]
     assert [result.topic for result in results] == [None] * 5
+    assert [target.topic_id for target in backing.topic_reads] == ["gone", "foreign", "legacy"]

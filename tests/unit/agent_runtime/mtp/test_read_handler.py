@@ -1,4 +1,4 @@
-"""MTP READ 的输出顺序与部分缺失提示。"""
+"""MTP READ 的输出顺序、部分缺失提示与话题目标的纠错提示。"""
 
 from datetime import UTC, datetime
 
@@ -9,6 +9,7 @@ from hivememory.agent_runtime.mtp.context import MTPExecutionContext
 from hivememory.agent_runtime.mtp.runtime import KoakumaRuntime
 from hivememory.core.models import IndexLayer, MemoryAtom, MemoryType, PayloadLayer
 from hivememory.core.models.reference import ReferenceResolution
+from hivememory.i18n import set_language
 from hivememory.workspace.contracts import ResolveReferencesRequest
 from tests.helpers.call import StubOperationSubmitter
 from tests.helpers.memory import make_memory_metadata
@@ -66,3 +67,39 @@ async def test_read_outputs_each_alias_in_request_order_and_warns_for_missing_on
     ]
     assert positions == sorted(positions)
     assert "missing" in result.formatted_response
+
+
+@pytest.fixture
+def english():
+    set_language("en")
+    yield
+    set_language("zh")
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("english")
+async def test_read_explains_why_a_topic_target_was_not_read() -> None:
+    """未读到的话题目标在警告中附上纠错提示，而不是让读者去检索 alias。"""
+    results = [
+        ReferenceResolution(kind="atom", atom=_atom("First fact", "content of fact_a")),
+        ReferenceResolution(kind="not_found", requested_alias="topic:t1#browse:9-12"),
+    ]
+
+    result = await KoakumaRuntime().execute_mtp(
+        "⟪ READ | [fact_a, topic:t1#browse:9-12] ⟫", _context(results)
+    )
+
+    assert result.response_status == "success"
+    assert "[topic:t1#browse:9-12]: [Topic Not Read]" in result.formatted_response
+    assert "names turns or an event that are not in this topic" in result.formatted_response
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("english")
+async def test_read_with_only_unread_topic_targets_fails_with_their_hints() -> None:
+    results = [ReferenceResolution(kind="not_found", requested_alias="topic:t1#3")]
+
+    result = await KoakumaRuntime().execute_mtp("⟪ READ | topic:t1#3 ⟫", _context(results))
+
+    assert result.response_status == "error"
+    assert "topic:t1#3: topic:t1#3 is an old progress entry handle" in result.formatted_response

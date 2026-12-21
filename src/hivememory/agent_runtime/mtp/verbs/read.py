@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from hivememory.agent_runtime.mtp.context import MTPExecutionContext
-from hivememory.core.models import PendingAtom
 from hivememory.core.mtp import (
     MTPCommand,
     MTPResponse,
@@ -15,10 +14,9 @@ from hivememory.core.mtp.exceptions import (
     InvalidArgumentError,
 )
 from hivememory.engines.memory_compiler import (
-    MemoryCompileOptions,
     MemoryCompiler,
-    MemoryCompileTarget,
-    readable_source,
+    compile_read_results,
+    describe_unread_topic_target,
 )
 from hivememory.workspace.contracts import (
     ResolveReferencesRequest,
@@ -34,7 +32,7 @@ async def handle_read(
     """
     处理 READ 指令
 
-    获取记忆原子的 Payload 内容。支持列表并行读取。
+    获取记忆原子的 Payload 内容，或话题的历史。支持列表批量读取。
 
     Type A 数据类响应
 
@@ -52,36 +50,37 @@ async def handle_read(
         raise InvalidArgumentError(message_key="mtp.read.missing_alias")
 
     results = await context.submit_operation(ResolveReferencesRequest(aliases=tuple(aliases)))
-    output_lines: list[str] = []
-    unresolved: list[str] = []
-    # 按请求顺序逐项编译，输出与 agent 列出的 alias 顺序一致。
-    for alias, result in zip(aliases, results, strict=True):
-        source = readable_source(result)
-        if source is None:
-            unresolved.append(alias)
-            continue
-        # pending 句柄自带 alias；其余结果按请求的 alias 呈现，redirect 才能标出原名。
-        options = (
-            None if isinstance(source, PendingAtom) else MemoryCompileOptions(requested_alias=alias)
-        )
-        output_lines.append(compiler.compile(source, MemoryCompileTarget.READ_RESULT, options).text)
+    # 按请求顺序一起编译，输出与 agent 列出的 alias 顺序一致。
+    blocks, unresolved = compile_read_results(compiler, results)
 
-    # 全部无效：直接返回错误
-    if not output_lines:
+    # 全部无效：直接返回错误，话题目标附上纠错提示
+    if not blocks:
         raise AliasNotFoundError(
             message_key="mtp.read.alias_not_found",
-            params={"aliases": "\n".join(f"  {a}" for a in unresolved)},
+            params={"aliases": "\n".join(_unresolved_line(aliases[i]) for i in unresolved)},
         )
 
     # 局部未解析的 alias 交给 warnings 渲染
-    warnings = [
-        MTPWarningInfo(message_key="mtp.read.partial_alias_not_found", params={"alias": alias})
-        for alias in unresolved
-    ]
+    warnings = [_unresolved_warning(aliases[i]) for i in unresolved]
 
     # 正式原子的引用记录已由能力层在交付前完成，协议层只负责输出。
     return MTPResponse(
         status=MTPResponseStatus.SUCCESS,
-        content="\n".join(output_lines),
+        content="\n".join(blocks),
         warnings=warnings,
     )
+
+
+def _unresolved_line(alias: str) -> str:
+    hint = describe_unread_topic_target(alias, None)
+    return f"  {alias}" if hint is None else f"  {alias}: {hint}"
+
+
+def _unresolved_warning(alias: str) -> MTPWarningInfo:
+    """未解析项的提示：话题目标说明为什么没有读到，其余按 alias 未找到。"""
+    hint = describe_unread_topic_target(alias, None)
+    if hint is not None:
+        return MTPWarningInfo(
+            message_key="mtp.read.topic_target_unread", params={"alias": alias, "hint": hint}
+        )
+    return MTPWarningInfo(message_key="mtp.read.partial_alias_not_found", params={"alias": alias})

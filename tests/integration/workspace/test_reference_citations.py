@@ -1,4 +1,5 @@
-"""真实操作入口、引用读取视图与全局 RPC 协作验证引用记录，仅替换库侧持久化。"""
+"""真实操作入口、引用读取视图与全局 RPC 协作验证引用记录，仅替换正式记忆的库侧持久化；话题经公开
+读取路由读真实的话题库。"""
 
 from __future__ import annotations
 
@@ -19,11 +20,11 @@ from hivememory.core.models import (
     PayloadLayer,
     PendingAtomResolution,
     PendingAtomSettlement,
-    TopicData,
     WriteFocus,
 )
 from hivememory.core.protocol.models import RetrievalRequest
 from hivememory.patchouli.contracts import PatchouliRoutes
+from hivememory.patchouli.topics.state import NEW_TOPIC
 from hivememory.workspace.capability.actor.agent_profiles import ActorAgentService
 from hivememory.workspace.capability.actor.memory import ActorMemoryService
 from hivememory.workspace.capability.operations import WorkspaceOperationEntry
@@ -35,12 +36,13 @@ from hivememory.workspace.contracts import (
 from hivememory.workspace.read_view import WorkspaceReadView
 from tests.helpers.intent_dispatch import install_intent_admission
 from tests.helpers.memory import make_memory_metadata
-from tests.helpers.sessions import make_topic_data
+from tests.helpers.sessions import make_interaction
+from tests.helpers.topics import open_topic_services
 from tests.helpers.workspace import (
     AccessTestComposition,
     make_access_composition,
     make_actor_access_record,
-    make_workspace_identity,
+    make_identity_scope,
     make_workspace_read_view,
 )
 
@@ -50,7 +52,6 @@ class _MemoryBacking:
 
     def __init__(self) -> None:
         self.atoms: dict[UUID, MemoryAtom] = {}
-        self.topics: dict[str, TopicData] = {}
         self.citations: list[tuple[UUID, str, IdentityScope]] = []
 
     async def read(self, memory_id: UUID, *, identity_scope: IdentityScope) -> MemoryAtom | None:
@@ -68,15 +69,6 @@ class _MemoryBacking:
 
     async def retrieve(self, request: RetrievalRequest) -> list[MemoryAtom]:
         return [atom.model_copy(deep=True) for atom in self.atoms.values()]
-
-    async def get_topic_data(
-        self, *, identity_scope: IdentityScope, topic_id: str
-    ) -> TopicData | None:
-        # 与 Patchouli 的公开话题读取一样，只交出调用方 Workspace 中的话题。
-        topic = self.topics.get(topic_id)
-        if topic is None or topic.workspace_identity != identity_scope.workspace_identity:
-            return None
-        return topic
 
     async def record_citation(
         self, *, memory_id: UUID, source: str, identity_scope: IdentityScope
@@ -108,7 +100,6 @@ async def chain():
     bus.register(PatchouliRoutes.MEMORY_RETRIEVE_BY_ALIASES, backing.retrieve_by_aliases)
     bus.register(PatchouliRoutes.MEMORY_RETRIEVE, backing.retrieve)
     bus.register(PatchouliRoutes.RECORD_MEMORY_CITATION, backing.record_citation)
-    bus.register(PatchouliRoutes.TOPIC_GET_DATA, backing.get_topic_data)
     runtime = make_workspace_read_view(global_bus=bus)
     runtime.subscribe(bus)
     composition = make_access_composition([make_actor_access_record()])
@@ -242,29 +233,73 @@ async def test_settled_redirect_and_canonical_alias_share_one_citation(chain):
 
 
 @pytest.mark.asyncio
-async def test_topic_handles_read_the_actors_workspace_topics_without_citation(chain):
-    """话题句柄经公开话题读取路由以本次授权的 scope 读出：本 Workspace 的话题交付、不记引用，
-    别的 Workspace 的话题按已过期交付。"""
+async def test_topic_targets_read_real_topic_history_without_citation_or_touching_the_pool(
+    chain, tmp_path
+):
+    """话题读取目标经公开读取路由到真实的话题库，以本次授权的 scope 读取：被挤出话题池的话题仍能
+    打开、浏览、展开一轮与单读其中一个事件，空话题可以打开，别的 Workspace 的话题按已过期交付，
+    指定不在话题中的轮次或事件未命中；话题不记引用，读取也不改变话题池。"""
     atom = _add_atom(chain)
-    own = make_topic_data(
-        workspace_identity=chain.composition.default_workspace,
-        topic_id="own",
-        turns=[("q1", "a1")],
-        progress=[("进展", 1)],
-    )
-    foreign = make_topic_data(
-        workspace_identity=make_workspace_identity(workspace_id="other_workspace"),
-        topic_id="foreign",
-    )
-    chain.backing.topics.update({"own": own, "foreign": foreign})
+    own, other = make_identity_scope(), make_identity_scope(workspace_id="other_workspace")
+    async with open_topic_services(tmp_path / "topics", pool_capacity=1) as services:
+        chain.bus.register(PatchouliRoutes.TOPIC_READ_HISTORY, services.topics.read_history)
+        worked = NEW_TOPIC
+        for n in range(1, 4):
+            submitted = await services.submissions.submit_interaction(
+                identity_scope=own,
+                interaction=make_interaction(f"i{n}", f"第 {n} 个问题", "回答"),
+                target_topic_id=worked,
+                origin="workspace_port",
+            )
+            worked = submitted.topic_id
+        empty, foreign = [
+            await services.topics.prepare_topic(
+                identity_scope=scope,
+                interaction_id=interaction_id,
+                target_topic_id=NEW_TOPIC,
+                user_message="新的工作",
+            )
+            for scope, interaction_id in ((own, "i-empty"), (other, "i-foreign"))
+        ]
+        pool = [s.topic_id for s in await services.topics.list_active_topics(identity_scope=own)]
 
-    results = await _resolve(chain, "topic:own#1", "canonical", "topic:foreign")
+        results = await _resolve(
+            chain,
+            f"topic:{worked}",
+            f"topic:{worked}#browse:1-2",
+            f"topic:{empty}",
+            "canonical",
+            f"topic:{foreign}",
+            f"topic:{worked}#browse:4",
+            f"topic:{worked}#raw:2",
+            f"topic:{worked}#raw:2:e1",
+            f"topic:{worked}#raw:2:e5",
+        )
+        pool_after = [
+            s.topic_id for s in await services.topics.list_active_topics(identity_scope=own)
+        ]
 
-    assert [(result.kind, result.topic) for result in results] == [
-        ("topic", own),
-        ("atom", None),
-        ("expired", None),
+    assert [result.kind for result in results] == [
+        "topic",
+        "topic",
+        "topic",
+        "atom",
+        "expired",
+        "not_found",
+        "topic",
+        "topic",
+        "not_found",
     ]
+    assert [[turn.position for turn in result.topic.interactions] for result in results[:3]] == [
+        [1, 2, 3],
+        [1, 2],
+        [],
+    ]
+    whole_turn, one_event = results[6].topic, results[7].topic
+    assert [turn.interaction.interaction_id for turn in whole_turn.interactions] == ["i2"]
+    assert (one_event.event.content, one_event.next_event) == ("回答", None)
+    assert worked not in pool
+    assert pool_after == pool
     assert [(memory_id, source) for memory_id, source, _ in chain.backing.citations] == [
         (atom.id, "workspace.reference_read")
     ]

@@ -3,7 +3,7 @@ title: Plans
 status: current
 owner: project
 scope: plan-rules-and-navigation-by-maturity
-last_reviewed: 2026-12-19
+last_reviewed: 2026-12-20
 ---
 
 # Plans
@@ -20,7 +20,7 @@ last_reviewed: 2026-12-19
 
 ## 未成型（`draft`）
 
-- [短期记忆的读取与交付](./short-term-memory-reading.md) | Agent 按话题句柄读目录和条目依据，Gateway 与管理页按需取得进展
+- [短期记忆的读取与交付](./short-term-memory-reading.md) | 用进展目录接续工作，补读尚未整理的交互，沿条目核对依据，向 Gateway 与管理页交付进展
 - [记忆层的开关与记忆加工的暂停](./memory-layer-switch-and-processing-pause.md) | 关闭中期记忆或跨层暂停加工时，交互照常接收，调用方可判断哪些能力可用
 - [旧话题日志迁入话题时间线](./topic-log-migration.md)：日常实例升级时转换旧话题日志，旧话题能接续，旧轮次重发能核对首次结果
 - [话题历史的持续保存](./topic-history-preservation.md)：退役或丢弃后保留已有资料，重启后仍能识别重发并查回首次话题

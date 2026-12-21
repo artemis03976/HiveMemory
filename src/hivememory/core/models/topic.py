@@ -6,12 +6,14 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
+from typing import Literal
 from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, field_serializer, model_validator
 
 from hivememory.core.models.interaction import (
     Interaction,
+    TurnEvent,
     TurnRecord,
     final_assistant_message,
     truncate_text,
@@ -482,34 +484,120 @@ def _turn_excerpt(turn_number: int, block: LogicalBlock) -> TopicTurnExcerpt:
     )
 
 
-# 话题句柄，与记忆 alias 共用读取入口：``topic:<话题 id>`` 读进展记录的索引，``#<n>`` 读第 n 条
-# （从 1 数起）的全文与它覆盖的原文。句柄只由系统签发，记忆 alias 不得以这个前缀开头。
+# 话题的读取目标，与记忆 alias 共用读取入口。``topic:<话题 id>`` 是系统签发的话题句柄，读它即打开
+# 话题；``#browse:<首轮>-<末轮>`` 浏览这几轮的节选，``#raw:<首轮>-<末轮>`` 展开这几轮的原文，
+# ``#raw:<轮号>:e<事件序号>`` 只读一轮中的一个事件；首末相同时只写一个轮号。目标只用于定位，每次
+# 读取都另行授权。记忆 alias 不得以这个前缀开头。
 TOPIC_HANDLE_PREFIX = "topic:"
 
 # 这个会话这一轮所在的话题：读取时先为这一轮确定话题，再换成真实句柄。它由 agent 写出，不是
-# 话题 id 句柄（话题 id 是 uuid4 字符串，不会是 ``current``）。
+# 话题 id 句柄（话题 id 是 uuid 字符串，不会是 ``current``），也不能附加读法或范围。
 CURRENT_TOPIC_HANDLE = "topic:current"
 
-_TOPIC_HANDLE = re.compile(r"topic:([^#\s]+)(?:#([1-9][0-9]*))?")
+type TopicReadMode = Literal["open", "browse", "raw"]
+# 读取目标解析失败的原因：写法不对，或是已经不再提供的进展条目句柄（``topic:<id>#<n>``）。
+type TopicTargetProblem = Literal["malformed", "progress_entry"]
+
+# 轮号是十进制 ASCII 数字，不带符号与前导零；事件序号是原记录中的非负整数，同样不带前导零。
+# 关键字区分大小写，目标内部不插空格。
+_TURN = r"[1-9][0-9]*"
+_SEQUENCE = r"0|[1-9][0-9]*"
+_TOPIC_TARGET = re.compile(
+    rf"topic:([^#\s]+)(?:#(browse|raw):({_TURN})(?:-({_TURN}))?(?::e({_SEQUENCE}))?)?"
+)
+_PROGRESS_ENTRY = re.compile(rf"topic:[^#\s]+#{_TURN}")
 _CURRENT_TOPIC_ID = CURRENT_TOPIC_HANDLE.removeprefix(TOPIC_HANDLE_PREFIX)
 
 
-def format_topic_handle(topic_id: str, entry_number: int | None = None) -> str:
-    """话题的句柄；给出条目序号时是进展记录这一条的句柄。"""
-    handle = f"{TOPIC_HANDLE_PREFIX}{topic_id}"
-    return handle if entry_number is None else f"{handle}#{entry_number}"
+class TopicReadTarget(BaseModel):
+    """一次话题读取的目标：具体话题、读法、范围与事件。
 
-
-def parse_topic_handle(handle: str) -> tuple[str, int | None] | None:
-    """解析话题句柄，返回话题 id 与条目序号（读索引时为空）；不合语法时返回 ``None``。
-
-    ``topic:current`` 不是话题 id 句柄，同样返回 ``None``；它没有带条目序号的写法。
+    打开（``open``）读话题概况与最近几轮，没有范围；浏览（``browse``）读首末两轮之间各轮的节选；
+    原文（``raw``）展开首末两轮之间各轮的事件，单轮时给出 ``event`` 只读这一轮中原序号为它的事件。轮次是话题时间线上
+    从 1 起的位置，首末都含，单轮时首末相同；事件序号沿用原记录，可以从任意值开始、可以有缺口。
+    位置只追加、不移动，同一目标之后再读仍指向同样的材料。
     """
-    match = _TOPIC_HANDLE.fullmatch(handle)
+
+    topic_id: str = Field(min_length=1)
+    mode: TopicReadMode
+    first: int | None = Field(default=None, ge=1)
+    last: int | None = Field(default=None, ge=1)
+    event: int | None = Field(default=None, ge=0)
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    @model_validator(mode="after")
+    def _check_range(self) -> TopicReadTarget:
+        if self.mode == "open":
+            if self.first is not None or self.last is not None or self.event is not None:
+                raise ValueError("opening a topic takes no turn range or event")
+            return self
+        if self.first is None or self.last is None or self.first > self.last:
+            raise ValueError("a turn range needs a first turn not after the last turn")
+        if self.event is not None and (self.mode != "raw" or self.first != self.last):
+            raise ValueError("an event can only be read within the original text of one turn")
+        return self
+
+
+def parse_topic_target(text: str) -> TopicReadTarget | TopicTargetProblem:
+    """按完整写法解析话题读取目标；不合写法时交回原因，不猜测、不回退到记忆 alias。
+
+    ``topic:current`` 不是具体话题，同样是写法不对：它在读取之前由确定话题的回调换成真实句柄，
+    换不成时读不到。倒置的范围、浏览中指定事件与跨轮范围中指定事件是写法不对；首末相同的范围
+    合法。
+    """
+    match = _TOPIC_TARGET.fullmatch(text)
     if match is None or match.group(1) == _CURRENT_TOPIC_ID:
-        return None
-    topic_id, entry = match.groups()
-    return topic_id, int(entry) if entry is not None else None
+        return "progress_entry" if _PROGRESS_ENTRY.fullmatch(text) else "malformed"
+    topic_id, mode, first, last, event = match.groups()
+    if mode is None:
+        return TopicReadTarget(topic_id=topic_id, mode="open")
+    first_turn = int(first)
+    last_turn = first_turn if last is None else int(last)
+    if first_turn > last_turn:
+        return "malformed"
+    if event is not None and (mode != "raw" or first_turn != last_turn):
+        return "malformed"
+    return TopicReadTarget(
+        topic_id=topic_id,
+        mode="raw" if mode == "raw" else "browse",
+        first=first_turn,
+        last=last_turn,
+        event=None if event is None else int(event),
+    )
+
+
+def format_topic_target(target: TopicReadTarget) -> str:
+    """读取目标的规范写法，与 ``parse_topic_target`` 互逆；首末相同的范围写成单轮。"""
+    handle = f"{TOPIC_HANDLE_PREFIX}{target.topic_id}"
+    if target.mode == "open":
+        return handle
+    span = str(target.first) if target.first == target.last else f"{target.first}-{target.last}"
+    event = "" if target.event is None else f":e{target.event}"
+    return f"{handle}#{target.mode}:{span}{event}"
+
+
+@dataclass(frozen=True)
+class TopicReading:
+    """按一个读取目标取得的话题历史：目标、取材时的话题概况，与取回的材料。
+
+    打开、浏览与读整轮时，材料是取回的整轮交互：按位置递增、首尾相接，它们的位置就是实际取回的
+    范围；一次取材有上限，浏览较长的范围时只取回开头一段。只读一个事件时，材料是选出的事件与同一轮
+    中下一个事件的原序号（没有下一个时为空），不另构造只剩一个事件的交互。概况在取材之前取得，之后的
+    追加、换出与改名不改变这次读取。只有打开允许没有材料（空话题）；其余读法没有材料表示指定的轮次
+    或事件不在话题中。
+    """
+
+    target: TopicReadTarget
+    overview: TopicOverview
+    interactions: tuple[TopicInteraction, ...] = ()
+    event: TurnEvent | None = None
+    next_event: int | None = None
+
+    @property
+    def has_material(self) -> bool:
+        """是否取回了交互或事件。"""
+        return bool(self.interactions) or self.event is not None
 
 
 __all__ = [
@@ -524,11 +612,15 @@ __all__ = [
     "TopicLastTurn",
     "TopicOverview",
     "TopicProgressEntry",
+    "TopicReadMode",
+    "TopicReadTarget",
+    "TopicReading",
     "TopicRecentInteractions",
     "TopicSnapshot",
+    "TopicTargetProblem",
     "TopicTurnExcerpt",
-    "format_topic_handle",
-    "parse_topic_handle",
+    "format_topic_target",
+    "parse_topic_target",
     "topic_excerpt",
     "topic_fold_summary",
     "topic_folded_until",

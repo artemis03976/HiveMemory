@@ -1,7 +1,7 @@
 """workspace memory read 能力：canonical 引用的多级解析与交付授权。
 
 读取器归读取视图（``WorkspaceReadView``）持有。引用先按形态分派：以 ``topic:``
-开头的是话题句柄，经 backing 读出话题池中的话题，不查正式记忆；其余按记忆解析，
+开头的是话题读取目标，经 backing 按目标读出话题历史，不查正式记忆；其余按记忆解析，
 顺序是：
 
 - L0 写入意图登记：在 Workspace 归属边界内交付 pending 与结算状态；登记中没有、
@@ -11,7 +11,7 @@
   policy 校验独立成立（纵深防御）。
 
 话题只有 Workspace 归属，没有 actor 读取策略：归属由 Patchouli 按 scope 的 Workspace
-复查，读取器不另设可见性规则。话题不经缓存，每次都读当前的话题。
+复查，读取器不另设可见性规则。话题不经缓存、不进写入意图登记，也不记引用，每次都按目标重新读取。
 
 读取器不做检索排序、内容解释或任何写入；只缓存 Workspace 共享的完整
 原子，不缓存 Actor 不可见/缺失结果，也不缓存任何 Actor 的授权结论。
@@ -29,8 +29,9 @@ from hivememory.core.models import (
     IdentityScope,
     MemoryAtom,
     ReferenceResolution,
+    TopicReadTarget,
     WorkspaceIdentity,
-    parse_topic_handle,
+    parse_topic_target,
 )
 from hivememory.core.models.pending import (
     PendingAtom,
@@ -111,26 +112,23 @@ class MemoryReader:
         return results
 
     async def _resolve_topic(
-        self, handle: str, requested: str, scope: IdentityScope
+        self, text: str, requested: str, scope: IdentityScope
     ) -> ReferenceResolution:
-        """话题句柄：话题读不到（已退役、已删除或不属于这个 Workspace）时按已过期交付。
+        """话题读取目标：话题读不到（不存在或不属于这个 Workspace）时按已过期交付。
 
-        不合语法的句柄与超出进展记录的条目序号是 not_found：句柄只由系统签发，
-        这两种只会来自抄错的句柄。``topic:current`` 到这里时没有换成真实句柄（这次
-        读取没有确定话题的回调），同样是 not_found。
+        写法不对与旧的进展条目句柄在读取之前就是 not_found，不读话题；``topic:current``
+        到这里时没有换成真实句柄（这次读取没有确定话题的回调），同样是 not_found。指定的
+        轮次或事件不在话题中时也是 not_found：只有打开允许读到一个没有交互的空话题。
         """
-        parsed = parse_topic_handle(handle)
-        if parsed is None:
+        target = parse_topic_target(text)
+        if not isinstance(target, TopicReadTarget):
             return ReferenceResolution(kind="not_found", requested_alias=requested)
-        topic_id, entry_number = parsed
-        topic = await self._backing.get_topic(topic_id, scope=scope)
-        if topic is None:
+        reading = await self._backing.read_topic_history(target, scope=scope)
+        if reading is None:
             return ReferenceResolution(kind="expired", requested_alias=requested)
-        if entry_number is not None and entry_number > len(topic.progress_record):
+        if target.mode != "open" and not reading.has_material:
             return ReferenceResolution(kind="not_found", requested_alias=requested)
-        return ReferenceResolution(
-            kind="topic", requested_alias=requested, topic=topic, topic_entry=entry_number
-        )
+        return ReferenceResolution(kind="topic", requested_alias=requested, topic=reading)
 
     async def _resolve_pending(
         self,

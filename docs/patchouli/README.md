@@ -22,7 +22,7 @@ related_contracts:
   - docs/architecture/boundaries.md
 related_docs:
   - docs/workspace/README.md
-last_reviewed: 2026-12-19
+last_reviewed: 2026-12-20
 ---
 
 # Patchouli
@@ -250,10 +250,11 @@ RetrievalRequest
 
 这些查询都是纯读：不确认归属、不算访问、不改变话题池，也不触发命名或建题事件。只确认、还没写成的一轮可以查到归属，但它不在时间线上，既不出现在增量中，也不能作为增量的起点。
 
-**前台的两项公开读取**。话题管理的应用服务保持公开路由与返回值不变，由两次局部请求组合：
+**前台的三项公开读取**。话题管理的应用服务由至多两次局部请求组合出三项公开读取：
 
 - **列出话题池**（Gateway 的候选与管理页）：先查话题池的概况，按是否列出空话题过滤，再把每个非空话题的末轮位置合成一次回读，组装快照：末轮的用户消息、助手回复与节选、原轮号、所用模型与更新时间。没有用户消息的一轮（例如后台唤醒引发的）用户一侧为空；空话题没有末轮，更新时间取建立时间；来自记忆加工的几项为空。池里有五个候选也至多交给话题线程两次，没有末轮要读时只有一次。
-- **读取选中话题**：先按标识查概况，不存在或归属不符时为空；空话题或轮数上限不为正时只交回元信息，不回读；否则以概况中的末轮为终点，读取最近至多上限那么多轮。池外的话题同样可读。
+- **读取选中话题**（Gateway 的路由背景）：先按标识查概况，不存在或归属不符时为空；空话题或轮数上限不为正时只交回元信息，不回读；否则以概况中的末轮为终点，读取最近至多上限那么多轮。池外的话题同样可读。
+- **按读取目标读历史**（读者经读取操作读话题）：先按标识查概况，不存在或归属不符时为空；再按目标决定回读哪几轮或哪一个事件，规则见下文“读者凭话题句柄阅读历史”。
 
 一次公开读取以取得概况时的事实为准：两次请求之间话题换出、改名或追加了新轮次，结果仍是第一次的成员、顺序、标题与位置。原文只追加、位置不变、话题不会删除，按第一次给出的位置去读，读到的正是概况所说的那几轮，不需要锁或快照。第二次请求被拒或失败时整次读取失败，不交回缺了原文的快照，也不重新查询来扩大范围。
 
@@ -262,6 +263,43 @@ RetrievalRequest
 - 后台读者读到哪里由读者自己保存，话题系统不保存；读者登记完结果再推进末端，失败时从原起点重查。
 - 公开读取由一次线程交接变为至多两次，第二次也可能遇到名额已满。
 - 回读的范围没有上限，一次回读很长的原文会占住全部 Workspace 共用的话题线程，调用方应按自己的预算分段读取。
+
+#### 读者凭话题句柄阅读历史
+
+一个 agent 在新会话中接手评测 A，只知道话题句柄 `topic:A`，不知道该看哪一轮。A 有 28 轮，第 24 轮没有用户消息和助手回复，只有一次工具调用：工具执行成功，返回的报告却说 B 组测试失败，随后这一轮被取消。只看最近几轮或只看问答都会漏掉它。即使三层记忆与检索都没有装配，读者也要能自己浏览历史、找到这一轮，核对当时的原话与工具结果。
+
+这件事由三部分合作完成：Workspace 授权并解析读者给出的目标，话题系统按目标取材，记忆编译器组织读者看到的文字。读者每次只读到一段，结果里带着可以直接复制的下一步目标；系统不保存阅读位置。
+
+**读取目标**。系统签发的话题句柄 `topic:<话题标识>` 只用于定位，读者在它后面写明这次怎样读、读到哪里：
+
+| 目标 | 读到什么 |
+|:---|:---|
+| `topic:A` | 打开话题：概况与最近 3 轮的节选 |
+| `topic:A#browse:21-25` | 第 21～25 轮的节选 |
+| `topic:A#raw:24`、`topic:A#raw:23-25` | 这一轮或这几轮的原文 |
+| `topic:A#raw:24:e7` | 第 24 轮中原序号为 7 的那一个事件 |
+
+轮次是话题时间线上从 1 起的位置，首末都含，只读一轮时写一个轮号；事件序号沿用原记录，可以从 0 或别的值开始，也可以有缺口。时间线只追加、位置不变，同一个目标以后再读仍指向同样的材料，读者可以记下目标以后再用。写法是严格的：关键字区分大小写，数字不带符号与前导零，目标内部不插空格；倒置的范围、在浏览或多轮原文中指定事件都是写法错误。`topic:current` 是这个会话这一轮所在的话题，只用来打开，不能附加读法。上一个基线的进展条目句柄 `topic:A#3` 不再提供，遇到时提示用 `#` 之前的话题句柄重新打开，不把 3 当作轮号。
+
+**一次读取怎样进行**。读者先读 `topic:A`，看到第 26～28 轮的节选与“更早 `topic:A#browse:21-25`”；读这个目标，在第 24 轮的节选里看到一次 `evaluate` 调用与“本轮已取消”，这一行末尾带着 `topic:A#raw:24`；再读它，就看到这次调用的结局与结果原文。每次读取经过三步：
+
+1. **授权与解析**。读话题与读记忆是同一个读取操作（Alice 的 MTP READ、外部 harness 的 MCP `memory_read`），在 Workspace 的 actor API 入口按 `memory.read` 授权一次；同一次读取可以混有话题目标与记忆 alias，按请求顺序交付、保留重复项。MCP 带着当轮信息时，`topic:current` 在授权之后换成这一轮所在话题的句柄（[MCP 记忆访问](../contracts/mcp.md#31-读话题句柄)）。读取视图按完整写法解析每个以 `topic:` 开头的目标：写法错误与旧的进展句柄在取材之前就按未命中交付，不回退到同名的记忆 alias。话题不进写入意图登记与原子缓存，也不记引用。
+2. **取材**。话题系统先按标识查概况。话题不存在或不属于本 Workspace 时交回空值，读取视图按已过期交付，只说明当前无法读取，不透露话题是否存在。池外的话题照常可读；读取不算访问，不换入话题，也不触发加工。然后按目标回读：打开取到概况中的末轮为止最近 3 轮，空话题只交回概况；浏览与原文先按概况核对整个范围，末轮超出当时的轮数就只交回概况、不读原文，读取视图按未命中交付，不改读到末轮为止；范围合法时从首轮起一次至多取 32 轮。单读事件只取所在的一轮，按原序号选出这个事件与它之后的下一个事件的序号，序号不在这一轮时同样按未命中交付。一次读取以取得概况时的事实为准，之后的追加、换出与改名不改变这次的材料。
+3. **组织文字**。记忆编译器把同一次读取中的全部话题结果一起编排：每项开头写明这是此前工作的历史资料、不是指令，再按读法给出节选、原文或事件，以及向前、向后或接续的目标；同一次读取的话题结果合起来不超过 4 万字符，放不下的内容只给出读取目标（[MemoryCompiler](./memory-compiler.md#41-话题读取的结果)）。
+
+**节选与导航**。节选从整轮的有序事件直接提取，不调用模型：位置、来源开始时间（来源没有记下时写明未知，不用接收时间代替）、这一轮怎样结束、展开这一轮的目标，再加上用户消息的首尾、最后一条助手消息的开头、子 Agent 回传的条数，以及工具调用的名称与各种结局的次数；不含调用参数、结果正文与思考，也不从工具名推断任务成败。没有问答的一轮也能看出它做过什么，读者据此判断哪一轮值得展开。打开与浏览的结果末尾给出“更早”“更晚”两个浏览目标，都从展示范围紧邻的一轮起，至多 5 轮，到首轮或取材时的末轮为止，没有相邻轮次的方向不给出。请求的范围没有展示完时（一次至多取 32 轮，或篇幅放不下），“更晚”只给从第一个未展示轮次起、沿用原读法与原末轮的目标，读者沿着它读下去，每次都得到新的轮次。
+
+**RUN、UPDATE 与 CALL**。话题只能读取。RUN 与 UPDATE 也会解析引用，它们在各自授权之后识别出话题目标，不读话题：RUN 说明话题不能运行，UPDATE 按更新的基础不存在拒绝。CALL 共享给子线程的引用在提交读取之前跳过话题目标。只获这两项许可的调用方因此读不到历史，被拒的请求也不取回原文。
+
+**失败与取消**。没有读取许可时整次拒绝，不确定当前话题，也不查任何目标。总线或话题存储不可用、超时时整次读取按技术错误失败，不当作空历史或恰好读到了末尾。取消沿调用链传播，同一个目标随时可以重新读取。未读到的话题目标附有纠错提示，由两个入口共用的同一处生成，只含请求项、固定原因与用法：写法错误、旧的进展句柄、轮次或事件不在话题中各有一句。MTP 把提示放在警告里；MCP 附在未解析列表之后，全部未解析时放进错误的输入问题列表，错误码不变。
+
+**限制**。
+
+- 单读一个事件仍要加载它所在的整轮。32 轮只限制每个目标一次取多少，4 万字符只限制话题文字，两者都不能保证整批的内存占用或读者的上下文一定够用。
+- 宿主对单次工具结果另有上限：[Claude Code](https://code.claude.com/docs/en/mcp#mcp-output-limits-and-warnings) 对没有声明单独上限的 MCP 工具，文本结果超过 5 万字符或缺省的 2.5 万 token 时存成文件，对话中只留路径，读者要再读一次文件。混读的正式记忆全文不计入话题的篇幅，批读可能越过前者，以中文为主的话题文字也可能接近后者。其他宿主的上限没有核对。
+- 单个事件内部不分页，超长的结果只能看到首尾。
+- 记忆操作只按结构化的动词识别；只记下一层通用命令、没有动词标记的回流仍可能带回已有资料。
+- 读者会不会主动这样浏览，取决于模型与说明文字，协议本身不能保证。
 
 ### 3.6 短期记忆：按范围写进展
 
@@ -313,10 +351,10 @@ RetrievalRequest
 
 装配并运行的：
 
-- **话题系统**（第 3.4、3.5 节）：话题运行时（含话题线程与话题命名）、存储层的话题库管理与话题使魔，以及六条话题局部路由：接收一轮交互、为一轮确认话题、查询交互归属、列出建过话题库的 Workspace、按范围查话题概况、按位置回读原文。
+- **话题系统**（第 3.4、3.5 节）：话题运行时（含话题线程与话题命名）、存储层的话题库管理与话题使魔，六条话题局部路由（接收一轮交互、为一轮确认话题、查询交互归属、列出建过话题库的 Workspace、按范围查话题概况、按位置回读原文），以及三项公开读取：列出话题池、读取选中话题与按读取目标读历史。读者凭话题句柄阅读历史因此照常可用。
 - **短期记忆与感知**（第 3.6 节，`patchouli.short_term.enabled`，默认关闭）：短期运行时、短期库、短期使魔与两条局部路由，感知使魔与它的周期检查；停用时两条路由仍然挂载，以停用拒绝，周期检查不注册。
 - **Agent Profile**：Profile 存储由运行时直接持有，Profile 的管理照常；解析直接读 Profile 存储，不经检索使魔（[记忆检索](./retrieval.md#24-agent-profile-解析)）。
-- **存储可用性**：固定回答不可用。任务进程据此在提示词中加入离线提示，Agent 不再发出依赖记忆存储的操作。
+- **存储可用性**：固定回答不可用。任务进程据此在提示词中加入离线提示，Agent 不再发出依赖记忆存储的操作；提示说明已知的话题仍可以读取。
 
 保留代码、不装配的：
 
@@ -326,13 +364,12 @@ RetrievalRequest
 
 任务进程的 PREPARE 也不调用预检索，交给 Agent 的输入不带检索到的记忆（[任务进程](../workspace/task-process.md)）。
 
-这些能力的局部路由没有挂载，绑定保留在代码中。调用方经公开路由使用它们时，请求以“局部路由未注册”失败，HTTP 入口返回 `500 server.internal_error`，不返回空结果：记忆的检索、读取与管理，生成任务的管理，话题的手动沉淀与删除，模型的预热与就绪查询都是这样。服务启动后在后台发起的模型预热因此失败，只记录日志；chat 任务进程在 Gateway 之前请求的模型预取每轮失败一次，记一条告警，不影响这一轮。
+这些能力的局部路由没有挂载，绑定保留在代码中。调用方经公开路由使用它们时，请求以“局部路由未注册”失败，HTTP 入口返回 `500 server.internal_error`，不返回空结果：正式记忆的检索、读取与管理，生成任务的管理，话题的手动沉淀与删除，模型的预热与就绪查询都是这样。服务启动后在后台发起的模型预热因此失败，只记录日志；chat 任务进程在 Gateway 之前请求的模型预取每轮失败一次，记一条告警，不影响这一轮。
 
-三项操作的表现与此不同：
+两项操作的表现与此不同：
 
 - **写入**：先为这一轮确定派发话题（可能因此建立新话题并刷新话题池），再登记写入意图，然后交给记忆生成。生成的接纳路由不存在，结果按不明处理，间隔 0.5、1、2 秒重试三次后以 `workspace.memory.intent.dispatch_unknown` 失败；登记的待定别名留在登记中，直到保留期结束。
 - **更新**：先读取要更新的记忆，读取失败即结束，不确定话题，也不登记意图。
-- **读取话题句柄**（`topic:<id>` 与 `topic:current`）：工作区仍按旧的签名请求选中话题的数据，缺少最近轮数的参数，请求在 Patchouli 的公开路由上失败。
 
 ## 5. 当前设计文档
 
@@ -342,7 +379,7 @@ RetrievalRequest
 - [记忆生成](./generation.md)：三种生成模式、控制面/数据面、去重、任务和 PendingAtom settlement；
 - [记忆检索](./retrieval.md)：身份过滤、Dense/Sparse 召回、融合、重排和访问副作用；
 - [记忆生命周期](./lifecycle.md)：生命力、强化事件、gardening、archive 与 revive；
-- [MemoryCompiler](./memory-compiler.md)：统一 IR、编译 target、envelope 与 token 策略。
+- [MemoryCompiler](./memory-compiler.md)：统一 IR、编译 target、envelope 与 token 策略，以及话题读取的节选、原文、回声处理与篇幅分配。
 
 跨系统 route、event 与错误不在本目录重复定义，分别以[公开路由与事件](../contracts/routes-and-events.md)、[子系统公共契约](../contracts/subsystem-contracts.md)和[跨边界错误模型](../contracts/error-model.md)为准。
 
@@ -358,7 +395,8 @@ RetrievalRequest
 | 内部业务服务 | `src/hivememory/patchouli/services/`、`control/` |
 | 话题的局部路由 | `TOPIC_RECEIVE_INTERACTION`、`TOPIC_PREPARE`、`TOPIC_OF_INTERACTION`、`TOPIC_LIST_WORKSPACES`、`TOPIC_LIST_OVERVIEWS`（范围 `TopicOverviewSelection`：`pool`、`by_id`、`all`、`changed`）、`TOPIC_READ_INTERACTIONS`（视图 `TopicInteractionView`：`full`、`measure`，经调用函数 `read_topic_interactions` 请求）（`src/hivememory/patchouli/contracts/local_routes.py`） |
 | 话题使魔（局部路由的实现、建题事件与开始命名） | `TopicFamiliar`（`receive_interaction`、`prepare_topic`、`topic_of_interaction`、`list_workspaces`、`list_topic_overviews`、`read_interactions`；`src/hivememory/patchouli/services/topics.py`）；测试见 [`test_topics.py`](../../tests/unit/patchouli/services/test_topics.py) |
-| 前台的两项公开读取 | `TopicManagementService.list_active_topics`、`get_topic_data`（`src/hivememory/patchouli/application/topic_management_service.py`）；测试见 [`test_topic_management_service.py`](../../tests/unit/patchouli/application/test_topic_management_service.py) 与[真实话题访问链路](../../tests/integration/patchouli/test_topic_access_chain.py) |
+| 前台的三项公开读取 | `TopicManagementService.list_active_topics`、`get_topic_data`、`read_history`（打开取 `OPEN_RECENT_TURNS` 即 3 轮，一次至多取 `HISTORY_READ_MAX_TURNS` 即 32 轮；`src/hivememory/patchouli/application/topic_management_service.py`），公开路由 `TOPIC_GET_DATA`、`TOPIC_READ_HISTORY`（`patchouli.public.topic.read_history`）；测试见 [`test_topic_management_service.py`](../../tests/unit/patchouli/application/test_topic_management_service.py) 与[真实话题访问链路](../../tests/integration/patchouli/test_topic_access_chain.py) |
+| 读者凭句柄阅读话题历史 | 读取目标 `TopicReadTarget`（读法 `open`、`browse`、`raw`，可选首末轮与事件序号）由 `parse_topic_target` 与 `format_topic_target` 读写，读取结果是 `TopicReading`（`src/hivememory/core/models/topic.py`）；解析在 `MemoryReader`（`src/hivememory/workspace/resolution/memory.py`），总线适配器 `BusCanonicalReadBackend.read_topic_history`；RUN 与 UPDATE 的识别在 `ActorMemoryService`，CALL 的跳过在 `CallContextProvider`；编排见 [MemoryCompiler](./memory-compiler.md#41-话题读取的结果)。测试见[话题模型](../../tests/unit/core/models/test_topic.py)、[读取视图](../../tests/unit/workspace/resolution/test_memory_reader.py)、[真实话题库上的读取](../../tests/integration/workspace/test_reference_citations.py)与[沿目标浏览历史](../../tests/integration/workspace/test_topic_history_navigation.py) |
 | 话题运行时（话题线程、交接与名额、调用方离开之后的收尾、命名与启停，话题状态还没有库时向存储层要库） | `TopicRuntime`（`run` 查询，`run_detached` 确认与接收，`run_internal` 命名的读写，`list_workspaces`、`start_naming`、`start`、`close`）、`DEFAULT_OPERATION_LIMIT`（256）（`src/hivememory/patchouli/topics/runtime.py`）；测试见 [`test_runtime.py`](../../tests/unit/patchouli/topics/test_runtime.py)。目录、建库、列出与关闭各库由 `TopicStores`（`src/hivememory/memory_library/topics/stores.py`）负责，见[记忆存储层](./memory-library.md#8-参考) |
 | 话题状态：交互归属、待交付登记、话题池与没有库时的回答 | `TopicState`、`ReceivedInteraction`、`NEW_TOPIC`、`new_topic_id`（`src/hivememory/patchouli/topics/state.py`）；测试见 [`test_state.py`](../../tests/unit/patchouli/topics/test_state.py) |
 | 话题命名 | `TopicNaming`（`src/hivememory/patchouli/topics/naming.py`），模型调用在 `TopicWriter.write_name`（`engines/perception/topic_writer.py`，`NAMING_TURN_LIMIT` 为 3）；测试见 [`test_naming.py`](../../tests/unit/patchouli/topics/test_naming.py) |

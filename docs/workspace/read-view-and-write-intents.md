@@ -24,7 +24,7 @@ related_docs:
   - docs/contracts/mcp.md
   - docs/patchouli/generation.md
   - docs/architecture/decisions/0006-memory-library-custody-criteria-and-independence-contract.md
-last_reviewed: 2026-12-01
+last_reviewed: 2026-12-20
 ---
 
 # 读取视图与写入意图
@@ -102,7 +102,7 @@ UPDATE 的基础冷读在取得派发话题与登记的同步段之前完成，�
 
 ### 4.1 话题句柄
 
-agent 经同一个 READ 读话题：话题是 READ 的另一种对象，不新增 actor 操作，授权沿用 `memory.read`，读什么由句柄的形态说明（`topic:<话题 id>`、`topic:<话题 id>#<n>` 与 `topic:current`）。句柄的形态、`topic:current` 在授权之后的确定与替换、与 alias 的互斥、可见性、结局、副作用与渲染见[短期记忆](../architecture/short-term-memory.md#61-拉取按句柄读话题)第 8.1、8.2 节。
+agent 经同一个 READ 读话题：话题是 READ 的另一种对象，不新增 actor 操作，授权沿用 `memory.read`，读什么由读取目标说明（打开、浏览、展开原文或单读一个事件，以及 `topic:current`）。读取视图按完整写法解析以 `topic:` 开头的目标：写法错误与旧的进展句柄在取材之前就按未命中交付，不回退到同名的记忆 alias；其余目标经 backing 端口交给 Patchouli 的公开读取。话题读不到（不存在或不属于本 Workspace）时按已过期交付，指定的轮次或事件不在话题中时按未命中交付。话题不经原子缓存、不进写入意图登记，也不记引用。目标的写法、取材、渲染与 `topic:current` 的确定见 [Patchouli](../patchouli/README.md#读者凭话题句柄阅读历史)。
 
 ## 5. 派发与结算
 

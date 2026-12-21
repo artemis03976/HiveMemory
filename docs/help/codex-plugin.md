@@ -17,7 +17,7 @@ related_docs:
   - docs/system/import-bus.md
   - docs/help/setup.md
   - docs/help/claude-code-plugin.md
-last_reviewed: 2026-12-14
+last_reviewed: 2026-12-20
 ---
 
 # 接入 Codex
@@ -106,7 +106,7 @@ default_tools_approval_mode = "approve"
 ## 8. 使用中的行为
 
 - 写入与更新返回句柄（`draft_`、`rev_` 开头），表示已被接纳、正式记忆仍在后台生成，可以用 `memory_read` 读取。
-- 用户回到之前的工作时，agent 按 skill 读 `topic:current`，得到这一轮所在话题的进展记录索引；第一次读要等 HiveMemory 为这一轮确定话题，这一轮已经写入过时直接沿用。
+- 用户回到之前的工作时，agent 按 skill 读 `topic:current`，打开这一轮所在的话题：概况与最近几轮的节选，可以沿结果中的目标向前浏览或展开原文；第一次读要等 HiveMemory 为这一轮确定话题，这一轮已经写入过时直接沿用。
 - 正常结束的一轮在轮次结束后很快导入；失败的一轮没有结束通知，在下一轮结束、会话结束或下一次打开会话时导入；被中断的一轮按取消导入。
 - 子 Agent 中的写入落在父会话中派生它的那一轮；子 Agent 自己的会话不导入，它交回给父 Agent 的消息随父会话的那一轮导入。
 - 续会话（`codex resume` 或 `codex exec resume`）的新轮次接着导入，之前的轮次不重复导入。Codex 在同一会话下换一份新文件续写时（例如回退之后），这个会话的轮次仍按发生的先后导入；HiveMemory 暂不可用期间积压的轮次，恢复后从最早的一轮起依次补发。

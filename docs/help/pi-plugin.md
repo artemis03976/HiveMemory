@@ -13,7 +13,7 @@ related_docs:
   - docs/system/import-bus.md
   - docs/help/setup.md
   - docs/help/claude-code-plugin.md
-last_reviewed: 2026-11-26
+last_reviewed: 2026-12-20
 ---
 
 # 接入 pi
@@ -85,7 +85,7 @@ pi install <插件目录>\hivememory
 ## 7. 使用中的行为
 
 - 写入与更新返回句柄（`draft_`、`rev_` 开头），表示已被接纳、正式记忆仍在后台生成，可以用 `memory_read` 读取。
-- 用户回到之前的工作时，agent 按 skill 读 `topic:current`，得到这一轮所在话题的进展记录索引；第一次读要等 HiveMemory 为这一轮确定话题，这一轮已经写入过时直接沿用。
+- 用户回到之前的工作时，agent 按 skill 读 `topic:current`，打开这一轮所在的话题：概况与最近几轮的节选，可以沿结果中的目标向前浏览或展开原文；第一次读要等 HiveMemory 为这一轮确定话题，这一轮已经写入过时直接沿用。
 - 一轮从发出消息开始，到 pi 不再自动继续为止：运行中追加的消息与排队的后续消息并入同一轮。被中断的一轮按取消导入，模型出错或输出达到上限的一轮按失败导入。
 - 用户消息取你输入的原文：用 `/skill:...` 或提示模板时，导入的是你输入的命令，而不是展开后的正文。
 - `/tree` 回到较早的条目继续时，新的一轮照常导入，离开的分支上已经导入的轮次不撤回；`/fork` 与 `/clone` 出的会话不重复导入复制来的轮次。

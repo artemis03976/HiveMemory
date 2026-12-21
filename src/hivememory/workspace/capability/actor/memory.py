@@ -13,12 +13,14 @@ from hivememory.core.access import WorkspaceOperation
 from hivememory.core.errors import ResourceNotFoundError
 from hivememory.core.models import (
     CURRENT_TOPIC_HANDLE,
+    TOPIC_HANDLE_PREFIX,
     MemoryAtom,
     PendingAtom,
     ReferenceResolution,
+    TopicReadTarget,
     UpdateFocus,
     WriteFocus,
-    format_topic_handle,
+    format_topic_target,
 )
 from hivememory.core.protocol.models import RetrievalRequest
 from hivememory.patchouli.contracts import PatchouliRoutes
@@ -117,6 +119,9 @@ class ActorMemoryService:
         ``thread`` 与 ``dispatch_topic`` 恰有其一，见 :meth:`_dispatch_topic`。
         """
         scope = self._authorize(actor, WorkspaceOperation.MEMORY_UPDATE)
+        if request.base_alias.strip().startswith(TOPIC_HANDLE_PREFIX):
+            # 话题不能作为更新的基础；在读取视图之前拒绝，不为一次被拒的更新取回话题历史。
+            raise ResourceNotFoundError(details={"alias": request.base_alias})
         result = (await self._reader.resolve_references([request.base_alias], scope=scope))[0]
         if result.kind == "pending":
             raise PendingUpdateNotAllowedError(details={"alias": request.base_alias})
@@ -313,7 +318,7 @@ class ActorMemoryService:
         aliases = list(request.aliases)
         if dispatch_topic is not None and CURRENT_TOPIC_HANDLE in aliases:
             topic_id = await self._dispatch_topic(None, dispatch_topic)
-            current = format_topic_handle(topic_id)
+            current = format_topic_target(TopicReadTarget(topic_id=topic_id, mode="open"))
             aliases = [current if alias == CURRENT_TOPIC_HANDLE else alias for alias in aliases]
         return await self._resolve_and_record_citations(aliases, scope=scope)
 
@@ -328,8 +333,13 @@ class ActorMemoryService:
         RUN 与 READ 独立授权；资源可见性沿用同一读取视图，返回中立解析结果，
         供 Actor 的工具运行时给出 pending、重定向与已结束句柄的提示。没有记忆可以
         运行：解析到的记忆都会被拒绝，不构成一次使用，因此不记录引用。
+
+        话题目标不进入读取视图：只交回不带话题的 ``topic`` 结果，让运行时说明话题不能
+        运行。只获 RUN 许可的调用方因此读不到话题历史，被拒的请求也不取回原文。
         """
         scope = self._authorize(actor, WorkspaceOperation.MEMORY_RUN)
+        if request.alias.strip().startswith(TOPIC_HANDLE_PREFIX):
+            return ReferenceResolution(kind="topic", requested_alias=request.alias)
         (resolution,) = await self._reader.resolve_references([request.alias], scope=scope)
         return resolution
 

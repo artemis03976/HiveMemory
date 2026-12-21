@@ -5,6 +5,7 @@ from dataclasses import dataclass
 
 from hivememory.agent_runtime import ExecutionFrame
 from hivememory.core.errors import ResourceUnavailableError, StorageOfflineError, StorageReadError
+from hivememory.core.models import TOPIC_HANDLE_PREFIX
 from hivememory.core.mtp import MTPCallRequest
 from hivememory.engines.memory_compiler import (
     MemoryCompileOptions,
@@ -70,7 +71,8 @@ class CallContextProvider:
 
         每个引用单独提交 READ 请求：某个引用冷读失败（如存储不可达）时只
         跳过该引用，已命中缓存的其余引用照常交付；合并为一次批量请求会让
-        单次失败丢弃全部共享上下文。
+        单次失败丢弃全部共享上下文。话题历史不注入子线程，话题目标在提交之前
+        跳过，不为它读取话题。
         """
         if not aliases:
             return ""
@@ -78,6 +80,9 @@ class CallContextProvider:
         compiler = MemoryCompiler()
         sources = []
         for alias in aliases:
+            if alias.strip().startswith(TOPIC_HANDLE_PREFIX):
+                logger.warning("Context ref alias not found: %s", alias)
+                continue
             try:
                 resolved = (
                     await caller_frame.submit_operation(ResolveReferencesRequest((alias,)))
