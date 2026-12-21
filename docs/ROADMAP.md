@@ -40,7 +40,7 @@ last_reviewed: 2026-12-21
 
 **短期记忆的进展已能按编号读回，接下来让路由和管理端按各自需要取材。**
 
-1. [TopicSnapshot 的解构与消费者适配](./plans/topic-snapshot-decomposition.md)（已成型）。先按 ID 查看单个话题的完整进展和未整理轮次，再让活跃话题列表与 Gateway 只取末条进展。列表项与详情均在读取时组装，Lab 单独保留话题最后一次被观察时的记录。
+1. [TopicSnapshot 的解构与消费者适配](./plans/topic-snapshot-decomposition.md)（实施中）。先按 ID 查看单个话题的完整进展和未整理轮次，再让活跃话题列表与 Gateway 只取末条进展。列表项与详情均在读取时组装，Lab 单独保留话题最后一次被观察时的记录。
 
 [进展与原文怎样交给 Agent](./ideas/memory-read-side.md#36-这次交付之后读者能请求什么)仍为 Candidate。后续可用同一批原文对照不同交付方式，观察能否发现后续改口、避免重复工作。若难点在于找不到相关材料，再比较[词法与语义检索](./ideas/memory-read-side.md#51-选择查找路径)。
 

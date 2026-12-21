@@ -13,15 +13,26 @@ workspace 能力层与任务进程阶段完成。local bus 是按局部路由交
   整个范围，越界时只交回概况、不回读，合法时从首轮起至多取 32 轮；单读事件只取所在的一轮，按原
   序号选出事件与实际的下一个序号，序号不在这一轮时只交回概况；
 - 话题不在或下游返回越域话题时按不存在交回空值，不回读。
+- 按标识读详情：以概况中的轮数为准，经短期记忆取全部进展，一次回读末轮与进展没有覆盖的最近至多 3 轮；
+  末轮保留按顺序拼接的全部助手正文，节选只取最后一条助手消息；短期停用或短期库没有打开时进展与未整理
+  都为空值，其余短期拒绝与故障照常传出；进展越过概况的末轮时这一次不交付进展并记下诊断；话题不在或
+  越域时以不存在报告，不读进展与原文。
 """
 
 from __future__ import annotations
 
 import asyncio
+import logging
 
 import pytest
 
+from hivememory.core.errors import (
+    ResourceNotFoundError,
+    ResourceUnavailableError,
+    StorageReadError,
+)
 from hivememory.core.models import (
+    ProgressEntry,
     Topic,
     TopicInteraction,
     TopicOverview,
@@ -64,14 +75,22 @@ def _turn(topic_id: str, position: int, **fields) -> TopicInteraction:
 
 
 class _TopicBus:
-    """按局部路由交回预置的话题概况与原文，并记下每次回读请求的各段（边界外协作者）。"""
+    """按局部路由交回预置的话题概况、原文与进展，并记下每次回读请求的各段与读进展的话题（边界外
+    协作者）。``progress`` 是读进展时交回的条目，或要抛出的错误。"""
 
-    def __init__(self, overviews: tuple[TopicOverview, ...], turns=()) -> None:
+    def __init__(self, overviews: tuple[TopicOverview, ...], turns=(), *, progress=()) -> None:
         self._overviews = overviews
         self._turns = turns
+        self._progress = progress
         self.reads: list[tuple[tuple[str, int, int], ...]] = []
+        self.progress_reads: list[str] = []
 
     async def request(self, route, *args, **kwargs):
+        if route == PatchouliLocalRoutes.SHORT_TERM_READ_ENTRIES:
+            self.progress_reads.append(args[0])
+            if isinstance(self._progress, Exception):
+                raise self._progress
+            return self._progress
         if route == PatchouliLocalRoutes.TOPIC_LIST_OVERVIEWS:
             if args[0] == "by_id":
                 found = [o for o in self._overviews if o.topic.topic_id == kwargs["topic_id"]]
@@ -296,3 +315,154 @@ def test_routed_topic_data_of_a_missing_or_foreign_topic_is_none(found):
 
     assert _recent(bus, "A", 2) is None
     assert bus.reads == []
+
+
+def _detail(bus: _TopicBus, topic_id: str = "A"):
+    return asyncio.run(
+        TopicManagementService(bus=bus).get_topic_detail(identity_scope=_SCOPE, topic_id=topic_id)
+    )
+
+
+def _entry(number: int, first: int, last: int) -> ProgressEntry:
+    return ProgressEntry(
+        topic_id="A",
+        entry_number=number,
+        text=f"第 {number} 条进展",
+        written_at=float(number),
+        first_position=first,
+        last_position=last,
+        from_interaction_id=f"A{first}",
+        to_interaction_id=f"A{last}",
+        to_event_seq=1,
+    )
+
+
+def _short_term_refusal(reason: str) -> ResourceUnavailableError:
+    return ResourceUnavailableError(details={"resource": "short_term", "reason": reason})
+
+
+def _a_with_14_turns(progress) -> _TopicBus:
+    return _TopicBus(
+        (_overview("A", 14),), tuple(_turn("A", n) for n in range(1, 16)), progress=progress
+    )
+
+
+@pytest.mark.parametrize(
+    ("progress", "entries", "unrecorded", "excerpts", "read"),
+    [
+        (_short_term_refusal("short_term_disabled"), None, None, None, ("A", 14, 14)),
+        (_short_term_refusal("short_term_storage_unavailable"), None, None, None, ("A", 14, 14)),
+        ((), [], 14, [12, 13, 14], ("A", 12, 14)),
+        ((_entry(1, 1, 3), _entry(2, 4, 8), _entry(3, 9, 13)), [1, 2, 3], 1, [14], ("A", 14, 14)),
+        ((_entry(1, 1, 3), _entry(2, 4, 14)), [1, 2], 0, [], ("A", 14, 14)),
+    ],
+    ids=["short-term-disabled", "store-unopenable", "no-progress", "three-entries", "all-covered"],
+)
+def test_detail_counts_unrecorded_turns_from_the_last_entry_up_to_the_overview(
+    progress, entries, unrecorded, excerpts, read
+):
+    """时间线上已有第 15 轮，概况只到第 14 轮：回读止于第 14 轮，末轮总在其中。"""
+    bus = _a_with_14_turns(progress)
+
+    detail = _detail(bus)
+
+    assert detail.overview.interaction_count == 14
+    assert (
+        None
+        if detail.progress_entries is None
+        else [entry.entry_number for entry in detail.progress_entries]
+    ) == entries
+    assert detail.unrecorded_turn_count == unrecorded
+    assert (
+        None
+        if detail.unrecorded_turns is None
+        else [turn.turn_number for turn in detail.unrecorded_turns]
+    ) == excerpts
+    assert bus.reads == [(read,)]
+    assert detail.last_turn is not None
+
+
+def test_the_last_turn_keeps_every_reply_while_its_excerpt_keeps_the_final_one():
+    events = (
+        TurnEvent(kind="user_message", sequence=0, content="这次改了什么"),
+        TurnEvent(kind="assistant_message", sequence=1, content="先看日志"),
+        TurnEvent(kind="assistant_message", sequence=3, content="改好了"),
+    )
+    bus = _TopicBus(
+        (_overview("A", 1),),
+        (_turn("A", 1, turn_events=events, model_used="glm-5"),),
+    )
+
+    detail = _detail(bus)
+
+    assert (detail.last_turn.user, detail.last_turn.assistant) == (
+        "这次改了什么",
+        "先看日志\n\n改好了",
+    )
+    assert detail.model_used == "glm-5"
+    (excerpt,) = detail.unrecorded_turns
+    assert (excerpt.turn_number, excerpt.user, excerpt.assistant) == (1, "这次改了什么", "改好了")
+
+
+def test_a_last_turn_without_a_user_message_or_model_keeps_the_turn():
+    bus = _TopicBus((_overview("W", 1),), (_turn("W", 1, turn_events=_WAKE),))
+
+    detail = _detail(bus, "W")
+
+    assert (detail.last_turn.user, detail.last_turn.assistant) == ("", "后台唤醒的回复")
+    assert detail.model_used is None
+
+
+def test_the_detail_of_an_empty_topic_reads_no_turns():
+    bus = _TopicBus((_overview("E", 0),))
+
+    detail = _detail(bus, "E")
+
+    assert (detail.last_turn, detail.model_used) == (None, None)
+    assert (detail.progress_entries, detail.unrecorded_turn_count, detail.unrecorded_turns) == (
+        (),
+        0,
+        (),
+    )
+    assert bus.reads == []
+
+
+def test_progress_beyond_the_overview_is_withheld_with_a_diagnostic(caplog):
+    """短期库与话题时间线分别恢复后，末条覆盖到时间线上没有的第 15 轮：这一次不交付进展，末轮照常。"""
+    bus = _a_with_14_turns((_entry(1, 1, 3), _entry(2, 4, 15)))
+
+    with caplog.at_level(logging.WARNING):
+        detail = _detail(bus)
+
+    assert (detail.progress_entries, detail.unrecorded_turn_count, detail.unrecorded_turns) == (
+        None,
+        None,
+        None,
+    )
+    assert detail.last_turn is not None
+    assert bus.reads == [(("A", 14, 14),)]
+    assert "reason=progress_beyond_timeline" in caplog.text
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [StorageReadError(details={"stage": "read"}), _short_term_refusal("shutting_down")],
+    ids=["read-failure", "shutting-down"],
+)
+def test_other_short_term_failures_are_not_taken_for_missing_progress(failure):
+    bus = _a_with_14_turns(failure)
+
+    with pytest.raises(type(failure)):
+        _detail(bus)
+
+
+@pytest.mark.parametrize("found", ["missing", "foreign"])
+def test_the_detail_of_a_missing_or_foreign_topic_is_not_found(found):
+    other = make_workspace_identity(owner_user_id="u2", workspace_id="main_workspace")
+    overviews = (_overview("A", 4, workspace=other),) if found == "foreign" else ()
+    bus = _TopicBus(overviews, tuple(_turn("A", n) for n in range(1, 5)))
+
+    with pytest.raises(ResourceNotFoundError):
+        _detail(bus)
+
+    assert (bus.reads, bus.progress_reads) == ([], [])

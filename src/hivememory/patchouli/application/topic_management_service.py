@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import logging
 from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
+from hivememory.core.errors import ResourceNotFoundError, ResourceUnavailableError
 from hivememory.core.models import (
     IdentityScope,
+    ProgressEntry,
     TopicInteraction,
     TopicLastTurn,
     TopicOverview,
@@ -20,22 +23,28 @@ from hivememory.core.models import (
     topic_excerpt,
     turn_reply_text,
 )
+from hivememory.core.models.topic import UNRECORDED_TURN_EXCERPTS
 from hivememory.patchouli.contracts.local_routes import (
     PatchouliLocalRoutes,
     read_topic_interactions,
 )
 from hivememory.patchouli.contracts.topic_management import (
     TopicDeleteResult,
+    TopicDetail,
     TopicSettleResult,
 )
 
 if TYPE_CHECKING:
     from hivememory.patchouli.runtime.bus import PatchouliBus
 
+logger = logging.getLogger(__name__)
+
 # 打开话题时取最近几轮：足以辨认手上的工作，又不一次推给读者大段历史。
 OPEN_RECENT_TURNS = 3
 # 浏览时一次至多取回的轮数：常用的相邻浏览一次读完，也不为展示开头而加载数千轮。
 HISTORY_READ_MAX_TURNS = 32
+# 短期读取的这两种拒绝表示这个实例此刻没有可读的进展，话题自身的资料照常交付；其余拒绝与故障照常传出。
+_SHORT_TERM_ABSENT = frozenset({"short_term_disabled", "short_term_storage_unavailable"})
 
 
 class TopicManagementService:
@@ -84,6 +93,59 @@ class TopicManagementService:
             )
         }
         return tuple(_snapshot(o, last_turns.get(o.topic.topic_id), workspace) for o in listed)
+
+    async def get_topic_detail(
+        self, *, identity_scope: IdentityScope, topic_id: str
+    ) -> TopicDetail:
+        """按标识读取单个话题的详情，话题池外的同样可读；不存在或不属于 scope 时 ``ResourceNotFoundError``。
+
+        1. 取概况，以其中的轮数 ``T`` 为准。
+        2. 经短期记忆取全部进展。短期停用或短期库没有打开时进展为空值；末条越过 ``T`` 时这一次也不交付
+           进展并记下诊断：要么是概况之后新的一轮已经写成进展，要么是短期库与话题时间线分别从备份恢复，
+           不能把未来的轮次算进来，也不能把负数改成 0。
+        3. 一次回读第 ``T`` 轮与进展还没有覆盖的最近至多 3 轮，重叠只取一次。
+
+        不算访问，不换入话题，不触发加工。
+        """
+        workspace = require_identity_scope(identity_scope).workspace_identity
+        found, _ = await self._bus.request(
+            PatchouliLocalRoutes.TOPIC_LIST_OVERVIEWS,
+            "by_id",
+            belong_to=workspace,
+            topic_id=topic_id,
+        )
+        if not found or found[0].topic.workspace_identity != workspace:
+            raise ResourceNotFoundError(details={"resource": "topic", "topic_id": topic_id})
+        overview = found[0]
+        count = overview.interaction_count
+        entries = await self._progress_entries(topic_id, workspace)
+        if entries and entries[-1].last_position > count:
+            logger.warning(
+                "进展越过话题时间线的末轮，这一次不交付进展: reason=progress_beyond_timeline, "
+                "workspace_id=%s, topic_id=%s, interaction_count=%s, last_position=%s",
+                workspace.workspace_id,
+                topic_id,
+                count,
+                entries[-1].last_position,
+            )
+            entries = None
+        covered = None if entries is None else (entries[-1].last_position if entries else 0)
+        first = count
+        if covered is not None and covered < count:
+            first = max(covered + 1, count - UNRECORDED_TURN_EXCERPTS + 1)
+        turns = await self._read(((topic_id, first, count),), workspace) if count > 0 else ()
+        last = turns[-1] if turns else None
+        return TopicDetail(
+            overview=overview,
+            last_turn=None if last is None else _last_turn(last),
+            model_used=None if last is None else last.interaction.model_used or None,
+            progress_entries=entries,
+            unrecorded_turns=(
+                None
+                if covered is None
+                else tuple(_turn_excerpt(turn) for turn in turns if turn.position > covered)
+            ),
+        )
 
     async def get_topic_data(
         self,
@@ -210,6 +272,22 @@ class TopicManagementService:
             scope.workspace_identity,
         )
 
+    async def _progress_entries(
+        self, topic_id: str, workspace: WorkspaceIdentity
+    ) -> tuple[ProgressEntry, ...] | None:
+        """话题已写成的全部进展；短期记忆停用或短期库没有打开时为 ``None``。"""
+        try:
+            return await self._bus.request(
+                PatchouliLocalRoutes.SHORT_TERM_READ_ENTRIES, topic_id, belong_to=workspace
+            )
+        except ResourceUnavailableError as error:
+            if (
+                error.details.get("resource") == "short_term"
+                and error.details.get("reason") in _SHORT_TERM_ABSENT
+            ):
+                return None
+            raise
+
     async def _read(
         self, ranges: tuple[tuple[str, int, int], ...], workspace: WorkspaceIdentity
     ) -> tuple[TopicInteraction, ...]:
@@ -253,14 +331,8 @@ def _snapshot(
     last_turn = last_turn_excerpt = None
     model_used = ""
     if last is not None:
-        events = last.interaction.turn_events
-        user = next((event.content for event in events if event.kind == "user_message"), "")
-        last_turn = TopicLastTurn(user=user, assistant=turn_reply_text(events))
-        last_turn_excerpt = TopicTurnExcerpt(
-            turn_number=count,
-            user=topic_excerpt(user),
-            assistant=topic_excerpt(final_assistant_message(events)),
-        )
+        last_turn = _last_turn(last)
+        last_turn_excerpt = _turn_excerpt(last)
         model_used = last.interaction.model_used
     return TopicSnapshot(
         topic_id=topic.topic_id,
@@ -272,6 +344,30 @@ def _snapshot(
         model_used=model_used,
         last_update=overview.last_received_at or topic.created_at,
         last_turn_excerpt=last_turn_excerpt,
+    )
+
+
+def _user_message(turn: TopicInteraction) -> str:
+    """一轮的用户消息；后台唤醒引发的一轮没有用户消息，这时为空。"""
+    return next(
+        (event.content for event in turn.interaction.turn_events if event.kind == "user_message"),
+        "",
+    )
+
+
+def _last_turn(turn: TopicInteraction) -> TopicLastTurn:
+    """末轮的完整展示：用户消息，与这一轮按顺序拼接的全部助手正文。"""
+    return TopicLastTurn(
+        user=_user_message(turn), assistant=turn_reply_text(turn.interaction.turn_events)
+    )
+
+
+def _turn_excerpt(turn: TopicInteraction) -> TopicTurnExcerpt:
+    """一轮的节选：用户消息与最后一条助手消息，各截到固定长度。"""
+    return TopicTurnExcerpt(
+        turn_number=turn.position,
+        user=topic_excerpt(_user_message(turn)),
+        assistant=topic_excerpt(final_assistant_message(turn.interaction.turn_events)),
     )
 
 

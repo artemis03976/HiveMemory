@@ -2,12 +2,14 @@
 
 驱动真实组件协作：
     TopicManagementService / InteractionSubmissionService → 本地总线（生产局部路由表）→
-    TopicFamiliar → TopicRuntime → 各 Workspace 的话题状态与话题库（临时目录）
+    TopicFamiliar → TopicRuntime → 各 Workspace 的话题状态与话题库（临时目录）；读详情时另经
+    ShortTermFamiliar → ShortTermRuntime → 临时目录中的 SQLite 短期库
 
 测试验证话题的全局身份、Workspace 归属校验、为一轮确认话题（确认已有话题、建立新话题）的
 可观察结果，读取选中话题不改变话题池，公开读取以取得概况时的事实为准（两次请求之间的追加、改名与
 换出不改变结果），以及后台读者经局部路由在重启后发现池外话题的新轮次、按固定位置回读原文与计量，
-计量只在给出的 Workspace 中读取。
+计量只在给出的 Workspace 中读取；按标识读池外话题的详情不改变话题池，进展取自短期库，读取期间
+收到的新一轮不混入结果。
 """
 
 from collections.abc import AsyncIterator
@@ -16,6 +18,8 @@ from contextlib import asynccontextmanager
 import pytest
 
 from hivememory.core.errors import ResourceNotFoundError
+from hivememory.core.models import ProgressEntry
+from hivememory.memory_library.short_term import SQLiteShortTermStorage
 from hivememory.patchouli.application import (
     InteractionSubmissionService,
     TopicManagementService,
@@ -24,6 +28,7 @@ from hivememory.patchouli.contracts.local_routes import (
     PatchouliLocalRoutes,
     read_topic_interactions,
 )
+from hivememory.patchouli.short_term.runtime import ShortTermRuntime
 from hivememory.patchouli.topics.state import NEW_TOPIC
 from tests.helpers.sessions import make_interaction
 from tests.helpers.topics import open_topic_services
@@ -212,6 +217,69 @@ async def test_the_pool_list_keeps_what_its_overview_said_when_the_topic_changes
 
     assert (snapshot.topic_id, snapshot.block_count, snapshot.topic_title) == (a, 1, "新建话题")
     assert snapshot.last_turn_excerpt.user == "I1 的请求"
+
+
+@pytest.mark.asyncio
+async def test_a_topic_out_of_the_pool_is_read_by_id_with_its_written_progress(tmp_path):
+    """A 有三轮，第 1 条进展覆盖第 1～2 轮，已换出池外。按标识读详情：进展取自短期库，未整理的是
+    第 3 轮，话题池与次序不变；再读一次时 A 在回读原文前收到第 4 轮，结果仍止于概况中的第 3 轮。"""
+    workspace = MAIN.workspace_identity
+    storage = SQLiteShortTermStorage(tmp_path / "short_term.db")
+    short_term = ShortTermRuntime(storage)
+    await short_term.start()
+    try:
+        async with open_topic_services(
+            tmp_path / "topics", pool_capacity=1, short_term_runtime=short_term
+        ) as services:
+            a = await _submit(services.submissions, "I1", NEW_TOPIC)
+            for interaction_id in ("I2", "I3"):
+                await _submit(services.submissions, interaction_id, a)
+            await storage.append_entry(
+                workspace,
+                ProgressEntry(
+                    topic_id=a,
+                    entry_number=1,
+                    text="确认了发布顺序",
+                    written_at=1.0,
+                    first_position=1,
+                    last_position=2,
+                    from_interaction_id="I1",
+                    to_interaction_id="I2",
+                    to_event_seq=1,
+                ),
+            )
+            other = await _submit(services.submissions, "J1", NEW_TOPIC)
+            pool_before = await _pool_ids(services.topics)
+            detail = await services.topics.get_topic_detail(identity_scope=MAIN, topic_id=a)
+            pool_after = await _pool_ids(services.topics)
+
+            read_interactions = services.familiar.read_interactions
+
+            async def read_after_a_new_turn(ranges, *, belong_to, view="full"):
+                await _submit(services.submissions, "I4", a)
+                return await read_interactions(ranges, belong_to=belong_to, view=view)
+
+            services.bus.unregister(PatchouliLocalRoutes.TOPIC_READ_INTERACTIONS)
+            services.bus.register(
+                PatchouliLocalRoutes.TOPIC_READ_INTERACTIONS, read_after_a_new_turn
+            )
+            during_a_new_turn = await services.topics.get_topic_detail(
+                identity_scope=MAIN, topic_id=a
+            )
+    finally:
+        await short_term.close()
+
+    assert pool_before == pool_after == [other]
+    for read in (detail, during_a_new_turn):
+        assert read.overview.interaction_count == 3
+        assert [entry.text for entry in read.progress_entries] == ["确认了发布顺序"]
+        assert read.unrecorded_turn_count == 1
+        assert [turn.turn_number for turn in read.unrecorded_turns] == [3]
+        assert read.last_turn.user == "I3 的请求"
+
+
+async def _pool_ids(topics: TopicManagementService) -> list[str]:
+    return [snapshot.topic_id for snapshot in await topics.list_active_topics(identity_scope=MAIN)]
 
 
 @pytest.mark.asyncio

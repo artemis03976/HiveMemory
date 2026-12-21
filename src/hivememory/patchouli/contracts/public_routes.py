@@ -42,6 +42,7 @@ if TYPE_CHECKING:
     from hivememory.patchouli.contracts.memory_tasks import MemoryGenerationTask
     from hivememory.patchouli.contracts.topic_management import (
         TopicDeleteResult,
+        TopicDetail,
         TopicSettleResult,
     )
 
@@ -148,6 +149,17 @@ class PatchouliRoutes:
         *, identity_scope: IdentityScope, include_empty: bool = False
     ) -> tuple[TopicSnapshot, ...]:
         """列出目标 Workspace 话题池中的话题快照，最近访问的在前；只读每个话题至多最后一轮。"""
+        raise NotImplementedError  # 仅声明签名，不执行此函数。
+
+    @route("patchouli.public.topic.get_detail")
+    async def TOPIC_GET_DETAIL(*, identity_scope: IdentityScope, topic_id: str) -> TopicDetail:
+        """按标识读取单个话题的详情：概况、末轮与所用的模型、短期记忆写成的全部进展，以及进展还没有
+        覆盖的最近至多 3 轮的节选。
+
+        话题池外的话题同样可读；不存在或不属于 scope 的 Workspace 时 ``ResourceNotFoundError``。短期
+        记忆停用或短期库没有打开时进展为空值，话题自身的资料照常交付。不算访问，不换入话题，不触发
+        加工。
+        """
         raise NotImplementedError  # 仅声明签名，不执行此函数。
 
     @route("patchouli.public.topic.get_data")
@@ -317,6 +329,7 @@ class PatchouliRoutes:
         AGENT_PROFILE_LIST,
         AGENT_PROFILE_SEED_PRESETS,
         TOPIC_LIST_ACTIVE,
+        TOPIC_GET_DETAIL,
         TOPIC_GET_DATA,
         TOPIC_READ_HISTORY,
         TOPIC_OF_INTERACTION,

@@ -9,7 +9,7 @@
 import { apiErrorMessage } from '@/services/apiError';
 
 import { identityHeaders } from '@/services/identity';
-import type { Topic, TopicProgressEntry } from '@/types';
+import type { ProgressEntry, Topic, TopicDetailData, TopicProgressEntry, TopicTurnExcerpt } from '@/types';
 import { apiUrl } from '@/transports/backendUrl';
 import { backendFetch } from '@/transports/connectionStatus';
 
@@ -47,6 +47,32 @@ interface ApiProgressEntry {
   written_at: number;
 }
 
+interface ApiTurnExcerpt {
+  turn_number: number;
+  user: string;
+  assistant: string;
+}
+
+/** 短期记忆写成的一条进展；覆盖范围直接给出首末位置，不由相邻条目反推。 */
+interface ApiDetailProgressEntry {
+  entry_number: number;
+  text: string;
+  /** 写成这一条的 Unix 时间戳（秒）。 */
+  written_at: number;
+  first_position: number;
+  last_position: number;
+}
+
+/** 单个话题的详情；进展、未整理轮数与节选拿不到时为 null，没有时为空列表与 0。 */
+export interface ApiTopicDetail {
+  topic_id: string;
+  last_turn: { user: string; assistant: string } | null;
+  model_used: string | null;
+  progress_entries: ApiDetailProgressEntry[] | null;
+  unrecorded_turn_count: number | null;
+  unrecorded_turns: ApiTurnExcerpt[] | null;
+}
+
 interface ActiveTopicListResponse {
   topics: ApiTopicSnapshot[];
 }
@@ -79,6 +105,39 @@ export function mapTopic(raw: ApiTopicSnapshot): Topic {
       assistant: turn.assistant,
     })) ?? null,
   };
+}
+
+function mapTurnExcerpt(turn: ApiTurnExcerpt): TopicTurnExcerpt {
+  return { turnNumber: turn.turn_number, user: turn.user, assistant: turn.assistant };
+}
+
+function mapDetailProgressEntry(raw: ApiDetailProgressEntry): ProgressEntry {
+  return {
+    entryNumber: raw.entry_number,
+    text: raw.text,
+    fromTurn: raw.first_position,
+    toTurn: raw.last_position,
+    writtenAt: raw.written_at * 1000,
+  };
+}
+
+export function mapTopicDetail(raw: ApiTopicDetail): TopicDetailData {
+  return {
+    id: raw.topic_id,
+    lastTurn: raw.last_turn ?? undefined,
+    model: raw.model_used ?? undefined,
+    progressEntries: raw.progress_entries?.map(mapDetailProgressEntry) ?? null,
+    unrecordedTurnCount: raw.unrecorded_turn_count,
+    unrecordedTurns: raw.unrecorded_turns?.map(mapTurnExcerpt) ?? null,
+  };
+}
+
+export async function fetchTopicDetail(topicId: string): Promise<TopicDetailData> {
+  const res = await backendFetch(apiUrl(`/api/v1/topics/${encodeURIComponent(topicId)}`), {
+    headers: identityHeaders(),
+  });
+  if (!res.ok) throw new Error(await apiErrorMessage(res, 'fetchTopicDetail failed'));
+  return mapTopicDetail(await res.json());
 }
 
 export async function fetchTopics(): Promise<Topic[]> {

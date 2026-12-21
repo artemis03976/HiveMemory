@@ -8,19 +8,17 @@ import { formatDateTime, formatFullDateTime } from '@/utils/dateTime';
 import { formatTimeAgo } from '@/utils/timeAgo';
 import { formatTokens, minutesUntilAutoSettle, topicSubtitle } from '@/utils/topicPool';
 import { ConfirmDialog } from '../common/ConfirmDialog';
-import type { Topic, TopicProgressEntry, TopicTurnExcerpt } from '@/types';
+import type { ProgressEntry, Topic, TopicDetailData, TopicTurnExcerpt } from '@/types';
 
 /** 话题池的规则取自主配置；读不到时页面只显示话题本身，不写具体数值。 */
 interface PoolSettings {
   capacity: number;
   settleAfterSeconds: number;
-  progressRecordAfterSeconds: number;
 }
 
 const POOL_SETTING_PATHS = {
   capacity: 'patchouli.perception.max_resident_topics',
   settleAfterSeconds: 'patchouli.perception.settle_after_seconds',
-  progressRecordAfterSeconds: 'patchouli.perception.progress_record_after_seconds',
 } as const;
 
 /** 剩余时间在这之内时，自动沉淀以警示色标出。 */
@@ -69,12 +67,12 @@ function SideCard({ title, hint, children }: { title: string; hint?: string; chi
   );
 }
 
-function turnRange(entry: TopicProgressEntry): string {
+function turnRange(entry: ProgressEntry): string {
   return entry.fromTurn === entry.toTurn ? `第 ${entry.toTurn} 轮` : `第 ${entry.fromTurn}–${entry.toTurn} 轮`;
 }
 
 /** 还没有整理的轮次的节选；后端只交出最近几轮，更早的只写出轮数。 */
-export function UnrecordedTurnList({ turns, total, recordAfter }: { turns: TopicTurnExcerpt[]; total: number; recordAfter: string }) {
+export function UnrecordedTurnList({ turns, total }: { turns: TopicTurnExcerpt[]; total: number }) {
   const earlier = total - turns.length;
   return (
     <div className="flex flex-col gap-2">
@@ -96,22 +94,21 @@ export function UnrecordedTurnList({ turns, total, recordAfter }: { turns: Topic
           )}
         </div>
       ))}
-      <span className="text-xs leading-relaxed text-fg-3">{recordAfter}，这些轮会整理成新的一条进展记录</span>
     </div>
   );
 }
 
 /**
- * 话题的进展：已经写下的进展记录逐条列出，其后是还没有整理的轮数，可展开为最近几轮的节选。
+ * 话题的进展：已经写成的进展按编号逐条列出，其后是还没有整理的轮数，可展开为最近几轮的节选。
  *
- * 进展记录只往后追加，最后一条覆盖到的位置之后就是还没有整理的原始交互；还没有写过一条时，
- * 话题的进展就是全部原始交互。展开的状态属于这一个话题，切换话题时由调用方以 key 重置。
+ * 进展只往后追加，最后一条覆盖到的位置之后就是还没有整理的原始交互；还没有写成一条时，
+ * 话题的进展就是全部原始交互。只说明已经写成的部分，不预告何时写下一条：进展可读不代表加工在运行。
+ * 展开的状态属于这一个话题，切换话题时由调用方以 key 重置。
  */
-function ProgressSection({ entries, unrecorded, unrecordedTurns, recordAfterSeconds, now }: {
-  entries: TopicProgressEntry[];
+function ProgressSection({ entries, unrecorded, unrecordedTurns, now }: {
+  entries: ProgressEntry[];
   unrecorded: number;
   unrecordedTurns: TopicTurnExcerpt[];
-  recordAfterSeconds: number | null;
   now: number;
 }) {
   const [unrecordedOpen, setUnrecordedOpen] = useState(false);
@@ -120,7 +117,6 @@ function ProgressSection({ entries, unrecorded, unrecordedTurns, recordAfterSeco
   const summary = entries.length === 0
     ? `还没有进展记录 · ${unrecorded} 轮没有整理`
     : `${entries.length} 条进展记录 · ${unrecorded === 0 ? `已整理全部 ${totalTurns} 轮` : `已整理 ${recorded} / ${totalTurns} 轮`}`;
-  const recordAfter = recordAfterSeconds !== null ? `话题停下 ${Math.round(recordAfterSeconds / 60)} 分钟后` : '话题停下一段时间后';
 
   return (
     <section aria-label="话题的进展" className="flex flex-col gap-2">
@@ -137,7 +133,7 @@ function ProgressSection({ entries, unrecorded, unrecordedTurns, recordAfterSeco
             </span>
             <span className="flex flex-col gap-1">
               <b className="text-sm font-semibold text-fg">还没有进展记录</b>
-              <span className="text-[13px] leading-relaxed text-fg-2">{recordAfter}写下第一条。在那之前，话题的进展就是这些还没有整理的轮次。</span>
+              <span className="text-[13px] leading-relaxed text-fg-2">话题的进展目前就是这些还没有整理的轮次。</span>
             </span>
           </div>
         )}
@@ -146,13 +142,14 @@ function ProgressSection({ entries, unrecorded, unrecordedTurns, recordAfterSeco
             {entries.map((entry, index) => {
               const latest = index === entries.length - 1;
               return (
-                <li key={entry.toTurn} className="flex gap-3">
+                <li key={entry.entryNumber} className="flex gap-3">
                   <span aria-hidden="true" className="flex w-3 shrink-0 flex-col items-center">
                     <span className={`mt-1.5 h-2.5 w-2.5 rounded-full ${latest ? 'bg-accent shadow-[0_0_10px_rgba(255,156,198,0.55)]' : 'bg-primary shadow-[0_0_8px_rgba(157,107,255,0.35)]'}`} />
                     <span className={`mt-[5px] w-0.5 flex-1 rounded-full ${latest && unrecorded === 0 ? 'bg-transparent' : 'bg-line-strong'}`} />
                   </span>
                   <div className="flex min-w-0 flex-1 flex-col gap-1.5 pb-4">
                     <span className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5 text-xs text-fg-3">
+                      <span className="font-semibold text-fg-2">第 {entry.entryNumber} 条</span>
                       <span className="inline-flex h-[22px] items-center rounded-full bg-primary/15 px-2.5 font-semibold text-primary">{turnRange(entry)}</span>
                       <span>覆盖 {entry.toTurn - entry.fromTurn + 1} 轮</span>
                       <span className="flex-1" />
@@ -180,7 +177,7 @@ function ProgressSection({ entries, unrecorded, unrecordedTurns, recordAfterSeco
                 <ChevronRight className={`h-3.5 w-3.5 transition-transform ${unrecordedOpen ? 'rotate-90' : ''}`} strokeWidth={2.4} aria-hidden="true" />
                 还有 {unrecorded} 轮没有整理
               </button>
-              {unrecordedOpen && <UnrecordedTurnList turns={unrecordedTurns} total={unrecorded} recordAfter={recordAfter} />}
+              {unrecordedOpen && <UnrecordedTurnList turns={unrecordedTurns} total={unrecorded} />}
             </div>
           </div>
         ) : (
@@ -237,8 +234,15 @@ export function TopicRow({ topic, selected, settleMinutes, now, onSelect }: {
   );
 }
 
-export function TopicDetail({ topic, settings, settleMinutes, now, onReference, onSettle, onDiscard }: {
+/**
+ * 选中话题的详情。标题、片段数等取自列表；末轮、模型与进展取自这个话题单独读到的详情，
+ * 详情还没到时写明正在读取，读不到时写出原因，列表照常可用。
+ */
+export function TopicDetail({ topic, detail, detailError, settings, settleMinutes, now, onReference, onSettle, onDiscard }: {
   topic: Topic;
+  /** 这个话题的详情；还没有读到或读取失败时为 null。 */
+  detail: TopicDetailData | null;
+  detailError: string | null;
   settings: PoolSettings | null;
   settleMinutes: number | null;
   now: number;
@@ -249,11 +253,15 @@ export function TopicDetail({ topic, settings, settleMinutes, now, onReference, 
   const addToast = useToastStore((s) => s.addToast);
   const shortId = topic.id.length > 12 ? `${topic.id.slice(0, 4)}…${topic.id.slice(-4)}` : topic.id;
   const soon = settleMinutes !== null && settleMinutes <= SETTLE_SOON_MINUTES;
-  // 进展不可用时不显示这一节，不能写成还没有进展
-  const { progressRecord, unrecordedTurnCount, unrecordedTurns } = topic;
-  const progressAvailable = progressRecord !== null && unrecordedTurnCount !== null && unrecordedTurns !== null;
-  const hasProgress = progressAvailable && (progressRecord.length > 0 || unrecordedTurnCount > 0);
-  const hasContent = topic.topicSummary || hasProgress || topic.lastTurn;
+  // 拿不到进展时不显示这一节，不能写成还没有进展
+  const progressEntries = detail?.progressEntries ?? null;
+  const unrecordedTurnCount = detail?.unrecordedTurnCount ?? null;
+  const unrecordedTurns = detail?.unrecordedTurns ?? null;
+  const progressAvailable = progressEntries !== null && unrecordedTurnCount !== null && unrecordedTurns !== null;
+  const hasProgress = progressAvailable && (progressEntries.length > 0 || unrecordedTurnCount > 0);
+  const lastTurn = detail?.lastTurn;
+  const model = detail?.model;
+  const hasContent = topic.topicSummary || hasProgress || lastTurn;
 
   return (
     <section aria-label={topicTitle(topic)} className="flex min-w-0 flex-1 flex-col overflow-hidden wrap-break-word rounded-[18px] border border-line bg-surface-container shadow-pop">
@@ -276,7 +284,7 @@ export function TopicDetail({ topic, settings, settleMinutes, now, onReference, 
               <Copy className="h-3 w-3" aria-hidden="true" />
             </button>
             <span>
-              {topic.blockCount} 个片段{topic.totalTokens !== null ? ` · ${formatTokens(topic.totalTokens)} tokens` : ''}{topic.model ? ` · ${topic.model}` : ''}
+              {topic.blockCount} 个片段{topic.totalTokens !== null ? ` · ${formatTokens(topic.totalTokens)} tokens` : ''}{model ? ` · ${model}` : ''}
             </span>
           </div>
         </div>
@@ -309,7 +317,10 @@ export function TopicDetail({ topic, settings, settleMinutes, now, onReference, 
       {/* 窄窗口下信息卡排在正文之后，与正文一起滚动 */}
       <div className="scrollbar-thin flex min-h-0 flex-1 flex-col overflow-y-auto xl:flex-row xl:overflow-hidden">
         <div className="scrollbar-thin flex min-w-0 flex-col gap-4.5 pb-5.5 pl-5.5 pr-4.5 pt-4.5 xl:flex-1 xl:overflow-y-auto">
-          {!hasContent && <p className="text-[13px] text-fg-3">这个话题还没有摘要。</p>}
+          {detail === null && (
+            <p className="text-[13px] text-fg-3">{detailError ?? '正在读取话题详情…'}</p>
+          )}
+          {detail !== null && !hasContent && <p className="text-[13px] text-fg-3">这个话题还没有摘要。</p>}
           {topic.topicSummary && (
             <div className="flex flex-col gap-2">
               <span className="text-xs font-semibold text-fg-3">在聊什么</span>
@@ -319,27 +330,26 @@ export function TopicDetail({ topic, settings, settleMinutes, now, onReference, 
           {hasProgress && (
             <ProgressSection
               key={topic.id}
-              entries={progressRecord}
+              entries={progressEntries}
               unrecorded={unrecordedTurnCount}
               unrecordedTurns={unrecordedTurns}
-              recordAfterSeconds={settings?.progressRecordAfterSeconds ?? null}
               now={now}
             />
           )}
-          {topic.lastTurn && (
+          {lastTurn && (
             <div className="flex flex-col gap-2.5">
               <span className="text-xs font-semibold text-fg-3">最近一轮</span>
-              {topic.lastTurn.user && (
+              {lastTurn.user && (
                 <div className="max-w-[78%] self-end whitespace-pre-wrap rounded-[14px] rounded-br-[4px] bg-bubble px-3.5 py-2.5 text-sm leading-relaxed text-fg">
-                  {topic.lastTurn.user}
+                  {lastTurn.user}
                 </div>
               )}
-              {topic.lastTurn.assistant && (
+              {lastTurn.assistant && (
                 <div className="flex items-start gap-2.5">
                   <span aria-hidden="true" className="flex h-7 w-7 shrink-0 items-center justify-center rounded-[9px] bg-surface-container-high text-fg-2">
                     <Bot className="h-[15px] w-[15px]" />
                   </span>
-                  <p className="mt-0.5 line-clamp-4 whitespace-pre-wrap text-sm leading-7 text-fg-2">{topic.lastTurn.assistant}</p>
+                  <p className="mt-0.5 line-clamp-4 whitespace-pre-wrap text-sm leading-7 text-fg-2">{lastTurn.assistant}</p>
                 </div>
               )}
             </div>
@@ -368,8 +378,8 @@ export function TopicDetail({ topic, settings, settleMinutes, now, onReference, 
           )}
           <SideCard title="信息">
             <span className="flex gap-2 text-[13px]"><span className="flex-1 text-fg-2">片段</span><span className="font-mono text-xs text-fg">{topic.blockCount}</span></span>
-            {topic.model && (
-              <span className="flex gap-2 text-[13px]"><span className="flex-1 text-fg-2">模型</span><span className="font-mono text-xs text-fg">{topic.model}</span></span>
+            {model && (
+              <span className="flex gap-2 text-[13px]"><span className="flex-1 text-fg-2">模型</span><span className="font-mono text-xs text-fg">{model}</span></span>
             )}
             <span className="flex gap-2 text-[13px]">
               <span className="flex-1 text-fg-2">最近写入</span>
@@ -386,7 +396,10 @@ export function TopicDetail({ topic, settings, settleMinutes, now, onReference, 
 
 /** 记忆图书馆的短期话题池：话题列表与选中话题的详情，可结算、丢弃或在对话中引用。 */
 export default function TopicPool({ tabs }: { tabs: ReactNode }) {
-  const { topics, isLoading, error, selectedTopicId, fetchTopics, selectTopic, settleTopic, deleteTopic } = useTopicStore();
+  const {
+    topics, isLoading, error, selectedTopicId, detailTopicId, detail, detailError,
+    fetchTopics, fetchDetail, selectTopic, settleTopic, deleteTopic,
+  } = useTopicStore();
   const setDesignatedTopic = useChatStore((s) => s.setDesignatedTopic);
   const setActiveNavTab = useChatUiStore((s) => s.setActiveNavTab);
   const addToast = useToastStore((s) => s.addToast);
@@ -395,6 +408,13 @@ export default function TopicPool({ tabs }: { tabs: ReactNode }) {
   const [discarding, setDiscarding] = useState<Topic | null>(null);
 
   const selected = topics.find((t) => t.id === selectedTopicId) ?? topics[0];
+  const selectedId = selected?.id;
+  // 选中的话题变化、或列表刷新时，只读当前选中项的详情
+  useEffect(() => {
+    if (selectedId) void fetchDetail(selectedId);
+  }, [selectedId, topics, fetchDetail]);
+  const selectedDetail = detailTopicId === selectedId ? detail : null;
+  const selectedDetailError = detailTopicId === selectedId ? detailError : null;
   const settleMinutes = (topic: Topic) =>
     settings ? minutesUntilAutoSettle(topic, settings.settleAfterSeconds, now) : null;
 
@@ -500,6 +520,8 @@ export default function TopicPool({ tabs }: { tabs: ReactNode }) {
           {selected && (
             <TopicDetail
               topic={selected}
+              detail={selectedDetail}
+              detailError={selectedDetailError}
               settings={settings}
               settleMinutes={settleMinutes(selected)}
               now={now}

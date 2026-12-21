@@ -9,6 +9,7 @@ from hivememory.server.models.topic import (
     ActiveTopicListResponse,
     ActiveTopicResponse,
     TopicDeleteResponse,
+    TopicDetailResponse,
     TopicSettleResponse,
 )
 from hivememory.workspace.capability.root.topic import RootTopicService
@@ -29,6 +30,21 @@ async def list_topics(
     return ActiveTopicListResponse(
         topics=[ActiveTopicResponse.from_domain(snapshot) for snapshot in snapshots]
     )
+
+
+@router.get("/topics/{topic_id}", response_model=TopicDetailResponse)
+async def get_topic_detail(
+    topic_id: str,
+    actor: WorkingActor = Depends(get_request_actor),
+    service: RootTopicService = Depends(get_root_topic_service),
+) -> TopicDetailResponse:
+    """经 root API 读取单个话题的详情；话题不存在或不属于目标 Workspace 时返回 404。"""
+    detail = await service.get_topic_detail(
+        target_workspace=actor.workspace,
+        topic_id=topic_id,
+        actor=actor,
+    )
+    return TopicDetailResponse.from_domain(detail)
 
 
 @router.post("/topics/{topic_id}/settle", response_model=TopicSettleResponse)

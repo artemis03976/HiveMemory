@@ -12,11 +12,11 @@ last_reviewed: 2026-12-21
 
 ## 实施中（`active`）
 
-当前没有。
+- [TopicSnapshot 的解构与消费者适配](./topic-snapshot-decomposition.md) | 按需组装话题列表项与单个话题详情，迁移 Gateway、管理端与 Lab 历史导出
 
 ## 已成型（`planned`）
 
-- [TopicSnapshot 的解构与消费者适配](./topic-snapshot-decomposition.md) | 按需组装话题列表项与单个话题详情，迁移 Gateway、管理端与 Lab 历史导出
+当前没有。
 
 ## 未成型（`draft`）
 

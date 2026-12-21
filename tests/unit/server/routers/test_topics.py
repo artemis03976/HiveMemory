@@ -10,7 +10,10 @@ from fastapi.testclient import TestClient
 from hivememory.components.bus.global_bus import GlobalSystemBus
 from hivememory.core.errors import ResourceNotFoundError
 from hivememory.core.models import (
+    ProgressEntry,
+    Topic,
     TopicLastTurn,
+    TopicOverview,
     TopicProgressEntry,
     TopicSnapshot,
     TopicTurnExcerpt,
@@ -19,6 +22,7 @@ from hivememory.patchouli.contracts import PatchouliRoutes
 from hivememory.patchouli.contracts.errors import TopicBusyError, TopicSettleAdmissionError
 from hivememory.patchouli.contracts.topic_management import (
     TopicDeleteResult,
+    TopicDetail,
     TopicSettleResult,
 )
 from hivememory.server.error_handlers import install_error_handlers
@@ -30,7 +34,9 @@ from tests.helpers.workspace import (
 )
 
 
-def _create_test_app(librarian_core, *, settle_and_retire_topic=None, delete_topic=None):
+def _create_test_app(
+    librarian_core, *, settle_and_retire_topic=None, delete_topic=None, get_topic_detail=None
+):
     app = FastAPI()
     install_error_handlers(app)
     app.include_router(router, prefix="/api/v1")
@@ -44,6 +50,8 @@ def _create_test_app(librarian_core, *, settle_and_retire_topic=None, delete_top
         bus.register(PatchouliRoutes.SETTLE_AND_RETIRE_TOPIC, settle_and_retire_topic)
     if delete_topic is not None:
         bus.register(PatchouliRoutes.DELETE_TOPIC, delete_topic)
+    if get_topic_detail is not None:
+        bus.register(PatchouliRoutes.TOPIC_GET_DETAIL, get_topic_detail)
     # Topic 管理读取与生命周期变更执行 root 授权；服务与访问依赖共享
     # 同一组合的认证网关与操作授权者，工作 actor 才能通过准入与 root 身份校验。
     overrides, composition = make_server_access_overrides()
@@ -98,6 +106,45 @@ def _make_snapshot(topic_id="t1", title="Test Topic"):
         ),
         unrecorded_turn_count=1,
         unrecorded_turns=(TopicTurnExcerpt(turn_number=6, user="统计一下", assistant="共 4 次"),),
+    )
+
+
+def _make_detail(*, progress: bool) -> TopicDetail:
+    """A 有 3 轮；拿得到进展时第 1 条覆盖第 1～2 轮，未整理的是第 3 轮，否则进展三项都为空值。"""
+    topic = Topic(
+        topic_id="t1",
+        workspace_identity=make_identity_scope(user_id="test_user").workspace_identity,
+        created_at=1_699_999_000.0,
+        topic_title="发布顺序",
+        topic_summary="确定各环境的发布顺序",
+    )
+    entry = ProgressEntry(
+        topic_id="t1",
+        entry_number=1,
+        text="先发 staging",
+        written_at=1_700_000_100.0,
+        first_position=1,
+        last_position=2,
+        from_interaction_id="i1",
+        to_interaction_id="i2",
+        to_event_seq=4,
+    )
+    return TopicDetail(
+        overview=TopicOverview(
+            topic=topic, interaction_count=3, last_received_at=1_700_000_300.0, named=True
+        ),
+        last_turn=TopicLastTurn(user="再确认一次", assistant="先发 staging，再发生产"),
+        model_used=None,
+        progress_entries=(entry,) if progress else None,
+        unrecorded_turns=(
+            (
+                TopicTurnExcerpt(
+                    turn_number=3, user="再确认一次", assistant="先发 staging，再发生产"
+                ),
+            )
+            if progress
+            else None
+        ),
     )
 
 
@@ -317,3 +364,73 @@ class TestTopicsRouter:
             "error": "patchouli.topic.busy",
             "detail": "话题正在处理，请稍后重试",
         }
+
+    def test_get_topic_detail_projects_numbered_progress_and_unrecorded_turns(self):
+        async def get_topic_detail(*, identity_scope, topic_id):
+            return _make_detail(progress=True)
+
+        client = TestClient(_create_test_app(MagicMock(), get_topic_detail=get_topic_detail))
+
+        response = client.get("/api/v1/topics/t1")
+
+        assert response.status_code == 200
+        data = response.json()
+        assert (data["topic_id"], data["topic_title"], data["block_count"]) == ("t1", "发布顺序", 3)
+        assert (data["last_update"], data["model_used"]) == (1_700_000_300.0, None)
+        assert data["last_turn"] == {"user": "再确认一次", "assistant": "先发 staging，再发生产"}
+        assert data["progress_entries"] == [
+            {
+                "entry_number": 1,
+                "text": "先发 staging",
+                "written_at": 1_700_000_100.0,
+                "first_position": 1,
+                "last_position": 2,
+                "from_interaction_id": "i1",
+                "to_interaction_id": "i2",
+                "to_event_seq": 4,
+            }
+        ]
+        assert data["unrecorded_turn_count"] == 1
+        assert [turn["turn_number"] for turn in data["unrecorded_turns"]] == [3]
+        # 只投影允许交付的字段：不带 Workspace 归属，也不带列表的统计字段。
+        assert set(data) == {
+            "topic_id",
+            "topic_title",
+            "topic_summary",
+            "block_count",
+            "last_update",
+            "last_turn",
+            "model_used",
+            "progress_entries",
+            "unrecorded_turn_count",
+            "unrecorded_turns",
+        }
+
+    def test_get_topic_detail_without_progress_encodes_it_as_null(self):
+        async def get_topic_detail(*, identity_scope, topic_id):
+            return _make_detail(progress=False)
+
+        client = TestClient(_create_test_app(MagicMock(), get_topic_detail=get_topic_detail))
+
+        data = client.get("/api/v1/topics/t1").json()
+
+        assert (
+            data["progress_entries"],
+            data["unrecorded_turn_count"],
+            data["unrecorded_turns"],
+        ) == (
+            None,
+            None,
+            None,
+        )
+
+    def test_get_topic_detail_of_a_missing_topic_is_404(self):
+        async def get_topic_detail(*, identity_scope, topic_id):
+            raise ResourceNotFoundError(details={"resource": "topic", "topic_id": topic_id})
+
+        client = TestClient(_create_test_app(MagicMock(), get_topic_detail=get_topic_detail))
+
+        response = client.get("/api/v1/topics/missing")
+
+        assert response.status_code == 404
+        assert response.json()["error"] == "workspace.resource.not_found"

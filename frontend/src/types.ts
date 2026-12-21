@@ -57,6 +57,34 @@ export interface TopicProgressEntry {
   writtenAt: number;
 }
 
+/** 短期记忆写成的一条进展：原编号、正文、写成时间与它覆盖的原文范围。 */
+export interface ProgressEntry {
+  /** 同一话题从 1 起连续编号，写成之后不变。 */
+  entryNumber: number;
+  text: string;
+  /** 覆盖的第一轮与最后一轮在话题中的位置，从 1 数起。 */
+  fromTurn: number;
+  toTurn: number;
+  /** 写成这一条的毫秒时间戳，由后端的时间换算。 */
+  writtenAt: number;
+}
+
+/**
+ * 按标识读取的单个话题的详情：末轮、所用模型与短期记忆写成的全部进展。
+ * 进展三项为 null 表示这一次拿不到进展（短期记忆停用、短期库没有打开等），不是还没有进展。
+ */
+export interface TopicDetailData {
+  id: string;
+  lastTurn?: { user: string; assistant: string };
+  /** 末轮所用的模型；未知或空话题时缺省。 */
+  model?: string;
+  progressEntries: ProgressEntry[] | null;
+  /** 进展还没有覆盖的交互轮数，可能多于展开的节选。 */
+  unrecordedTurnCount: number | null;
+  /** 进展还没有覆盖的交互中最近几轮的节选，按轮次先后。 */
+  unrecordedTurns: TopicTurnExcerpt[] | null;
+}
+
 /** 用户为一轮对话指定的话题，随发送请求带上。 */
 export interface DesignatedTopic {
   id: string;

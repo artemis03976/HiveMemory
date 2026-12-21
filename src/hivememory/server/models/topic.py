@@ -7,6 +7,7 @@ from collections.abc import Sequence
 from pydantic import BaseModel, Field
 
 from hivememory.core.models import (
+    ProgressEntry,
     TopicLastTurn,
     TopicProgressEntry,
     TopicSnapshot,
@@ -14,6 +15,7 @@ from hivememory.core.models import (
 )
 from hivememory.patchouli.contracts.topic_management import (
     TopicDeleteResult,
+    TopicDetail,
     TopicSettleResult,
 )
 
@@ -143,6 +145,90 @@ class ActiveTopicResponse(BaseModel):
                 if snapshot.unrecorded_turns is None
                 else [
                     TopicTurnExcerptResponse.from_domain(turn) for turn in snapshot.unrecorded_turns
+                ]
+            ),
+        )
+
+
+class ProgressEntryResponse(BaseModel):
+    """短期记忆写成的一条进展的 HTTP 表示：原编号、正文、写成时间与它覆盖的原文范围及依据。"""
+
+    entry_number: int = Field(description="这一条的编号，同一话题从 1 起连续")
+    text: str = Field(description="这一条的正文")
+    written_at: float = Field(description="写成这一条的 Unix 时间戳（秒）")
+    first_position: int = Field(description="覆盖的第一轮在话题中的位置（从 1 数起）")
+    last_position: int = Field(description="覆盖的最后一轮在话题中的位置（从 1 数起）")
+    from_interaction_id: str = Field(description="覆盖的第一轮的交互标识")
+    to_interaction_id: str = Field(description="覆盖的最后一轮的交互标识")
+    to_event_seq: int = Field(description="覆盖的最后一轮中最后一个事件的原始序号")
+
+    @classmethod
+    def from_domain(cls, entry: ProgressEntry) -> ProgressEntryResponse:
+        return cls(
+            entry_number=entry.entry_number,
+            text=entry.text,
+            written_at=entry.written_at,
+            first_position=entry.first_position,
+            last_position=entry.last_position,
+            from_interaction_id=entry.from_interaction_id,
+            to_interaction_id=entry.to_interaction_id,
+            to_event_seq=entry.to_event_seq,
+        )
+
+
+class TopicDetailResponse(BaseModel):
+    """单个话题详情的 HTTP 表示。
+
+    进展、未整理轮数与节选拿不到时（短期记忆停用、短期库没有打开或进展越过了话题的末轮）为
+    ``null``，与没有进展的空列表、0 轮区分开。
+    """
+
+    topic_id: str
+    topic_title: str
+    topic_summary: str = ""
+    block_count: int = Field(description="话题收到的交互轮数")
+    last_update: float = Field(description="末轮首次收到的 Unix 时间戳（秒）；空话题取建立时间")
+    last_turn: TopicLastTurnResponse | None = Field(
+        description="末轮的用户消息与按顺序拼接的全部助手正文；空话题为 null"
+    )
+    model_used: str | None = Field(description="末轮所用的模型；未知或空话题为 null")
+    progress_entries: list[ProgressEntryResponse] | None = Field(
+        description="短期记忆写成的全部进展，按编号；还没有写成一条时为空列表，拿不到时为 null"
+    )
+    unrecorded_turn_count: int | None = Field(
+        description="进展还没有覆盖的交互轮数；拿不到进展时为 null"
+    )
+    unrecorded_turns: list[TopicTurnExcerptResponse] | None = Field(
+        description=(
+            "进展还没有覆盖的交互中最近至多 3 轮的节选，按轮次先后；用户消息与最后一条助手消息各截到"
+            " 200 个字符；拿不到进展时为 null"
+        )
+    )
+
+    @classmethod
+    def from_domain(cls, detail: TopicDetail) -> TopicDetailResponse:
+        """只投影允许交付的字段，不带 Workspace 归属。"""
+
+        topic = detail.overview.topic
+        return cls(
+            topic_id=topic.topic_id,
+            topic_title=topic.topic_title,
+            topic_summary=topic.topic_summary,
+            block_count=detail.overview.interaction_count,
+            last_update=detail.overview.last_received_at or topic.created_at,
+            last_turn=TopicLastTurnResponse.from_domain(detail.last_turn),
+            model_used=detail.model_used,
+            progress_entries=(
+                None
+                if detail.progress_entries is None
+                else [ProgressEntryResponse.from_domain(entry) for entry in detail.progress_entries]
+            ),
+            unrecorded_turn_count=detail.unrecorded_turn_count,
+            unrecorded_turns=(
+                None
+                if detail.unrecorded_turns is None
+                else [
+                    TopicTurnExcerptResponse.from_domain(turn) for turn in detail.unrecorded_turns
                 ]
             ),
         )

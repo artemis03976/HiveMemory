@@ -1,4 +1,5 @@
-"""root Topic API：话题列表、沉淀并退役、删除，以及为一轮确定话题；每次调用在入口 root 授权一次。
+"""root Topic API：话题列表、单个话题的详情、沉淀并退役、删除，以及为一轮确定话题；每次调用在入口 root
+授权一次。
 
 确定话题服务于写入派发：任务进程按 Gateway 的决定确认已有话题，或在第一次写入时建立新话题；
 外部 harness 的一轮没有任务进程，在方法内先查这一轮已有的归属，未知时才以 PASSIVE_MEMORY 路由。
@@ -11,6 +12,7 @@ from typing import TYPE_CHECKING
 from hivememory.patchouli.contracts import PatchouliRoutes
 from hivememory.patchouli.contracts.topic_management import (
     TopicDeleteResult,
+    TopicDetail,
     TopicSettleResult,
 )
 from hivememory.workspace.capability.root.passive_routing import (
@@ -51,6 +53,22 @@ class RootTopicService:
         return await self._global_bus.request(
             PatchouliRoutes.TOPIC_LIST_ACTIVE,
             identity_scope=scope,
+        )
+
+    async def get_topic_detail(
+        self,
+        *,
+        target_workspace: WorkspaceIdentity,
+        topic_id: str,
+        actor: WorkingActor,
+    ) -> TopicDetail:
+        """读取单个话题的详情（root 管理读取）；不存在或不属于目标 Workspace 时由 Patchouli 报告
+        ``ResourceNotFoundError``。可读详情不赋予指定路由、结算或丢弃的权限。"""
+        scope = self._authorizer.authorize_root(actor, target_workspace)
+        return await self._global_bus.request(
+            PatchouliRoutes.TOPIC_GET_DETAIL,
+            identity_scope=scope,
+            topic_id=topic_id,
         )
 
     async def settle_and_retire_topic(
