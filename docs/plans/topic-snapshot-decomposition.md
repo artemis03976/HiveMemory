@@ -1,19 +1,35 @@
 ---
 title: TopicSnapshot 的解构与消费者适配
-status: draft
+status: planned
 owner: patchouli
 scope: topic-snapshot-decomposition
 depends_on: []
+updates:
+  - docs/architecture/data-model.md
+  - docs/patchouli/README.md
+  - docs/contracts/routes-and-events.md
+  - docs/contracts/subsystem-contracts.md
+  - docs/gateway/analysis.md
+  - docs/gateway/workflow.md
+  - docs/frontend/management-views.md
+  - docs/help/history-import.md
+  - docs/help/setup.md
+  - docs/ROADMAP.md
 code_paths:
   - src/hivememory/core/models/topic.py
   - src/hivememory/patchouli/application/topic_management_service.py
   - src/hivememory/patchouli/contracts/public_routes.py
+  - src/hivememory/patchouli/contracts/topic_management.py
+  - src/hivememory/patchouli/runtime/bridge.py
+  - src/hivememory/patchouli/services/short_term.py
   - src/hivememory/gateway/context.py
+  - src/hivememory/gateway/workflow/topology.py
   - src/hivememory/engines/gateway/topic_router.py
   - src/hivememory/workspace/capability/root/topic.py
   - src/hivememory/server/routers/topics.py
   - src/hivememory/server/models/topic.py
   - frontend/src/services/topicApi.ts
+  - frontend/src/stores/topic/topicStore.ts
   - frontend/src/components/memory/TopicPool.tsx
   - src/hivememory_lab/eval/history_import.py
 related_contracts:
@@ -34,44 +50,124 @@ last_reviewed: 2026-12-21
 
 目前 [Gateway](../../src/hivememory/gateway/context.py) 和 [Workspace 管理入口](../../src/hivememory/workspace/capability/root/topic.py)共用 [`patchouli.public.topic.list_active`](../contracts/routes-and-events.md#24-patchouli-tasks--profiles--topics--readiness)。[话题应用服务](../../src/hivememory/patchouli/application/topic_management_service.py)已按池中顺序取回概况和末轮，但 [`TopicSnapshot`](../../src/hivememory/core/models/topic.py) 仍沿用旧 `TopicData` 的整份进展记录、未整理轮次和沉淀状态等字段，开发线上这些字段留空。
 
-直接填回整份记录，每次路由都要读完池中所有话题的进展。只往 `progress_record` 填入末条，[话题池](../../frontend/src/components/memory/TopicPool.tsx)和 [Lab](../../src/hivememory_lab/eval/history_import.py) 又会按数组长度把 3 条算成 1 条。**把活跃话题列表和单个话题详情分开交付，让列表取材量与历史进展条数无关。**
+直接填回整份记录，每次路由都要读完池中所有话题的进展。只往 `progress_record` 填入末条，[话题池](../../frontend/src/components/memory/TopicPool.tsx)和 [Lab](../../src/hivememory_lab/eval/history_import.py) 又会按数组长度把 3 条算成 1 条。[短期库](../patchouli/memory-library.md#11-短期进展条目)已经支持按编号读回进展，可以让列表只取末条，详情独立取回指定话题的完整记录。
 
-## 2. 同一组基础能力，按两种用途组装
+## 2. 话题与进展各自保存，组合结果按需派生
 
-按 [Patchouli 的组装原则](../patchouli/README.md#公开结果由谁组装)，应用服务在授权范围内经局部总线查询话题概况、按位置读取交互、按编号范围读取已写成的进展，组装只读结果。话题使魔、短期使魔和运行时都不增加面向路由、页面或导出的专用方法。
+**能从已有事实确定性派生、没有独立生命周期的数据，只在读取时计算。** 话题系统保存元信息与原始交互，短期库保存当时写成的进展。条数、已覆盖位置、未整理轮数与节选随请求取得，不回写话题，不额外建表或维护跨请求缓存。交互追加和进展写成时，双方都无须通知对方更新概况。
 
-| 用例 | 取材范围 | 交付内容 |
+两个结果复用 [`TopicOverview`](../../src/hivememory/core/models/topic.py)。它已经包含话题身份、归属、标题、摘要、建立时间、命名状态、交互轮数与末轮接收时间。列表项和详情各自持有本次取得的概况，彼此没有继承或包含关系。返回后结果不可变，再次读取时重新组装。
+
+### 2.1 活跃话题列表项
+
+`TopicListItem` 替代 `TopicSnapshot`。它由 Gateway 的路由引擎直接使用，类型放在 Core。列表沿用话题池次序与 `include_empty` 筛选规则。每个话题至多取末轮交互和末条进展。
+
+```python
+@dataclass(frozen=True)
+class TopicListItem:
+    overview: TopicOverview
+    last_turn_excerpt: TopicTurnExcerpt | None
+    progress_count: int | None
+    latest_progress: str | None
+```
+
+进展从 1 连续编号。取末条的 `entry_number` 作为条数，取 `text` 作为末条完整正文，由 Gateway 与前端各自节选。末轮节选独立于进展覆盖情况，即使全部交互都已整理，路由仍能看到最新一轮。
+
+### 2.2 单个话题详情
+
+`TopicDetail` 是管理读取的结果，定义在 [Patchouli 的话题契约](../../src/hivememory/patchouli/contracts/topic_management.py)中。凭话题标识即可独立取得，不要求先列出话题池。
+
+```python
+@dataclass(frozen=True)
+class TopicDetail:
+    overview: TopicOverview
+    last_turn: TopicLastTurn | None
+    model_used: str | None
+    progress_entries: tuple[ProgressEntry, ...] | None
+    unrecorded_turns: tuple[TopicTurnExcerpt, ...] | None
+```
+
+直接使用短期库的 `ProgressEntry`。第 3 条的编号为 3，覆盖第 9～13 轮，依据和写成时间都在条目中。已覆盖位置取末条的 `last_position`，没有条目时为 0。`unrecorded_turn_count` 是只读派生属性，用交互轮数减去已覆盖位置。它与实际展开的节选数可以不同。
+
+| 读取时短期记忆的状态 | 列表的条数与末条正文 | 详情的进展 | 未整理轮数与节选 |
+|---|---|---|---|
+| 短期停用或开库失败 | `None`、`None` | `None` | 两者均为 `None` |
+| 库可读，尚无进展 | 0、`None` | `()` | 全部轮次，最近至多 3 轮 |
+| A 有 3 条，覆盖到第 13 轮 | 3、第 3 条正文 | 第 1～3 条 | 1 轮，第 14 轮 |
+| 第 4 条写成，覆盖到第 14 轮 | 4、第 4 条正文 | 第 1～4 条 | 0 轮，`()` |
+
+不再单设短期概况。未整理只说明已有进展的覆盖范围。没有写作者、正在排队或暂停加工时都按已写成的记录计算，不推断将来何时写成。两种模型都不携带累计 token、未沉淀标志或队列状态。
+
+## 3. Patchouli 怎样组装一次读取
+
+按[公开结果的组装原则](../patchouli/README.md#公开结果由谁组装)，`TopicManagementService` 在获准的 Workspace 内经局部总线取材。复用话题与短期记忆的现有能力，不增加面向 Gateway、页面或 Lab 的使魔方法、运行时状态或局部路由。
+
+1. **先确定话题范围。** 列表用 `topic.list_overviews("pool")`，详情用 `"by_id"`。核对归属后，以这次概况为准固定成员、次序、标题和交互末轮 `T`。按 ID 读取允许普通换出的话题，不刷新访问、不换入、不触发加工。
+2. **只取需要的进展。** 列表对每个列出的话题调用 [`short_term.read_entries`](../../src/hivememory/patchouli/services/short_term.py)，传 `first_entry=-1`。详情只对指定话题省略两端，按编号取得完整进展。两者都不查询已安排位置。
+3. **按固定位置回读交互。** 列表沿用一次批量回读各非空话题末轮的做法。详情取第 `T` 轮和未整理范围内最近至多 3 轮，重叠只取一次。没有进展资料或已经全部覆盖时仍取末轮。空话题不取交互，`last_turn`、`last_turn_excerpt` 与 `model_used` 均为 `None`，短期库可读时未整理轮数为 0、节选为 `()`。
+4. **分别表达末轮。** 节选取用户消息与[最后一条助手消息](../../src/hivememory/core/models/interaction.py)，沿用 `topic_excerpt`。详情的 `last_turn` 保留用户消息与 `turn_reply_text` 拼接的全部助手正文，模型名来自该轮，未知时为 `None`。缺少用户消息时用户侧为空，保留该轮。即使末轮也在未整理节选中，两种表达各自保留。
+
+### 3.1 并发追加与读取失败
+
+列表与详情是两次独立观察。列表看到 3 条，打开详情时第 4 条已经写成，详情就显示 4 条。一次请求内不因后来换出、改名或追加交互改变已经取得的概况。进展可以晚于概况写成，前提是它覆盖的轮次未超出 `T`。若末条越过 `T`，本次仅把该话题的进展部分标为未知并记录诊断，不能拼入未来轮次、截断一条进展或把负数改成 0。下一次请求重新取材。
+
+- 短期停用或未能开库时，按第 2 节交付话题自身的资料。只识别短期读取的 `short_term_disabled` 和 `short_term_storage_unavailable` 两种拒绝。没有写作者仍可读。
+- 话题或进展实际读取失败、关闭中拒绝、授权失败、取消和契约错误沿既有路径传播。不能把故障解释成空话题池、零条进展或已整理完毕。Gateway 保留[既有的可恢复错误处理](../gateway/analysis.md#2-两阶段话题上下文)。
+
+## 4. 公开契约与消费者一起切换
+
+### 4.1 两个独立的读取入口
+
+在 [Patchouli 公开契约](../../src/hivememory/patchouli/contracts/public_routes.py)声明类型，经[公开桥接](../../src/hivememory/patchouli/runtime/bridge.py)绑定应用服务。保留 `patchouli.public.topic.get_data` 供查询分析取 `TopicRecentInteractions`，保留 `read_history` 供 Agent 阅读 `TopicReading`，两条链路不经过管理详情。
+
+| Patchouli 公开路由 | 参数与结果 | 管理端 HTTP 入口 |
 |---|---|---|
-| 列出活跃话题 | 按池中顺序取得概况，每个非空话题至多取末轮和末条进展 | 话题标识与归属、标题、摘要、交互轮数、最近写入时间、末轮节选、进展条数和末条正文 |
-| 查看单个话题 | 按标识取概况，读取该话题的完整进展、末轮及未整理部分最近至多 3 轮 | 话题概况、末轮对话与所用模型、逐条进展及其原文坐标、未整理轮数与节选 |
+| `patchouli.public.topic.list_active` | 保留 `identity_scope`、`include_empty=False`，返回 `tuple[TopicListItem, ...]` | `GET /api/v1/topics`，保留外层 `topics` 数组 |
+| `patchouli.public.topic.get_detail` | `identity_scope`、`topic_id`，返回 `TopicDetail` | `GET /api/v1/topics/{topic_id}`，返回单个对象 |
 
-- **条数与覆盖位置分开。** 进展从 1 连续编号，末条的 `entry_number` 就是条数。末条的 `last_position` 才是已整理到的交互位置。第 3 条覆盖第 9～13 轮时，详情据此算出还有 1 轮未整理。全部覆盖后，列表仍保留末轮节选。
-- **区分空记录与不可用。** 短期库可读但尚无进展时，条数为 0，已收到的交互均未整理。短期记忆不可用时仍可读话题自身的资料，进展条数与未整理范围均未知。读取故障保留诊断，不用空记录掩盖。累计 token 与中期沉淀状态不从进展推算。
-- **保留末轮的两种表达。** 路由用[最后一条助手消息](../../src/hivememory/core/models/interaction.py)的节选，详情中的回复保留该轮按顺序拼接的全部助手正文。空话题没有末轮，后台唤醒的一轮可以没有用户消息。
+[管理请求](../../src/hivememory/server/routers/topics.py)分别经 [Workspace root API](../../src/hivememory/workspace/capability/root/topic.py) 在入口授权一次，取得 scope 后经全局总线调用。Patchouli 对不存在和不属于该 Workspace 的目标统一报告 `ResourceNotFoundError`，HTTP 返回 404。保留入口授权错误。详情可读不赋予指定路由、结算或丢弃的权限。
 
-## 3. 消费者怎样切换
+[HTTP 响应](../../src/hivememory/server/models/topic.py)只投影允许交付的字段，不序列化整个 `overview`、Workspace 身份或内部路由节选。两端沿用 `topic_id`、`topic_title`、`topic_summary`、`block_count`（交互轮数）和 `last_update`（末轮接收时间，空话题用建立时间）。
 
-**公开模型与 HTTP 形态（候选）。** 保留 `list_active`，将 `TopicSnapshot` 收缩为列表项，用 `progress_count` 与 `latest_progress` 明示条数和末条正文。单个话题详情由应用服务另行组装为 `TopicDetail`。管理入口以 `GET /api/v1/topics` 取列表，以 `GET /api/v1/topics/{topic_id}` 取详情。
+- 列表增加 `progress_count` 与 `latest_progress`。详情独有 `last_turn`、`model_used`、`progress_entries`、`unrecorded_turn_count` 与 `unrecorded_turns`。不可用与空集合分别编码为 `null` 与 `[]`。
+- 进展传递原编号、正文、写成时间、起止位置、首末交互标识和末事件序号。直接使用 `first_position`、`last_position`，撤掉按相邻条目差值反推覆盖范围的转换。
 
-收缩现有响应属于[契约变更](../contracts/subsystem-contracts.md#9-兼容与变更)，公共路由、模型、调用方、契约测试与说明须一并迁移，不能沿用“完整记录”的字段交付局部内容。
+这是一次[契约变更](../contracts/subsystem-contracts.md#9-兼容与变更)。列表撤下原有详情字段与无来源的统计字段，调用方同步迁移，不再用 `progress_record` 表达局部内容。移除旧 `TopicSnapshot`、导出和 `TopicData.to_topic_snapshot()` 投影。[旧日志回读](../../src/hivememory_lab/legacy/topic_log.py)与未接入的生成代码仍使用旧 `TopicProgressEntry`，保留其原有数据语义。
 
-| 消费者 | 迁移后应保持的行为 |
-|---|---|
-| [Gateway 话题路由](../../src/hivememory/engines/gateway/topic_router.py) | 直接从列表取末条正文，自行节选。保留候选次序、空话题筛选和指定话题校验。查询分析继续用 `TopicRecentInteractions` 读取选中话题的背景。 |
-| [Workspace](../../src/hivememory/workspace/capability/root/topic.py) 与 [HTTP](../../src/hivememory/server/routers/topics.py) | 管理请求分别经 root API 授权。HTTP 只转换响应。[条目转换](../../src/hivememory/server/models/topic.py)直接使用编号和起止位置，单独读到第 3 条也能表示第 9～13 轮，无须由上一条反推。 |
-| [前端](../../frontend/src/services/topicApi.ts) | 会话标题、选择器和话题池列表共用列表项。[副标题](../../frontend/src/utils/topicPool.ts)优先用末条正文，缺少时用话题摘要。只为选中的话题读取详情，切换话题后不能沿用上一项的记录。 |
-| [Lab 历史导入](../../src/hivememory_lab/eval/history_import.py) | `turns.jsonl` 从每轮观察到的列表取条数。`topics.jsonl` 按[导出约定](../help/history-import.md#7-结果)保留每个话题最后一次在池中读到的完整进展，以当次可见的末条编号为界。后续观察到它已换出，只更新驻留标志，保留上次的正文与观察时点。 |
+### 4.2 路由与管理页
 
-[Lab 实例](../../src/hivememory_lab/instance.py)遍历池中话题时只取标识，沿用列表即可。旧的 `TopicData.to_topic_snapshot()` 已无生产调用方，可随迁移清理其投影。[旧日志回读](../../src/hivememory_lab/legacy/topic_log.py)仍应能还原原有数据，直接核对还原结果即可。
+- [Gateway](../../src/hivememory/gateway/context.py) 校验不可变列表项序列。候选校验、指定话题与上一话题的匹配从 `overview.topic` 取得标识。[路由引擎](../../src/hivememory/engines/gateway/topic_router.py)沿用原有顺序、标题、摘要和末轮节选，自行节选 `latest_progress`，不请求详情。
+- [会话标题](../../frontend/src/hooks/useTopicTitles.ts)、[话题选择器](../../frontend/src/components/chat/TopicPicker.tsx)和列表只用列表项。卡片用条数显示进展，用末条正文作[副标题](../../frontend/src/utils/topicPool.ts)，缺少时用话题摘要。
+- [管理页](../../frontend/src/components/memory/TopicPool.tsx)在选中话题或刷新时只读当前选中项的详情。按编号展示进展和原文范围，区分未整理总轮数与展开的节选数。删除根据停顿阈值承诺“稍后会写进展”的文案，不因进展可读就认定加工可用。
+- [前端状态](../../frontend/src/stores/topic/topicStore.ts)分开管理列表与当前详情的载入和错误。选择或 Workspace 改变后清除旧详情，同一选择只接收最近一次请求的结果。详情失败保留列表，列表刷新后沿用现有选中规则，不能把迟到的详情套在其他话题上。
 
-## 4. 怎样验证
+### 4.3 Lab 保存观察当时的结果
 
-1. A 的第 4 条写成后，列表条数从 3 变成 4，Gateway 读到新的末条。详情能读到全部 4 条，未整理轮数从 1 变成 0。进展继续增长时，列表仍只取每个话题的末条。
-2. 分别验证短期停用与库为空。两个 Workspace 使用相同话题标识时，列表和详情都只交付获准读取的材料。
-3. 另一次导入中，A 在只有 3 条进展时换出，随后才写成第 4 条。导出中 A 不再驻留，仍只有前 3 条全文。
+[历史导入](../../src/hivememory_lab/eval/history_import.py)需要重现当时的观察。后续运行无法从当前状态还原哪个话题何时在池中，这份[实验记录](../help/history-import.md#7-结果)由 Lab 自己保存。
+
+- `turns.jsonl` 直接用列表中的 `progress_count` 写每轮统计，沿用既有输出键。遍历话题的 [Lab 实例](../../src/hivememory_lab/instance.py)仍只取标识。
+- `topics.jsonl` 保留最后一次看到的列表资料和当时的全部进展，沿用导出字段 `progress_record`。只有条数大于 0 时才需从详情补齐对应编号的正文，标题和轮数仍取自列表。条数为 0 时写 `[]`，未知时写 `null`。若无法取得已观察到的完整前缀，明确报告该次导出失败，不能将缺失部分当作空记录。
+- 换出后只更新 `resident`，保留上次正文和 `last_seen_after`。不在导入结束时用最新详情覆盖历史。已有导出文件仍可查看，无须改写。
+
+## 5. 分阶段实施与验收
+
+按[阶段验收规则](./README.md#分阶段实施与验收)逐阶段验证、提交并等待验收。先增加独立可用的详情，再同时收缩列表与迁移其余消费者。两阶段都不改话题时间线与短期库的格式，按逆序撤销对应提交即可回退，已有进展与 Lab 历史文件原样保留。
+
+### 第一阶段　按 ID 查看单个话题
+
+打通 `TopicDetail`、应用服务、公开路由、root 授权、HTTP 及管理页详情。列表暂时保留原契约，Gateway 和 Lab 照常工作。只访问详情即可核对第 2 节的所有覆盖状态。
+
+- [应用服务](../../tests/unit/patchouli/application/test_topic_management_service.py)验证末轮的两种表达、没有用户消息、空话题、未整理超过 3 轮、短期不可用与读取失败。[真实话题链路](../../tests/integration/patchouli/test_topic_access_chain.py)核对换出后按 ID 读取不改变池与次序，概况取得后的新交互不混入结果。
+- 验证并发追加。取得第 14 轮概况后，若读到的新进展已经覆盖到第 15 轮，本次仍展示第 14 轮，进展和未整理部分均为未知且有诊断。再次读取时能看到第 15 轮和新进展。
+- [root 授权](../../tests/integration/workspace/test_root_api_authorization.py)与 [HTTP](../../tests/unit/server/routers/test_topics.py)核对未授权时不触达下游、跨 Workspace 隔离和响应字段。[前端](../../frontend/tests/topic-pool.test.mjs)验证切换与刷新时的迟到响应、出错与空记录。
+
+### 第二阶段　切换列表与其余消费者
+
+同一阶段切换 `list_active` 的类型、[公共契约测试](../../tests/unit/system/contracts/test_public_routes.py)、Gateway、HTTP 列表、前端与 Lab，清理旧投影及其测试。回退本阶段后第一阶段的独立详情仍可用。
+
+- 以多条进展和多轮交互验证列表只读末条与末轮，整份历史留给详情。[Gateway](../../tests/unit/gateway/test_context_provider.py) 与[路由渲染](../../tests/unit/engines/gateway/test_topic_router.py)验证新类型、候选顺序、空话题策略和提示词节选。用列表请求验证前端标题与副标题不依赖详情。
+- 用 Lab 的导入与查看路径验证并发追加、换出与旧导出回读。最后一次在池中看到 A 时有 3 条进展。无论第 4 条是在读取详情前写成，还是在 A 换出后写成，导出都只保留前 3 条全文。换出后标为不再驻留。
+
+**整体验收复用第 1 节的话题 A。** 列表与详情在第 4 条写成前后分别显示 3 条和 4 条，未整理轮数从 1 变为 0。此前取得的列表项保持不变，下一次路由看到第 4 条。无写作者重启仍能读取，停用短期记忆后话题本身仍可列出和查看。核对跨边界测试、总线路由静态检查、前端测试与构建后，按实际结果更新 `updates` 所列文档。
 
 本次不改变话题池换入换出、路由算法、进展生成与存储、中期记忆装配或 Agent 的原文阅读。面向 Agent 的组合交付、工具句柄、预算和续读仍在[记忆读取链路](../ideas/memory-read-side.md#36-这次交付之后读者能请求什么)中讨论。
-
-## 阻塞问题
-
-没有。
