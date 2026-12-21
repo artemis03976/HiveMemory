@@ -22,7 +22,6 @@ from hivememory.core.models import (
     Topic,
     TopicInteraction,
     TopicRecentInteractions,
-    TopicSnapshot,
 )
 from hivememory.core.protocol.gateway import (
     GatewayIngressMode,
@@ -38,6 +37,7 @@ from hivememory.gateway.errors import RecoverableGatewayError
 from hivememory.gateway.workflow.topology import build_gateway_workflow
 from hivememory.patchouli.contracts import PatchouliRoutes
 from tests.helpers.sessions import make_interaction
+from tests.helpers.topics import make_topic_list_item
 from tests.helpers.workspace import make_identity_scope
 
 
@@ -46,19 +46,18 @@ async def test_provider_prepares_candidate_topics() -> None:
     bus = GlobalSystemBus()
     identity_scope = make_identity_scope(user_id="u1")
     calls = []
-    snapshots = (
-        TopicSnapshot(
-            last_update=1_700_000_000.0,
-            topic_id="topic-1",
-            topic_title="Gateway",
+    items = (
+        make_topic_list_item(
+            "topic-1",
             workspace_identity=identity_scope.workspace_identity,
+            title="Gateway",
         ),
     )
 
     async def list_active_topics(**kwargs):
         calls.append(kwargs)
         # 依据 include_empty 参数返回不同结果，使下方透传断言有约束力
-        return snapshots if kwargs["include_empty"] else ()
+        return items if kwargs["include_empty"] else ()
 
     bus.register(PatchouliRoutes.TOPIC_LIST_ACTIVE, list_active_topics)
     provider = GlobalBusGatewayContextProvider(
@@ -69,7 +68,7 @@ async def test_provider_prepares_candidate_topics() -> None:
 
     result = await provider.prepare_candidate_topics(identity_scope=identity_scope)
 
-    assert result.topic_snapshots == snapshots
+    assert result.topics == items
 
 
 @pytest.mark.asyncio
@@ -217,7 +216,7 @@ async def test_candidate_preparation_has_independent_timeout_fallback() -> None:
     )
 
     assert result.kind == "decision"
-    assert router.route.await_args.kwargs["topic_snapshots"] == ()
+    assert router.route.await_args.kwargs["topics"] == ()
     fallbacks = [
         fallback
         for event in events.events
@@ -233,11 +232,10 @@ async def test_routed_topic_preparation_has_independent_timeout_fallback() -> No
 
     async def list_topics(**_kwargs):
         return (
-            TopicSnapshot(
-                last_update=1_700_000_000.0,
-                topic_id="topic-1",
-                topic_title="Gateway",
+            make_topic_list_item(
+                "topic-1",
                 workspace_identity=make_identity_scope(user_id="u1").workspace_identity,
+                title="Gateway",
             ),
         )
 

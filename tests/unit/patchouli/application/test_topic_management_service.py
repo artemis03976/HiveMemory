@@ -5,9 +5,10 @@ workspace 能力层与任务进程阶段完成。local bus 是按局部路由交
 （边界外协作者），也用来构造真实存储不会返回的越域结果；经真实本地总线与话题使魔的链路见
 ``tests/integration/patchouli/test_topic_access_chain.py``。
 保护的契约：
-- 池内快照按概况的顺序给出，默认略去空话题；每项的轮数、模型与末轮节选取自末轮原文，没有用户消息的
-  一轮用户一侧为空，空话题的更新时间取建立时间，记忆加工提供的几项为空；
-- 池内快照只回读各个非空话题的末轮，并在一次请求中读完；没有要读的末轮时不发回读请求；
+- 池内列表按概况的顺序给出，默认略去空话题；末轮节选取自末轮原文，没有用户消息的一轮用户一侧为空，
+  空话题没有末轮节选；进展只经短期记忆取每个话题的末条，条数是末条的编号，没有进展时为 0；短期停用
+  或末条越过概况中的末轮时条数与末条为空值；
+- 池内列表只回读各个非空话题的末轮，并在一次请求中读完；没有要读的末轮时不发回读请求；
 - 选中话题的背景读取以概况中的末轮为终点、至多若干轮；空话题或上限不为正时只交回元信息，不回读；
 - 按读取目标取历史：打开时取到概况中的末轮为止最近 3 轮，空话题只交回概况；浏览与原文先按概况核对
   整个范围，越界时只交回概况、不回读，合法时从首轮起至多取 32 轮；单读事件只取所在的一轮，按原
@@ -75,8 +76,9 @@ def _turn(topic_id: str, position: int, **fields) -> TopicInteraction:
 
 
 class _TopicBus:
-    """按局部路由交回预置的话题概况、原文与进展，并记下每次回读请求的各段与读进展的话题（边界外
-    协作者）。``progress`` 是读进展时交回的条目，或要抛出的错误。"""
+    """按局部路由交回预置的话题概况、原文与进展，并记下每次回读请求的各段与读进展的话题及首端（边界外
+    协作者）。``progress`` 是读进展时交回的条目或要抛出的错误，也可以按话题标识分别给出；首端为负数时
+    只交回从末条往前数的那几条。"""
 
     def __init__(self, overviews: tuple[TopicOverview, ...], turns=(), *, progress=()) -> None:
         self._overviews = overviews
@@ -87,10 +89,16 @@ class _TopicBus:
 
     async def request(self, route, *args, **kwargs):
         if route == PatchouliLocalRoutes.SHORT_TERM_READ_ENTRIES:
-            self.progress_reads.append(args[0])
-            if isinstance(self._progress, Exception):
-                raise self._progress
-            return self._progress
+            topic_id, first_entry = args[0], kwargs.get("first_entry")
+            self.progress_reads.append((topic_id, first_entry))
+            progress = (
+                self._progress.get(topic_id, ())
+                if isinstance(self._progress, dict)
+                else self._progress
+            )
+            if isinstance(progress, Exception):
+                raise progress
+            return progress if first_entry is None else progress[first_entry:]
         if route == PatchouliLocalRoutes.TOPIC_LIST_OVERVIEWS:
             if args[0] == "by_id":
                 found = [o for o in self._overviews if o.topic.topic_id == kwargs["topic_id"]]
@@ -122,11 +130,29 @@ def _recent(bus: _TopicBus, topic_id: str, limit: int):
     )
 
 
+def _entry(number: int, first: int, last: int) -> ProgressEntry:
+    return ProgressEntry(
+        topic_id="A",
+        entry_number=number,
+        text=f"第 {number} 条进展",
+        written_at=float(number),
+        first_position=first,
+        last_position=last,
+        from_interaction_id=f"A{first}",
+        to_interaction_id=f"A{last}",
+        to_event_seq=1,
+    )
+
+
+def _short_term_refusal(reason: str) -> ResourceUnavailableError:
+    return ResourceUnavailableError(details={"resource": "short_term", "reason": reason})
+
+
 _WAKE = (TurnEvent(kind="assistant_message", sequence=0, content="后台唤醒的回复"),)
 
 
-def _pool_bus() -> _TopicBus:
-    """池中最近访问在前：W 的末轮是没有用户消息的唤醒，E 是空话题，A 有两轮。"""
+def _pool_bus(progress=None) -> _TopicBus:
+    """池中最近访问在前：W 的末轮是没有用户消息的唤醒，E 是空话题，A 有两轮、写成过两条进展。"""
     return _TopicBus(
         (_overview("W", 1), _overview("E", 0), _overview("A", 2)),
         (
@@ -134,31 +160,45 @@ def _pool_bus() -> _TopicBus:
             _turn("A", 1, user_message="第一件事"),
             _turn("A", 2, user_message="第二件事", reply="做完了", model_used="glm-5"),
         ),
+        progress={"A": (_entry(1, 1, 1), _entry(2, 2, 2))} if progress is None else progress,
     )
 
 
-def test_pool_snapshots_carry_the_last_turn_of_each_topic():
+def test_pool_items_carry_the_last_turn_excerpt_and_only_the_latest_progress():
     listed = _list(_pool_bus())
-    managed = _list(_pool_bus(), include_empty=True)
+    bus = _pool_bus()
+    managed = _list(bus, include_empty=True)
 
-    assert [s.topic_id for s in listed] == ["W", "A"]
-    assert [s.topic_id for s in managed] == ["W", "E", "A"]
+    assert [item.overview.topic.topic_id for item in listed] == ["W", "A"]
+    assert [item.overview.topic.topic_id for item in managed] == ["W", "E", "A"]
     wake, empty, worked = managed
-    assert (worked.block_count, worked.model_used, worked.last_update) == (2, "glm-5", 2.0)
-    assert (worked.last_turn.user, worked.last_turn.assistant) == ("第二件事", "做完了")
     excerpt = worked.last_turn_excerpt
     assert (excerpt.turn_number, excerpt.user, excerpt.assistant) == (2, "第二件事", "做完了")
     assert (wake.last_turn_excerpt.user, wake.last_turn_excerpt.assistant) == (
         "",
         "后台唤醒的回复",
     )
-    assert (empty.block_count, empty.last_turn, empty.last_update) == (0, None, 5.0)
-    assert (worked.total_tokens, worked.progress_record, worked.unrecorded_turns) == (
-        None,
-        None,
-        None,
-    )
-    assert worked.has_unsettled_interactions is None
+    assert (worked.progress_count, worked.latest_progress) == (2, "第 2 条进展")
+    assert (wake.progress_count, wake.latest_progress) == (0, None)
+    assert (empty.last_turn_excerpt, empty.progress_count) == (None, 0)
+    assert bus.progress_reads == [("W", -1), ("E", -1), ("A", -1)]
+
+
+@pytest.mark.parametrize(
+    "progress",
+    [
+        _short_term_refusal("short_term_disabled"),
+        {"A": (_entry(1, 1, 3),)},
+    ],
+    ids=["short-term-disabled", "beyond-the-last-turn"],
+)
+def test_pool_progress_is_unknown_without_short_term_or_beyond_the_overview(progress, caplog):
+    """A 的概况只到第 2 轮；短期停用时，或末条覆盖到第 3 轮时，A 的条数与末条都为空值。"""
+    with caplog.at_level(logging.WARNING):
+        *_, worked = _list(_pool_bus(progress))
+
+    assert (worked.progress_count, worked.latest_progress) == (None, None)
+    assert worked.last_turn_excerpt.turn_number == 2
 
 
 def test_the_pool_reads_only_last_turns_in_one_request():
@@ -321,24 +361,6 @@ def _detail(bus: _TopicBus, topic_id: str = "A"):
     return asyncio.run(
         TopicManagementService(bus=bus).get_topic_detail(identity_scope=_SCOPE, topic_id=topic_id)
     )
-
-
-def _entry(number: int, first: int, last: int) -> ProgressEntry:
-    return ProgressEntry(
-        topic_id="A",
-        entry_number=number,
-        text=f"第 {number} 条进展",
-        written_at=float(number),
-        first_position=first,
-        last_position=last,
-        from_interaction_id=f"A{first}",
-        to_interaction_id=f"A{last}",
-        to_event_seq=1,
-    )
-
-
-def _short_term_refusal(reason: str) -> ResourceUnavailableError:
-    return ResourceUnavailableError(details={"resource": "short_term", "reason": reason})
 
 
 def _a_with_14_turns(progress) -> _TopicBus:

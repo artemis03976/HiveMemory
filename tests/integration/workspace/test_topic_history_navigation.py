@@ -222,10 +222,14 @@ async def test_a_range_and_an_event_read_the_same_after_appends_swap_out_and_res
             origin="workspace_port",
         )
         other = await _topic_with(services, [make_interaction("o1", "other work", "ok")])
-        pool = [s.topic_id for s in await services.topics.list_active_topics(identity_scope=_OWN)]
+        pool = [
+            s.overview.topic.topic_id
+            for s in await services.topics.list_active_topics(identity_scope=_OWN)
+        ]
         during = [await read(f"topic:{topic}#raw:2"), await read(f"topic:{topic}#raw:2:e1")]
         pool_after = [
-            s.topic_id for s in await services.topics.list_active_topics(identity_scope=_OWN)
+            s.overview.topic.topic_id
+            for s in await services.topics.list_active_topics(identity_scope=_OWN)
         ]
 
     async with _topic_reader(root, pool_capacity=1) as (_, read):

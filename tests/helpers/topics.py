@@ -1,6 +1,7 @@
 """话题测试的装配与辅助：可控时钟，按生产的局部路由表装配话题运行时、话题使魔与短期记忆的
 ``open_topic_services``（它交出经本地总线调用它们的应用服务），等短期记忆写成到某一轮的
-``wait_for_progress``，以及构造一次话题读取结果的 ``make_topic_reading``。"""
+``wait_for_progress``，构造一次话题读取结果的 ``make_topic_reading``，以及话题池列表一项的
+``make_topic_list_item``。"""
 
 import asyncio
 import time
@@ -17,9 +18,11 @@ from hivememory.core.models import (
     ProgressEntry,
     Topic,
     TopicInteraction,
+    TopicListItem,
     TopicOverview,
     TopicReading,
     TopicReadTarget,
+    TopicTurnExcerpt,
     WorkspaceIdentity,
 )
 from hivememory.memory_library.short_term import ShortTermMemoryStore
@@ -182,3 +185,35 @@ __all__ = [
     "open_topic_services",
     "wait_for_progress",
 ]
+
+
+def make_topic_list_item(
+    topic_id: str,
+    *,
+    workspace_identity: WorkspaceIdentity,
+    title: str = "话题",
+    summary: str = "",
+    interaction_count: int = 0,
+    last_turn_excerpt: TopicTurnExcerpt | None = None,
+    progress_count: int | None = 0,
+    latest_progress: str | None = None,
+) -> TopicListItem:
+    """话题池列表中的一项：话题建立于固定时刻，末轮的接收时间取轮数，空话题没有末轮。"""
+    topic = Topic(
+        topic_id=topic_id,
+        workspace_identity=workspace_identity,
+        created_at=1_700_000_000.0,
+        topic_title=title,
+        topic_summary=summary,
+    )
+    return TopicListItem(
+        overview=TopicOverview(
+            topic=topic,
+            interaction_count=interaction_count,
+            last_received_at=float(interaction_count) if interaction_count else None,
+            named=True,
+        ),
+        last_turn_excerpt=last_turn_excerpt,
+        progress_count=progress_count,
+        latest_progress=latest_progress,
+    )

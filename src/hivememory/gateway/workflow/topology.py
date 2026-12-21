@@ -10,7 +10,7 @@ from hivememory.config.gateway import (
     TopicRouterConfig,
     UserQueryAnalysisConfig,
 )
-from hivememory.core.models import IdentityScope, TopicSnapshot
+from hivememory.core.models import IdentityScope, TopicListItem
 from hivememory.core.protocol.gateway import (
     GatewayIngressMode,
     GatewaySessionTurn,
@@ -57,7 +57,7 @@ class CandidateTopicsInput:
 @dataclass(frozen=True)
 class TopicRoutingInput:
     raw_message: str
-    topic_snapshots: tuple[TopicSnapshot, ...]
+    topics: tuple[TopicListItem, ...]
     session_turns: tuple[GatewaySessionTurn, ...] = ()
     designated_topic_id: str | None = None
 
@@ -108,7 +108,9 @@ def build_gateway_workflow(
     ) -> TopicRoutingResult:
         if selected.designated_topic_id is not None:
             # 用户指定的话题在候选中就直接取用；不在时拒绝，这不算路由失败，不走续接上一轮的兜底。
-            if any(t.topic_id == selected.designated_topic_id for t in selected.topic_snapshots):
+            if any(
+                t.overview.topic.topic_id == selected.designated_topic_id for t in selected.topics
+            ):
                 return TopicRoutingResult(topic_id=selected.designated_topic_id)
             raise DesignatedTopicUnavailableError(
                 details={"topic_id": selected.designated_topic_id}
@@ -121,7 +123,7 @@ def build_gateway_workflow(
         try:
             return await topic_router.route(
                 selected.raw_message,
-                topic_snapshots=selected.topic_snapshots,
+                topics=selected.topics,
                 session_turns=selected.session_turns,
             )
         except TopicRouterError as exc:
@@ -239,7 +241,7 @@ def _select_topic_routing_input(snapshot: GatewayStateSnapshot) -> TopicRoutingI
         raise RuntimeError("Topic Routing 前必须准备 CandidateTopics")
     return TopicRoutingInput(
         raw_message=snapshot.raw_message,
-        topic_snapshots=snapshot.candidate_topics.topic_snapshots,
+        topics=snapshot.candidate_topics.topics,
         session_turns=snapshot.session_turns,
         designated_topic_id=snapshot.designated_topic_id,
     )
@@ -258,7 +260,7 @@ def _previous_topic_or_new(selected: TopicRoutingInput) -> TopicRoutingResult:
     第一轮、上一轮的话题未知、已退役或删除、候选读取失败时都新建。
     """
     previous = selected.session_turns[-1].topic_id if selected.session_turns else None
-    candidate_ids = {snapshot.topic_id for snapshot in selected.topic_snapshots}
+    candidate_ids = {topic.overview.topic.topic_id for topic in selected.topics}
     if previous is not None and previous in candidate_ids:
         return TopicRoutingResult(topic_id=previous)
     return TopicRoutingResult()

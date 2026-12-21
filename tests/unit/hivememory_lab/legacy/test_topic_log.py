@@ -231,7 +231,6 @@ class TestApplyFunctions:
         ]
         assert second.progress_record[0] == first.progress_record[0]
         assert second.recorded_until == 3
-        assert second.to_topic_snapshot().unrecorded_turn_count == 1
         assert second.last_update == topic.last_update
 
     def test_naming_replaces_title_and_summary_without_touching_the_write_time(self):

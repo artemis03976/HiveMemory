@@ -62,7 +62,6 @@ from hivememory.core.models import (
     MemoryLifecycleState,
     MemoryType,
     PayloadLayer,
-    TopicSnapshot,
 )
 from hivememory.core.models.workspace import (
     MAIN_WORKSPACE_ID,
@@ -109,6 +108,7 @@ from tests.helpers.chat_handoff import make_gateway_decision
 from tests.helpers.cpu import ScriptedCPU, make_cpu_result
 from tests.helpers.memory import make_memory_metadata
 from tests.helpers.process import PatchouliTurnStub, make_task_process_service
+from tests.helpers.topics import make_topic_list_item
 from tests.helpers.workspace import make_workspace_read_view
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -187,13 +187,10 @@ def _memory_atom(scope, *, title: str) -> MemoryAtom:
     )
 
 
-def _topic_snapshot(scope, *, topic_id: str) -> TopicSnapshot:
-    """按授权 scope 构造活跃话题池替身快照。"""
-    return TopicSnapshot(
-        last_update=1_700_000_000.0,
-        topic_id=topic_id,
-        workspace_identity=scope.workspace_identity,
-        topic_title="published topic",
+def _topic_list_item(scope, *, topic_id: str):
+    """按授权 scope 构造话题池列表的替身项。"""
+    return make_topic_list_item(
+        topic_id, workspace_identity=scope.workspace_identity, title="published topic"
     )
 
 
@@ -232,7 +229,7 @@ async def published_stack():
 
     async def topic_list_active(*, identity_scope, **_kwargs):
         seen.topic_list_scopes.append(identity_scope)
-        return (_topic_snapshot(identity_scope, topic_id="topic-1"),)
+        return (_topic_list_item(identity_scope, topic_id="topic-1"),)
 
     async def memory_task_list(*, identity_scope):
         seen.task_list_scopes.append(identity_scope)

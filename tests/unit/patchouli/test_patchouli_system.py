@@ -144,7 +144,7 @@ async def test_the_system_receives_a_turn_and_resumes_its_topics_after_a_restart
 
     assert (result.appended, result.new_topic) == (True, True)
     assert known == result.topic_id
-    assert [snapshot.topic_id for snapshot in pool] == [result.topic_id]
+    assert [item.overview.topic.topic_id for item in pool] == [result.topic_id]
     assert (resent.topic_id, resent.appended) == (result.topic_id, False)
 
 
@@ -319,10 +319,10 @@ async def test_topics_are_named_whether_or_not_short_term_or_the_fold_writer_use
         await _submit(bus, "I1")
         async with asyncio.timeout(5):
             while True:
-                (snapshot,) = await bus.request(
+                (item,) = await bus.request(
                     PatchouliRoutes.TOPIC_LIST_ACTIVE, identity_scope=_ROOT_SCOPE
                 )
-                if snapshot.topic_title == _NAMED_TITLE:
+                if item.overview.topic.topic_title == _NAMED_TITLE:
                     break
                 await asyncio.sleep(0.01)
     finally:

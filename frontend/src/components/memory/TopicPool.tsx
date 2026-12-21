@@ -6,7 +6,7 @@ import { readPath } from '@/constants/settingsSchema';
 import { useNow } from '@/hooks/useNow';
 import { formatDateTime, formatFullDateTime } from '@/utils/dateTime';
 import { formatTimeAgo } from '@/utils/timeAgo';
-import { formatTokens, minutesUntilAutoSettle, topicSubtitle } from '@/utils/topicPool';
+import { topicSubtitle } from '@/utils/topicPool';
 import { ConfirmDialog } from '../common/ConfirmDialog';
 import type { ProgressEntry, Topic, TopicDetailData, TopicTurnExcerpt } from '@/types';
 
@@ -21,11 +21,9 @@ const POOL_SETTING_PATHS = {
   settleAfterSeconds: 'patchouli.perception.settle_after_seconds',
 } as const;
 
-/** 剩余时间在这之内时，自动沉淀以警示色标出。 */
-const SETTLE_SOON_MINUTES = 10;
 /** 容量格子最多画这么多，更大的容量只写数字。 */
 const MAX_SLOT_CELLS = 10;
-/** 估算与相对时间按这个间隔刷新。 */
+/** 相对时间按这个间隔刷新。 */
 const CLOCK_TICK_MS = 60_000;
 
 function usePoolSettings(): PoolSettings | null {
@@ -191,10 +189,9 @@ function ProgressSection({ entries, unrecorded, unrecordedTurns, now }: {
   );
 }
 
-export function TopicRow({ topic, selected, settleMinutes, now, onSelect }: {
+export function TopicRow({ topic, selected, now, onSelect }: {
   topic: Topic;
   selected: boolean;
-  settleMinutes: number | null;
   now: number;
   onSelect: () => void;
 }) {
@@ -214,18 +211,11 @@ export function TopicRow({ topic, selected, settleMinutes, now, onSelect }: {
         {subtitle && <span className="line-clamp-2 text-[13px] leading-normal text-fg-2">{subtitle}</span>}
         <span className="mt-0.5 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-fg-3">
           <span>{topic.blockCount} 个片段</span>
-          {topic.totalTokens !== null && <span>{formatTokens(topic.totalTokens)} tokens</span>}
           <span>{formatTimeAgo(topic.lastActive, now)}写入</span>
-          {topic.progressRecord !== null && topic.progressRecord.length > 0 && (
-            <span title="这个话题已经写下的进展记录条数" className="inline-flex h-5 items-center gap-1 rounded-full bg-accent/15 px-[7px] font-semibold text-accent">
+          {topic.progressCount !== null && topic.progressCount > 0 && (
+            <span title="这个话题已经写成的进展条数" className="inline-flex h-5 items-center gap-1 rounded-full bg-accent/15 px-[7px] font-semibold text-accent">
               <List className="h-[11px] w-[11px]" strokeWidth={2.4} aria-hidden="true" />
-              {topic.progressRecord.length} 条进展
-            </span>
-          )}
-          {settleMinutes !== null && settleMinutes <= SETTLE_SOON_MINUTES && (
-            <span className="inline-flex items-center gap-1.5 font-semibold text-magic-metal">
-              <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-magic-metal" />
-              {settleMinutes > 0 ? `约 ${settleMinutes} 分钟后沉淀` : '即将沉淀'}
+              {topic.progressCount} 条进展
             </span>
           )}
         </span>
@@ -238,13 +228,11 @@ export function TopicRow({ topic, selected, settleMinutes, now, onSelect }: {
  * 选中话题的详情。标题、片段数等取自列表；末轮、模型与进展取自这个话题单独读到的详情，
  * 详情还没到时写明正在读取，读不到时写出原因，列表照常可用。
  */
-export function TopicDetail({ topic, detail, detailError, settings, settleMinutes, now, onReference, onSettle, onDiscard }: {
+export function TopicDetail({ topic, detail, detailError, now, onReference, onSettle, onDiscard }: {
   topic: Topic;
   /** 这个话题的详情；还没有读到或读取失败时为 null。 */
   detail: TopicDetailData | null;
   detailError: string | null;
-  settings: PoolSettings | null;
-  settleMinutes: number | null;
   now: number;
   onReference: () => void;
   onSettle: () => void;
@@ -252,7 +240,6 @@ export function TopicDetail({ topic, detail, detailError, settings, settleMinute
 }) {
   const addToast = useToastStore((s) => s.addToast);
   const shortId = topic.id.length > 12 ? `${topic.id.slice(0, 4)}…${topic.id.slice(-4)}` : topic.id;
-  const soon = settleMinutes !== null && settleMinutes <= SETTLE_SOON_MINUTES;
   // 拿不到进展时不显示这一节，不能写成还没有进展
   const progressEntries = detail?.progressEntries ?? null;
   const unrecordedTurnCount = detail?.unrecordedTurnCount ?? null;
@@ -284,7 +271,7 @@ export function TopicDetail({ topic, detail, detailError, settings, settleMinute
               <Copy className="h-3 w-3" aria-hidden="true" />
             </button>
             <span>
-              {topic.blockCount} 个片段{topic.totalTokens !== null ? ` · ${formatTokens(topic.totalTokens)} tokens` : ''}{model ? ` · ${model}` : ''}
+              {topic.blockCount} 个片段{model ? ` · ${model}` : ''}
             </span>
           </div>
         </div>
@@ -357,25 +344,6 @@ export function TopicDetail({ topic, detail, detailError, settings, settleMinute
         </div>
 
         <aside aria-label="话题信息" className="flex shrink-0 flex-col gap-3 px-5.5 pb-5.5 xl:w-[288px] xl:pl-1 xl:pt-4.5">
-          {topic.totalTokens !== null && (
-            <SideCard title="上下文" hint="话题收到的全部交互，按 token 估算">
-              <span className="flex items-baseline gap-1.5">
-                <b className="font-manrope text-xl font-extrabold text-fg">{formatTokens(topic.totalTokens)}</b>
-                <span className="text-[13px] text-fg-3">tokens</span>
-              </span>
-            </SideCard>
-          )}
-          {settings && settleMinutes !== null && (
-            <SideCard title="自动沉淀" hint="按最近一次写入估算；话题再次写入后重新计时">
-              <span className={`flex items-center gap-1.5 text-sm font-semibold ${soon ? 'text-magic-metal' : 'text-fg'}`}>
-                <span aria-hidden="true" className={`h-[7px] w-[7px] rounded-full ${soon ? 'bg-magic-metal' : 'bg-fg-3'}`} />
-                {settleMinutes > 0 ? `约 ${settleMinutes} 分钟后` : '即将沉淀'}
-              </span>
-              <span className="text-xs leading-relaxed text-fg-3">
-                话题停下 {Math.round(settings.settleAfterSeconds / 60)} 分钟后，新内容沉淀为长期记忆，话题仍留在池中；继续在这个话题里对话会重新计时
-              </span>
-            </SideCard>
-          )}
           <SideCard title="信息">
             <span className="flex gap-2 text-[13px]"><span className="flex-1 text-fg-2">片段</span><span className="font-mono text-xs text-fg">{topic.blockCount}</span></span>
             {model && (
@@ -415,8 +383,6 @@ export default function TopicPool({ tabs }: { tabs: ReactNode }) {
   }, [selectedId, topics, fetchDetail]);
   const selectedDetail = detailTopicId === selectedId ? detail : null;
   const selectedDetailError = detailTopicId === selectedId ? detailError : null;
-  const settleMinutes = (topic: Topic) =>
-    settings ? minutesUntilAutoSettle(topic, settings.settleAfterSeconds, now) : null;
 
   const settle = async (topic: Topic) => {
     try {
@@ -511,7 +477,6 @@ export default function TopicPool({ tabs }: { tabs: ReactNode }) {
                 key={topic.id}
                 topic={topic}
                 selected={topic.id === selected?.id}
-                settleMinutes={settleMinutes(topic)}
                 now={now}
                 onSelect={() => selectTopic(topic.id)}
               />
@@ -522,8 +487,6 @@ export default function TopicPool({ tabs }: { tabs: ReactNode }) {
               topic={selected}
               detail={selectedDetail}
               detailError={selectedDetailError}
-              settings={settings}
-              settleMinutes={settleMinutes(selected)}
               now={now}
               onReference={() => reference(selected)}
               onSettle={() => void settle(selected)}

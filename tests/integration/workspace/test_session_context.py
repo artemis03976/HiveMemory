@@ -10,7 +10,6 @@ from hivememory.config.workspace import WorkspaceSessionConfig
 from hivememory.core.models import (
     OMNI_DOLL_PROFILE,
     ActorIdentity,
-    TopicSnapshot,
     TurnEvent,
 )
 from hivememory.core.protocol.gateway import (
@@ -28,6 +27,7 @@ from tests.helpers.cpu import ScriptedCPU, make_cpu_result
 from tests.helpers.llm import DEFAULT_LLM_PARAMS, ScriptedLLMService
 from tests.helpers.process import PatchouliTurnStub, collect_events, make_task_process_service
 from tests.helpers.sessions import make_compaction_checkpoint
+from tests.helpers.topics import make_topic_list_item
 from tests.helpers.workspace import (
     make_access_composition,
     make_actor_access_record,
@@ -182,12 +182,11 @@ async def test_gateway_routes_and_rewrites_with_session_history_without_exportin
     消息，查询分析把它写进 system 提示词；两者都不把它作为对话消息发送，公共决定不携带历史。"""
     bus = GlobalSystemBus()
     scope = make_identity_scope()
-    topic = TopicSnapshot(
-        last_update=1_700_000_000.0,
-        topic_id="topic-1",
-        topic_title="Docker",
-        topic_summary="Topic 背景",
+    topic = make_topic_list_item(
+        "topic-1",
         workspace_identity=scope.workspace_identity,
+        title="Docker",
+        summary="Topic 背景",
     )
 
     async def topics(**kwargs):

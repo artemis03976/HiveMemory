@@ -10,11 +10,11 @@ from hivememory.core.models import (
     ProgressEntry,
     TopicInteraction,
     TopicLastTurn,
+    TopicListItem,
     TopicOverview,
     TopicReading,
     TopicReadTarget,
     TopicRecentInteractions,
-    TopicSnapshot,
     TopicTurnExcerpt,
     TurnEvent,
     WorkspaceIdentity,
@@ -71,10 +71,12 @@ class TopicManagementService:
         *,
         identity_scope: IdentityScope,
         include_empty: bool = False,
-    ) -> tuple[TopicSnapshot, ...]:
-        """话题池中的话题快照，最近访问的在前；``include_empty`` 为假时略去还没收到交互的话题。
+    ) -> tuple[TopicListItem, ...]:
+        """话题池中的话题，最近访问的在前；``include_empty`` 为假时略去还没收到交互的话题。
 
-        只读池中话题的末轮，不读其他历史，不改变话题池。
+        每个话题至多读末轮与末条进展：各话题的末轮一次读完，末条经短期记忆逐个话题取得，取材量与
+        历史进展的条数无关。短期记忆停用或短期库没有打开时条数与末条为空值；末条越过概况中的末轮时，
+        这个话题的进展这一次同样为空值并记下诊断。不读其他历史，不改变话题池。
         """
         workspace = require_identity_scope(identity_scope).workspace_identity
         pooled, _ = await self._bus.request(
@@ -92,7 +94,27 @@ class TopicManagementService:
                 workspace,
             )
         }
-        return tuple(_snapshot(o, last_turns.get(o.topic.topic_id), workspace) for o in listed)
+        items = []
+        for overview in listed:
+            latest = _within_overview(
+                await self._progress_entries(overview.topic.topic_id, workspace, first_entry=-1),
+                overview,
+            )
+            items.append(
+                TopicListItem(
+                    overview=overview,
+                    last_turn_excerpt=(
+                        _turn_excerpt(last_turns[overview.topic.topic_id])
+                        if overview.interaction_count > 0
+                        else None
+                    ),
+                    progress_count=(
+                        None if latest is None else (latest[-1].entry_number if latest else 0)
+                    ),
+                    latest_progress=latest[-1].text if latest else None,
+                )
+            )
+        return tuple(items)
 
     async def get_topic_detail(
         self, *, identity_scope: IdentityScope, topic_id: str
@@ -118,17 +140,7 @@ class TopicManagementService:
             raise ResourceNotFoundError(details={"resource": "topic", "topic_id": topic_id})
         overview = found[0]
         count = overview.interaction_count
-        entries = await self._progress_entries(topic_id, workspace)
-        if entries and entries[-1].last_position > count:
-            logger.warning(
-                "进展越过话题时间线的末轮，这一次不交付进展: reason=progress_beyond_timeline, "
-                "workspace_id=%s, topic_id=%s, interaction_count=%s, last_position=%s",
-                workspace.workspace_id,
-                topic_id,
-                count,
-                entries[-1].last_position,
-            )
-            entries = None
+        entries = _within_overview(await self._progress_entries(topic_id, workspace), overview)
         covered = None if entries is None else (entries[-1].last_position if entries else 0)
         first = count
         if covered is not None and covered < count:
@@ -273,12 +285,16 @@ class TopicManagementService:
         )
 
     async def _progress_entries(
-        self, topic_id: str, workspace: WorkspaceIdentity
+        self, topic_id: str, workspace: WorkspaceIdentity, *, first_entry: int | None = None
     ) -> tuple[ProgressEntry, ...] | None:
-        """话题已写成的全部进展；短期记忆停用或短期库没有打开时为 ``None``。"""
+        """话题从 ``first_entry`` 起已写成的进展，省略时为全部；短期记忆停用或短期库没有打开时为
+        ``None``。"""
         try:
             return await self._bus.request(
-                PatchouliLocalRoutes.SHORT_TERM_READ_ENTRIES, topic_id, belong_to=workspace
+                PatchouliLocalRoutes.SHORT_TERM_READ_ENTRIES,
+                topic_id,
+                belong_to=workspace,
+                first_entry=first_entry,
             )
         except ResourceUnavailableError as error:
             if (
@@ -318,33 +334,26 @@ def _select_event(
     return TopicReading(target=target, overview=overview)
 
 
-def _snapshot(
-    overview: TopicOverview, last: TopicInteraction | None, workspace: WorkspaceIdentity
-) -> TopicSnapshot:
-    """一个话题的快照：元信息、轮数与末轮节选；记忆加工提供的几项留空。
+def _within_overview(
+    entries: tuple[ProgressEntry, ...] | None, overview: TopicOverview
+) -> tuple[ProgressEntry, ...] | None:
+    """进展不越过概况中的末轮时原样交回，越过时交回 ``None`` 并记下诊断。
 
-    末轮可以没有用户消息（例如后台唤醒引发的一轮），这时用户一侧为空。空话题没有末轮，更新时间
-    取建立时间。
+    越过的来源有两种：概况之后新的一轮已经写成进展，或短期库与话题时间线分别从备份恢复。两种都不能把
+    概况之外的轮次算进来，也不能截短一条进展或把未整理的轮数改成 0。
     """
+    if not entries or entries[-1].last_position <= overview.interaction_count:
+        return entries
     topic = overview.topic
-    count = overview.interaction_count
-    last_turn = last_turn_excerpt = None
-    model_used = ""
-    if last is not None:
-        last_turn = _last_turn(last)
-        last_turn_excerpt = _turn_excerpt(last)
-        model_used = last.interaction.model_used
-    return TopicSnapshot(
-        topic_id=topic.topic_id,
-        workspace_identity=workspace,
-        topic_title=topic.topic_title,
-        topic_summary=topic.topic_summary,
-        last_turn=last_turn,
-        block_count=count,
-        model_used=model_used,
-        last_update=overview.last_received_at or topic.created_at,
-        last_turn_excerpt=last_turn_excerpt,
+    logger.warning(
+        "进展越过话题时间线的末轮，这一次不交付进展: reason=progress_beyond_timeline, "
+        "workspace_id=%s, topic_id=%s, interaction_count=%s, last_position=%s",
+        topic.workspace_identity.workspace_id,
+        topic.topic_id,
+        overview.interaction_count,
+        entries[-1].last_position,
     )
+    return None
 
 
 def _user_message(turn: TopicInteraction) -> str:

@@ -22,14 +22,12 @@ async def list_topics(
     actor: WorkingActor = Depends(get_request_actor),
     service: RootTopicService = Depends(get_root_topic_service),
 ) -> ActiveTopicListResponse:
-    """经 root API 获取目标 Workspace 的活跃话题列表。"""
-    snapshots = await service.list_active_topics(
+    """经 root API 获取目标 Workspace 话题池中的话题：每项带进展条数与末条正文。"""
+    items = await service.list_active_topics(
         target_workspace=actor.workspace,
         actor=actor,
     )
-    return ActiveTopicListResponse(
-        topics=[ActiveTopicResponse.from_domain(snapshot) for snapshot in snapshots]
-    )
+    return ActiveTopicListResponse(topics=[ActiveTopicResponse.from_domain(item) for item in items])
 
 
 @router.get("/topics/{topic_id}", response_model=TopicDetailResponse)

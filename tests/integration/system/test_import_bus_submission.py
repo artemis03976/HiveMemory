@@ -121,7 +121,7 @@ async def test_imported_turn_is_written_once_in_target_workspace_as_a_new_topic(
     try:
         first = await import_once()
         resent = await import_once()
-        [snapshot] = await topics.list_active_topics(identity_scope=scope)
+        [item] = await topics.list_active_topics(identity_scope=scope)
         data = await topics.get_topic_data(
             identity_scope=scope, topic_id=first.topic_id, recent_limit=10
         )
@@ -129,8 +129,11 @@ async def test_imported_turn_is_written_once_in_target_workspace_as_a_new_topic(
         await stack.aclose()
 
     assert (first.status, resent.status) == ("accepted", "duplicate")
-    assert snapshot.topic_id == first.topic_id
-    assert (snapshot.topic_title, snapshot.topic_summary) == ("新建话题", "测试挂了")
+    assert item.overview.topic.topic_id == first.topic_id
+    assert (item.overview.topic.topic_title, item.overview.topic.topic_summary) == (
+        "新建话题",
+        "测试挂了",
+    )
     [placed] = data.interactions
     interaction = placed.interaction
     # 交互由 system 提交，记下的参与者仍是参与导入的 Agent，来源会话是外部会话。

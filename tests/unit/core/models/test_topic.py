@@ -3,12 +3,10 @@
 被测对象：``TopicData`` 以交互记录与折叠记录为原始数据。
 保护的契约：
 - 折叠位置是全部折叠记录覆盖的交互数；折叠摘要按顺序拼接各次折叠的摘要（空的跳过），没有
-  折叠时为空串；话题的 token 与快照的规模统计全部交互，折叠不让它们变小；
+  折叠时为空串；话题的 token 统计全部交互，折叠不让它变小；
 - 折叠记录依次拼接必须等于交互记录的前缀，沉淀覆盖的交互数不超过交互记录的长度，
   否则构造失败；
 - 判空看是否接收过交互：全部折叠之后仍不为空；
-- 快照带进展记录还没有覆盖到的交互中最近至多 3 轮的节选，取自交互记录（被折叠的轮次也算），
-  用户消息与回复各截到固定长度，回复从最后一条助手正文开始往前取；
 - 话题读取目标（打开、浏览、整轮原文与单个事件）的格式化与解析互逆，单轮范围写成一个轮号，事件
   序号按原值可以是 0；旧的进展条目句柄单独识别，其余不合写法的目标不猜测含义；
 - 时间线上的话题建立时标题为“新建话题”，摘要是初始请求合并空白后的节选，没有请求时为空。
@@ -23,8 +21,6 @@ from hivememory.core.models import (
     TopicFold,
     TopicProgressEntry,
     TopicReadTarget,
-    TopicTurnExcerpt,
-    TurnEvent,
     format_topic_target,
     parse_topic_target,
     topic_fold_summary,
@@ -76,7 +72,7 @@ def _fold(*blocks, summary: str) -> TopicFold:
 class TestFoldRecords:
     def test_folds_advance_the_fold_position_without_shrinking_the_topic(self):
         """折叠位置是全部折叠记录覆盖的交互数，折叠摘要按顺序拼接各次折叠的摘要，空的跳过；话题的
-        token 与快照的规模统计全部交互，被折叠的轮次也算。"""
+        token 统计全部交互，被折叠的轮次也算。"""
         b1, b2, b3, b4, b5 = (_block(f"q{i}", total_tokens=10 * i) for i in range(1, 6))
 
         topic = _topic(
@@ -84,10 +80,9 @@ class TestFoldRecords:
             folds=(_fold(b1, summary=""), _fold(b2, summary="s2"), _fold(b3, summary="s3")),
         )
 
-        snapshot = topic.to_topic_snapshot()
         assert topic.folded_until == 3
         assert topic_fold_summary(topic.folds) == "s2\n\ns3"
-        assert (topic.total_tokens, snapshot.total_tokens, snapshot.block_count) == (150, 150, 5)
+        assert (topic.total_tokens, topic.interaction_count) == (150, 5)
 
     def test_topic_without_folds_has_no_fold_summary(self):
         b1, b2 = _block("q1", total_tokens=5), _block("q2", total_tokens=7)
@@ -135,65 +130,6 @@ class TestContentEmptiness:
         assert topic.folded_until == 1
         assert topic.has_content is True
         assert topic.is_empty is False
-
-
-class TestSnapshotTurnExcerpts:
-    def test_snapshot_excerpts_the_latest_three_unrecorded_turns_including_folded_ones(self):
-        """进展记录覆盖前两轮、折叠覆盖前四轮：节选是最近三轮（第 4～6 轮），第 4 轮已经折叠也在内。"""
-        blocks = [_block(f"q{i}") for i in range(1, 7)]
-        topic = _topic(
-            interactions=blocks,
-            folds=(_fold(*blocks[:4], summary="s"),),
-            progress_record=(_entry(*blocks[:2], covered_until=2),),
-        )
-
-        snapshot = topic.to_topic_snapshot()
-
-        assert snapshot.unrecorded_turn_count == 4
-        assert snapshot.unrecorded_turns == (
-            TopicTurnExcerpt(turn_number=4, user="q4", assistant="a"),
-            TopicTurnExcerpt(turn_number=5, user="q5", assistant="a"),
-            TopicTurnExcerpt(turn_number=6, user="q6", assistant="a"),
-        )
-
-    def test_snapshot_excerpts_cut_long_messages_and_skip_recorded_turns(self):
-        """只剩一轮没有整理时只节选这一轮；超过 200 个字符的用户消息与回复从开头截，截掉了内容的
-        地方在结尾写上截断提示。回复只取最后一条助手消息，开头不为之前的过程播报写提示。"""
-        b1 = _block("q1")
-        b2 = make_logical_block(
-            turn_events=[
-                TurnEvent(kind="user_message", sequence=0, content="问" * 250),
-                TurnEvent(kind="assistant_message", sequence=1, content="先看测试"),
-                TurnEvent(kind="assistant_message", sequence=2, content="答" * 201),
-            ]
-        )
-        topic = _topic(interactions=(b1, b2), progress_record=(_entry(b1, covered_until=1),))
-
-        (excerpt,) = topic.to_topic_snapshot().unrecorded_turns
-
-        assert excerpt.turn_number == 2
-        assert excerpt.user == "问" * 200 + "(已截断)"
-        assert excerpt.assistant == "答" * 200 + "(已截断)"
-
-    def test_snapshot_excerpts_the_last_turn_even_when_the_progress_record_covers_it(self):
-        """进展记录覆盖了全部两轮，未整理轮次的节选为空；最后一轮的节选仍在，截法与未整理轮次的
-        节选相同。最后一条助手消息很短时也只取它，之前的过程播报不并进来。"""
-        b1 = _block("q1")
-        b2 = make_logical_block(
-            turn_events=[
-                TurnEvent(kind="user_message", sequence=0, content="问" * 250),
-                TurnEvent(kind="assistant_message", sequence=1, content="先看测试"),
-                TurnEvent(kind="assistant_message", sequence=2, content="完成"),
-            ]
-        )
-        topic = _topic(interactions=(b1, b2), progress_record=(_entry(b1, b2, covered_until=2),))
-
-        snapshot = topic.to_topic_snapshot()
-
-        assert snapshot.unrecorded_turns == ()
-        assert snapshot.last_turn_excerpt == TopicTurnExcerpt(
-            turn_number=2, user="问" * 200 + "(已截断)", assistant="完成"
-        )
 
 
 class TestTopicReadTarget:

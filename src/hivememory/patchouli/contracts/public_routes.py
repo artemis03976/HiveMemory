@@ -20,10 +20,10 @@ if TYPE_CHECKING:
         Interaction,
         MemoryAtom,
         StoredAgentProfile,
+        TopicListItem,
         TopicReading,
         TopicReadTarget,
         TopicRecentInteractions,
-        TopicSnapshot,
     )
     from hivememory.core.protocol.models import RetrievalRequest
     from hivememory.patchouli.contracts.interaction_submission import (
@@ -147,8 +147,9 @@ class PatchouliRoutes:
     @route("patchouli.public.topic.list_active")
     async def TOPIC_LIST_ACTIVE(
         *, identity_scope: IdentityScope, include_empty: bool = False
-    ) -> tuple[TopicSnapshot, ...]:
-        """列出目标 Workspace 话题池中的话题快照，最近访问的在前；只读每个话题至多最后一轮。"""
+    ) -> tuple[TopicListItem, ...]:
+        """列出目标 Workspace 话题池中的话题，最近访问的在前；每个话题只读末轮与末条进展，交付概况、
+        末轮节选、进展条数与末条正文。短期记忆停用或短期库没有打开时条数与末条为空值。"""
         raise NotImplementedError  # 仅声明签名，不执行此函数。
 
     @route("patchouli.public.topic.get_detail")

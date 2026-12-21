@@ -14,8 +14,6 @@ from hivememory.core.models import (
     Topic,
     TopicLastTurn,
     TopicOverview,
-    TopicProgressEntry,
-    TopicSnapshot,
     TopicTurnExcerpt,
 )
 from hivememory.patchouli.contracts import PatchouliRoutes
@@ -28,6 +26,7 @@ from hivememory.patchouli.contracts.topic_management import (
 from hivememory.server.error_handlers import install_error_handlers
 from hivememory.server.routers.topics import router
 from hivememory.workspace.capability.root.topic import RootTopicService
+from tests.helpers.topics import make_topic_list_item
 from tests.helpers.workspace import (
     make_identity_scope,
     make_server_access_overrides,
@@ -74,38 +73,18 @@ class _TopicManagementStub:
         return self.librarian_core.get_active_topics_snapshots(identity_scope.actor_identity)
 
 
-def _make_snapshot(topic_id="t1", title="Test Topic"):
-    return TopicSnapshot(
-        last_update=1_700_000_000.0,
+def _make_list_item(
+    topic_id="t1", title="Test Topic", *, progress_count=2, latest="定下先发 staging"
+):
+    return make_topic_list_item(
+        topic_id,
         workspace_identity=make_identity_scope(user_id="test_user").workspace_identity,
-        topic_id=topic_id,
-        topic_title=title,
-        last_turn=TopicLastTurn(user="hi", assistant="hello"),
-        block_count=3,
-        total_tokens=100,
-        topic_summary="topic summary",
-        model_used="model-a",
-        has_unsettled_interactions=True,
-        progress_record=(
-            TopicProgressEntry(
-                text="讨论了发布顺序",
-                from_turn_id="turn-1",
-                to_turn_id="turn-2",
-                to_event_seq=3,
-                covered_until=2,
-                written_at=1_700_000_100.0,
-            ),
-            TopicProgressEntry(
-                text="定下先发 staging",
-                from_turn_id="turn-3",
-                to_turn_id="turn-5",
-                to_event_seq=1,
-                covered_until=5,
-                written_at=1_700_000_200.0,
-            ),
-        ),
-        unrecorded_turn_count=1,
-        unrecorded_turns=(TopicTurnExcerpt(turn_number=6, user="统计一下", assistant="共 4 次"),),
+        title=title,
+        summary="topic summary",
+        interaction_count=3,
+        last_turn_excerpt=TopicTurnExcerpt(turn_number=3, user="hi", assistant="hello"),
+        progress_count=progress_count,
+        latest_progress=latest,
     )
 
 
@@ -152,8 +131,8 @@ class TestTopicsRouter:
     def test_list_topics(self):
         librarian_core = MagicMock()
         librarian_core.get_active_topics_snapshots.return_value = [
-            _make_snapshot("t1", "Topic 1"),
-            _make_snapshot("t2", "Topic 2"),
+            _make_list_item("t1", "Topic 1"),
+            _make_list_item("t2", "Topic 2", progress_count=None, latest=None),
         ]
 
         app = _create_test_app(librarian_core)
@@ -161,43 +140,25 @@ class TestTopicsRouter:
 
         response = client.get("/api/v1/topics")
         assert response.status_code == 200
-        data = response.json()
-        assert len(data["topics"]) == 2
-        assert data["topics"][0]["topic_id"] == "t1"
-        assert data["topics"][0]["topic_title"] == "Topic 1"
-        assert data["topics"][0]["topic_summary"] == "topic summary"
-        assert data["topics"][0]["last_turn"] == {"user": "hi", "assistant": "hello"}
-        assert data["topics"][0]["block_count"] == 3
-        assert data["topics"][0]["total_tokens"] == 100
-        assert data["topics"][0]["last_update"] == 1_700_000_000.0
-        assert data["topics"][0]["model_used"] == "model-a"
-        assert data["topics"][0]["has_unsettled_interactions"] is True
-        # 每一条覆盖的轮数是它与上一条的覆盖位置之差。
-        assert [
-            (entry["text"], entry["from_turn_id"], entry["covered_until"], entry["turn_count"])
-            for entry in data["topics"][0]["progress_record"]
-        ] == [("讨论了发布顺序", "turn-1", 2, 2), ("定下先发 staging", "turn-3", 5, 3)]
-        assert data["topics"][0]["progress_record"][1]["to_turn_id"] == "turn-5"
-        assert data["topics"][0]["progress_record"][1]["to_event_seq"] == 1
-        assert data["topics"][0]["progress_record"][1]["written_at"] == 1_700_000_200.0
-        assert data["topics"][0]["unrecorded_turn_count"] == 1
-        assert data["topics"][0]["unrecorded_turns"] == [
-            {"turn_number": 6, "user": "统计一下", "assistant": "共 4 次"}
-        ]
-        # 响应只投影前端读取的字段：不带 Workspace 归属，也不带只给内部模型读的折叠摘要。
-        assert set(data["topics"][0]) == {
+        first, unavailable = response.json()["topics"]
+        assert (first["topic_id"], first["topic_title"], first["topic_summary"]) == (
+            "t1",
+            "Topic 1",
+            "topic summary",
+        )
+        assert (first["block_count"], first["last_update"]) == (3, 3.0)
+        assert (first["progress_count"], first["latest_progress"]) == (2, "定下先发 staging")
+        assert (unavailable["progress_count"], unavailable["latest_progress"]) == (None, None)
+        # 列表只交付话题本身的资料与进展的条数、末条正文：不带 Workspace 归属与给路由用的末轮节选，
+        # 末轮、所用模型与完整进展留给详情。
+        assert set(first) == {
             "topic_id",
             "topic_title",
             "topic_summary",
-            "last_turn",
             "block_count",
-            "total_tokens",
-            "model_used",
             "last_update",
-            "has_unsettled_interactions",
-            "progress_record",
-            "unrecorded_turn_count",
-            "unrecorded_turns",
+            "progress_count",
+            "latest_progress",
         }
 
     def test_list_topics_empty(self):

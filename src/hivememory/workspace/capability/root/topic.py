@@ -23,7 +23,7 @@ from hivememory.workspace.capability.root.passive_routing import (
 if TYPE_CHECKING:
     from hivememory.components.bus.global_bus import GlobalSystemBus
     from hivememory.core.access import WorkingActor
-    from hivememory.core.models import TopicSnapshot, WorkspaceIdentity
+    from hivememory.core.models import TopicListItem, WorkspaceIdentity
     from hivememory.core.protocol.gateway import GatewayDecision
     from hivememory.workspace.authorization import WorkspaceOperationAuthorizer
 
@@ -47,8 +47,8 @@ class RootTopicService:
         *,
         target_workspace: WorkspaceIdentity,
         actor: WorkingActor,
-    ) -> tuple[TopicSnapshot, ...]:
-        """列出活跃 Topic 快照（root 管理读取）。"""
+    ) -> tuple[TopicListItem, ...]:
+        """列出话题池中的话题（root 管理读取）：概况、末轮节选、进展条数与末条正文。"""
         scope = self._authorizer.authorize_root(actor, target_workspace)
         return await self._global_bus.request(
             PatchouliRoutes.TOPIC_LIST_ACTIVE,

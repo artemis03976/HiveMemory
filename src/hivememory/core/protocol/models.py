@@ -86,8 +86,8 @@ class InteractionPayload(BaseModel):
     turn_events: list[TurnEvent] = Field(
         description="本轮唯一的交互记录（主动链路来自 Agent 执行循环，Import Bus 来自导入的整轮记录），以序号 0 的用户消息开头",
     )
-    # 本次 run 实际使用的模型展示名（来自 CPU 执行结果的 model_used）
-    # 写入短期话题快照，供 TopicSnapshot 展示给前端
+    # 本次 run 实际使用的模型展示名（来自 CPU 执行结果的 model_used），随这一轮写进话题时间线，
+    # 话题详情以末轮的这一项展示所用的模型
     model_used: str = Field(
         default="", description="实际使用的模型展示名，空字符串表示注册表未启用"
     )
