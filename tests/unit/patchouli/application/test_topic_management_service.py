@@ -1,4 +1,4 @@
-"""TopicManagementService 读取的单元测试：由话题概况与按位置回读组装两项公开读取。
+"""TopicManagementService 读取的单元测试：由话题概况与按位置回读组装各项公开读取。
 
 被测对象：Patchouli Topic 公共入口。本层是授权点以下的资源 owner，阶段读取与 root 管理的授权在
 workspace 能力层与任务进程阶段完成。local bus 是按局部路由交回预置概况与原文、并记下回读请求的假总线
@@ -9,6 +9,8 @@ workspace 能力层与任务进程阶段完成。local bus 是按局部路由交
   一轮用户一侧为空，空话题的更新时间取建立时间，记忆加工提供的几项为空；
 - 池内快照只回读各个非空话题的末轮，并在一次请求中读完；没有要读的末轮时不发回读请求；
 - 选中话题的背景读取以概况中的末轮为终点、至多若干轮；空话题或上限不为正时只交回元信息，不回读；
+- 按读取目标取历史：打开时取到概况中的末轮为止最近 3 轮，空话题只交回概况；浏览先按概况核对整个
+  范围，越界时只交回概况、不回读，合法时从首轮起至多取 32 轮；
 - 话题不在或下游返回越域话题时按不存在交回空值，不回读。
 """
 
@@ -22,6 +24,7 @@ from hivememory.core.models import (
     Topic,
     TopicInteraction,
     TopicOverview,
+    TopicReadTarget,
     TopicRecentInteractions,
     TurnEvent,
 )
@@ -165,6 +168,77 @@ def test_routed_topic_data_without_turns_to_read_gives_only_the_topic(count, lim
     data = _recent(bus, "A", limit)
 
     assert data == TopicRecentInteractions(topic=_overview("A", count).topic)
+    assert bus.reads == []
+
+
+def _history(bus: _TopicBus, target: TopicReadTarget):
+    return asyncio.run(
+        TopicManagementService(bus=bus).read_history(identity_scope=_SCOPE, target=target)
+    )
+
+
+def _open(topic_id: str) -> TopicReadTarget:
+    return TopicReadTarget(topic_id=topic_id, mode="open")
+
+
+def _browse(topic_id: str, first: int, last: int) -> TopicReadTarget:
+    return TopicReadTarget(topic_id=topic_id, mode="browse", first=first, last=last)
+
+
+@pytest.mark.parametrize(("count", "positions"), [(5, [3, 4, 5]), (2, [1, 2])])
+def test_opening_a_topic_reads_its_latest_three_turns_up_to_the_last_one(count, positions):
+    bus = _TopicBus((_overview("A", count),), tuple(_turn("A", n) for n in range(1, count + 1)))
+
+    reading = _history(bus, _open("A"))
+
+    assert reading.overview == _overview("A", count)
+    assert [turn.position for turn in reading.interactions] == positions
+
+
+def test_opening_an_empty_topic_gives_only_its_overview():
+    bus = _TopicBus((_overview("A", 0),))
+
+    reading = _history(bus, _open("A"))
+
+    assert (reading.overview, reading.interactions) == (_overview("A", 0), ())
+    assert bus.reads == []
+
+
+def test_browsing_reads_the_given_turns():
+    bus = _TopicBus((_overview("A", 28),), tuple(_turn("A", n) for n in range(1, 29)))
+
+    reading = _history(bus, _browse("A", 21, 25))
+
+    assert [turn.position for turn in reading.interactions] == [21, 22, 23, 24, 25]
+
+
+def test_browsing_past_the_last_turn_reads_no_turns():
+    """整个范围按概况核对：末轮超出当时的轮数就只交回概况，不读原文，也不截到末轮。"""
+    bus = _TopicBus((_overview("A", 1999),), tuple(_turn("A", n) for n in range(1, 40)))
+
+    reading = _history(bus, _browse("A", 1, 2000))
+
+    assert (reading.overview, reading.interactions) == (_overview("A", 1999), ())
+    assert bus.reads == []
+
+
+def test_browsing_a_long_range_reads_at_most_32_turns_from_its_first_turn():
+    bus = _TopicBus((_overview("A", 2000),), tuple(_turn("A", n) for n in range(1, 41)))
+
+    reading = _history(bus, _browse("A", 1, 2000))
+
+    assert [turn.position for turn in reading.interactions] == list(range(1, 33))
+    assert reading.target == _browse("A", 1, 2000)
+
+
+def test_history_of_a_foreign_topic_is_none():
+    """下游返回越域话题时按不存在处理，不读原文，也不透露话题是否存在。"""
+    other = make_workspace_identity(owner_user_id="u2", workspace_id="main_workspace")
+    bus = _TopicBus(
+        (_overview("A", 4, workspace=other),), tuple(_turn("A", n) for n in range(1, 5))
+    )
+
+    assert _history(bus, _open("A")) is None
     assert bus.reads == []
 
 

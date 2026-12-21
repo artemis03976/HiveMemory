@@ -95,7 +95,8 @@ def render_resolve_terminal(unit: MemoryUnitIR, options: MemoryCompileOptions) -
             .rstrip()
         )
 
-    # 话题句柄与写入句柄过期的原因不同：话题离开了话题池，写入句柄超出了保留期。
+    # 话题与写入句柄读不到的原因不同：话题只说明当前无法读取，不透露它是否存在；写入句柄超出了
+    # 保留期。
     requested = unit.identity.alias or options.requested_alias or ""
     key = (
         "resolve_topic_expired"

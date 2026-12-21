@@ -12,13 +12,13 @@ from hivememory.prompts.compilation import compile_prompt_input
     [
         (
             "zh",
-            "[系统通知] 记忆存储当前离线。依赖记忆存储的操作将失败。"
+            "[系统通知] 记忆存储当前离线。检索、读取与写入记忆的操作将失败，已知的话题仍可以读取。"
             "请使用已有上下文继续对话。\n\n### 角色设定 ###\n\nPERSONA",
         ),
         (
             "en",
             "[SYSTEM NOTICE] Memory storage is currently OFFLINE. "
-            "Operations that require memory storage will fail. "
+            "Searching, reading and writing memories will fail; known topics can still be read. "
             "Continue using the available context.\n\n### PERSONA ###\n\nPERSONA",
         ),
     ],

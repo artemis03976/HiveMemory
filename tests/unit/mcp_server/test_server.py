@@ -303,6 +303,53 @@ async def test_unresolved_current_topic_is_explained_after_the_unresolved_aliase
 
 
 @pytest.mark.asyncio
+async def test_unread_topic_target_gets_its_correction_hint_after_the_unresolved_aliases():
+    system = _system(
+        _Entry(
+            result=[
+                ReferenceResolution(
+                    kind="atom",
+                    requested_alias="deploy_flow",
+                    atom=_atom("deploy_flow", "部署走 CI"),
+                ),
+                ReferenceResolution(kind="not_found", requested_alias="topic:t1#browse:9-12"),
+            ]
+        )
+    )
+
+    async with serve_mcp(create_mcp_server(lambda: system, Language.ZH), _HEADERS) as session:
+        result = await session.call_tool(
+            "memory_read", {"aliases": ["deploy_flow", "topic:t1#browse:9-12"]}
+        )
+
+    *_, unresolved, hint = tool_text(result).splitlines()
+    assert unresolved == "未找到以下 alias：topic:t1#browse:9-12"
+    assert hint.startswith("topic:t1#browse:9-12 指定的轮次不在这个话题中")
+
+
+@pytest.mark.asyncio
+async def test_read_rejected_for_unread_topic_targets_carries_their_hints_as_issues():
+    """全部未解析时仍是资源不存在；话题目标的纠错提示以请求中的位置随错误交回，不含其他内容。"""
+    system = _system(
+        _Entry(
+            result=[
+                ReferenceResolution(kind="not_found", requested_alias="missing"),
+                ReferenceResolution(kind="not_found", requested_alias="topic:t1#3"),
+            ]
+        )
+    )
+
+    async with serve_mcp(create_mcp_server(lambda: system, Language.ZH), _HEADERS) as session:
+        result = await session.call_tool("memory_read", {"aliases": ["missing", "topic:t1#3"]})
+
+    error = tool_error(result)
+    assert error["error"] == "workspace.resource.not_found"
+    [issue] = error["issues"]
+    assert (issue["loc"], issue["type"]) == (["aliases", 1], "topic_target")
+    assert issue["message"].startswith("topic:t1#3 是旧的进展条目句柄")
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("alias", "error"),
     [("missing", "workspace.resource.not_found"), ("topic:current", "request.turn_required")],

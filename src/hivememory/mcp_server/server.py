@@ -37,9 +37,9 @@ from hivememory.core.models import (
 from hivememory.engines.memory_compiler import (
     MemoryCompileOptions,
     MemoryCompiler,
-    MemoryCompileTarget,
     MemoryEnvelopeTarget,
-    readable_source,
+    compile_read_results,
+    describe_unread_topic_target,
 )
 from hivememory.i18n import Language
 from hivememory.i18n.mcp import get_mcp_text
@@ -51,6 +51,7 @@ from hivememory.server.deps import (
     resolve_request_identity_claims,
 )
 from hivememory.server.error_handlers import APIError, project_error
+from hivememory.server.models.errors import ValidationIssue
 from hivememory.system.access import MCP_ADAPTER
 from hivememory.system.services.import_bus.models import InFlightTurn
 from hivememory.workspace.contracts import (
@@ -65,7 +66,6 @@ if TYPE_CHECKING:
     from starlette.applications import Starlette
 
     from hivememory.config.memory_compiler import RetrievalContextStrategyConfig
-    from hivememory.config.patchouli import GenerationTranscriptConfig
     from hivememory.system import HiveMemorySystem
 
 logger = logging.getLogger(__name__)
@@ -139,17 +139,21 @@ def create_mcp_server(
                 results = await _submit_read(
                     system, headers, turn, ResolveReferencesRequest(aliases=tuple(aliases))
                 )
-                result, unresolved = _read_text(
-                    compiler,
-                    aliases,
-                    results,
-                    system.config.patchouli.generation.transcript,
-                    language,
-                )
+                blocks, unresolved = compile_read_results(compiler, results)
             except Exception as error:
                 return _failed("memory_read", headers, started, error)
+            issues = _topic_issues(aliases, unresolved, language)
+            if not blocks:
+                return _failed(
+                    "memory_read",
+                    headers,
+                    started,
+                    _unread_error([aliases[i] for i in unresolved]),
+                    issues=issues,
+                )
             _log_call("memory_read", headers, started, f"unresolved={len(unresolved)}")
-            return _text_result(result)
+            unresolved_aliases = [aliases[i] for i in unresolved]
+            return _text_result(_read_text(blocks, unresolved_aliases, issues, language))
 
     # Claude Code 连接器的 PreToolUse hook 按参数名填写 turn，回流时把它从参数中去掉；
     # 改名时同步修改连接器。
@@ -366,43 +370,48 @@ def _search_text(
 
 
 def _read_text(
-    compiler: MemoryCompiler,
-    aliases: list[str],
-    results: list[ReferenceResolution],
-    transcript: "GenerationTranscriptConfig",
-    language: Language,
-) -> tuple[str, list[str]]:
-    """按请求顺序逐项编译，未解析的 alias 列在末尾；全部未解析时以资源不存在拒绝。
+    blocks: list[str], unresolved: list[str], issues: list[ValidationIssue], language: Language
+) -> str:
+    """编译好的各段之后列出未解析的 alias，再给出话题目标的纠错提示。
 
-    哪些解析结果可以交付与 MTP READ 共用 ``readable_source``。话题条目的原文与记忆生成的
-    材料使用同一份截断配置。
-
-    ``topic:current`` 只在调用没有带轮次信息时未解析，重试不会改变结果：未解析的 alias
-    之后再说明它需要插件补上这一轮的信息，全部未解析时以缺少轮次信息拒绝。
+    哪些解析结果可以交付、怎样按请求顺序编译与 MTP READ 共用 ``compile_read_results``。
+    ``topic:current`` 只在调用没有带轮次信息时未解析，重试不会改变结果：再说明它需要插件补上
+    这一轮的信息。
     """
-    blocks: list[str] = []
-    unresolved: list[str] = []
-    for alias, result in zip(aliases, results, strict=True):
-        source = readable_source(result)
-        if source is None:
-            unresolved.append(alias)
-            continue
-        # pending 句柄自带 alias；其余结果按请求的 alias 呈现，redirect 才能标出原名。
-        requested_alias = None if isinstance(source, PendingAtom) else alias
-        options = MemoryCompileOptions(
-            requested_alias=requested_alias, transcript_config=transcript
-        )
-        blocks.append(compiler.compile(source, MemoryCompileTarget.READ_RESULT, options).text)
-    current_unresolved = CURRENT_TOPIC_HANDLE in unresolved
-    if not blocks:
-        if current_unresolved:
-            raise APIError("request.turn_required")
-        raise ResourceNotFoundError(details={"aliases": unresolved})
+    lines = list(blocks)
     if unresolved:
-        blocks.append(get_mcp_text("unresolved", language).format(aliases=", ".join(unresolved)))
-    if current_unresolved:
-        blocks.append(get_mcp_text("current_topic_unresolved", language))
-    return "\n".join(blocks), unresolved
+        lines.append(get_mcp_text("unresolved", language).format(aliases=", ".join(unresolved)))
+        lines.extend(issue.message for issue in issues)
+    if CURRENT_TOPIC_HANDLE in unresolved:
+        lines.append(get_mcp_text("current_topic_unresolved", language))
+    return "\n".join(lines)
+
+
+def _unread_error(unresolved: list[str]) -> Exception:
+    """全部未解析时的拒绝：读 ``topic:current`` 却没有带轮次信息时缺少轮次信息优先，否则资源不存在。"""
+    if CURRENT_TOPIC_HANDLE in unresolved:
+        return APIError("request.turn_required")
+    return ResourceNotFoundError(details={"aliases": unresolved})
+
+
+def _topic_issues(
+    aliases: list[str], unresolved: list[int], language: Language
+) -> list[ValidationIssue]:
+    """未解析的话题目标的纠错提示，位置是请求中的第几项。
+
+    ``topic:current`` 没有读到只因为缺少轮次信息，由专门的说明与错误码表达，这里不重复。
+    """
+    issues = []
+    for index in unresolved:
+        alias = aliases[index]
+        if alias.strip() == CURRENT_TOPIC_HANDLE:
+            continue
+        hint = describe_unread_topic_target(alias, language.value)
+        if hint is not None:
+            issues.append(
+                ValidationIssue(loc=["aliases", index], type="topic_target", message=hint)
+            )
+    return issues
 
 
 def _text_result(text: str) -> CallToolResult:
@@ -410,14 +419,23 @@ def _text_result(text: str) -> CallToolResult:
 
 
 def _failed(
-    tool: str, headers: Mapping[str, str], started: float, error: Exception
+    tool: str,
+    headers: Mapping[str, str],
+    started: float,
+    error: Exception,
+    *,
+    issues: list[ValidationIssue] | None = None,
 ) -> CallToolResult:
     """复用 HTTP 出口的错误投影，写入 ``isError`` 的工具结果。
 
     投影与 HTTP 响应体相同：错误码、安全说明与白名单内的 reason，异常正文
     不公开。服务端错误像 HTTP 入口一样在本次调用边界记录一次完整异常栈。
+    ``issues`` 是本入口给出的输入问题，例如读取目标的纠错提示，只含请求中的位置、
+    固定类别与用法说明。
     """
     status, payload = project_error(error)
+    if issues:
+        payload = payload.model_copy(update={"issues": issues})
     _log_call(
         tool,
         headers,

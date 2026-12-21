@@ -429,6 +429,7 @@ _WARNING_TEXT_ZH: dict[str, str] = {
     "mtp.read.partial_alias_not_found": (
         "[{alias}]: [Alias Not Found] alias '{alias}' 未找到。" "请先用 SEARCH 找到正确的 alias。"
     ),
+    "mtp.read.topic_target_unread": "[{alias}]: [Topic Not Read] {hint}",
     "mtp.filter.token_missing_separator": (
         "Note: Filter token '{token}' 已被忽略（缺少 ':' 分隔符）。"
     ),
@@ -455,6 +456,7 @@ _WARNING_TEXT_EN: dict[str, str] = {
         "[{alias}]: [Alias Not Found] Alias '{alias}' not found. "
         "Use SEARCH to discover the correct alias first."
     ),
+    "mtp.read.topic_target_unread": "[{alias}]: [Topic Not Read] {hint}",
     "mtp.filter.token_missing_separator": (
         "Note: Filter token '{token}' was ignored (missing ':' separator)."
     ),

@@ -165,6 +165,25 @@ async def test_provide_keeps_resolvable_refs_when_one_resolution_fails():
 
 
 @pytest.mark.asyncio
+async def test_topic_context_refs_are_skipped_without_reading_them():
+    """话题历史不注入子线程：话题目标在提交读取之前跳过，其余引用照常共享。"""
+    resolved = ReferenceResolution(
+        kind="atom", requested_alias="fact_a", atom=_atom("Fact A", "shared context")
+    )
+    provider, submit_operation = _provider(alias_results=[resolved])
+
+    context = await provider.provide(
+        _frame(submit_operation=submit_operation),
+        MTPCallRequest(
+            target_alias="helper", task="summarize", context_refs=["topic:t1", "fact_a"]
+        ),
+    )
+
+    assert "Fact A" in context.shared_context
+    assert "topic:t1" not in context.shared_context
+
+
+@pytest.mark.asyncio
 async def test_provide_returns_empty_context_when_no_ref_can_be_rendered():
     provider, submit_operation = _provider(
         alias_results=[ReferenceResolution(kind="not_found", requested_alias="missing")]

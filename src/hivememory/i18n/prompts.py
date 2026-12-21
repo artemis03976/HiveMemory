@@ -5,7 +5,9 @@ from hivememory.i18n.types import Language
 
 _SYSTEM_PROMPT_TEXT_ZH = {
     "storage_offline_notice": (
-        "[系统通知] 记忆存储当前离线。" "依赖记忆存储的操作将失败。" "请使用已有上下文继续对话。"
+        "[系统通知] 记忆存储当前离线。"
+        "检索、读取与写入记忆的操作将失败，已知的话题仍可以读取。"
+        "请使用已有上下文继续对话。"
     ),
     "persona_header": "### 角色设定 ###",
     "agent_menu_header": "### 可用子代理 ###",
@@ -18,7 +20,7 @@ _SYSTEM_PROMPT_TEXT_ZH = {
 _SYSTEM_PROMPT_TEXT_EN = {
     "storage_offline_notice": (
         "[SYSTEM NOTICE] Memory storage is currently OFFLINE. "
-        "Operations that require memory storage will fail. "
+        "Searching, reading and writing memories will fail; known topics can still be read. "
         "Continue using the available context."
     ),
     "persona_header": "### PERSONA ###",
@@ -32,7 +34,7 @@ _SYSTEM_PROMPT_TEXT_EN = {
 
 _MTP_VERB_TEXT_ZH = {
     "SEARCH": '发现未知记忆。Target=`*`。参数: `query="..."`，可选 `filter="type:RESOURCE"` (类型: FACT, REFLECTION, PROFILE, RESOURCE)。',
-    "READ": "获取完整内容。Target=`alias` 或 `[alias1, alias2]` (使用列表批量读取)。",
+    "READ": "获取完整内容。Target=`alias` 或 `[alias1, alias2]` (使用列表批量读取)。也可以读已知的话题：`topic:<id>` 打开话题，看概况与最近几轮的节选；`topic:<id>#browse:<首轮>-<末轮>` 浏览这几轮的节选，结果中给出前后可读的目标。",
     "RUN": '执行系统工具。Target=`tool_alias`。参数: `key="value"`。',
     "WRITE": '保存有价值的洞察。Target=`*`。参数: `title="..." content=`...``。返回运行时 pending alias (draft_*)。',
     "UPDATE": '修正已有记忆。Target=`alias`。参数: `instruction="..."`。返回运行时 pending alias (rev_*)。',
@@ -41,7 +43,7 @@ _MTP_VERB_TEXT_ZH = {
 
 _MTP_VERB_TEXT_EN = {
     "SEARCH": 'Discover unknown memories. Target=`*`. Args: `query="..."`, optional `filter="type:RESOURCE"` (types: FACT, REFLECTION, PROFILE, RESOURCE).',
-    "READ": "Fetch full content. Target=`alias` or `[alias1, alias2]` (use LIST for batching).",
+    "READ": "Fetch full content. Target=`alias` or `[alias1, alias2]` (use LIST for batching). Known topics can be read too: `topic:<id>` opens a topic with its overview and excerpts of the latest turns; `topic:<id>#browse:<first>-<last>` browses excerpts of those turns, and the result gives readable targets before and after them.",
     "RUN": 'Execute a system tool. Target=`tool_alias`. Args: `key="value"`.',
     "WRITE": 'Save valuable insights. Target=`*`. Args: `title="..." content=`...``. Returns a pending alias (draft_*).',
     "UPDATE": 'Patch existing memory. Target=`alias`. Args: `instruction="..."`. Returns a pending alias (rev_*).',

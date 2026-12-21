@@ -28,7 +28,6 @@ from hivememory.core.models import (
 from hivememory.core.mtp import MTP_LEFT_DELIMITER, MTP_RIGHT_DELIMITER
 from tests.helpers.memory import make_memory_metadata
 from tests.helpers.operations import HarnessKoakumaRuntime
-from tests.helpers.sessions import make_topic_data
 from tests.helpers.workspace import make_identity_scope, make_runtime_scope, make_workspace_identity
 
 MAIN = make_workspace_identity()
@@ -215,20 +214,13 @@ class TestRunMemoryAlias:
         assert "不可通过 RUN 运行" in result.formatted_response
         assert koakuma.harness.backing.bus._memory_citations == []
 
-    def test_resolved_topic_is_rejected_as_read_only(self, koakuma):
-        """话题句柄解析到话题时同样不可运行，提示话题只能 READ，不交出话题内容。"""
-        koakuma.harness.backing.topics["t1"] = make_topic_data(
-            workspace_identity=make_identity_scope().workspace_identity,
-            topic_id="t1",
-            turns=[("部署流程", "先跑迁移")],
-            progress=[("确定了部署流程", 1)],
-        )
-
+    def test_topic_target_is_rejected_as_read_only_without_reading_it(self, koakuma):
+        """话题目标不可运行，提示话题只能 READ；话题在读取视图之前就被识别，不读它的历史。"""
         result = _execute_mtp(koakuma, "⟪ RUN | topic:t1 | ⟫")
 
         assert not result.success
-        assert "确定了部署流程" not in result.formatted_response
         assert "话题不可通过 RUN 运行，只能用 READ 读取" in result.formatted_response
+        assert "read_topic_history" not in koakuma.harness.backing.reads
 
     def test_redirected_pending_alias_is_rejected_under_canonical_alias(self, koakuma):
         pending = koakuma.registry.register_write(

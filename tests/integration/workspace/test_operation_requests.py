@@ -20,7 +20,8 @@ from hivememory.core.models import (
     MemoryType,
     PayloadLayer,
     PendingAtomStatus,
-    TopicData,
+    TopicReading,
+    TopicReadTarget,
     UpdateFocus,
     WriteFocus,
 )
@@ -43,7 +44,8 @@ from hivememory.workspace.contracts import (
 from hivememory.workspace.read_view import WorkspaceReadView
 from tests.helpers.intent_dispatch import install_intent_admission
 from tests.helpers.memory import make_memory_metadata
-from tests.helpers.sessions import make_topic_data
+from tests.helpers.sessions import make_interaction
+from tests.helpers.topics import make_topic_reading
 from tests.helpers.workspace import (
     INTENT_RECORD_FILE,
     INTENT_RETENTION,
@@ -61,7 +63,7 @@ class _OperationHarness:
         self.bus = GlobalSystemBus()
         self.admission = install_intent_admission(self.bus)
         self.memories: dict[str, MemoryAtom] = {}
-        self.topics: dict[str, TopicData] = {}
+        self.topic_readings: dict[TopicReadTarget, TopicReading] = {}
         self.call_target = AgentProfile(
             agent_id="call_target", title="CALL 目标", persona="CALL 目标人设", model="call-model"
         )
@@ -81,7 +83,7 @@ class _OperationHarness:
             (PatchouliRoutes.MEMORY_RETRIEVE_BY_ALIASES, self._retrieve_by_aliases),
             (PatchouliRoutes.MEMORY_RETRIEVE, self._retrieve),
             (PatchouliRoutes.GET_AGENT_PROFILE, self._get_profile),
-            (PatchouliRoutes.TOPIC_GET_DATA, self._get_topic),
+            (PatchouliRoutes.TOPIC_READ_HISTORY, self._read_topic_history),
             (PatchouliRoutes.RECORD_MEMORY_CITATION, self._record_citation),
         ):
             self.bus.register(route, handler)
@@ -112,9 +114,9 @@ class _OperationHarness:
         self.owner_calls.append(PatchouliRoutes.MEMORY_RETRIEVE)
         return list(self.memories.values())
 
-    async def _get_topic(self, *, identity_scope, topic_id):
-        self.owner_calls.append(PatchouliRoutes.TOPIC_GET_DATA)
-        return self.topics.get(topic_id)
+    async def _read_topic_history(self, *, identity_scope, target):
+        self.owner_calls.append(PatchouliRoutes.TOPIC_READ_HISTORY)
+        return self.topic_readings.get(target)
 
     async def _get_profile(self, agent_alias):
         self.owner_calls.append(PatchouliRoutes.GET_AGENT_PROFILE)
@@ -138,7 +140,7 @@ _READ_ROUTES = frozenset(
         PatchouliRoutes.MEMORY_RETRIEVE_BY_ALIASES,
         PatchouliRoutes.MEMORY_RETRIEVE,
         PatchouliRoutes.GET_AGENT_PROFILE,
-        PatchouliRoutes.TOPIC_GET_DATA,
+        PatchouliRoutes.TOPIC_READ_HISTORY,
     }
 )
 
@@ -170,9 +172,12 @@ def _seed_base(harness) -> None:
         ),
         payload=PayloadLayer(content="正式基础内容"),
     )
-    harness.topics["t1"] = make_topic_data(
-        workspace_identity=make_workspace_identity(), topic_id="t1"
+    topic = make_topic_reading(
+        workspace_identity=make_workspace_identity(),
+        topic_id="t1",
+        interactions=[make_interaction("t1-1")],
     )
+    harness.topic_readings[topic.target] = topic
 
 
 @pytest.fixture
@@ -737,7 +742,7 @@ async def test_request_level_read_of_current_topic_reads_the_topic_the_callback_
 
     assert dispatch_topic.calls == [{"cold_reads": 0, "registered": 0}]
     assert [item.kind for item in results] == ["topic", "atom"]
-    assert results[0].topic.topic_id == "t1"
+    assert results[0].topic.target.topic_id == "t1"
 
 
 @pytest.mark.asyncio

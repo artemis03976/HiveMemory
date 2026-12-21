@@ -7,6 +7,8 @@ from hivememory.core.models import (
     TopicInteraction,
     TopicLastTurn,
     TopicOverview,
+    TopicReading,
+    TopicReadTarget,
     TopicRecentInteractions,
     TopicSnapshot,
     TopicTurnExcerpt,
@@ -28,6 +30,11 @@ from hivememory.patchouli.contracts.topic_management import (
 if TYPE_CHECKING:
     from hivememory.patchouli.runtime.bus import PatchouliBus
 
+# 打开话题时取最近几轮：足以辨认手上的工作，又不一次推给读者大段历史。
+OPEN_RECENT_TURNS = 3
+# 浏览时一次至多取回的轮数：常用的相邻浏览一次读完，也不为展示开头而加载数千轮。
+HISTORY_READ_MAX_TURNS = 32
+
 
 class TopicManagementService:
     """Patchouli 对外提供的 Topic 管理应用服务。
@@ -39,7 +46,7 @@ class TopicManagementService:
     ``prepare_topic`` 为一轮确认或建立话题，由 root API 为任务进程的写入与
     Import Bus 的写入时确定话题调用，不属于 Actor 行为目录。
 
-    两项读取先查话题概况，再按概况中的末轮位置一次读出所需原文，结果以取得概况时为准：两次
+    各项读取先查话题概况，再按概况中的末轮位置一次读出所需原文，结果以取得概况时为准：两次
     请求之间话题换出、改名或追加了新轮次，也保留第一次的成员、顺序、标题与位置；原文只追加，
     按固定位置读到的正是概况所说的那几轮。第二次请求失败时整次读取失败，不交回缺了原文的结果。
     """
@@ -103,6 +110,35 @@ class TopicManagementService:
         first = max(1, count - recent_limit + 1)
         turns = await self._read(((topic_id, first, count),), workspace)
         return TopicRecentInteractions(topic=topic, interactions=turns)
+
+    async def read_history(
+        self,
+        *,
+        identity_scope: IdentityScope,
+        target: TopicReadTarget,
+    ) -> TopicReading | None:
+        """按读取目标无副作用地取话题历史；话题池外的话题同样可读，话题不在时为空。
+
+        打开时取最近 ``OPEN_RECENT_TURNS`` 轮，空话题只交回概况。浏览时先按概况核对整个范围，末轮
+        超出当时的轮数就只交回概况、不读原文；范围合法时从首轮起至多取 ``HISTORY_READ_MAX_TURNS``
+        轮，读者仍可以指定任意长的范围，这个上限只约束一次取多少。
+        """
+        workspace = require_identity_scope(identity_scope).workspace_identity
+        found, _ = await self._bus.request(
+            PatchouliLocalRoutes.TOPIC_LIST_OVERVIEWS,
+            "by_id",
+            belong_to=workspace,
+            topic_id=target.topic_id,
+        )
+        if not found or found[0].topic.workspace_identity != workspace:
+            return None
+        overview = found[0]
+        span = _history_span(target, overview.interaction_count)
+        if span is None:
+            return TopicReading(target=target, overview=overview)
+        first, last = span
+        turns = await self._read(((target.topic_id, first, last),), workspace)
+        return TopicReading(target=target, overview=overview, interactions=turns)
 
     async def topic_of_interaction(
         self,
@@ -176,6 +212,16 @@ class TopicManagementService:
         if not ranges:
             return ()
         return await read_topic_interactions(self._bus, ranges, belong_to=workspace)
+
+
+def _history_span(target: TopicReadTarget, count: int) -> tuple[int, int] | None:
+    """这次读取要取回的首末轮；打开空话题，或浏览的末轮超出话题当时的轮数时为空，不读原文。"""
+    if target.mode == "open":
+        return (max(1, count - OPEN_RECENT_TURNS + 1), count) if count else None
+    assert target.first is not None and target.last is not None
+    if target.last > count:
+        return None
+    return target.first, min(target.last, target.first + HISTORY_READ_MAX_TURNS - 1)
 
 
 def _snapshot(

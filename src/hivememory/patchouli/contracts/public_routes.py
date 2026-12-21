@@ -20,6 +20,8 @@ if TYPE_CHECKING:
         Interaction,
         MemoryAtom,
         StoredAgentProfile,
+        TopicReading,
+        TopicReadTarget,
         TopicRecentInteractions,
         TopicSnapshot,
     )
@@ -153,6 +155,18 @@ class PatchouliRoutes:
         *, identity_scope: IdentityScope, topic_id: str, recent_limit: int
     ) -> TopicRecentInteractions | None:
         """无副作用读取选中话题的元信息与最近至多 ``recent_limit`` 轮交互；话题不在时为空值。"""
+        raise NotImplementedError  # 仅声明签名，不执行此函数。
+
+    @route("patchouli.public.topic.read_history")
+    async def TOPIC_READ_HISTORY(
+        *, identity_scope: IdentityScope, target: TopicReadTarget
+    ) -> TopicReading | None:
+        """按读取目标无副作用地取一个话题的历史：概况，以及打开时的最近几轮或浏览时指定的各轮。
+
+        话题池外的话题同样可读；不存在或不属于 scope 的 Workspace 时为空值，不透露是否存在。浏览
+        时一次至多取回所指定范围开头的若干轮；指定的轮次不在话题中时交回概况、不带交互。不算访问，
+        不换入话题，不触发加工。
+        """
         raise NotImplementedError  # 仅声明签名，不执行此函数。
 
     @route("patchouli.public.topic.of_interaction")
@@ -303,6 +317,7 @@ class PatchouliRoutes:
         AGENT_PROFILE_SEED_PRESETS,
         TOPIC_LIST_ACTIVE,
         TOPIC_GET_DATA,
+        TOPIC_READ_HISTORY,
         TOPIC_OF_INTERACTION,
         MEMORY_RETRIEVE,
         MEMORY_RETRIEVE_BY_ALIASES,
