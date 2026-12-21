@@ -118,11 +118,29 @@ class SQLiteShortTermStorage(ShortTermStoragePort):
     # ========== 读写 ==========
 
     async def list_entries(
-        self, belong_to: WorkspaceIdentity, topic_id: str
+        self,
+        belong_to: WorkspaceIdentity,
+        topic_id: str,
+        *,
+        first_entry: int | None = None,
+        last_entry: int | None = None,
     ) -> tuple[ProgressEntry, ...]:
+        if first_entry == 0 or last_entry == 0:
+            raise ValueError("entry numbers start at 1; count back from the last entry with -1")
+
+        # 末条编号与所选条目在同一次加锁的调用中读出：所有读写都经这把锁在唯一的连接上依次执行，
+        # 两条语句之间插不进追加。超出已有编号的部分由 BETWEEN 自然取不到，不必先截到第一条与末条之间。
         def read(conn: sqlite3.Connection) -> tuple[ProgressEntry, ...]:
+            params = _topic_params(belong_to, topic_id)
+            (last_number,) = conn.execute(
+                f"SELECT COALESCE(MAX(entry_number), 0) FROM progress_entries WHERE {_TOPIC_WHERE}",
+                params,
+            ).fetchone()
+            first = 1 if first_entry is None else _absolute(first_entry, last_number)
+            last = last_number if last_entry is None else _absolute(last_entry, last_number)
             rows = conn.execute(
-                f"{_SELECT_SQL} ORDER BY entry_number", _topic_params(belong_to, topic_id)
+                f"{_SELECT_SQL} AND entry_number BETWEEN ? AND ? ORDER BY entry_number",
+                (*params, first, last),
             ).fetchall()
             return tuple(_entry(row) for row in rows)
 
@@ -216,6 +234,11 @@ def _transaction(conn: sqlite3.Connection) -> Iterator[None]:
 
 def _topic_params(belong_to: WorkspaceIdentity, topic_id: str) -> tuple[str, str, str]:
     return belong_to.owner_user_id, belong_to.workspace_id, topic_id
+
+
+def _absolute(end: int, last_number: int) -> int:
+    """范围一端的绝对编号：负数从末条编号 ``last_number`` 向前数，``-1`` 是末条。"""
+    return last_number + 1 + end if end < 0 else end
 
 
 def _entry(row: tuple[object, ...]) -> ProgressEntry:

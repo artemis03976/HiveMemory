@@ -1,6 +1,6 @@
 ---
 title: 短期记忆的读取
-status: planned
+status: active
 owner: patchouli
 scope: short-term-memory-reading
 depends_on: []
@@ -148,3 +148,15 @@ async def SHORT_TERM_READ_ENTRIES(
 - **整体验收使用同一份库跨重启核对。** 在[集成测试](../../tests/integration/patchouli/test_short_term_writing.py)中写成 A 的前三条进展。第 4 条等待生成时经总线读末条得到第 3 条，写成后读到第 4 条，指定第 3 条仍返回原记录。将 A 换出，不配置写作者重启，再读回相同条目。确认读取前后池成员与次序不变、没有回读原文或启动加工，提交任务仍按缺少写作者拒绝。
 
 收尾时按实际实现更新 `updates` 所列文档，核对后续话题快照工作的读取前提。局部读取可用不改变对外的记忆存储可用性声明。
+
+## 6. 实施与收尾记录
+
+从 `767f1313` 开始实施，代码与开发线 `44a66d4f` 相同。PR 快速集在起点有 9 项已知失败，都依赖任务进程的预检索，开发线不装配预检索。
+
+### 阶段一：按范围读取短期库
+
+已实现并验证，等待 owner 验收。
+
+- **交付。** 存储端口、Store 与 SQLite 实现的 `list_entries` 增加 `first_entry`、`last_entry`，范围语义写在端口的说明中。SQLite 在同一次加锁的存储调用中先读末条编号，再取回所选条目，只加载选中的正文。端点为 0 时在访问存储之前以 `ValueError` 拒绝。写作取前文、写入结果核对与两条局部路由不变。
+- **验证。** ruff、black、全量 mypy 通过。PR 快速集（unit 与 integration，排除 live_llm、e2e、slow、real_infra）3941 项通过，9 项失败与起点相同。Store 测试以真实 SQLite 核对：第 3 节表中各种读法在第 4 条写成前后的结果；只有两条时的截取与落空；首末倒置；任一端为 0；重开后单读、片段读与全量读到同一条；另一 Workspace 的同名话题条目更多时，负数端仍按本 Workspace 换算。末条编号查询不分 Workspace、向前数少算一条、只检查首端为 0，这三种改法各会让相应测试失败。e2e 未运行。
+- **实施中确定的做法。** 与 `[1, N]` 取交集不单独计算：换算后的首末直接作为编号区间查询，不存在的编号自然取不到。

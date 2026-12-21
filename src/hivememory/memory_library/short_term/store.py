@@ -39,9 +39,23 @@ class ShortTermStoragePort(ABC):
 
     @abstractmethod
     async def list_entries(
-        self, belong_to: WorkspaceIdentity, topic_id: str
+        self,
+        belong_to: WorkspaceIdentity,
+        topic_id: str,
+        *,
+        first_entry: int | None = None,
+        last_entry: int | None = None,
     ) -> tuple[ProgressEntry, ...]:
-        """按编号递增返回指定话题的全部条目；尚无条目时为空。"""
+        """按编号递增返回指定话题第 ``first_entry``～``last_entry`` 条，首末都包含；尚无条目时为空。
+
+        编号从 1 起。省略 ``first_entry`` 从第一条开始，省略 ``last_entry`` 读到末条。负数从末条向前数，
+        ``-1`` 是末条：以这次读取看到的末条编号 ``N`` 换算，``k`` 对应 ``N + 1 + k``，没有条目时 ``N``
+        为 0。换算后与 ``[1, N]`` 取交集，首末倒置或落在这个范围之外时为空。任一端为 0 时以
+        ``ValueError`` 拒绝。
+
+        确定末条与取回条目在一次一致的读取中完成：读取期间的追加整体落在这次读取之前或之后，不会出现
+        按旧末条换算、却取回新条目的结果。
+        """
 
     @abstractmethod
     async def get_entry(
@@ -80,10 +94,18 @@ class ShortTermMemoryStore:
         self._clock = clock
 
     async def list_entries(
-        self, belong_to: WorkspaceIdentity, topic_id: str
+        self,
+        belong_to: WorkspaceIdentity,
+        topic_id: str,
+        *,
+        first_entry: int | None = None,
+        last_entry: int | None = None,
     ) -> tuple[ProgressEntry, ...]:
-        """按编号递增返回指定话题的全部进展；尚无进展时为空。"""
-        return await self._storage.list_entries(belong_to, topic_id)
+        """按编号递增返回指定话题第 ``first_entry``～``last_entry`` 条进展，范围的写法同存储端口；
+        省略两端时为全部进展，尚无进展时为空。"""
+        return await self._storage.list_entries(
+            belong_to, topic_id, first_entry=first_entry, last_entry=last_entry
+        )
 
     async def get_entry(
         self, belong_to: WorkspaceIdentity, topic_id: str, entry_number: int
