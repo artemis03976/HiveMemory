@@ -21,7 +21,7 @@ related_docs:
   - docs/architecture/boundaries.md
 related_inventories:
   - docs/governance/baselines/data-model-phase-i-inventory.md
-last_reviewed: 2026-12-18
+last_reviewed: 2026-12-21
 ---
 
 # 数据模型与可变性边界
@@ -79,7 +79,7 @@ Memory type 是系统对“这份资产应如何被使用”的结构化提示�
 - `ActorIdentity` 与仅含两个字符串的 `ExecutionLabels`；
 - `TurnEvent`、`TurnRecord` 与 `LogicalBlock`（字段见第 4.9 节）；
 - 话题时间线的 `Interaction`、`Topic`、`TopicInteraction` 与 `TopicRecentInteractions`（第 4.3 节）；
-- `TopicData`、`TopicSnapshot` 与相关展示值对象；
+- `TopicData`、话题池列表项 `TopicListItem` 与相关展示值对象；
 - Gateway 的公共 decision / command outcome 及多项私有分析结果；
 - PendingAtom 领域中的 `WriteFocus`、`UpdateFocus`、`RuntimeScope`、`PendingAtomSnapshot` 和 `PendingAtomMaterializeTask`。
 
@@ -103,7 +103,7 @@ Topic 以全局唯一的 `topic_id` 标识；公共 route 通过 `IdentityScope 
 
 ### 4.3 Topic 实体与读取模型
 
-话题时间线（[MemoryLibrary](../patchouli/memory-library.md#16-话题时间线独立保存的交互原文)第 1.6 节）上的值都是冻结模型。`Interaction` 是一轮封口之后不可变的交互，时间线保存的单位（第 4.9 节）；`Topic` 只有话题的身份、Workspace 归属、建立时间与可以更新的标题、摘要，不持有交互集合、驻留状态或记忆加工进度；`TopicInteraction` 是时间线上的一轮，在交互之外带上时间线首次收下它时确定的话题、话题内位置与首次接收时间，重交不改变这三项。Gateway 查询分析读到的选中话题背景 `TopicRecentInteractions` 是话题当前的元信息与时间线上最近至多若干轮交互，只是话题的一段原文，不是完整的话题数据。话题池与话题列表使用 `TopicSnapshot`，其中由记忆加工提供的累计 token、未沉淀标志、进展记录与未整理轮次在没有记忆加工时为空，表示此刻不可用，不表示零条或已经处理完。追加、查重与元信息更新都由时间线 Store 执行，调用方只拿到新构造的值。
+话题时间线（[MemoryLibrary](../patchouli/memory-library.md#16-话题时间线独立保存的交互原文)第 1.6 节）上的值都是冻结模型。`Interaction` 是一轮封口之后不可变的交互，时间线保存的单位（第 4.9 节）；`Topic` 只有话题的身份、Workspace 归属、建立时间与可以更新的标题、摘要，不持有交互集合、驻留状态或记忆加工进度；`TopicInteraction` 是时间线上的一轮，在交互之外带上时间线首次收下它时确定的话题、话题内位置与首次接收时间，重交不改变这三项。Gateway 查询分析读到的选中话题背景 `TopicRecentInteractions` 是话题当前的元信息与时间线上最近至多若干轮交互，只是话题的一段原文，不是完整的话题数据。话题池列表的一项是 `TopicListItem`：读取时取得的概况、末轮节选、进展条数与末条正文；单个话题的详情是 Patchouli 契约中的 `TopicDetail`：概况、末轮与所用模型、全部进展与未整理的最近几轮。两者都在读取时由应用服务组装，彼此没有继承或包含关系，不回写话题，也不跨请求缓存；进展的几项为空表示这一次拿不到，不表示零条或已经整理完（[Patchouli](../patchouli/README.md#35-读取话题概况增量与按位置回读)第 3.5 节）。追加、查重与元信息更新都由时间线 Store 执行，调用方只拿到新构造的值。
 
 开发线上的进展以进展条目 `ProgressEntry` 保存在独立的短期库（[MemoryLibrary](../patchouli/memory-library.md#11-短期进展条目)第 1.1 节）：一条是话题在一段连续整轮上的进展，以 Workspace、话题与编号定位，记着正文、写成时间、覆盖的首末位置、首末两轮的交互标识与末轮最后一个事件的原始序号；同一话题的条目从 1 起连续编号、覆盖的范围首尾相接，正文非空，写成后不改写。Workspace 归属不在条目中，每次存取另行给出。
 

@@ -30,7 +30,7 @@ related_contracts:
 related_docs:
   - docs/workspace/README.md
   - docs/system/import-bus.md
-last_reviewed: 2026-12-20
+last_reviewed: 2026-12-21
 ---
 
 # 公开路由与事件
@@ -133,7 +133,8 @@ Patchouli 公共 handler 验证 scope 后拆分身份，内部服务、引擎与
 | `patchouli.public.agent_profile.list` | `list_agent_profiles` | 无 | 按 `agent_id` 排序的 `StoredAgentProfile` 列表，含停用的；不合格的文件不在其中 |
 | `patchouli.public.agent_profile.seed_presets` | `seed_preset_agent_profiles` | 无 | 写入的 `agent_id` 列表；写入缺少的预设 Profile 文件，已有同名文件的跳过，不经授权；只供初次部署 |
 | `patchouli.public.get_agent_profile` | `get_agent_profile` | agent alias | 可以执行的 `AgentProfile`；缺失抛 `ResourceNotFoundError`，文件不合格或已停用抛 `ProfileResolutionError`（[错误模型](./error-model.md#45-memory-输入校验与存储错误)） |
-| `patchouli.public.topic.list_active` | `list_active_topics` | `identity_scope`、`include_empty` | `tuple[TopicSnapshot, ...]`：目标 Workspace 话题池中的话题，最近访问的在前；每个话题只读元信息、轮数与至多最后一轮，来自记忆加工的累计 token、未沉淀标志与进展为空值 |
+| `patchouli.public.topic.list_active` | `list_active_topics` | `identity_scope`、`include_empty` | `tuple[TopicListItem, ...]`：目标 Workspace 话题池中的话题，最近访问的在前；每项是概况、末轮节选、进展条数与末条正文，每个话题至多读末轮与末条进展；短期记忆停用、短期库没有打开或末条越过概况的末轮时条数与末条为 `None`，还没有进展时条数为 0；调用方是 Gateway 的候选话题与管理页 |
+| `patchouli.public.topic.get_detail` | `get_topic_detail` | `identity_scope`、topic id | `TopicDetail`：概况、末轮（用户消息与全部助手正文）与所用模型、短期记忆写成的全部进展、进展还没有覆盖的最近至多 3 轮节选，以及派生的未整理轮数；拿不到进展时进展、节选与未整理轮数为 `None`；越域与不存在的抛 `ResourceNotFoundError`；池外的话题同样可读，纯读，不算访问；调用方是管理页 |
 | `patchouli.public.topic.get_data` | `get_topic_data` | `identity_scope`、topic id、`recent_limit` | `TopicRecentInteractions \| None`：话题元信息与按时间线顺序的最近至多 `recent_limit` 轮交互，空话题或上限为零时不读正文；只要话题在目标 Workspace 的时间线中就交出，换出不影响，越域与不存在的为 `None`；纯读，不算访问；调用方是 Gateway 的查询分析 |
 | `patchouli.public.topic.read_history` | `read_history` | `identity_scope`、`target: TopicReadTarget`（话题标识、读法 `open`/`browse`/`raw`、可选首末轮与事件序号） | `TopicReading \| None`：取材时的话题概况，加上打开时的最近 3 轮、浏览或原文时指定范围开头至多 32 轮，或单读的事件与同一轮中下一个事件的序号；指定的轮次或事件不在话题中时只交回概况；越域与不存在的为 `None`；池外的话题同样可读；纯读，不算访问、不换入话题、不触发加工；调用方是 Workspace 的读取视图 |
 | `patchouli.public.topic.of_interaction` | `topic_of_interaction` | `identity_scope`、interaction id | `str \| None`：这一轮已经确认或已经写成的话题标识，归属未知时为 `None`；已写成的由话题时间线回答，进程重启之后同样查得到，只确认过的只在进程内；不路由、不建题、不算访问；调用方是 root API：提交或确定话题前查外部交互这一轮的归属，以及路由前查上一轮所在的话题 |

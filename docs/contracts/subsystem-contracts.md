@@ -18,7 +18,7 @@ related_contracts:
 related_docs:
   - docs/workspace/README.md
   - docs/system/import-bus.md
-last_reviewed: 2026-12-20
+last_reviewed: 2026-12-21
 ---
 
 # 子系统公共契约
@@ -155,7 +155,7 @@ storage.available() -> bool
 | Memory | 携带 `IdentityScope` 的 create/list/get/update/delete、feedback、retrieve、retrieve_by_aliases；create/update 在提交边界生成完整版本记录（无历史不成功），无变化的编辑不创建版本 |
 | Memory Task | 携带 `IdentityScope` 的 list/get/cancel；按 task 的 `belong_to` 检查归属，get/cancel 对越域与不存在统一抛 `ResourceNotFoundError` |
 | Agent Profile | create/update/delete/list/get，读写 AgentProfileStore 中的文件；Profile 是全局的、没有可见性，路由不接收 `IdentityScope`，授权在调用方一侧的 root API 或 actor API 完成；get 解析可以执行的 Profile（[检索](../patchouli/retrieval.md#24-agent-profile-解析)第 2.4 节） |
-| Topic | 携带 `IdentityScope` 的 list active（话题池中的话题快照）、topic data（选中话题的元信息与最近至多若干轮交互）、of interaction（一轮已确认或已写成的话题）、prepare（第 3.2 节）、settle and retire（`patchouli.public.topic.settle_and_retire`）、delete（`patchouli.public.topic.delete`）；Patchouli owner 拒绝越域 topic |
+| Topic | 携带 `IdentityScope` 的 list active（话题池中各话题的概况、末轮节选、进展条数与末条正文）、get detail（单个话题的概况、末轮、全部进展与未整理的最近几轮，越域与不存在抛 `ResourceNotFoundError`）、topic data（选中话题的元信息与最近至多若干轮交互）、of interaction（一轮已确认或已写成的话题）、prepare（第 3.2 节）、settle and retire（`patchouli.public.topic.settle_and_retire`）、delete（`patchouli.public.topic.delete`）；Patchouli owner 拒绝越域 topic |
 | Citation 与命中 | 记录正式记忆引用，workspace 引用交付统一使用 `workspace.reference_read` 来源；为 actor 的检索记录命中（第 3.3 节） |
 | Readiness | 模型 warmup、预取与 ready 查询；存储健康（第 3.3 节） |
 

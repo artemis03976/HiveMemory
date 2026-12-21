@@ -167,7 +167,7 @@ agent 与用户的对话会越来越长。模型的上下文有上限，所以 h
 
 **按编号读回**：已写成的进展可以按编号读回，读一条或连续的一段，首末都包含。编号写成之后不再变化，第 4 条写成之后读第 3 条，得到的仍是原来那一条；负数从这次读取看到的末条往前数，所以“最近一条”“最近三条”随新条目的写成往后移。以 A 为例：已有 3 条时读最近三条得到第 1～3 条，第 4 条写成之后得到第 2～4 条；只有两条时读最近三条得到这两条，读倒数第 3 条什么也读不到。一次读取只认一个末条：读取期间恰好写成一条时，结果整个落在它之前或之后，不会按旧的末条换算、却取回新的条目。
 
-读取只访问短期库：不查排着的任务、不取原文、不调用模型，也不改变话题池，话题换出之后照样能读。它只要求短期库已经打开，没有配置模型、写作的执行者意外结束、某个话题停止了自动尝试，都不影响读已经写成的进展。读取目前只在 Patchouli 内部经局部总线提供，话题池列表、管理页与 agent 读到的结果中还没有进展（第 9 节）。
+读取只访问短期库：不查排着的任务、不取原文、不调用模型，也不改变话题池，话题换出之后照样能读。它只要求短期库已经打开，没有配置模型、写作的执行者意外结束、某个话题停止了自动尝试，都不影响读已经写成的进展。读取在 Patchouli 内部经局部总线提供，由话题管理的应用服务按用途取材：话题池列表为每个话题只取末条，话题路由据此把末条的节选写进候选（第 5 节）；管理页查看单个话题时列出全部进展与还没有整理的轮次（[Patchouli](../patchouli/README.md#35-读取话题概况增量与按位置回读)第 3.5 节）。agent 读话题句柄时还读不到进展（第 9 节）。
 
 **取消与关闭**：关闭时感知的检查先停下，然后短期记忆拒绝新的接纳与读取，结束写作的执行者：还在取原文或等模型的这一项放弃，不推进进度；已经开始的提交等它完成，写下的条目不撤回。排着的任务丢弃，不等再试到期，也不为还没止住的尾段补写一条。提交结果不明时（例如写入之后没收到确认），按原编号回读核对，读到的正是这一条就算写成。写作的执行者只在关闭时退出；它意外结束时记一条错误日志，此后的查询与提交都被拒绝（已写成的进展照常可读），不把任务排给没有人写的队列，也不自动重启，重启之后接续。
 
@@ -235,7 +235,7 @@ HiveMemory 关闭时，话题不会因此退役。
 
 ### 4.7 命名
 
-话题路由为后来的每一轮选话题时，读到的每个候选话题是标题与摘要，写过进展记录时再加最近一条的节选，收到过交互时再加最后一轮的节选（第 5 节）。话题池页面也用标题与摘要展示话题。其中只有标题与摘要描述整个话题，进展节选与最后一轮只说明它最近在做什么：话题没有像样的描述，路由就难以认出它，它收不到后来的轮次，最后因为最久没用而退役。
+话题路由为后来的每一轮选话题时，读到的每个候选话题是标题与摘要，写过进展记录时再加最近一条的节选，收到过交互时再加最后一轮的节选（第 5 节）。话题池页面也用标题展示话题，副标题是最近一条进展，还没有进展时是摘要。其中只有标题与摘要描述整个话题，进展节选与最后一轮只说明它最近在做什么：话题没有像样的描述，路由就难以认出它，它收不到后来的轮次，最后因为最久没用而退役。
 
 话题建立时手上只有这一轮的用户消息，所以命名之前，标题是“新建话题”，摘要是这条消息（第 4.1 节）。这条消息可能是空的：外部 harness 中由后台通知或另一个会话唤起的一轮没有用户消息；也可能只是一句“继续”。这一轮真正做了什么写在回复里，而回复要等这一轮结束才有。所以在话题收到交互之后，由 Patchouli 读回复，为话题命名一次。判断话题的模型只管选择，不写标题与摘要。
 
@@ -383,7 +383,7 @@ plugin 模式下，HiveMemory 不在每一轮开头主动推送话题内容。�
 - **任务不跨重启**：排着的任务、失败次数与再试时刻只在内存中。重启后感知按短期库末条重新找回缺口，停止了自动尝试的话题因此在重启后再试；已经接纳、没写完的任务会重新划批，阈值没改时范围与原来相同，因为划分只看原文与首次收到的时间。
 - **首次启用会补写历史**：已经有话题的实例第一次启用短期记忆（或升级到这个版本）后，第一次检查会为全部话题的历史缺口划批并调用模型。想先看规模时，可以先关闭感知的周期检查，用 Lab 的短期回放离线划分导出的样本（[记忆评测](../evaluation/memory-evaluation.md)）。
 - **一个话题库坏了，全部停下**：感知每次先列出全部话题库，任一话题库的目录核对不了归属时，这次列出整体失败，所有 Workspace 都不再自动写进展，直到这个目录被处理（[话题库首次建库失败后留下打不开的目录](../todo/topic-store-atomic-first-build.md)）。
-- **新的进展还没有读者**：读话题句柄交付的是原文历史，不含进展；馆长沉淀与主动写入读的是上一个基线中话题读取值上的进展记录（`TopicProgressEntry`），开发线上都没有装配。按范围写成的进展目前只能在 Patchouli 内部经局部总线按编号读到，话题池列表、管理页与 Gateway 都还读不到（[TopicSnapshot 的解构与消费者适配](../plans/topic-snapshot-decomposition.md)），两种进展的模型暂时并存。
+- **agent 还读不到新的进展**：读话题句柄交付的是原文历史，不含进展；馆长沉淀与主动写入读的是上一个基线中话题读取值上的进展记录（`TopicProgressEntry`），开发线上都没有装配。按范围写成的进展目前由话题路由的候选与管理页读到，两种进展的模型暂时并存。
 - **话题只增长**：退役之前保存全部原文，内存、日志与沉淀材料都随轮数增长；重启时要重放全部日志；每次沉淀都保存一份覆盖全部交互的来源记录，多次沉淀的记录互相重叠。
 - **写日志是同步的**：会占用事件循环，长的一轮可能有几 MB。
 - **崩溃时丢失的东西**：记忆生成任务与写入登记只在正常关闭时保存，崩溃时会丢失；读回的话题靠重新沉淀补上，重新沉淀可能复述已经写下的记忆，靠查重处理。沉淀的记忆生成期间，话题池仍显示“有未沉淀的交互”。附件在关闭时清理，重启后提升附件按尽力而为处理，取不到就跳过。
@@ -417,7 +417,7 @@ plugin 模式下，HiveMemory 不在每一轮开头主动推送话题内容。�
 | 感知的周期检查与划批 | `PerceptionFamiliar.scan` 与 `check_topics`（`patchouli/services/perception.py`），由全局维护调度器以 `patchouli.perception_scan` 调用；划分是 `MemoryPerceptionEngine.plan_progress_ranges`，交回 `ProgressRange`；逐轮计量是 `InteractionMeasure`，经 `topic.read_interactions` 的计量视图读取 |
 | 一项任务 | `ProgressTask`（`core/models/topic.py`）：`belong_to`、`topic_id`、`first_position`、`last_position` |
 | 已安排位置与接纳 | `ShortTermFamiliar.get_scheduled_until` 与 `submit_progress_tasks`（`patchouli/services/short_term.py`），局部路由 `short_term.get_scheduled_until(topic_ids, *, belong_to)` 与 `short_term.submit_progress_tasks(tasks)`；短期库末条的末轮由 `ShortTermMemoryStore.last_positions` 批量取得 |
-| 按编号读回 | `ShortTermFamiliar.read_entries`，局部路由 `short_term.read_entries(topic_id, *, belong_to, first_entry=None, last_entry=None)`；短期库的 `ShortTermMemoryStore.list_entries` 与端口的同名方法接受同样的首末，SQLite 实现在同一次加锁的调用中读出末条编号与所选条目 |
+| 按编号读回 | `ShortTermFamiliar.read_entries`，局部路由 `short_term.read_entries(topic_id, *, belong_to, first_entry=None, last_entry=None)`；话题池列表（`TopicManagementService.list_active_topics`，以 `first_entry=-1` 只取末条）与单个话题的详情（`get_topic_detail`，取全部）经它取材；短期库的 `ShortTermMemoryStore.list_entries` 与端口的同名方法接受同样的首末，SQLite 实现在同一次加锁的调用中读出末条编号与所选条目 |
 | 写成一项 | `ShortTermFamiliar.write_progress_entry(task)`，只由写作的执行者调用；失败以 `ProgressAttemptError`（`stage` 为 `material`、`generation`、`commit`，`retriable`）报告；取原文经 `topic.read_interactions` |
 | 待办、执行者、再试与关闭 | `ShortTermRuntime`（`patchouli/short_term/runtime.py`）：`accept`、`scheduled_tail`、`serve`（启动唯一的执行者）、`close`，再试的等待是 `RETRY_DELAYS`；开始关闭后由 `reject_if_closing` 先于其他原因拒绝；短期使魔在 `PatchouliRuntime` 中始终装配，能否加工由 `ShortTermFamiliar.processing_unavailable_reason` 给出，`PatchouliSystem.start` 据此启动执行者；三条局部路由在 `route_bindings.build_patchouli_route_bindings` 中直接绑定到短期使魔 |
 | 短期库 | 端口 `ShortTermStoragePort` 与 `ShortTermMemoryStore`（`memory_library/short_term/store.py`），SQLite 实现 `SQLiteShortTermStorage`（`sqlite_storage.py`），唯一的表 `progress_entries` |

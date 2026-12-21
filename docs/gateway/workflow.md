@@ -14,7 +14,7 @@ related_contracts:
   - docs/contracts/error-model.md
 related_docs:
   - docs/workspace/README.md
-last_reviewed: 2026-12-06
+last_reviewed: 2026-12-21
 ---
 
 # Gateway 固定工作流
@@ -71,9 +71,9 @@ entry_interception
 
 Decision 分支固定经过三个步骤：
 
-1. `candidate_topics_preparation` 通过 Patchouli 公共 route 读取轻量 `TopicSnapshot`；
+1. `candidate_topics_preparation` 通过 Patchouli 公共 route 读取话题池列表项 `TopicListItem`（每个话题只带末轮节选与末条进展）；
 2. `topic_routing` 只选择候选话题或 `NEW_TOPIC`；
-3. `routed_topic_preparation` 仅在选中已有话题后读取完整 `TopicData`。
+3. `routed_topic_preparation` 仅在选中已有话题后读取它最近几轮的 `TopicRecentInteractions`。
 
 两阶段准备避免为了做候选选择而加载所有话题全文，也避免 Query Analysis 自行再查一套上下文。它牺牲了一次潜在 route round trip，换取了更小的模型输入、更明确的数据所有权和可独立降级的边界。
 
