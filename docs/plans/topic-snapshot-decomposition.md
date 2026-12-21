@@ -3,8 +3,7 @@ title: TopicSnapshot 的解构与消费者适配
 status: draft
 owner: patchouli
 scope: topic-snapshot-decomposition
-depends_on:
-  - docs/plans/short-term-memory-reading.md
+depends_on: []
 code_paths:
   - src/hivememory/core/models/topic.py
   - src/hivememory/patchouli/application/topic_management_service.py

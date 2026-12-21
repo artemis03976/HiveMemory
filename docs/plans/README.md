@@ -16,7 +16,7 @@ last_reviewed: 2026-12-21
 
 ## 已成型（`planned`）
 
-- [短期记忆的读取](./short-term-memory-reading.md) | 短期使魔常驻，按编号或范围读回进展，未配置写作者时仍可读
+当前没有。
 
 ## 未成型（`draft`）
 

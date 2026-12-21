@@ -12,7 +12,7 @@ related_contracts:
   - docs/contracts/subsystem-contracts.md
 related_docs:
   - docs/workspace/README.md
-last_reviewed: 2026-12-19
+last_reviewed: 2026-12-21
 ---
 
 # MemoryLibrary 与存储层
@@ -50,9 +50,11 @@ MemoryLibrary
 
 **按话题取末轮**。感知一次要知道几个话题各整理到了哪一轮（[感知](./perception.md#4-发现新增交互与划出进展范围)第 4 节）：Store 一次取出这些话题末条的末轮，只读这一列、不加载正文，没有条目的话题为 0。条目首尾相接、编号与末轮一同递增，所以最大的末轮就是末条的末轮，不另建进度表。
 
+**按编号读回**。读者按编号读一条或连续的一段，首末都包含：省略首端从第一条开始，省略末端读到末条；负数从这次读取看到的末条往前数，最后一条是 -1。换算之后超出已有编号的部分落空，首末倒置或还没有条目时读到空，任一端为 0 时拒绝。确定末条与取回条目在一次一致的读取中完成：读取期间恰好追加一条时，结果整个落在它之前或之后，不会按旧的末条换算、却取回新的条目。写作取前文时读全部条目；写入结果不明时仍按原编号取单条核对，没有这一条时得到空值。
+
 **失败语义与介质**。短期库分为存储端口、介质实现与 Store 三层，换介质时编号、范围、冲突与失败语义不变：打不开时报告为存储离线错误，不改动已有的数据；读取失败报告为存储读取错误，不当作没有进展；写入结果不明时报告为存储写入错误，这时条目可能已经写下，Store 按原编号回读核对，读到的正是这一条就算写成，没有这一条就报告写入失败，已是另一条就报告冲突。关闭在没有打开时直接返回，可以重复调用。
 
-首个介质是 SQLite：一个文件（缺省 `.hivememory/short_term.db`，与中期记录库分开），唯一的业务表以（所有者、Workspace、话题、编号）为主键，没有条目的话题不建行。读写经 `asyncio.to_thread` 在一把线程锁内、同一个连接上执行，关库同样持锁，等已经交给线程的读写结束再释放连接。
+首个介质是 SQLite：一个文件（缺省 `.hivememory/short_term.db`，与中期记录库分开），唯一的业务表以（所有者、Workspace、话题、编号）为主键，没有条目的话题不建行。读写经 `asyncio.to_thread` 在一把线程锁内、同一个连接上执行，关库同样持锁，等已经交给线程的读写结束再释放连接。按范围读取时，末条编号与所选条目在同一次加锁的调用中读出，中间插不进追加，只加载选中条目的正文。
 
 **恢复**。进展记录的是写成时的判断，不能从原文重新生成，所以短期库应单独备份；重建话题索引不触碰它，它出错时也不清空重写。分别恢复短期库与话题时间线之后，接续时按上一条的末轮核对原文（[短期记忆](../architecture/short-term-memory.md#43-写进展记录)第 4.3 节）。
 
@@ -359,7 +361,7 @@ Runtime 经书库的装配函数构造唯一的书库。Engine、Familiar 和应
 | 话题时间线的错误 | `TopicConflictError`（`initial_metadata_differs`、`metadata_changed`、`interaction_differs`）、`ResourceUnavailableError`（`reason=busy`）、`ResourceNotFoundError`（增量的起点不在本库，`resource=interaction`）、`WorkspaceMismatchError`（列出时目录名对不上为 `reason=directory_name_mismatch`）、`StorageWriteError`（`stage` 为 `append`、`sync` 或 `index`，`record_may_be_written`；近期话题表写不进时 `stage=recent_topics`）、`StorageReadError`（`stage=recover`、`reason=invalid_record`、`offset`；打开或读归属时 `stage=open`、`reason` 为 `records_missing` 或 `first_record_incomplete`；旧日志拒绝时 `reason=legacy_topic_logs`） |
 | 话题时间线的日志原因码 | `topic_index_untrusted`、`topic_index_mismatch`、`topic_records_partial_line`；分库的 `legacy_topic_logs`、`topic_directory_unverified`（列出时目录核对不了）、`topic_store_close_failed` |
 | 一条进展 | `ProgressEntry`（`core/models/topic.py`） |
-| 短期库 | 端口 `ShortTermStoragePort`（`initialize`、`close`、`list_entries`、`get_entry`、`last_positions`、`append_entry`）与 `ShortTermMemoryStore`（`memory_library/short_term/store.py`，`last_positions` 为没有条目的话题补 0）；SQLite 实现 `SQLiteShortTermStorage`（`short_term/sqlite_storage.py`），表 `progress_entries` |
+| 短期库 | 端口 `ShortTermStoragePort`（`initialize`、`close`、`list_entries`（可给首末编号 `first_entry`、`last_entry`）、`get_entry`、`last_positions`、`append_entry`）与 `ShortTermMemoryStore`（`memory_library/short_term/store.py`，`last_positions` 为没有条目的话题补 0）；SQLite 实现 `SQLiteShortTermStorage`（`short_term/sqlite_storage.py`），表 `progress_entries` |
 | 短期库的错误 | `TopicConflictError`（`progress_not_contiguous`，带 `recorded_until`）、`StorageOfflineError`（打不开）、`StorageReadError`、`StorageWriteError`（`details.error_class` 为 SQLite 的异常类名） |
 
 测试入口：
@@ -373,4 +375,4 @@ Runtime 经书库的装配函数构造唯一的书库。Engine、Familiar 和应
 - [话题时间线存储](../../tests/unit/memory_library/topics/test_store.py)（重交与冲突、位置、只取归属、元信息更新、读取范围与计量、增量与末端、独占访问与读归属）与[索引](../../tests/unit/memory_library/topics/test_index.py)（打开判定、加入记录的核对、增量的合并与先后、增量查询不扫整张交互表）
 - [按 Workspace 分库](../../tests/unit/memory_library/topics/test_stores.py)（目录、首次建库与重开、旧版日志、列出与关闭）
 - [话题时间线的恢复与重建](../../tests/integration/memory_library/topics/test_store.py)（同步失败、补读尾部、重建后增量与计量不变、残行与坏行、被撕开的索引、读取的字节量）
-- [短期库的 Store](../../tests/unit/memory_library/short_term/test_store.py)（接续、归属隔离、冲突、写入结果不明时的回读、按话题取末轮）与 [SQLite 实现](../../tests/unit/memory_library/short_term/test_sqlite_storage.py)（追加时核对末条、读库故障、关库时机）
+- [短期库的 Store](../../tests/unit/memory_library/short_term/test_store.py)（接续、按编号与范围读取、归属隔离、冲突、写入结果不明时的回读、按话题取末轮）与 [SQLite 实现](../../tests/unit/memory_library/short_term/test_sqlite_storage.py)（追加时核对末条、读库故障、关库时机）
