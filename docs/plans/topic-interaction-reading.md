@@ -334,7 +334,7 @@ python -m pytest -q tests/integration/mtp/test_read_chain.py tests/integration/m
 
 ### 阶段一：打开与浏览
 
-已实现并验证，等待 owner 验收。
+已实现并验证，owner 已验收。
 
 - **交付。** 具体句柄、MCP 的 `topic:current` 与 `#browse` 贯通两个入口。Workspace 经 `TOPIC_READ_HISTORY` 读取，不再调用旧签名，全量 mypy 无错误。编译器渲染概况、节选与导航，同一次读取的话题结果共用 40,000 字符，放不下时按第 2.8 节前两行处理。RUN 与 UPDATE 在读取视图之前识别话题目标，CALL 在提交读取前跳过。旧进展句柄、写法错误与不在话题中的轮次给出纠错提示。话题读不到时只说明当前无法读取。离线提示、MCP 与 MTP 的说明、连接器 skill 同步改为打开与浏览。
 - **验证。** ruff、black、全量 mypy 与架构测试通过。PR 快速集（unit 与 integration，排除 live_llm、e2e、slow、real_infra）3897 项通过。9 项失败与起点相同，都依赖任务进程的预检索，开发线不装配预检索。代表性链路从真实操作入口经读取视图、全局总线到 Patchouli 话题服务与临时话题库，核对了池外话题的打开与浏览、空话题、跨 Workspace 按已过期交付、不在话题中的轮次未命中、话题不记引用、读取不改变话题池。e2e 未运行。
