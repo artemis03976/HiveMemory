@@ -32,7 +32,7 @@ related_docs:
   - docs/workspace/sessions.md
   - docs/alice/agent-runtime.md
   - docs/system/import-bus.md
-last_reviewed: 2026-12-20
+last_reviewed: 2026-12-21
 ---
 
 # 短期记忆
@@ -52,7 +52,7 @@ last_reviewed: 2026-12-20
 
 读完之后，你应当能回答这几个问题：一轮对话结束后去了哪里；话题什么时候被整理；agent 回到一件做了一半的事时，能看到什么。
 
-**开发线上的版本只装配话题系统与可以按配置启用的短期记忆**：每一轮交互由话题系统接收，写进独立保存的话题时间线；一轮属于哪个话题仍由第 5 节的话题路由判断，确认归属与维护话题池由话题系统完成，池满时最久没用的话题只是离开候选，不沉淀也不退役（[Patchouli](../patchouli/README.md)）。启用短期记忆并配置了模型时，感知每 30 秒检查一次话题时间线上新增的交互，按积量与停顿划出整轮范围，交给短期记忆依次写成进展，保存在独立的短期库中（第 4.3、7 节）。本文其余部分描述上一个完成的基线：折叠、沉淀、退役与按句柄读话题。其中上一个基线的话题扫描（逐个话题检查要不要写进展记录与沉淀）、沉淀与退役的编排以及话题日志的读写已经从生产代码中删除，折叠的算法保留、没有装配；读话题句柄（包括 `topic:current`）的调用报错。
+**开发线上的版本只装配话题系统与可以按配置启用的短期记忆**：每一轮交互由话题系统接收，写进独立保存的话题时间线；一轮属于哪个话题仍由第 5 节的话题路由判断，确认归属与维护话题池由话题系统完成，池满时最久没用的话题只是离开候选，不沉淀也不退役（[Patchouli](../patchouli/README.md)）。启用短期记忆并配置了模型时，感知每 30 秒检查一次话题时间线上新增的交互，按积量与停顿划出整轮范围，交给短期记忆依次写成进展，保存在独立的短期库中（第 4.3、7 节）；已写成的进展可以在 Patchouli 内部按编号读回，没有配置模型时也能读。本文其余部分描述上一个完成的基线：折叠、沉淀、退役与按句柄读话题。其中上一个基线的话题扫描（逐个话题检查要不要写进展记录与沉淀）、沉淀与退役的编排以及话题日志的读写已经从生产代码中删除，折叠的算法保留、没有装配；读话题句柄（包括 `topic:current`）的调用报错。
 
 ## 1. 要解决的问题
 
@@ -165,7 +165,11 @@ agent 与用户的对话会越来越长。模型的上下文有上限，所以 h
 
 停止自动尝试之后，这个话题拒绝新的提交，感知也不再检查它，直到本次运行结束；重启后感知按短期库末条重新找回缺口，相当于再试一次。持续的故障（例如模型配置错误）因此每次重启至多再走一遍上面的尝试，而不是每 30 秒重来。不截短、拆批或跳过，不用规则凑一条；写进展每次只调用一次模型，什么时候再试由短期记忆决定，不叠加调用级的重试（命名在提供商失败时重试一次）。正文为空也算失败：即使结论没变，“又复测三次，结果与上次一致”也能交代这段工作，不允许只推进位置。
 
-**取消与关闭**：关闭时感知的检查先停下，然后短期记忆拒绝新的接纳，结束写作的执行者：还在取原文或等模型的这一项放弃，不推进进度；已经开始的提交等它完成，写下的条目不撤回。排着的任务丢弃，不等再试到期，也不为还没止住的尾段补写一条。提交结果不明时（例如写入之后没收到确认），按原编号回读核对，读到的正是这一条就算写成。写作的执行者只在关闭时退出；它意外结束时记一条错误日志，此后的查询与提交都被拒绝，不把任务排给没有人写的队列，也不自动重启，重启之后接续。
+**按编号读回**：已写成的进展可以按编号读回，读一条或连续的一段，首末都包含。编号写成之后不再变化，第 4 条写成之后读第 3 条，得到的仍是原来那一条；负数从这次读取看到的末条往前数，所以“最近一条”“最近三条”随新条目的写成往后移。以 A 为例：已有 3 条时读最近三条得到第 1～3 条，第 4 条写成之后得到第 2～4 条；只有两条时读最近三条得到这两条，读倒数第 3 条什么也读不到。一次读取只认一个末条：读取期间恰好写成一条时，结果整个落在它之前或之后，不会按旧的末条换算、却取回新的条目。
+
+读取只访问短期库：不查排着的任务、不取原文、不调用模型，也不改变话题池，话题换出之后照样能读。它只要求短期库已经打开，没有配置模型、写作的执行者意外结束、某个话题停止了自动尝试，都不影响读已经写成的进展。读取目前只在 Patchouli 内部经局部总线提供，话题池列表、管理页与 agent 读到的结果中还没有进展（第 9 节）。
+
+**取消与关闭**：关闭时感知的检查先停下，然后短期记忆拒绝新的接纳与读取，结束写作的执行者：还在取原文或等模型的这一项放弃，不推进进度；已经开始的提交等它完成，写下的条目不撤回。排着的任务丢弃，不等再试到期，也不为还没止住的尾段补写一条。提交结果不明时（例如写入之后没收到确认），按原编号回读核对，读到的正是这一条就算写成。写作的执行者只在关闭时退出；它意外结束时记一条错误日志，此后的查询与提交都被拒绝（已写成的进展照常可读），不把任务排给没有人写的队列，也不自动重启，重启之后接续。
 
 ### 4.4 折叠
 
@@ -326,8 +330,9 @@ plugin 模式下，HiveMemory 不在每一轮开头主动推送话题内容。�
 
 - 进展不能从原文重新生成出当时的判断，所以短期库应单独备份。重建话题索引不触碰它，短期库出错也不会被清空重建。分别从备份恢复两个库之后，即使话题标识和轮数相同，交互顺序也可能不同，接续时按上一条的末轮核对（第 4.3 节）；这只能发现接续处的错位，不能证明更早的全部历史一致。
 - 启动时打不开短期库（文件不可访问或不是可用的数据库）时，实例照常启动，话题照常接收、命名与回读，只有短期记忆以存储不可用拒绝，感知不做检查。库文件保持原样，不清空、不改名重建，也不自动重试，修复后重启即可从末条接续，故障期间收到的原文不用重交。
+- 启用短期记忆却没有配置模型时，短期库照常打开，已写成的进展照常读回，只有接纳以缺少写作者拒绝，感知不做检查。
 - 停用短期记忆时不创建、打开或清理库文件，短期记忆以停用拒绝，感知不做检查；开关与库路径都在重启后生效，改路径只选择下次打开的库，不搬迁数据。用户删除全部记忆数据时，短期库及其伴生文件一并删除，即使短期记忆已经停用。
-- 关闭时感知的检查先停下，再拒绝新的接纳、结束写作的执行者（已经开始的提交照常完成）、丢弃排着的任务，最后关闭短期库。
+- 关闭时感知的检查先停下，再拒绝新的接纳与读取、结束写作的执行者（已经开始的提交照常完成）、丢弃排着的任务，最后关闭短期库；已经交给短期库的读写完成之后才释放连接。
 
 下面各条是上一个基线中话题日志的保存与读回规则。开发线上这些读写已经从生产代码中删除，旧日志只能由 Lab 的离线工具读取（`src/hivememory_lab/legacy/topic_log.py`）。
 
@@ -378,7 +383,7 @@ plugin 模式下，HiveMemory 不在每一轮开头主动推送话题内容。�
 - **任务不跨重启**：排着的任务、失败次数与再试时刻只在内存中。重启后感知按短期库末条重新找回缺口，停止了自动尝试的话题因此在重启后再试；已经接纳、没写完的任务会重新划批，阈值没改时范围与原来相同，因为划分只看原文与首次收到的时间。
 - **首次启用会补写历史**：已经有话题的实例第一次启用短期记忆（或升级到这个版本）后，第一次检查会为全部话题的历史缺口划批并调用模型。想先看规模时，可以先关闭感知的周期检查，用 Lab 的短期回放离线划分导出的样本（[记忆评测](../evaluation/memory-evaluation.md)）。
 - **一个话题库坏了，全部停下**：感知每次先列出全部话题库，任一话题库的目录核对不了归属时，这次列出整体失败，所有 Workspace 都不再自动写进展，直到这个目录被处理（[话题库首次建库失败后留下打不开的目录](../todo/topic-store-atomic-first-build.md)）。
-- **新的进展还没有读者**：读话题句柄交付的是原文历史，不含进展；馆长沉淀与主动写入读的是上一个基线中话题读取值上的进展记录（`TopicProgressEntry`），开发线上都没有装配。按范围写成的进展目前只能由 Patchouli 内部经短期库读到，两种进展的模型暂时并存。
+- **新的进展还没有读者**：读话题句柄交付的是原文历史，不含进展；馆长沉淀与主动写入读的是上一个基线中话题读取值上的进展记录（`TopicProgressEntry`），开发线上都没有装配。按范围写成的进展目前只能在 Patchouli 内部经局部总线按编号读到，话题池列表、管理页与 Gateway 都还读不到（[TopicSnapshot 的解构与消费者适配](../plans/topic-snapshot-decomposition.md)），两种进展的模型暂时并存。
 - **话题只增长**：退役之前保存全部原文，内存、日志与沉淀材料都随轮数增长；重启时要重放全部日志；每次沉淀都保存一份覆盖全部交互的来源记录，多次沉淀的记录互相重叠。
 - **写日志是同步的**：会占用事件循环，长的一轮可能有几 MB。
 - **崩溃时丢失的东西**：记忆生成任务与写入登记只在正常关闭时保存，崩溃时会丢失；读回的话题靠重新沉淀补上，重新沉淀可能复述已经写下的记忆，靠查重处理。沉淀的记忆生成期间，话题池仍显示“有未沉淀的交互”。附件在关闭时清理，重启后提升附件按尽力而为处理，取不到就跳过。
@@ -412,8 +417,9 @@ plugin 模式下，HiveMemory 不在每一轮开头主动推送话题内容。�
 | 感知的周期检查与划批 | `PerceptionFamiliar.scan` 与 `check_topics`（`patchouli/services/perception.py`），由全局维护调度器以 `patchouli.perception_scan` 调用；划分是 `MemoryPerceptionEngine.plan_progress_ranges`，交回 `ProgressRange`；逐轮计量是 `InteractionMeasure`，经 `topic.read_interactions` 的计量视图读取 |
 | 一项任务 | `ProgressTask`（`core/models/topic.py`）：`belong_to`、`topic_id`、`first_position`、`last_position` |
 | 已安排位置与接纳 | `ShortTermFamiliar.get_scheduled_until` 与 `submit_progress_tasks`（`patchouli/services/short_term.py`），局部路由 `short_term.get_scheduled_until(topic_ids, *, belong_to)` 与 `short_term.submit_progress_tasks(tasks)`；短期库末条的末轮由 `ShortTermMemoryStore.last_positions` 批量取得 |
+| 按编号读回 | `ShortTermFamiliar.read_entries`，局部路由 `short_term.read_entries(topic_id, *, belong_to, first_entry=None, last_entry=None)`；短期库的 `ShortTermMemoryStore.list_entries` 与端口的同名方法接受同样的首末，SQLite 实现在同一次加锁的调用中读出末条编号与所选条目 |
 | 写成一项 | `ShortTermFamiliar.write_progress_entry(task)`，只由写作的执行者调用；失败以 `ProgressAttemptError`（`stage` 为 `material`、`generation`、`commit`，`retriable`）报告；取原文经 `topic.read_interactions` |
-| 待办、执行者、再试与关闭 | `ShortTermRuntime`（`patchouli/short_term/runtime.py`）：`accept`、`scheduled_tail`、`serve`（启动唯一的执行者）、`close`，再试的等待是 `RETRY_DELAYS`；装配在 `PatchouliRuntime`，启动顺序在 `PatchouliSystem.start`，局部路由的绑定由 `route_bindings.build_short_term_route_bindings` 按不能写的原因选择 |
+| 待办、执行者、再试与关闭 | `ShortTermRuntime`（`patchouli/short_term/runtime.py`）：`accept`、`scheduled_tail`、`serve`（启动唯一的执行者）、`close`，再试的等待是 `RETRY_DELAYS`；开始关闭后由 `reject_if_closing` 先于其他原因拒绝；短期使魔在 `PatchouliRuntime` 中始终装配，能否加工由 `ShortTermFamiliar.processing_unavailable_reason` 给出，`PatchouliSystem.start` 据此启动执行者；三条局部路由在 `route_bindings.build_patchouli_route_bindings` 中直接绑定到短期使魔 |
 | 短期库 | 端口 `ShortTermStoragePort` 与 `ShortTermMemoryStore`（`memory_library/short_term/store.py`），SQLite 实现 `SQLiteShortTermStorage`（`sqlite_storage.py`），唯一的表 `progress_entries` |
 | 命名 | 话题运行时持有的 `TopicNaming`（`patchouli/topics/naming.py`），执行是 `TopicWriter.write_name` |
 | 写进展、命名、写折叠摘要 | `TopicWriter`（`engines/perception/topic_writer.py`）写一条进展（`write_progress_entry`，输入是按编号排列的 `ProgressEntry` 与按位置排列的 `TopicInteraction`）与命名（`write_name`），两者都以 JSON 输出；`LLMFoldSummaryWriter`（模型以 JSON 写五栏：`decisions`、`rejected`、`facts`、`preferences`、`files`）与 `RuleFoldSummaryWriter`（只有标题与代码取出的部分）；写进展与折叠摘要共用 `material.render_numbered_turn`，一轮按 `render_turn_text` 的原顺序呈现 |
@@ -465,7 +471,7 @@ plugin 模式下，HiveMemory 不在每一轮开头主动推送话题内容。�
 ### 10.4 观测
 
 - **运行时事件**：开发线上发出的话题事件只有新建话题的 `topic.created` 与命名的 `topic.named`（[Patchouli](../patchouli/README.md#6-代码入口)）。感知的周期检查有话题离开候选时，调度器发出 `maintenance.task.completed`，结果是这些话题的标识；写进展不发运行时事件，结果以短期库、错误与日志观测。
-- **查询与接纳的错误**：不能接纳时是 `ResourceUnavailableError`，`details.resource` 为 `short_term`，`details.reason` 为 `short_term_disabled`、`short_term_storage_unavailable`、`short_term_writer_unavailable`、`shutting_down`、`consumer_stopped`（写作的执行者意外结束），或 `progress_paused`（这个话题停止了自动尝试，另带 `topic_id`）；第一项接不上时是 `TopicConflictError`（`progress_not_contiguous`，另带 `scheduled_until`）；批的形状不对时是 `ValueError`。写成一项时接续出错为 `progress_not_contiguous`（另带 `recorded_until`）或 `progress_timeline_mismatch`。
+- **读取、查询与接纳的错误**：不能进行时是 `ResourceUnavailableError`，`details.resource` 为 `short_term`，`details.reason` 为 `short_term_disabled`、`short_term_storage_unavailable`、`short_term_writer_unavailable`、`shutting_down`、`consumer_stopped`（写作的执行者意外结束），或 `progress_paused`（这个话题停止了自动尝试，另带 `topic_id`）；开始关闭之后先于其余原因报 `shutting_down`，读取只会遇到停用、存储不可用与 `shutting_down`。第一项接不上时是 `TopicConflictError`（`progress_not_contiguous`，另带 `scheduled_until`）；批的形状不对、读取的首末有一端为 0 时是 `ValueError`。写成一项时接续出错为 `progress_not_contiguous`（另带 `recorded_until`）或 `progress_timeline_mismatch`。
 - **启动**：短期库打不开时记一条错误日志，原因码 `short_term_storage_unavailable`，带异常类名；根目录留有话题日志时启动失败，日志原因码 `legacy_topic_logs`（第 7 节）。
 - **日志原因码**：写成一项失败时 `progress_write_failed`（稍后再试，带环节、尝试次数与等待秒数）或 `progress_write_stopped`（停止自动尝试）；写作的执行者意外结束时 `short_term_consumer_stopped`；感知取不到话题库清单、增量、已安排位置或计量时分别为 `perception_workspaces_unavailable`、`perception_changes_unavailable`、`progress_schedule_unavailable`、`progress_measure_unavailable`，提交被拒为 `progress_tasks_rejected`，已安排位置超过时间线末轮为 `progress_timeline_mismatch`；另有 `short_term_storage_unavailable`、`topic_naming_failed`、`fold_summary_no_model`、`fold_summary_model_failed`、`legacy_topic_logs`。日志只记 Workspace、话题、范围与次数，不记原文、进展正文或模型回复。
 - **压缩后的指针**：没有放指针时，插件日志写 `topic pointer not injected`。
@@ -485,7 +491,7 @@ plugin 模式下，HiveMemory 不在每一轮开头主动推送话题内容。�
 - 压缩之后的指针：[`integrations/hivememory/connector/claude_code/hooks.py`](../../integrations/hivememory/connector/claude_code/hooks.py)
 - 测试：
   - 感知与划批：[感知使魔](../../tests/unit/patchouli/services/test_perception.py)、[划分规则](../../tests/unit/engines/perception/test_memory_perception_engine.py)
-  - 接纳与写进展：[短期使魔](../../tests/unit/patchouli/services/test_short_term.py)、[短期写作集成测试](../../tests/integration/patchouli/test_short_term_writing.py)、[短期运行时](../../tests/unit/patchouli/short_term/test_runtime.py)、[Patchouli 启停](../../tests/unit/patchouli/test_patchouli_system.py)、[局部路由绑定](../../tests/unit/patchouli/runtime/test_route_bindings.py)
+  - 读回、接纳与写进展：[短期使魔](../../tests/unit/patchouli/services/test_short_term.py)、[短期写作集成测试](../../tests/integration/patchouli/test_short_term_writing.py)、[短期运行时](../../tests/unit/patchouli/short_term/test_runtime.py)、[Patchouli 启停](../../tests/unit/patchouli/test_patchouli_system.py)、[局部路由绑定](../../tests/unit/patchouli/runtime/test_route_bindings.py)
   - 短期库：[Store](../../tests/unit/memory_library/short_term/test_store.py)、[SQLite 实现](../../tests/unit/memory_library/short_term/test_sqlite_storage.py)
   - 话题：[话题访问链](../../tests/integration/patchouli/test_topic_access_chain.py)、[命名](../../tests/unit/patchouli/topics/test_naming.py)、[话题模型](../../tests/unit/core/models/test_topic.py)
   - 写作者与材料：[话题写作者（进展与命名）](../../tests/unit/engines/perception/test_topic_writer.py)、[材料渲染](../../tests/unit/engines/perception/test_material.py)、[折叠摘要](../../tests/unit/engines/perception/test_fold_summary.py)

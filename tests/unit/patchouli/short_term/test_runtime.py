@@ -96,9 +96,7 @@ async def _started(storage, writer: TopicWriter) -> tuple[ShortTermRuntime, Shor
     """开库并以写作使魔写成每一项。"""
     runtime = ShortTermRuntime(storage)
     await runtime.start()
-    familiar = ShortTermFamiliar(
-        runtime=runtime, store=runtime.store, topic_writer=writer, bus=_Timeline()
-    )
+    familiar = ShortTermFamiliar(runtime=runtime, topic_writer=writer, bus=_Timeline())
     runtime.serve(familiar.write_progress_entry)
     return runtime, familiar
 

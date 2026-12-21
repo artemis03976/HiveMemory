@@ -173,14 +173,16 @@ class PatchouliRuntime:
         )
         self.topics = TopicFamiliar(runtime=self.topic_runtime, runtime_events=self._runtime_events)
 
-        # 短期记忆：启用时为整个实例装配一个短期运行时，停用时不构造短期存储与运行时。配置了写作者时
-        # 一并装配短期使魔；构造没有副作用，开库与启动消费者由 PatchouliSystem 按启动顺序进行，短期路由的
-        # 绑定在开库之后按 short_term_unavailable_reason 选择。
+        # 短期记忆：启用时为整个实例装配一个短期运行时，停用时不构造短期存储与运行时。短期使魔始终装配，
+        # 短期运行时与写作者缺少时由它按原因拒绝；构造没有副作用，开库与启动消费者由 PatchouliSystem 按
+        # 启动顺序进行。
         self.short_term_runtime = self._build_short_term_runtime()
-        self.short_term = self._build_short_term()
+        self.short_term = ShortTermFamiliar(
+            runtime=self.short_term_runtime, topic_writer=self.topic_writer, bus=self._local_bus
+        )
 
         # 感知：发现话题的新增交互，划出进展范围交给短期记忆；只经局部总线访问话题与短期记忆。感知段
-        # 配置与运行配置是同一个对象，阈值在每次检查开始时读取。周期检查只在短期可写时注册。
+        # 配置与运行配置是同一个对象，阈值在每次检查开始时读取。周期检查只在短期能加工时注册。
         self.perception = self._build_perception()
 
         logger.info("PatchouliRuntime 帕秋莉运行时初始化完成")
@@ -192,24 +194,6 @@ class PatchouliRuntime:
     @property
     def local_routes_registered(self) -> bool:
         return bool(self._local_routes)
-
-    @property
-    def short_term_unavailable_reason(self) -> str | None:
-        """短期记忆不能写进展的原因，能写时为 ``None``；依次判断没有装配短期记忆
-        （``short_term_disabled``）、短期库没有打开（``short_term_storage_unavailable``）、没有写作者
-        （``short_term_writer_unavailable``）。开库结果确定之前读到的是库没有打开。"""
-        if self.short_term_runtime is None:
-            return "short_term_disabled"
-        if not self.short_term_runtime.opened:
-            return "short_term_storage_unavailable"
-        if self.short_term is None:
-            return "short_term_writer_unavailable"
-        return None
-
-    @property
-    def short_term_writable(self) -> bool:
-        """短期记忆能否写进展：装配了短期记忆、短期库已经打开、配置了写作者。"""
-        return self.short_term_unavailable_reason is None
 
     @property
     def pending_atom_settler(self) -> PendingAtomSettler:
@@ -559,17 +543,6 @@ class PatchouliRuntime:
             bus=self._local_bus,
             engine=MemoryPerceptionEngine(perception.engine),
             perception=perception,
-        )
-
-    def _build_short_term(self) -> ShortTermFamiliar | None:
-        """[私有构建器] 装配了短期记忆并且配置了写作者时的短期使魔，否则为 None。"""
-        if self.short_term_runtime is None or self.topic_writer is None:
-            return None
-        return ShortTermFamiliar(
-            runtime=self.short_term_runtime,
-            store=self.short_term_runtime.store,
-            topic_writer=self.topic_writer,
-            bus=self._local_bus,
         )
 
     def _build_short_term_runtime(self) -> ShortTermRuntime | None:

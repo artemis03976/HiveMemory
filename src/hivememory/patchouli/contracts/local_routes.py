@@ -30,6 +30,7 @@ if TYPE_CHECKING:
         MemoryAccessPolicy,
         MemoryAtom,
         MemoryType,
+        ProgressEntry,
         ProgressTask,
         TopicData,
         TopicFold,
@@ -388,6 +389,23 @@ class PatchouliLocalRoutes:
         """删除话题的日志与内存中的状态，不沉淀；正被占用时报 ``removed=False``。"""
         raise NotImplementedError  # 仅声明签名，不执行此函数。
 
+    @route("short_term.read_entries")
+    async def SHORT_TERM_READ_ENTRIES(
+        topic_id: str,
+        *,
+        belong_to: WorkspaceIdentity,
+        first_entry: int | None = None,
+        last_entry: int | None = None,
+    ) -> tuple[ProgressEntry, ...]:
+        """按编号递增读回话题第 ``first_entry``～``last_entry`` 条已写成的进展，首末都包含。
+
+        编号从 1 起；省略首端从第一条开始，省略末端读到末条；负数从这次读取看到的末条向前数，``-1`` 是
+        末条。超出已有编号的部分落空，尚无进展时为空，任一端为 0 时 ``ValueError``。只读短期库，不取
+        原文、不触发加工，没有写作者时照常可读；短期停用、库没有打开或正在关闭时
+        ``ResourceUnavailableError``。
+        """
+        raise NotImplementedError  # 仅声明签名，不执行此函数。
+
     @route("short_term.get_scheduled_until")
     async def SHORT_TERM_GET_SCHEDULED_UNTIL(
         topic_ids: tuple[str, ...], *, belong_to: WorkspaceIdentity
@@ -474,6 +492,7 @@ class PatchouliLocalRoutes:
         TOPIC_RECORD_SETTLED,
         TOPIC_SETTLE_AND_RETIRE,
         TOPIC_DELETE,
+        SHORT_TERM_READ_ENTRIES,
         SHORT_TERM_GET_SCHEDULED_UNTIL,
         SHORT_TERM_SUBMIT_PROGRESS_TASKS,
         RUNTIME_MODELS_WARMUP,

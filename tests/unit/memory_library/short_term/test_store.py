@@ -1,12 +1,14 @@
-"""短期记忆库 Store 的单元测试：按整轮材料写成下一条进展、按编号读回与提交结果核对。
+"""短期记忆库 Store 的单元测试：按整轮材料写成下一条进展、按编号与范围读回与提交结果核对。
 
 被测对象：``ShortTermMemoryStore``，以临时目录中的真实 ``SQLiteShortTermStorage`` 为协作者；写入
 结果不明在端口处注入。
 保护的契约：
 - 条目从 1 起连续编号，范围、首末交互标识与末轮最后一个事件的原始序号取自材料，写成时间取时钟；
-  关库重开后各条原样保留，每条独立指向自己的整轮范围；
-- 同一话题标识在不同 Workspace 下各有一份进展；一次查各话题已写成到的末轮时，尚无进展的话题为 0，
-  另一个 Workspace 的同名话题不算；
+  关库重开后各条原样保留，每条独立指向自己的整轮范围，单读、随片段读与全量读到的是同一条；
+- 范围首末都包含，负数从这次读取看到的末条向前数，追加之后正数编号仍指向原条目；超出已有编号的
+  部分落空，任一端为 0 时以 ``ValueError`` 拒绝；
+- 同一话题标识在不同 Workspace 下各有一份进展，负数端只按本 Workspace 的末条换算；一次查各话题
+  已写成到的末轮时，尚无进展的话题为 0，另一个 Workspace 的同名话题不算；
 - 空白正文、空材料、夹杂其他话题或位置不连续的材料以 ``ValueError`` 拒绝，不写入；
 - 材料不从取材时末条的末轮之后开始，或另一个写作者已经接上同一末端时，以冲突拒绝并带回当前覆盖
   位置，已存条目不变；两个写作者竞争同一末端只写成一条；
@@ -77,6 +79,27 @@ async def _write_through_8(store: ShortTermMemoryStore) -> ProgressEntry:
     )
 
 
+async def _write_entries(
+    store: ShortTermMemoryStore,
+    ranges: list[tuple[int, int]],
+    *,
+    belong_to: WorkspaceIdentity = _WORKSPACE,
+) -> list[ProgressEntry]:
+    """依次把各段整轮写成 A 的进展，交回写下的条目。"""
+    entries: list[ProgressEntry] = []
+    for first, last in ranges:
+        entries.append(
+            await store.append_entry(
+                belong_to,
+                "A",
+                previous=entries[-1] if entries else None,
+                interactions=_turns(first, last),
+                text=f"第 {first}～{last} 轮的进展",
+            )
+        )
+    return entries
+
+
 @pytest.mark.asyncio
 async def test_entries_survive_reopen_and_each_points_to_its_own_range(tmp_path, clock):
     path = tmp_path / "short_term.db"
@@ -111,9 +134,15 @@ async def test_entries_survive_reopen_and_each_points_to_its_own_range(tmp_path,
     reopened = SQLiteShortTermStorage(path)
     await reopened.initialize()
     try:
-        entries = await ShortTermMemoryStore(reopened).list_entries(_WORKSPACE, "A")
+        store = ShortTermMemoryStore(reopened)
+        entries = await store.list_entries(_WORKSPACE, "A")
         assert [entry.entry_number for entry in entries] == [1, 2, 3]
         assert await reopened.get_entry(_WORKSPACE, "A", 2) == second
+        assert await store.list_entries(_WORKSPACE, "A", first_entry=3, last_entry=3) == (third,)
+        assert await store.list_entries(_WORKSPACE, "A", first_entry=2, last_entry=3) == (
+            second,
+            third,
+        )
         assert (
             entries[2]
             == third
@@ -134,16 +163,81 @@ async def test_entries_survive_reopen_and_each_points_to_its_own_range(tmp_path,
 
 
 @pytest.mark.asyncio
-async def test_same_topic_id_in_another_workspace_has_its_own_entries(store):
-    await store.append_entry(_WORKSPACE, "A", previous=None, interactions=_turns(1, 2), text="甲")
-    assert await store.list_entries(_OTHER, "A") == ()
+@pytest.mark.parametrize(
+    ("first_entry", "last_entry", "before", "after"),
+    [
+        (3, 3, [3], [3]),
+        (2, -2, [2], [2, 3]),
+        (None, 2, [1, 2], [1, 2]),
+        (-3, None, [1, 2, 3], [2, 3, 4]),
+        (None, None, [1, 2, 3], [1, 2, 3, 4]),
+    ],
+    ids=["one-entry", "counted-back-last", "from-the-first", "latest-three", "all"],
+)
+async def test_negative_ends_count_back_from_the_last_entry_each_read_sees(
+    store, first_entry, last_entry, before, after
+):
+    *_, third = await _write_entries(store, [(1, 3), (4, 8), (9, 13)])
 
-    other = await store.append_entry(
-        _OTHER, "A", previous=None, interactions=_turns(1, 5), text="乙"
+    def read():
+        return store.list_entries(_WORKSPACE, "A", first_entry=first_entry, last_entry=last_entry)
+
+    read_before = await read()
+    await store.append_entry(
+        _WORKSPACE, "A", previous=third, interactions=_turns(14, 14), text="第 14 轮的进展"
+    )
+    read_after = await read()
+
+    assert [entry.entry_number for entry in read_before] == before
+    assert [entry.entry_number for entry in read_after] == after
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("first_entry", "last_entry", "expected"),
+    [
+        (-3, None, [1, 2]),
+        (-3, -3, []),
+        (2, 1, []),
+    ],
+    ids=["cut-at-the-first-entry", "before-the-first-entry", "reversed"],
+)
+async def test_a_range_beyond_the_existing_entries_is_cut_or_empty(
+    store, first_entry, last_entry, expected
+):
+    await _write_entries(store, [(1, 3), (4, 8)])
+
+    entries = await store.list_entries(
+        _WORKSPACE, "A", first_entry=first_entry, last_entry=last_entry
     )
 
+    assert [entry.entry_number for entry in entries] == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("first_entry", "last_entry"), [(0, None), (None, 0)], ids=["first", "last"]
+)
+async def test_an_end_of_zero_is_rejected(store, first_entry, last_entry):
+    await _write_entries(store, [(1, 3)])
+
+    with pytest.raises(ValueError):
+        await store.list_entries(_WORKSPACE, "A", first_entry=first_entry, last_entry=last_entry)
+
+
+@pytest.mark.asyncio
+async def test_same_topic_id_in_another_workspace_has_its_own_entries(store):
+    own = await store.append_entry(
+        _WORKSPACE, "A", previous=None, interactions=_turns(1, 2), text="甲"
+    )
+    assert await store.list_entries(_OTHER, "A") == ()
+    assert await store.list_entries(_OTHER, "A", first_entry=-1) == ()
+
+    other = await _write_entries(store, [(1, 5), (6, 7)], belong_to=_OTHER)
+
     assert (await store.get_entry(_WORKSPACE, "A", 1)).text == "甲"
-    assert await store.list_entries(_OTHER, "A") == (other,)
+    assert await store.list_entries(_WORKSPACE, "A", first_entry=-1) == (own,)
+    assert await store.list_entries(_OTHER, "A") == tuple(other)
 
 
 @pytest.mark.asyncio
@@ -228,8 +322,17 @@ class _UnconfirmedWrites(ShortTermStoragePort):
     async def close(self) -> None:
         await self._storage.close()
 
-    async def list_entries(self, belong_to: WorkspaceIdentity, topic_id: str):
-        return await self._storage.list_entries(belong_to, topic_id)
+    async def list_entries(
+        self,
+        belong_to: WorkspaceIdentity,
+        topic_id: str,
+        *,
+        first_entry: int | None = None,
+        last_entry: int | None = None,
+    ):
+        return await self._storage.list_entries(
+            belong_to, topic_id, first_entry=first_entry, last_entry=last_entry
+        )
 
     async def get_entry(self, belong_to: WorkspaceIdentity, topic_id: str, entry_number: int):
         return await self._storage.get_entry(belong_to, topic_id, entry_number)
