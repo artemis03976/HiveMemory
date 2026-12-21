@@ -23,7 +23,7 @@ related_docs:
   - docs/workspace/README.md
   - docs/architecture/data-model.md
   - docs/system/import-bus.md
-last_reviewed: 2026-12-16
+last_reviewed: 2026-12-21
 ---
 
 # 系统边界与所有权
@@ -132,10 +132,13 @@ Gateway 的唯一公开业务入口是 `gateway.public.process`。输入包括�
 
 Patchouli 是长期知识事实的核心。检索、话题、Profile、Interaction 和记忆生成虽然处于不同流程，但共同决定“系统以后相信什么、能够找回什么”。这些状态必须在同一个所有权边界内演化，否则短期执行结果会绕过感知、来源和生命周期规则，直接成为另一份长期事实。
 
+公开用例需要组合多项领域能力时，由 [Patchouli 应用服务](../patchouli/README.md#公开结果由谁组装)在授权范围内组装结果。调用方负责自己的提示词、传输格式和界面展示。
+
 ### 6.1 拥有的状态
 
 - MemoryAtom、索引、payload、版本与 artifact 引用；
 - 话题时间线（交互原文与话题元信息）、话题池与尚未写成的归属登记，语义缓冲及 TopicAssetBinding；
+- 短期库中的进展条目与尚在排队或写作的进展任务；
 - Workspace-owned Topic、Memory、Artifact 的归属校验与领域生命周期；
 - Agent Profile 的文件存储（AgentProfileStore，不是记忆）；
 - 记忆生成任务与维护状态；
@@ -151,7 +154,7 @@ Patchouli 在主动链路两端各提供一组公开能力，中间由任务进�
 
 交互记录由提交方封口（主动链路是任务进程，导入链路是 System 的 Import Bus），两者调用 core 中同一个封口函数 `seal_interaction`，Patchouli 的公开路由因此不接收任何执行者专属的运行结果；trace 归约规则只有 core 中的一份，由封口函数调用。任务进程与 Import Bus 都经 root API 交接，不持有提交队列。
 
-这一设计允许执行者专注执行，又确保长期状态的创建与结算仍经过 Patchouli。话题只在写入或提交交互时建立，没有为本轮预先建立、事后补偿的临时副作用；已经存在或已经产生内容的长期状态不会因为本轮执行失败而被调用方撤销，建立后没有接收交互的话题留在话题时间线，池满时只从话题池换出。完整契约见[子系统公共契约](../contracts/subsystem-contracts.md)。记忆系统重设计开发线上的版本中，Patchouli 只装配话题系统与 Agent Profile 存储，检索、生成与生命周期的代码保留、不装配（[Patchouli](../patchouli/README.md)）。
+这一设计允许执行者专注执行，又确保长期状态的创建与结算仍经过 Patchouli。话题只在写入或提交交互时建立，没有为本轮预先建立、事后补偿的临时副作用；已经存在或已经产生内容的长期状态不会因为本轮执行失败而被调用方撤销，建立后没有接收交互的话题留在话题时间线，池满时只从话题池换出。完整契约见[子系统公共契约](../contracts/subsystem-contracts.md)。记忆系统重设计开发线上的实际装配范围见 [Patchouli](../patchouli/README.md#43-开发线上装配的能力)。
 
 ### 6.3 禁止的越界
 

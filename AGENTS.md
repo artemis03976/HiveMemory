@@ -59,7 +59,7 @@
 - **System** 的 `HiveMemorySystem` 负责装配、门面、生命周期、模型注册和接入认证。System 持有 Import Bus 控制状态，负责就绪检查和共享设施启停，业务授权交给 Workspace。
 - **Workspace** 负责准入、逐次授权、会话、附件工作集和任务进程。`workspace.process` 持有进程表，编排 chat、CPU 分配与交互提交。写入意图、读取视图、完整引用解析与记录、原子缓存和 Profile 读取都归 Workspace。
 - **Gateway** 负责拦截、解析命令与分析话题和查询，产出 `GatewayDecision`。不执行命令、检索、生成或交互提交。
-- **Patchouli** 拥有 Memory、Topic、Interaction、Artifact、Profile 与记忆任务，负责话题确认与建立、交互应用、感知、生成、检索和存储。改动前核对[实际装配的能力](docs/patchouli/README.md#43-开发线上装配的能力)。
+- **Patchouli** 拥有 Memory、Topic、Interaction、Artifact、Profile 与记忆任务，负责话题确认与建立、交互应用、感知、生成、检索和存储。[公开用例的组合结果](docs/patchouli/README.md#公开结果由谁组装)由应用服务经局部总线取材并组装。Familiar 和运行时不为特定调用方增设专用方法。改动前核对[实际装配的能力](docs/patchouli/README.md#43-开发线上装配的能力)。
 - **Alice** 负责本次 Agent run 的 frame、turn events、MTP、工具、CALL 和 ACK 别名清单。执行者经 Workspace 提交操作，Alice 不直接请求 Patchouli 或写入正式记忆。
 
 ### 访问与身份
