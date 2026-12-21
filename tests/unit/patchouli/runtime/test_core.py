@@ -74,6 +74,7 @@ class TestRuntimeLocalRoutes:
             PatchouliLocalRoutes.TOPIC_LIST_WORKSPACES,
             PatchouliLocalRoutes.TOPIC_LIST_OVERVIEWS,
             PatchouliLocalRoutes.TOPIC_READ_INTERACTIONS,
+            PatchouliLocalRoutes.SHORT_TERM_READ_ENTRIES,
             PatchouliLocalRoutes.SHORT_TERM_GET_SCHEDULED_UNTIL,
             PatchouliLocalRoutes.SHORT_TERM_SUBMIT_PROGRESS_TASKS,
         }

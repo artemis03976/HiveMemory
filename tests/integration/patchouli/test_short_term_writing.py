@@ -19,7 +19,10 @@
 - 短期记忆停用期间换出池外的话题，启用之后没有新请求也会被周期检查找到：积压按当时的停顿分段，尾段停够
   之后才写，之后再检查也不重复写；
 - 写作进行中收到新的一轮并随即重启：重启后的周期检查只从短期库末条之后接续；检查不把池外的话题换回池中，
-  话题照常接收新的一轮。
+  话题照常接收新的一轮；
+- 经局部总线按编号读进展：负数从这次读取看到的末条向前数，下一条写成前后各得当时的末条，按编号读到的
+  始终是原记录；话题换出池外、重启时不配置写作者也读回相同条目，读取只走读取路由、不改变话题池，提交
+  任务按缺少写作者拒绝。
 """
 
 from __future__ import annotations
@@ -39,7 +42,12 @@ from hivememory.config.patchouli import (
     MemoryPerceptionConfig,
     PerceptionEngineConfig,
 )
-from hivememory.core.errors import StorageReadError, StorageWriteError, TopicConflictError
+from hivememory.core.errors import (
+    ResourceUnavailableError,
+    StorageReadError,
+    StorageWriteError,
+    TopicConflictError,
+)
 from hivememory.core.models import ProgressEntry, ProgressTask
 from hivememory.engines.perception import MemoryPerceptionEngine, TopicWriter
 from hivememory.memory_library.short_term import ShortTermMemoryStore, SQLiteShortTermStorage
@@ -83,10 +91,18 @@ async def _instance(
     clock: Callable[[], float] = time.time,
 ) -> AsyncIterator[_Instance]:
     """隔离实例：话题库在 ``root / "topics"``，短期库在 ``root / "short_term.db"``；短期运行时随
-    实例启停，短期使魔、消费者与短期路由按生产的分工装配，测试也可以直接以这个短期使魔写成一项。"""
+    实例启停，短期使魔、消费者与短期路由按生产的分工装配，测试也可以直接以这个短期使魔写成一项。``llm``
+    为 ``None`` 时不配置写作者，同没有配置模型的实例。"""
     storage = storage_type(root / "short_term.db")
-    writer = TopicWriter(
-        llm, DEFAULT_LLM_PARAMS, timeout_seconds=60, transcript_config=GenerationTranscriptConfig()
+    writer = (
+        None
+        if llm is None
+        else TopicWriter(
+            llm,
+            DEFAULT_LLM_PARAMS,
+            timeout_seconds=60,
+            transcript_config=GenerationTranscriptConfig(),
+        )
     )
     short_term = ShortTermRuntime(storage)
     await short_term.start()
@@ -98,10 +114,8 @@ async def _instance(
             short_term_writer=writer,
             clock=clock,
         ) as topics:
-            familiar = topics.short_term
-            assert familiar is not None
             yield _Instance(
-                topics=topics, store=short_term.store, storage=storage, familiar=familiar
+                topics=topics, store=short_term.store, storage=storage, familiar=topics.short_term
             )
     finally:
         await short_term.close()
@@ -131,6 +145,13 @@ async def _write(instance: _Instance, topic_id: str, first: int, last: int) -> P
         )
     )
     return (await instance.store.list_entries(_WORKSPACE, topic_id))[-1]
+
+
+async def _read(instance: _Instance, topic_id: str, **ends: int) -> tuple[ProgressEntry, ...]:
+    """经局部总线按编号读回话题的进展，``ends`` 是范围的首末。"""
+    return await instance.topics.bus.request(
+        PatchouliLocalRoutes.SHORT_TERM_READ_ENTRIES, topic_id, belong_to=_WORKSPACE, **ends
+    )
 
 
 async def _pool(instance: _Instance) -> list[str]:
@@ -503,3 +524,80 @@ async def test_a_restart_mid_writing_continues_from_the_actual_gap(tmp_path):
     assert [_prompt_turns(call.messages[1]["content"]) for call in llm.calls] == [[3, 4], [5]]
     assert topic not in pool
     assert received == topic
+
+
+@pytest.mark.asyncio
+async def test_entries_are_read_by_number_over_the_bus_and_again_after_restarting_without_a_writer(
+    tmp_path, monkeypatch
+):
+    """A 写成前三条进展，第 4 条（第 14 轮）写作时模型暂缓作答。读末条先得第 3 条、写成后得第 4 条，按编号
+    读第 3 条仍是原记录。A 换出池外后不配置写作者重启：读回相同条目，读取不改变话题池、只走读取路由，提交
+    任务按缺少写作者拒绝。"""
+    writing_fourth, release = asyncio.Event(), asyncio.Event()
+
+    async def complete(messages, params):
+        turns = _prompt_turns(messages[1]["content"])
+        if turns[0] == 14:
+            writing_fourth.set()
+            await release.wait()
+        return f'{{"entry": "整理了第 {turns[0]}～{turns[-1]} 轮"}}'
+
+    llm = CallbackLLMService(complete=complete)
+    async with _instance(tmp_path, llm, pool_capacity=1) as instance:
+        topic = await _submit(instance, "A", NEW_TOPIC, *range(1, 15))
+        await _write(instance, topic, 1, 3)
+        await _write(instance, topic, 4, 8)
+        third = await _write(instance, topic, 9, 13)
+        await instance.topics.bus.request(
+            PatchouliLocalRoutes.SHORT_TERM_SUBMIT_PROGRESS_TASKS,
+            (
+                ProgressTask(
+                    belong_to=_WORKSPACE, topic_id=topic, first_position=14, last_position=14
+                ),
+            ),
+        )
+        await asyncio.wait_for(writing_fourth.wait(), timeout=5)
+        latest_while_writing = await _read(instance, topic, first_entry=-1)
+        release.set()
+        written = await wait_for_progress(instance.store, _WORKSPACE, topic, 14)
+        latest = await _read(instance, topic, first_entry=-1)
+        third_by_number = await _read(instance, topic, first_entry=3, last_entry=3)
+        other = await _submit(instance, "B", NEW_TOPIC, 1)
+        pool_before_restart = await _pool(instance)
+
+    assert latest_while_writing == (third,)
+    assert latest == written[3:]
+    assert third_by_number == (third,)
+    assert pool_before_restart == [other]
+
+    async with _instance(tmp_path, None, pool_capacity=1) as instance:
+        bus = instance.topics.bus
+        pool_before = await _pool(instance)
+        requested = []
+        request = bus.request
+
+        async def recording_request(route, *args, **kwargs):
+            requested.append(route)
+            return await request(route, *args, **kwargs)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(bus, "request", recording_request)
+            entries = await _read(instance, topic)
+            third_after_restart = await _read(instance, topic, first_entry=3, last_entry=3)
+        pool_after = await _pool(instance)
+        with pytest.raises(ResourceUnavailableError) as refused:
+            await bus.request(
+                PatchouliLocalRoutes.SHORT_TERM_SUBMIT_PROGRESS_TASKS,
+                (
+                    ProgressTask(
+                        belong_to=_WORKSPACE, topic_id=topic, first_position=15, last_position=15
+                    ),
+                ),
+            )
+
+    assert entries == written
+    assert third_after_restart == (third,)
+    assert requested == [PatchouliLocalRoutes.SHORT_TERM_READ_ENTRIES] * 2
+    assert topic not in pool_after
+    assert pool_after == pool_before
+    assert refused.value.details["reason"] == "short_term_writer_unavailable"

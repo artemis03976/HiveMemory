@@ -64,8 +64,9 @@ class PatchouliSystem(SubsystemProtocol):
     架构:
         - PatchouliRuntime (帕秋莉运行时)
             - TopicRuntime / TopicFamiliar: 话题时间线的读写、话题命名与它们的启停
-            - PerceptionFamiliar: 发现话题的新增交互，划出进展范围交给短期记忆；短期可写时周期检查
-            - ShortTermRuntime / ShortTermFamiliar: 短期库、整批接纳进展任务并依次写成，启用时装配
+            - PerceptionFamiliar: 发现话题的新增交互，划出进展范围交给短期记忆；短期能加工时周期检查
+            - ShortTermRuntime / ShortTermFamiliar: 短期库、按编号读回进展、整批接纳进展任务并依次
+              写成；短期运行时启用时装配，短期使魔始终装配
             - AgentProfileStore: Agent Profile 文件
     """
 
@@ -187,7 +188,7 @@ class PatchouliSystem(SubsystemProtocol):
         )
 
     def _register_perception_scan(self) -> None:
-        """短期可写、给了调度器并且开启了感知扫描时，向全局维护调度器注册感知的周期检查。
+        """短期能加工、给了调度器并且开启了感知扫描时，向全局维护调度器注册感知的周期检查。
 
         调度器不让它重入：上一轮检查还没结束时跳过这一周期。首次检查在注册之后满一个周期时进行。
         """
@@ -195,7 +196,7 @@ class PatchouliSystem(SubsystemProtocol):
         if (
             self._scheduler is None
             or not tasks.enable_perception_scan
-            or not self.runtime.short_term_writable
+            or self.runtime.short_term.processing_unavailable_reason is not None
         ):
             return
         self._scheduler.register(
@@ -213,22 +214,22 @@ class PatchouliSystem(SubsystemProtocol):
         return scheduler.unregister_owner(self._MAINTENANCE_OWNER)
 
     async def start(self) -> None:
-        """按顺序启动：开启话题运行时（根目录留有旧版本的话题日志时失败），打开短期库，短期可写时启动
-        短期的消费者，开库结果确定之后挂载局部路由与公共入口，最后注册感知的周期检查。
+        """按顺序启动：开启话题运行时（根目录留有旧版本的话题日志时失败），打开短期库，短期能加工时
+        启动短期的消费者，开库结果确定之后挂载局部路由与公共入口，最后注册感知的周期检查。
 
         只有一个失败出口：任一步传出异常或启动被取消时，等自身的 ``stop()`` 按实际取得的资源收尾完成，
         再传出原异常或取消，调用方无须再调用 ``stop()``，已经启动的消费者随短期运行时关闭。短期运行时
-        已经隔离的开库故障不算失败，短期路由绑定为拒绝。只有短期可写、给了调度器并且开启了感知扫描时才
-        注册周期检查，不连带注册中期记忆的维护任务。中期记忆没有装配：不开馆、不对账向量索引。
+        已经隔离的开库故障不算失败，短期使魔按原因拒绝加工与读取。只有短期能加工、给了调度器并且开启了
+        感知扫描时才注册周期检查，不连带注册中期记忆的维护任务。中期记忆没有装配：不开馆、不对账向量索引。
         """
         try:
             await self.runtime.topic_runtime.start()
             short_term = self.runtime.short_term_runtime
             if short_term is not None:
                 await short_term.start()
-            if self.runtime.short_term_writable:
-                # 可写意味着短期运行时与短期使魔都已装配，库也已打开。
-                assert short_term is not None and self.runtime.short_term is not None
+            if self.runtime.short_term.processing_unavailable_reason is None:
+                # 能加工意味着短期运行时已经装配、库已经打开、写作者已经配置。
+                assert short_term is not None
                 short_term.serve(self.runtime.short_term.write_progress_entry)
             if not self.runtime.local_routes_registered:
                 self.runtime.mount_local_routes(self.service)

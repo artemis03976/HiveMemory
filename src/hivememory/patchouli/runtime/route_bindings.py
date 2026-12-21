@@ -1,8 +1,8 @@
 """PatchouliRuntime 的声明式局部路由绑定。
 
 只挂载运行时实际装配了的能力：话题、短期记忆、Agent Profile 的解析与存储可用性。绑定只选择处理函数并
-完成绑定，不构造使魔、不启动任何任务：装配归运行时，启动顺序归 Patchouli 系统。短期记忆的路由在启动成功
-的实例上始终挂载，绑定在开库之后按实际情况选择（:func:`build_short_term_route_bindings`）。
+完成绑定，不构造使魔、不启动任何任务：装配归运行时，启动顺序归 Patchouli 系统。短期记忆的路由始终绑定到
+短期使魔，短期停用、库没有打开或没有写作者时由使魔按原因拒绝。
 中期记忆与记忆生成的绑定保留在 :func:`build_memory_route_bindings`，它们没有装配时不挂载。
 """
 
@@ -11,8 +11,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from hivememory.components.bus.binding import RouteBinding
-from hivememory.core.errors import ResourceUnavailableError
-from hivememory.core.models import AgentProfile, ProgressTask, WorkspaceIdentity
+from hivememory.core.models import AgentProfile
 from hivememory.patchouli.contracts.local_routes import PatchouliLocalRoutes
 from hivememory.patchouli.services.agent_profiles import resolve_agent_profile
 
@@ -35,7 +34,7 @@ def build_patchouli_route_bindings(
         """按 Profile 存储解析可以执行的 Profile。"""
         return resolve_agent_profile(runtime.agent_profiles, agent_alias)
 
-    topics = runtime.topics
+    topics, short_term = runtime.topics, runtime.short_term
     return (
         RouteBinding.of(PatchouliLocalRoutes.RUNTIME_STORAGE_HEALTH, storage_available),
         RouteBinding.of(PatchouliLocalRoutes.GET_AGENT_PROFILE, get_agent_profile),
@@ -45,50 +44,12 @@ def build_patchouli_route_bindings(
         RouteBinding.of(PatchouliLocalRoutes.TOPIC_LIST_WORKSPACES, topics.list_workspaces),
         RouteBinding.of(PatchouliLocalRoutes.TOPIC_LIST_OVERVIEWS, topics.list_topic_overviews),
         RouteBinding.of(PatchouliLocalRoutes.TOPIC_READ_INTERACTIONS, topics.read_interactions),
-        *build_short_term_route_bindings(runtime),
-    )
-
-
-def build_short_term_route_bindings(runtime: PatchouliRuntime) -> tuple[RouteBinding, ...]:
-    """短期记忆两条局部路由的绑定，在短期库的开库结果确定之后构建。
-
-    运行时给出不能写的原因时，两条路由都绑定按这个原因拒绝的函数：不能接纳时不以空结果代替。能写时绑定
-    运行时装配的短期使魔的两个方法。
-    """
-    reason = runtime.short_term_unavailable_reason
-    if reason is not None:
-        return _rejected_short_term(reason)
-    familiar = runtime.short_term
-    assert familiar is not None
-    return (
+        RouteBinding.of(PatchouliLocalRoutes.SHORT_TERM_READ_ENTRIES, short_term.read_entries),
         RouteBinding.of(
-            PatchouliLocalRoutes.SHORT_TERM_GET_SCHEDULED_UNTIL, familiar.get_scheduled_until
+            PatchouliLocalRoutes.SHORT_TERM_GET_SCHEDULED_UNTIL, short_term.get_scheduled_until
         ),
         RouteBinding.of(
-            PatchouliLocalRoutes.SHORT_TERM_SUBMIT_PROGRESS_TASKS, familiar.submit_progress_tasks
-        ),
-    )
-
-
-def _rejected_short_term(reason: str) -> tuple[RouteBinding, ...]:
-    """按原因拒绝短期记忆两条路由的处理函数：签名与标注同路由声明，只以 ``ResourceUnavailableError``
-    拒绝，不读库、不排队。"""
-
-    def unavailable() -> ResourceUnavailableError:
-        return ResourceUnavailableError(details={"resource": "short_term", "reason": reason})
-
-    async def get_scheduled_until(
-        topic_ids: tuple[str, ...], *, belong_to: WorkspaceIdentity
-    ) -> dict[str, int]:
-        raise unavailable()
-
-    async def submit_progress_tasks(tasks: tuple[ProgressTask, ...]) -> None:
-        raise unavailable()
-
-    return (
-        RouteBinding.of(PatchouliLocalRoutes.SHORT_TERM_GET_SCHEDULED_UNTIL, get_scheduled_until),
-        RouteBinding.of(
-            PatchouliLocalRoutes.SHORT_TERM_SUBMIT_PROGRESS_TASKS, submit_progress_tasks
+            PatchouliLocalRoutes.SHORT_TERM_SUBMIT_PROGRESS_TASKS, short_term.submit_progress_tasks
         ),
     )
 
@@ -194,5 +155,4 @@ __all__ = [
     "RouteBinding",
     "build_memory_route_bindings",
     "build_patchouli_route_bindings",
-    "build_short_term_route_bindings",
 ]

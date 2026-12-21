@@ -1,10 +1,14 @@
-"""ShortTermFamiliar 的单元测试：已安排到哪一轮、整批接纳进展任务时的核对，以及写成一项失败时报告的
-环节与能否再试。
+"""ShortTermFamiliar 的单元测试：读取与加工各自要求什么，已安排到哪一轮、整批接纳进展任务时的核对，以及
+写成一项失败时报告的环节与能否再试。
 
-被测对象：短期使魔，以真实的短期运行时与临时目录中的 SQLite 短期库为协作者；不启动消费者，接纳的
-任务留在待办里。接纳时用不到写作者与话题总线；写成一项时，话题时间线、写作者与短期库的故障在边界处
-注入。
+被测对象：短期使魔，以真实的短期运行时与临时目录中的 SQLite 短期库为协作者；除了核对消费者结束与话题
+暂停的用例，不启动消费者，接纳的任务留在待办里。接纳时用不到写作者与话题总线；写成一项时，话题时间线、
+写作者与短期库的故障在边界处注入。
 保护的契约：
+- 读取只要求库已打开，加工（查已安排位置、提交任务）还要求写作者：短期停用、库打不开、没有写作者依次
+  以各自的原因拒绝，没有写作者时照常可读；系统据以启动消费者的不能加工的原因与拒绝一致；
+- 短期运行时开始关闭之后，读取与加工都以 ``shutting_down`` 拒绝，不报成库没有打开；
+- 消费者意外结束、某个话题暂停接纳时只拒绝加工，已写成的进展照常可读；
 - 已安排位置有待办时取末项的末轮，否则取短期库末条的末轮，都没有时为 0；
 - 一批为空、跨话题或两项不首尾相接时以 ``ValueError`` 整批拒绝；首项不从已安排位置的下一轮开始时以
   ``TopicConflictError`` 整批拒绝并带回已安排位置，已安排位置可以来自短期库，也可以来自待办的队尾；
@@ -16,6 +20,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator
 from unittest.mock import Mock
 
@@ -68,7 +73,7 @@ async def familiar(tmp_path) -> AsyncIterator[ShortTermFamiliar]:
     runtime = ShortTermRuntime(storage)
     await runtime.start()
     await storage.append_entry(_WORKSPACE, _SEED)
-    yield ShortTermFamiliar(runtime=runtime, store=runtime.store, topic_writer=Mock(), bus=Mock())
+    yield ShortTermFamiliar(runtime=runtime, topic_writer=Mock(), bus=Mock())
     await runtime.close()
 
 
@@ -128,6 +133,123 @@ async def test_a_following_batch_is_accepted_whole_and_moves_the_scheduled_posit
     await familiar.submit_progress_tasks((_task("A", 14, 14),))
 
     assert await familiar.get_scheduled_until(("A",), belong_to=_WORKSPACE) == {"A": 14}
+
+
+async def _outcome(call):
+    """请求的结果；以 ``ResourceUnavailableError`` 拒绝时交回拒绝的原因。"""
+    try:
+        return await call
+    except ResourceUnavailableError as error:
+        assert error.details["resource"] == "short_term"
+        return error.details["reason"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("enabled", "damaged", "with_writer", "read_refusal", "processing_refusal"),
+    [
+        (False, False, True, "short_term_disabled", "short_term_disabled"),
+        (True, True, True, "short_term_storage_unavailable", "short_term_storage_unavailable"),
+        (True, False, False, None, "short_term_writer_unavailable"),
+        (True, False, True, None, None),
+    ],
+    ids=["disabled", "store-unopenable", "without-writer", "processable"],
+)
+async def test_reading_needs_an_open_store_and_processing_also_needs_a_writer(
+    tmp_path, enabled, damaged, with_writer, read_refusal, processing_refusal
+):
+    path = tmp_path / "st.db"
+    if damaged:
+        path.write_bytes(b"not a database" * 64)
+    storage = SQLiteShortTermStorage(path)
+    runtime = ShortTermRuntime(storage) if enabled else None
+    if runtime is not None:
+        await runtime.start()
+        if runtime.opened:
+            await storage.append_entry(_WORKSPACE, _SEED)
+    familiar = ShortTermFamiliar(
+        runtime=runtime, topic_writer=Mock() if with_writer else None, bus=Mock()
+    )
+    try:
+        read = await _outcome(familiar.read_entries("A", belong_to=_WORKSPACE))
+        scheduling = await _outcome(familiar.get_scheduled_until(("A",), belong_to=_WORKSPACE))
+        submitting = await _outcome(familiar.submit_progress_tasks((_task("A", 9, 9),)))
+        reason = familiar.processing_unavailable_reason
+    finally:
+        if runtime is not None:
+            await runtime.close()
+
+    assert read == (read_refusal or (_SEED,))
+    assert scheduling == (processing_refusal or {"A": 8})
+    assert submitting == reason == processing_refusal
+
+
+@pytest.mark.asyncio
+async def test_after_close_begins_reading_and_processing_are_refused_as_shutting_down(tmp_path):
+    runtime = ShortTermRuntime(SQLiteShortTermStorage(tmp_path / "st.db"))
+    await runtime.start()
+    familiar = ShortTermFamiliar(runtime=runtime, topic_writer=Mock(), bus=Mock())
+    await runtime.close()
+
+    assert await _outcome(familiar.read_entries("A", belong_to=_WORKSPACE)) == "shutting_down"
+    assert (
+        await _outcome(familiar.get_scheduled_until(("A",), belong_to=_WORKSPACE))
+        == "shutting_down"
+    )
+
+
+@pytest.mark.asyncio
+async def test_progress_stays_readable_after_the_consumer_ends_unexpectedly(tmp_path):
+    def broken_clock() -> float:
+        raise RuntimeError("时钟坏了")
+
+    storage = SQLiteShortTermStorage(tmp_path / "st.db")
+    runtime = ShortTermRuntime(storage, clock=broken_clock)
+    await runtime.start()
+    await storage.append_entry(_WORKSPACE, _SEED)
+    familiar = ShortTermFamiliar(runtime=runtime, topic_writer=Mock(), bus=Mock())
+    try:
+        runtime.serve(familiar.write_progress_entry)
+        async with asyncio.timeout(5):
+            while (
+                refusal := await _outcome(
+                    familiar.get_scheduled_until(("A",), belong_to=_WORKSPACE)
+                )
+            ) != "consumer_stopped":
+                await asyncio.sleep(0.01)
+        read = await familiar.read_entries("A", belong_to=_WORKSPACE)
+    finally:
+        await runtime.close()
+
+    assert refusal == "consumer_stopped"
+    assert read == (_SEED,)
+
+
+@pytest.mark.asyncio
+async def test_progress_stays_readable_while_a_topic_is_paused(tmp_path):
+    attempted = asyncio.Event()
+
+    async def failing_write(task: ProgressTask) -> None:
+        attempted.set()
+        raise ProgressAttemptError("material", retriable=False)
+
+    storage = SQLiteShortTermStorage(tmp_path / "st.db")
+    runtime = ShortTermRuntime(storage)
+    await runtime.start()
+    await storage.append_entry(_WORKSPACE, _SEED)
+    familiar = ShortTermFamiliar(runtime=runtime, topic_writer=Mock(), bus=Mock())
+    try:
+        runtime.serve(failing_write)
+        await familiar.submit_progress_tasks((_task("A", 9, 9),))
+        # 失败的那一步里消费者同步记下暂停，测试醒来时这个话题已经停止接纳。
+        await asyncio.wait_for(attempted.wait(), timeout=5)
+        refusal = await _outcome(familiar.submit_progress_tasks((_task("A", 10, 10),)))
+        read = await familiar.read_entries("A", belong_to=_WORKSPACE, first_entry=-1)
+    finally:
+        await runtime.close()
+
+    assert refusal == "progress_paused"
+    assert read == (_SEED,)
 
 
 class _Timeline:
@@ -221,7 +343,6 @@ async def test_a_failed_attempt_reports_its_stage_and_whether_to_retry(
     await SQLiteShortTermStorage.append_entry(storage, _WORKSPACE, _SEED)
     familiar = ShortTermFamiliar(
         runtime=runtime,
-        store=runtime.store,
         topic_writer=_Writer(write_error),
         bus=_Timeline(read_error),
     )
@@ -242,7 +363,6 @@ async def test_a_program_error_of_the_writer_is_not_taken_for_bad_output(tmp_pat
     await storage.append_entry(_WORKSPACE, _SEED)
     familiar = ShortTermFamiliar(
         runtime=runtime,
-        store=runtime.store,
         topic_writer=_Writer(ValueError("参数错误")),
         bus=_Timeline(None),
     )

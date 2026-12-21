@@ -1,4 +1,12 @@
-"""ShortTermFamiliar：短期记忆的业务判断与执行，回答已经安排到哪一轮、整批接纳进展任务、写成一项。
+"""ShortTermFamiliar：短期记忆的业务判断与执行，按编号读回进展，回答已经安排到哪一轮、整批接纳进展任务、
+写成一项。
+
+每个 Patchouli 实例都有这个使魔，由 Patchouli 运行时装配；短期运行时（启用短期记忆时才有）与写作者（配置了
+模型时才有）按实例的配置注入，可能缺少。读取只要求短期库已经打开；查询已安排位置与提交任务属于加工，还
+要求写作者。缺少依赖时以 ``ResourceUnavailableError``（``resource`` 为 ``short_term``）拒绝，依次判断
+短期停用（``short_term_disabled``）、库没有打开（``short_term_storage_unavailable``）、没有写作者
+（``short_term_writer_unavailable``）；短期运行时已经开始关闭时，先于这些原因以 ``shutting_down`` 拒绝。
+消费者意外结束、某个话题暂停接纳都只影响加工，不影响读取。
 
 哪几轮写成一条由感知划定，感知只经局部总线问已安排位置、提交任务。原文由话题系统保管，写一项时经局部
 总线向它取一次材料；短期库只保存进展。写作不改变话题池、不刷新话题的访问时间，也不等待命名；模型调用
@@ -13,9 +21,8 @@
 - **提交**：以取材时读到的末条为依据追加。回读确认没有写下可以再试；回读本身失败（结果不明）或被另一条
   占去不再试，重启后感知按短期库的末条重新核对：写成了就不再提交这一段，没写成就从末条之后重新提交。
 
-装配了短期记忆并且配置了写作者时才有这个使魔，由 Patchouli 运行时装配；短期库打不开时它不被启用，路由
-按原因拒绝。它取得管理这份库的短期运行时、同一份 Store、共享的写作者与局部总线。排队、执行顺序、再试的时机与关闭由运行时决定；已经开始的提交不因关闭而撤回，
-提交结束后才传播取消。
+使魔经短期运行时访问它管理的那份 Store，与话题命名共用写作者，经局部总线取材。排队、执行顺序、再试的
+时机与关闭由运行时决定；已经开始的提交不因关闭而撤回，提交结束后才传播取消。
 """
 
 from __future__ import annotations
@@ -50,20 +57,48 @@ logger = logging.getLogger(__name__)
 
 
 class ShortTermFamiliar:
-    """短期记忆的使魔：已安排位置、整批接纳与写成一项；写成一项时任何一步失败都不改动已有进展。"""
+    """短期记忆的使魔：读回进展、已安排位置、整批接纳与写成一项；写成一项时任何一步失败都不改动已有进展。"""
 
     def __init__(
         self,
         *,
-        runtime: ShortTermRuntime,
-        store: ShortTermMemoryStore,
-        topic_writer: TopicWriter,
+        runtime: ShortTermRuntime | None,
+        topic_writer: TopicWriter | None,
         bus: PatchouliBus,
     ) -> None:
         self._runtime = runtime
-        self._store = store
         self._topic_writer = topic_writer
         self._bus = bus
+
+    @property
+    def processing_unavailable_reason(self) -> str | None:
+        """不能加工进展的原因，能加工时为 ``None``：依次判断短期停用、库没有打开、没有写作者。
+
+        Patchouli 系统在开库之后据此决定是否启动消费者、注册感知的周期检查；开库结果确定之前读到的是库
+        没有打开。关闭与消费者的状态不在其中，由短期运行时在请求到来时拒绝。
+        """
+        reason = self._storage_unavailable_reason()
+        if reason is None and self._topic_writer is None:
+            return "short_term_writer_unavailable"
+        return reason
+
+    async def read_entries(
+        self,
+        topic_id: str,
+        *,
+        belong_to: WorkspaceIdentity,
+        first_entry: int | None = None,
+        last_entry: int | None = None,
+    ) -> tuple[ProgressEntry, ...]:
+        """按编号递增读回话题第 ``first_entry``～``last_entry`` 条进展，范围的写法同短期库。
+
+        只读短期库：不查待办、不取原文、不触发加工，也不改变话题池。没有写作者、消费者意外结束或话题
+        暂停接纳时照常可读。
+        """
+        runtime = self._available(self._storage_unavailable_reason())
+        return await runtime.store.list_entries(
+            belong_to, topic_id, first_entry=first_entry, last_entry=last_entry
+        )
 
     async def get_scheduled_until(
         self, topic_ids: tuple[str, ...], *, belong_to: WorkspaceIdentity
@@ -71,12 +106,12 @@ class ShortTermFamiliar:
         """各话题已经连续安排到的位置：有待办时取末项的末轮，否则取短期库末条的末轮，都没有时为 0。
 
         有待办的话题不读库，其余话题一次读出末条的末轮，不加载正文。结果只用来划批，能否接续仍由
-        接纳时的最终核对决定。短期运行时正在关闭时以 ``ResourceUnavailableError`` 拒绝。
+        接纳时的最终核对决定。不能加工、正在关闭或消费者已经意外结束时以 ``ResourceUnavailableError``
+        拒绝。
         """
-        tails = {
-            topic_id: self._runtime.scheduled_tail(belong_to, topic_id) for topic_id in topic_ids
-        }
-        written = await self._store.last_positions(
+        runtime = self._available(self.processing_unavailable_reason)
+        tails = {topic_id: runtime.scheduled_tail(belong_to, topic_id) for topic_id in topic_ids}
+        written = await runtime.store.last_positions(
             belong_to, [topic_id for topic_id, tail in tails.items() if tail is None]
         )
         return {
@@ -92,8 +127,10 @@ class ShortTermFamiliar:
            （``progress_not_contiguous``），带回已安排位置；
         3. 交给运行时整批登记：正在关闭或这个话题已经暂停时以 ``ResourceUnavailableError`` 拒绝。
 
-        成功返回即表示本次运行中短期记忆已经承担整批任务；写成与否由消费者逐项完成。
+        不能加工时在这些核对之前以 ``ResourceUnavailableError`` 拒绝。成功返回即表示本次运行中短期记忆
+        已经承担整批任务；写成与否由消费者逐项完成。
         """
+        runtime = self._available(self.processing_unavailable_reason)
         if not tasks:
             raise ValueError("a batch needs at least one progress task")
         for previous, task in pairwise(tasks):
@@ -102,9 +139,9 @@ class ShortTermFamiliar:
             if task.first_position != previous.last_position + 1:
                 raise ValueError("progress tasks of a batch must follow each other")
         head = tasks[0]
-        tail = self._runtime.scheduled_tail(head.belong_to, head.topic_id)
+        tail = runtime.scheduled_tail(head.belong_to, head.topic_id)
         if tail is None:
-            written = await self._store.last_positions(head.belong_to, [head.topic_id])
+            written = await runtime.store.last_positions(head.belong_to, [head.topic_id])
             scheduled = written[head.topic_id]
         else:
             scheduled = tail
@@ -116,7 +153,7 @@ class ShortTermFamiliar:
                     "scheduled_until": scheduled,
                 }
             )
-        self._runtime.accept(tasks)
+        runtime.accept(tasks)
 
     async def write_progress_entry(self, task: ProgressTask) -> None:
         """把一项任务写成一条进展，成功返回即确认已经写进短期库；只由短期运行时的消费者调用。
@@ -130,17 +167,42 @@ class ShortTermFamiliar:
 
         失败以 ``ProgressAttemptError`` 报告环节与能否再试，原始错误在 cause 链中。
         """
-        entries, previous, material = await self._prepare(task)
-        text = await self._generate(entries, material)
-        await self._commit(task, previous, material, text)
+        runtime, writer = self._runtime, self._topic_writer
+        # Patchouli 系统只在能加工时启动消费者，消费者又是这里唯一的调用方：库与写作者都在。
+        assert runtime is not None and writer is not None
+        entries, previous, material = await self._prepare(runtime.store, task)
+        text = await self._generate(writer, entries, material)
+        await self._commit(runtime.store, task, previous, material, text)
+
+    def _storage_unavailable_reason(self) -> str | None:
+        """读不了短期库的原因，能读时为 ``None``：短期停用，或库没有打开。"""
+        if self._runtime is None:
+            return "short_term_disabled"
+        if not self._runtime.opened:
+            return "short_term_storage_unavailable"
+        return None
+
+    def _available(self, reason: str | None) -> ShortTermRuntime:
+        """请求可以进行时交回短期运行时。
+
+        运行时已经开始关闭时先以 ``shutting_down`` 拒绝：关闭结束时库已记为没有打开，后判断会把关闭之后
+        的请求当成开库失败。否则有原因就按原因拒绝。
+        """
+        if self._runtime is not None:
+            self._runtime.reject_if_closing()
+        if reason is not None:
+            raise ResourceUnavailableError(details={"resource": "short_term", "reason": reason})
+        # 两个原因都先判断短期运行时是否装配，没有原因时它一定在。
+        assert self._runtime is not None
+        return self._runtime
 
     async def _prepare(
-        self, task: ProgressTask
+        self, store: ShortTermMemoryStore, task: ProgressTask
     ) -> tuple[tuple[ProgressEntry, ...], ProgressEntry | None, tuple[TopicInteraction, ...]]:
         """读已有进展、核对接续并取材。"""
         belong_to, topic_id = task.belong_to, task.topic_id
         try:
-            entries = await self._store.list_entries(belong_to, topic_id)
+            entries = await store.list_entries(belong_to, topic_id)
             previous = entries[-1] if entries else None
             recorded_until = 0 if previous is None else previous.last_position
             if task.first_position != recorded_until + 1:
@@ -161,11 +223,14 @@ class ShortTermFamiliar:
         return entries, previous, material
 
     async def _generate(
-        self, entries: tuple[ProgressEntry, ...], material: tuple[TopicInteraction, ...]
+        self,
+        writer: TopicWriter,
+        entries: tuple[ProgressEntry, ...],
+        material: tuple[TopicInteraction, ...],
     ) -> str:
         """调用一次模型写出正文；超窗之外的模型失败都可以再试。"""
         try:
-            return await self._topic_writer.write_progress_entry(entries, material)
+            return await writer.write_progress_entry(entries, material)
         except ModelContextWindowExceededError as error:
             raise ProgressAttemptError("generation", retriable=False) from error
         except (TimeoutError, ModelProviderError, JSONParseError) as error:
@@ -173,13 +238,14 @@ class ShortTermFamiliar:
 
     async def _commit(
         self,
+        store: ShortTermMemoryStore,
         task: ProgressTask,
         previous: ProgressEntry | None,
         material: tuple[TopicInteraction, ...],
         text: str,
     ) -> None:
         """以读到的末条为依据追加；只有回读确认没有写下时可以再试。"""
-        commit = self._store.append_entry(
+        commit = store.append_entry(
             task.belong_to, task.topic_id, previous=previous, interactions=material, text=text
         )
         try:

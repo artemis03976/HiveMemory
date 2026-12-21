@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import asyncio
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 
@@ -397,9 +398,8 @@ async def test_a_scan_cancelled_mid_check_leaves_no_half_batch(tmp_path, store_g
     storage = _GatedStore(tmp_path / "st.db", store_gate)
     runtime = ShortTermRuntime(storage)
     await runtime.start()
-    short_term = ShortTermFamiliar(
-        runtime=runtime, store=runtime.store, topic_writer=None, bus=library.bus
-    )
+    # 写作者只为满足加工的前提：消费者没有启动，接纳的任务不会被写成。
+    short_term = ShortTermFamiliar(runtime=runtime, topic_writer=Mock(), bus=library.bus)
     library.bus.register(
         PatchouliLocalRoutes.SHORT_TERM_GET_SCHEDULED_UNTIL, short_term.get_scheduled_until
     )

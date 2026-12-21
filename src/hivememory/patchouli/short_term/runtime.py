@@ -2,7 +2,8 @@
 
 运行时只管理实际资源和进行中的工作：短期库、每个话题的待办与关闭标记。它不持有写作者、话题总线或
 提示词，不构造任务，也不核对任务能否接续：接续由写作使魔在交给 ``accept`` 之前核对，写成一项由写作
-使魔完成，它经 ``serve`` 交来写成一项的方法。停用、库打不开与没有写作者时由局部路由绑定拒绝。
+使魔完成，它经 ``serve`` 交来写成一项的方法。停用、库打不开与没有写作者时由短期使魔拒绝；读取进展由
+短期使魔直接访问 ``store``，只受关闭限制（``reject_if_closing``），不受消费者与待办的状态影响。
 
 - **启动。** 把短期库的初始化作为独立任务，以 ``join_shielded`` 等它真正结束才返回或抛出：启动方被取消时，
   工作线程可能还在建立连接，等它结束之后由关闭交给存储释放。库打不开（``StorageOfflineError``）时只记下
@@ -28,7 +29,7 @@
   消费者来的（消费者没有被取消，取消来自写作所等待的依赖），按这一项的意外错误处理，不让消费者退出。
   等待再试期间这个话题照常接纳新批次；停止自动尝试之后拒绝接纳，停到本次运行结束，重启后由感知按短期库
   末条重新找回缺口。延迟按单调时钟计。
-- **关闭。** 拒绝新的接纳与查询，取消消费者（已经开始的提交由写作使魔屏蔽取消，提交结束后才传播），不等
+- **关闭。** 拒绝新的接纳、查询与读取，取消消费者（已经开始的提交由写作使魔屏蔽取消，提交结束后才传播），不等
   再试到期，丢弃待办，再把关闭交给存储。启动没有记下开库成功时也交给存储：没有打开时直接返回，打开了就等已经交给线程
   的读写结束后释放连接。可以重复关闭。
 """
@@ -166,8 +167,19 @@ class ShortTermRuntime:
         queue.tasks.extend(tasks)
         self._wake.set()
 
+    def reject_if_closing(self) -> None:
+        """已经开始关闭时以 ``ResourceUnavailableError``（``shutting_down``）拒绝新的请求。
+
+        关闭结束时库已记为没有打开，调用方须先做这项检查，关闭之后的请求才不会被当成开库失败。已经交给
+        存储的读写不受影响，由存储等它们结束再释放连接。
+        """
+        if self._closing:
+            raise ResourceUnavailableError(
+                details={"resource": "short_term", "reason": "shutting_down"}
+            )
+
     async def close(self) -> None:
-        """拒绝新的接纳与查询，取消消费者并等它退出，丢弃待办，再把关闭交给存储。"""
+        """拒绝新的接纳、查询与读取，取消消费者并等它退出，丢弃待办，再把关闭交给存储。"""
         self._closing = True
         if self._consumer is not None:
             self._consumer.cancel()
@@ -284,10 +296,7 @@ class ShortTermRuntime:
         )
 
     def _reject_if_unavailable(self) -> None:
-        if self._closing:
-            raise ResourceUnavailableError(
-                details={"resource": "short_term", "reason": "shutting_down"}
-            )
+        self.reject_if_closing()
         if self._consumer is not None and self._consumer.done():
             raise ResourceUnavailableError(
                 details={"resource": "short_term", "reason": "consumer_stopped"}
