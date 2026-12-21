@@ -12,11 +12,11 @@ last_reviewed: 2026-12-20
 
 ## 实施中（`active`）
 
-当前没有。
+- [话题原始交互的阅读](./topic-interaction-reading.md) | Agent 只凭已知话题句柄浏览历史、按轮次或事件核对原文，在没有进展和检索时也能查证工具结果
 
 ## 已成型（`planned`）
 
-- [话题原始交互的阅读](./topic-interaction-reading.md) | Agent 只凭已知话题句柄浏览历史、按轮次或事件核对原文，在没有进展和检索时也能查证工具结果
+当前没有。
 
 ## 未成型（`draft`）
 

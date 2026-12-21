@@ -1,6 +1,6 @@
 ---
 title: 话题原始交互的阅读
-status: planned
+status: active
 owner: patchouli
 scope: topic-interaction-reading
 depends_on: []
@@ -327,3 +327,7 @@ python -m pytest -q tests/integration/mtp/test_read_chain.py tests/integration/m
 **仍有的限制。** 单读事件仍需加载所在整轮。32 轮限制每项目标的取材范围，40,000 字符只限制话题文本，两者都不能保证整批内存占用或模型上下文一定够用。宿主对单次工具结果另有上限：[Claude Code](https://code.claude.com/docs/en/mcp#mcp-output-limits-and-warnings) 对没有声明单独上限的 MCP 工具，文本结果超过 50,000 字符或默认的 25,000 token 时存成文件，对话中只留文件路径。混读的正式记忆全文不计入话题预算，批读可能越过前者，以中文为主的话题文本也可能接近后者，读者这时要再读一次文件。其他宿主的上限未核对。单个事件内部的分页后置，超长结果可能无法完全核对。只有通用命令、没有结构化动词的回流，可能仍含重复材料。验收时把资料未保存、取材失败、按规则省略与读者没有找到分开记录。
 
 **最终收尾。** 按 [文档晋升门禁](../DOCUMENTATION.md#27-开发分支设计稿晋升门禁)处理 `updates`。在 Patchouli 的话题读取机制中说明从概况到原文的完整读法，编译文档说明预算与回声。短期文档分清进展和原文，Workspace 与契约文档只写各自的权限、接口和失败语义。修正项目概览、离线说明与插件示例中关于话题不可读或必定返回进展的描述。复核近期工作，移除已完成计划与索引项，登记归档索引。
+
+## 7. 实施与收尾记录
+
+从 `24d467af` 开始实施，代码与开发线 `ca19fbfc` 相同，全量 mypy 只报第 1 节所说的两处错误。
