@@ -155,7 +155,7 @@ async def SHORT_TERM_READ_ENTRIES(
 
 ### 阶段一：按范围读取短期库
 
-已实现并验证，等待 owner 验收。
+已实现并验证，owner 已验收。
 
 - **交付。** 存储端口、Store 与 SQLite 实现的 `list_entries` 增加 `first_entry`、`last_entry`，范围语义写在端口的说明中。SQLite 在同一次加锁的存储调用中先读末条编号，再取回所选条目，只加载选中的正文。端点为 0 时在访问存储之前以 `ValueError` 拒绝。写作取前文、写入结果核对与两条局部路由不变。
 - **验证。** ruff、black、全量 mypy 通过。PR 快速集（unit 与 integration，排除 live_llm、e2e、slow、real_infra）3941 项通过，9 项失败与起点相同。Store 测试以真实 SQLite 核对：第 3 节表中各种读法在第 4 条写成前后的结果；只有两条时的截取与落空；首末倒置；任一端为 0；重开后单读、片段读与全量读到同一条；另一 Workspace 的同名话题条目更多时，负数端仍按本 Workspace 换算。末条编号查询不分 Workspace、向前数少算一条、只检查首端为 0，这三种改法各会让相应测试失败。e2e 未运行。
