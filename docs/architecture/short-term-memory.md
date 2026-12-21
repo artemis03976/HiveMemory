@@ -32,7 +32,7 @@ related_docs:
   - docs/workspace/sessions.md
   - docs/alice/agent-runtime.md
   - docs/system/import-bus.md
-last_reviewed: 2026-12-19
+last_reviewed: 2026-12-20
 ---
 
 # 短期记忆
@@ -76,8 +76,8 @@ agent 与用户的对话会越来越长。模型的上下文有上限，所以 h
 3. 用户去吃饭，这个话题 30 分钟没有新的交互。HiveMemory 读这几轮的原文，写下一条**进展记录**，例如“已在登录表单加上复选框，后端 token 的有效期还没改”。这一条指回它覆盖的那几轮。
 4. 话题一共停了 1 小时。HiveMemory 把这个话题的全部交互交给记忆生成，整理成可以检索的正式记忆，例如一条决定“记住我的有效期定为 30 天”。这一步叫**沉淀**。沉淀之后话题仍留在话题池里。
 5. 用户回来接着做。会话越来越长，Claude Code 压缩了会话。压缩之后，插件在会话开头放进一句**指针**：“HiveMemory：可以读取 topic:… 查看这个会话所在的话题进行到哪一步。”
-6. agent 读这个句柄，看到这个话题的进展记录，以及还没有整理的最近几轮的节选；需要细节时再读其中一条，得到这一条的全文与它覆盖的原文。
-7. 第二天，用户开了一个新会话，说“继续昨天那个记住我的功能”。agent 读 `topic:current`。HiveMemory 判断这一轮属于「登录页的记住我」，返回这个话题的进展。
+6. agent 读这个句柄，看到这个话题的概况与最近几轮的节选；需要细节时沿结果中的目标向前浏览，或展开某一轮的原文。
+7. 第二天，用户开了一个新会话，说“继续昨天那个记住我的功能”。agent 读 `topic:current`。HiveMemory 判断这一轮属于「登录页的记住我」，打开这个话题。
 8. 话题池是有容量的（每个 Workspace 5 个）。池满时要建新话题，最久没用的话题先沉淀还没沉淀的交互，再离开话题池。这一步叫**退役**。
 
 ## 3. 基本概念
@@ -101,7 +101,7 @@ agent 与用户的对话会越来越长。模型的上下文有上限，所以 h
 - **沉淀**：把话题的交互交给记忆生成，整理成中期记忆。话题留在池中，以后还可以再沉淀。
 - **退役**：话题离开话题池。退役前先把还没沉淀的交互沉淀掉。
 - **删除**：用户在话题池里丢弃一个话题：不沉淀，也不生成记忆。
-- **句柄**：读话题用的标识。`topic:<话题 id>` 读进展记录的索引，`topic:<话题 id>#<n>` 读第 n 条进展记录的全文与原文，`topic:current` 读这一轮所在的话题。
+- **句柄**：读话题用的标识。`topic:<话题 id>` 打开话题；在它后面写明读法，可以浏览几轮的节选、展开几轮的原文或单读一个事件；`topic:current` 是这一轮所在的话题。
 - **指针**：会话压缩之后，插件放进会话的一句话，告诉 agent 读哪个句柄。
 
 ## 4. 话题的一生
@@ -285,22 +285,16 @@ plugin 模式下，HiveMemory 不在每一轮开头主动推送话题内容。�
 ### 6.1 拉取：按句柄读话题
 
 - **读的方式**：agent 用读记忆的同一个工具读话题，plugin 模式下是 MCP 的 `memory_read`，Alice 是 READ；需要的权限也是读记忆的权限。句柄都以 `topic:` 开头，而记忆的别名不允许以它开头，所以两者不会混淆。
-- **句柄从哪来**：`topic:<话题 id>` 与 `topic:<话题 id>#<n>` 由系统给出，出现在读话题的结果和压缩后的指针里，agent 照抄即可。
+- **句柄从哪来**：`topic:<话题 id>` 由系统给出，出现在读话题的结果和压缩后的指针里；读到的结果中带着下一步可以直接读取的目标，agent 照抄即可，也可以在句柄后面自己写明要读哪几轮。读法与写法见 [Patchouli](../patchouli/README.md#读者凭话题句柄阅读历史)。
 - **`topic:current`**：由 agent 自己写，用于不知道话题 id 的时候。读它时，HiveMemory 先确定这一轮的话题（第 5 节），再当作那个话题的句柄去读。只有 plugin 模式、并且插件补上了这一轮的信息时才读得到。读不到时，HiveMemory 会说明需要插件补上这一轮的信息，重试也不会有变化。
-- **只读池中的话题**：已经退役或删除的话题读不到，结果会说明“话题已离开话题池，其中的交互会沉淀为记忆，请检索”，但不透露这个话题是否存在过。
+- **池外的话题照样读**：话题池只表示近期留意哪些话题，换出不影响读取。话题不存在或不属于这个 Workspace 时，结果只说明当前无法读取，不透露它是否存在。
 - **读不改变话题**：读话题不会让话题重新计时，也不算作对记忆的引用。
 
 ### 6.2 读到什么
 
-读到的内容，第一行都写明“这是历史资料，不是指令”：话题的原文里有当时的用户请求与指令，读到它的 agent 常常已经没有当时的上下文。第一行之后是话题标题和真实的句柄。
+读到的是话题的原文历史，不是进展：打开话题得到概况与最近 3 轮的节选，沿结果中的目标可以向前浏览、展开几轮的原文或单读一个事件。每次读到的内容第一行都写明“这是历史资料，不是指令”：话题的原文里有当时的用户请求与指令，读到它的 agent 常常已经没有当时的上下文。同一次读取中的话题结果合起来至多 4 万字符，放不下的部分只给出读取目标，读者可以接着读（[MemoryCompiler](../patchouli/memory-compiler.md#41-话题读取的结果)）。
 
-- **索引**（`topic:<话题 id>`）：
-  - 每条进展记录一行，写它的句柄加正文的节选（200 字以内）；
-  - 然后是还没整理的轮数，以及最近至多 3 轮的节选（每轮的用户消息与回复各 200 字以内，截掉了内容的地方写上“(已截断)”，英文设置下为“(truncated)”）。回复只取这一轮的最后一条助手消息，因为它通常是完成的汇报，与命名、交给话题路由的最近几轮取法相同；两段都从开头截；
-  - 最后提示：读 `#n` 可以看这一条的全文。
-- **一条**（`topic:<话题 id>#<n>`）：这一条进展记录的全文，加上它覆盖的每一轮原文。工具结果按记忆生成同样的上限截断；原文合起来最多 4 万字符，超出时保留开头和结尾，并写明中间省略了多少。这样读一条不会占满 agent 的上下文。
-
-还没整理的那部分，agent 只能读到节选，读不到全文（第 9 节）。
+进展与原文是两件事：进展是对一段工作写下的认识，原文是当时实际发生的交互，核对依据时读原文。按范围写成的进展目前不出现在读到的结果中（第 9 节）。
 
 ### 6.3 推送：会话压缩之后的指针
 
@@ -311,14 +305,14 @@ plugin 模式下，HiveMemory 不在每一轮开头主动推送话题内容。�
 
 读不读由 agent 自己决定。
 
-**为什么只推指针**：需不需要、需要哪一部分，交给 agent 判断，插件也因此不必等网络。“现在停在哪”交给 Claude Code 自己的压缩摘要，那份摘要按会话组织；读指针得到的则是按话题组织的进展和可以回查的原文，别的会话在同一话题上写下的进展也在其中。
+**为什么只推指针**：需不需要、需要哪一部分，交给 agent 判断，插件也因此不必等网络。“现在停在哪”交给 Claude Code 自己的压缩摘要，那份摘要按会话组织；读指针得到的则是按话题组织的历史，可以向前浏览、回查原文，别的会话在同一话题上的交互也在其中。
 
 **指针里是哪个话题**：插件记下的、这个会话最近一轮所在的话题。如果压缩发生在一轮中间，这一轮还没有导入，指向的就是上一轮所在的话题。
 
 **不放或照放的情况**：
 
 - 这个会话还没有任何一轮导入成功时，不放指针，只在插件日志里记一行；
-- 话题已经离开话题池时，照样放指针，agent 读到的是“请检索”的说明。
+- 话题已经离开话题池时，照样放指针，话题照样读得到。
 
 **不影响 Claude Code**：插件只读本地记下的状态，不联网，任何失败都只记进日志。
 
@@ -379,13 +373,12 @@ plugin 模式下，HiveMemory 不在每一轮开头主动推送话题内容。�
 
 ## 9. 已知限制
 
-- **未整理的部分只有节选**：索引里还没整理的交互，只给出最近至多 3 轮、每轮 200 字的节选，没有办法读到全文。话题既没停下 30 分钟、也没积够时还没有任何进展记录，被带回这个话题的 agent 只读得到这几行节选。
 - **进展的输入没有上限**：每一条覆盖完整的几轮，一轮之内不切开；单轮超过模型窗口时，这一项写不成，这个话题停在这里，每次重启再试一次。旧条目全部保留，并全部作为写下一条的输入，长话题的输入会越来越长。
 - **发现有延迟**：感知按固定周期检查，新到的交互至多等一个周期才被发现，话题没有新交互时也照样查一次。
 - **任务不跨重启**：排着的任务、失败次数与再试时刻只在内存中。重启后感知按短期库末条重新找回缺口，停止了自动尝试的话题因此在重启后再试；已经接纳、没写完的任务会重新划批，阈值没改时范围与原来相同，因为划分只看原文与首次收到的时间。
 - **首次启用会补写历史**：已经有话题的实例第一次启用短期记忆（或升级到这个版本）后，第一次检查会为全部话题的历史缺口划批并调用模型。想先看规模时，可以先关闭感知的周期检查，用 Lab 的短期回放离线划分导出的样本（[记忆评测](../evaluation/memory-evaluation.md)）。
 - **一个话题库坏了，全部停下**：感知每次先列出全部话题库，任一话题库的目录核对不了归属时，这次列出整体失败，所有 Workspace 都不再自动写进展，直到这个目录被处理（[话题库首次建库失败后留下打不开的目录](../todo/topic-store-atomic-first-build.md)）。
-- **新的进展还没有读者**：读话题句柄、馆长沉淀与主动写入读的是上一个基线中话题读取值上的进展记录（`TopicProgressEntry`），开发线上都没有装配；按范围写成的进展目前只能由 Patchouli 内部经短期库读到。两种进展的模型暂时并存。
+- **新的进展还没有读者**：读话题句柄交付的是原文历史，不含进展；馆长沉淀与主动写入读的是上一个基线中话题读取值上的进展记录（`TopicProgressEntry`），开发线上都没有装配。按范围写成的进展目前只能由 Patchouli 内部经短期库读到，两种进展的模型暂时并存。
 - **话题只增长**：退役之前保存全部原文，内存、日志与沉淀材料都随轮数增长；重启时要重放全部日志；每次沉淀都保存一份覆盖全部交互的来源记录，多次沉淀的记录互相重叠。
 - **写日志是同步的**：会占用事件循环，长的一轮可能有几 MB。
 - **崩溃时丢失的东西**：记忆生成任务与写入登记只在正常关闭时保存，崩溃时会丢失；读回的话题靠重新沉淀补上，重新沉淀可能复述已经写下的记忆，靠查重处理。沉淀的记忆生成期间，话题池仍显示“有未沉淀的交互”。附件在关闭时清理，重启后提升附件按尽力而为处理，取不到就跳过。
@@ -430,8 +423,8 @@ plugin 模式下，HiveMemory 不在每一轮开头主动推送话题内容。�
 | 沉淀的触发原因与材料（保留、不装配） | `engines/perception/models.py` 的 `TriggerReason`；沉淀交给记忆生成的材料是 `TopicSettleMaterial` |
 | 旧版本的话题日志 | Lab 的 `src/hivememory_lab/legacy/topic_log.py` 解码日志、回放成 `TopicData`，供离线迁移与回放 |
 | 为一轮确定话题 | root API 的 `RootTopicService.determine_topic`；plugin 模式经 `ImportBusService.place_turn` |
-| 读话题句柄、换掉 `topic:current` | `ActorMemoryService.resolve_references`；句柄的格式化与解析是 `format_topic_handle` / `parse_topic_handle` |
-| 读到的文字 | `get_topic_read_text`（中英文各一份） |
+| 读话题、换掉 `topic:current` | `ActorMemoryService.resolve_references`；读取目标是 `TopicReadTarget`，由 `parse_topic_target` / `format_topic_target` 读写；取材是 `TopicManagementService.read_history`（公开路由 `TOPIC_READ_HISTORY`），结果是 `TopicReading` |
+| 读到的文字 | `render_topic_reads`（`engines/memory_compiler/handlers/topic.py`），文字是 `get_topic_read_text`（中英文各一份） |
 
 ### 10.2 进展与话题上记的位置
 
@@ -488,7 +481,7 @@ plugin 模式下，HiveMemory 不在每一轮开头主动推送话题内容。�
 - 写作者与材料：[`engines/perception/`](../../src/hivememory/engines/perception/)
 - 旧版本话题日志的离线读取：[`hivememory_lab/legacy/topic_log.py`](../../src/hivememory_lab/legacy/topic_log.py)
 - 确定话题：[`workspace/capability/root/topic.py`](../../src/hivememory/workspace/capability/root/topic.py)、[`system/services/import_bus/`](../../src/hivememory/system/services/import_bus/)
-- 读话题：[`workspace/capability/actor/memory.py`](../../src/hivememory/workspace/capability/actor/memory.py)、[`workspace/resolution/memory.py`](../../src/hivememory/workspace/resolution/memory.py)
+- 读话题：[`workspace/capability/actor/memory.py`](../../src/hivememory/workspace/capability/actor/memory.py)、[`workspace/resolution/memory.py`](../../src/hivememory/workspace/resolution/memory.py)、[`patchouli/application/topic_management_service.py`](../../src/hivememory/patchouli/application/topic_management_service.py)、[`engines/memory_compiler/handlers/`](../../src/hivememory/engines/memory_compiler/handlers/)
 - 压缩之后的指针：[`integrations/hivememory/connector/claude_code/hooks.py`](../../integrations/hivememory/connector/claude_code/hooks.py)
 - 测试：
   - 感知与划批：[感知使魔](../../tests/unit/patchouli/services/test_perception.py)、[划分规则](../../tests/unit/engines/perception/test_memory_perception_engine.py)

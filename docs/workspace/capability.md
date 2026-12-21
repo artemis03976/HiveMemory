@@ -17,7 +17,7 @@ related_docs:
   - docs/workspace/execution-threads.md
   - docs/workspace/read-view-and-write-intents.md
   - docs/system/attachments.md
-last_reviewed: 2026-12-16
+last_reviewed: 2026-12-20
 ---
 
 # 能力层
@@ -46,14 +46,14 @@ last_reviewed: 2026-12-16
 
 | operation | MTP 动词 | 请求 | actor API 方法 | 说明 |
 |:---|:---|:---|:---|:---|
-| `memory.read` | READ（CALL 的 `context_refs` 也以此请求逐项解析） | `ResolveReferencesRequest` | `ActorMemoryService.resolve_references` | 交付正式原子时记录引用；也解析话题句柄，读话题不记录引用；请求级提交给出确定话题的回调时，`topic:current` 在授权之后为这一轮确定话题再读（[短期记忆](../architecture/short-term-memory.md#61-拉取按句柄读话题)） |
+| `memory.read` | READ（CALL 的 `context_refs` 也以此请求逐项解析） | `ResolveReferencesRequest` | `ActorMemoryService.resolve_references` | 交付正式原子时记录引用；也解析话题读取目标，读话题不记录引用；请求级提交给出确定话题的回调时，`topic:current` 在授权之后为这一轮确定话题再读（[读话题历史](../patchouli/README.md#读者凭话题句柄阅读历史)） |
 | `memory.search` | SEARCH | `RetrieveRequest` | `ActorMemoryService.retrieve` | 结果预热原子缓存；为交付的记忆记录检索命中（第 7 节），不记录引用 |
-| `memory.run` | RUN 的记忆目标 | `ResolveRunTargetRequest` | `ActorMemoryService.resolve_run_target` | 交付中立解析结果，不记录引用：解析到的记忆一律被 Actor 的工具运行时以不可运行拒绝；`sys_*` 系统工具在 Alice 本地执行，不经能力层 |
+| `memory.run` | RUN 的记忆目标 | `ResolveRunTargetRequest` | `ActorMemoryService.resolve_run_target` | 交付中立解析结果，不记录引用：解析到的记忆一律被 Actor 的工具运行时以不可运行拒绝；话题目标在授权之后识别，不读话题，只交回不带话题的 `topic` 结果；`sys_*` 系统工具在 Alice 本地执行，不经能力层 |
 | `memory.write` | WRITE | `SubmitWriteIntentRequest` | `ActorMemoryService.submit_write_intent` | ACK 表示已登记并被生成队列接纳 |
-| `memory.update` | UPDATE | `SubmitUpdateIntentRequest` | `ActorMemoryService.submit_update_intent` | 基础原子按正式原子 policy 验证；不记录引用 |
+| `memory.update` | UPDATE | `SubmitUpdateIntentRequest` | `ActorMemoryService.submit_update_intent` | 基础原子按正式原子 policy 验证；话题不能作为基础，授权之后识别、按基础不存在拒绝，不读话题、不确定话题；不记录引用 |
 | `agent.call` | CALL（只有 Alice 使用） | `DeriveCallThreadRequest` | `ActorAgentService.resolve_call_target` | 授权后解析 CALL 目标 Profile，只交回图纸；子线程由操作入口在同一次提交内交给线程表派生（[执行线程](./execution-threads.md#6-call-派生与子线程)）；内置 Profile 同样授权 |
 
-开发线上的版本不装配中期记忆与记忆生成（[Patchouli](../patchouli/README.md)）：授权照常进行，检索、读取正式记忆与话题句柄、写入与更新在交给 Patchouli 时报错；存储健康固定回答不可用，提示词的离线提示让 Agent 不发出这些操作。
+开发线上的版本不装配中期记忆与记忆生成（[Patchouli](../patchouli/README.md)）：授权照常进行，读取话题照常，检索、读取正式记忆、写入与更新在交给 Patchouli 时报错；存储健康固定回答不可用，提示词的离线提示让 Agent 不发出这些操作，并说明已知的话题仍可以读取。
 
 RUN 不要求 READ，WRITE 不授予 UPDATE；只持有 `agent.call` 的 actor 能创建子帧，但没有 `memory.read` 时 `context_refs` 解析失败并被跳过，共享上下文中不出现这些记忆。子帧的操作按被调用方自己的白名单授权，与调用方是否持有对应操作无关。Alice 把线程描述中的操作快照翻译为 MTP 动词（RUN 始终可用），只用于提示词与 frame 执行策略，见 [MTP 契约](../contracts/mtp.md#4-权限)第 4 节。写入意图的登记、派发与回读见[读取视图与写入意图](./read-view-and-write-intents.md)。
 

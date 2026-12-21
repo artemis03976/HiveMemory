@@ -30,7 +30,7 @@ related_docs:
   - docs/workspace/authentication.md
   - docs/workspace/read-view-and-write-intents.md
   - docs/system/import-bus.md
-last_reviewed: 2026-12-16
+last_reviewed: 2026-12-20
 ---
 
 # MCP 记忆访问
@@ -73,28 +73,27 @@ plugin 模式下，外部 harness 的任务对 HiveMemory 不可见，没有任�
 | 工具 | 参数 | 归一为 | 授权 | 结果 |
 |:---|:---|:---|:---|:---|
 | `memory_search` | `query`：非空字符串 | `RetrieveRequest(semantic_query=query)` | `memory.search` | 检索上下文信封，每条含 alias、存档时间（记忆的更新时间）与置信度；没有结果时返回“没有检索到相关记忆。”（英文为“No relevant memories found.”），不算错误。为交付的记忆记录检索命中 |
-| `memory_read` | `aliases`：非空的 alias 列表，可以混有话题句柄与 `topic:current`；`turn` 可选 | `ResolveReferencesRequest(aliases)` | `memory.read` | 按请求顺序逐项交付：记忆交付全文，话题句柄交付话题的进展记录索引或一条的全文与原文（第 3.1 节）；未解析的 alias 以“未找到以下 alias：…”列在末尾；全部未解析时返回 `workspace.resource.not_found` 错误，其中有 `topic:current` 时返回 `request.turn_required`（第 3.1 节）。交付正式原子时记录 `workspace.reference_read` 引用，读话题不记录 |
+| `memory_read` | `aliases`：非空的 alias 列表，可以混有话题读取目标与 `topic:current`；`turn` 可选 | `ResolveReferencesRequest(aliases)` | `memory.read` | 按请求顺序交付：记忆交付全文，话题读取目标交付话题的节选、原文或单个事件（第 3.1 节）；未解析的 alias 以“未找到以下 alias：…”列在末尾，话题目标的纠错提示随后；全部未解析时返回 `workspace.resource.not_found` 错误，其中有 `topic:current` 时返回 `request.turn_required`（第 3.1 节）。交付正式原子时记录 `workspace.reference_read` 引用，读话题不记录 |
 | `memory_write` | `content`：非空字符串；`title`、`reason` 可选，`title` 由正式记忆沿用（[生成](../patchouli/generation.md#32-mode-b主动-write)第 3.2 节）；`turn` | `SubmitWriteIntentRequest(WriteFocus(content, title, reason))` | `memory.write` | pending alias（`draft_` 开头），写明意图已登记并被生成队列接纳、正式记忆尚未保存，可以用 `memory_read` 读取 |
 | `memory_update` | `alias`：要修正的正式记忆；`instruction`：非空字符串；`content` 可选；`turn` | `SubmitUpdateIntentRequest(base_alias=alias, instruction, content)` | `memory.update` | pending alias（`rev_` 开头），说明同上 |
 
 - **参数**：检索不开放条数、过滤与关键词，使用默认条数。参数名 `query` 与生成视图读取 SEARCH 查询的参数名（`tool_args["query"]`）一致；`aliases`、`alias` 由连接器移为 READ、UPDATE 的作用对象，回声标记（第 6 节）因此得到带查询或 alias 的一行摘要。
 - **轮次信息 `turn`**：写入、更新与读取带一个可选参数 `turn`，类型即 Import Bus 的在途轮次模型（`source`、`external_conversation_id`、`external_turn_id`、`user_message`、`recent_turns`，校验规则与导入请求的同名字段相同）。它由连接器在调用前填写（第 6 节）：写入与更新总是填写，读取只在读 `topic:current` 时填写；参数说明写明不要由模型自行填写。SDK 的工具参数模型会丢弃输入 schema 之外的键，因此它声明在 schema 中，而不是作为隐藏参数。操作请求只携带操作参数，不携带 `turn` 或话题。
-- **编译**：检索结果与 Alice 的 MTP SEARCH 使用同一检索上下文信封与配置的检索策略，但关闭信封的头尾（编译选项 `include_header_footer=False`）：头尾是提示词中预检索上下文的引导，不适用于工具结果。读取以 `READ_RESULT` 目标逐项编译，哪些解析结果可以交付与 MTP READ 共用 `engines.memory_compiler.readable_source`；`memory_read` 用于取得检索结果中摘要之外的全文，`READ_RESULT` 交付正式原子的全文。编译文本中指引下一步操作的句子只写能力，不写任何协议的指令或工具名（[记忆编译](../patchouli/memory-compiler.md)）。
+- **编译**：检索结果与 Alice 的 MTP SEARCH 使用同一检索上下文信封与配置的检索策略，但关闭信封的头尾（编译选项 `include_header_footer=False`）：头尾是提示词中预检索上下文的引导，不适用于工具结果。读取与 MTP READ 经同一个 `engines.memory_compiler.compile_read_results` 按请求顺序编译，可读性由 `readable_source` 判断，同一次读取中的话题结果共用篇幅；`memory_read` 用于取得检索结果中摘要之外的全文，`READ_RESULT` 交付正式原子的全文。编译文本中指引下一步操作的句子只写能力，不写任何协议的指令或工具名（[记忆编译](../patchouli/memory-compiler.md)）。
 - **在途句柄**：写入与更新返回的 pending alias 经 `memory_read` 回读时，交付登记中的状态；生成链结算后，读取重定向到正式记忆（[读取视图与写入意图](../workspace/read-view-and-write-intents.md)）。句柄跨正常重启保留，自写入起保留 7 天（默认）；之后读取交付“句柄不存在或已过期”的说明，不列入未解析的 alias。UPDATE 的基础在排队期间被修改时句柄失败，读取时说明需要重新读取后再更新。
-- **说明文字**：工具说明与 MCP 服务说明（instructions）写明何时检索（回答涉及项目历史、此前的决定或用户偏好的问题之前）、结果是带日期的历史证据（引用前先核实）、仓库中的代码与文档以及 harness 自己的指令与记忆文件优先于检索结果、检索得到的 alias 可以用 `memory_read` 读取全文，`memory_read` 也读 `topic:current`（这个会话这一轮所在的话题）与 `topic:` 开头的话题句柄（来自读到的索引或系统注入的指针）；何时写入（用户要求记住的事、做出的决定及理由、验证过的结论、偏好与经验，在成立时写入，一次写一件事，只写结果、不把对话或工作的过程复述成记忆）与更新（已有记忆过时或有误，以检索得到的正式 alias 为对象，不能是 `draft_`、`rev_` 句柄）；以及写入与更新返回的是句柄。写入的判据不区分以聊天为主还是长时间执行任务：同一个会话两种情形都可能出现，服务对所有调用方给出同一份说明。主动写入与被动提取写出相似的内容由生成处理（[生成](../patchouli/generation.md#42-本话题生成的记忆)第 4.2 节），说明文字因此不以对话会归档作为少写的理由，也不要求 agent 为避免重复而少写。
+- **说明文字**：工具说明与 MCP 服务说明（instructions）写明何时检索（回答涉及项目历史、此前的决定或用户偏好的问题之前）、结果是带日期的历史证据（引用前先核实）、仓库中的代码与文档以及 harness 自己的指令与记忆文件优先于检索结果、检索得到的 alias 可以用 `memory_read` 读取全文，`memory_read` 也读 `topic:current`（这个会话这一轮所在的话题）与 `topic:` 开头的话题读取目标（打开、浏览节选、展开原文与单读事件，句柄来自读到的结果或系统注入的指针）；何时写入（用户要求记住的事、做出的决定及理由、验证过的结论、偏好与经验，在成立时写入，一次写一件事，只写结果、不把对话或工作的过程复述成记忆）与更新（已有记忆过时或有误，以检索得到的正式 alias 为对象，不能是 `draft_`、`rev_` 句柄）；以及写入与更新返回的是句柄。写入的判据不区分以聊天为主还是长时间执行任务：同一个会话两种情形都可能出现，服务对所有调用方给出同一份说明。主动写入与被动提取写出相似的内容由生成处理（[生成](../patchouli/generation.md#42-本话题生成的记忆)第 4.2 节），说明文字因此不以对话会归档作为少写的理由，也不要求 agent 为避免重复而少写。
 - **语言**：服务说明、工具与参数描述和结果文本按 HiveMemory 的语言设置给出中文或英文，两份含义一致；工具名、参数名与 `draft_`/`rev_` 前缀不变（[全局 i18n](../system/i18n.md)）。改语言要重启后端，连接中的客户端重新取得说明后才看到新的文字。
 - **标注**：检索与读取标注为只读（MCP 的 `readOnlyHint`），检索会记录命中、读取会记录引用，但都不改变记忆内容；写入不是只读、也不破坏已有内容（`destructiveHint=false`）；更新改写一条已有记忆的当前版本，标注为破坏性。
 
 ### 3.1 读话题句柄
 
-`memory_read` 的 `aliases` 中以 `topic:` 开头的是话题句柄：`topic:<话题 id>` 读话题的进展记录索引，`topic:<话题 id>#<n>` 读第 n 条的全文与它覆盖的原文。解析、授权与可见性和 MTP 的 READ 相同，见[短期记忆](../architecture/short-term-memory.md#61-拉取按句柄读话题)第 6.1 节；渲染见[短期记忆](../architecture/short-term-memory.md#62-读到什么)第 6.2 节。MCP 一侧的约定：
+`memory_read` 的 `aliases` 中以 `topic:` 开头的是话题读取目标：`topic:<话题 id>` 打开话题，`#browse:<首轮>-<末轮>` 浏览节选，`#raw:<首轮>-<末轮>` 展开原文，`#raw:<轮号>:e<事件序号>` 单读一个事件。目标的写法、授权、取材与渲染和 MTP 的 READ 相同，见 [Patchouli](../patchouli/README.md#读者凭话题句柄阅读历史)。MCP 一侧的约定：
 
-- 话题已离开话题池（退役或删除）时，读取交付过期说明，提示需要时检索已经沉淀的记忆；它是正常的工具结果，不列入未解析的 alias，也不是 `isError`；
-- 不合语法的句柄与超出进展记录的条目序号算未解析，规则与找不到的 alias 相同；
-- 条目原文中的外部工具结果按 `patchouli.generation.transcript.max_result_chars` 截断，与记忆生成的材料相同；
-- `topic:<话题 id>` 与 `#<n>` 只由系统签发：读到的索引中每一条都带着自己的句柄，Claude Code 插件在会话压缩之后注入的指针带着话题的句柄（第 6 节）；
-- `topic:current` 由 agent 写出，读这个会话这一轮所在的话题：带着轮次信息时，入口交出确定话题的回调，actor API 在授权之后为这一轮确定话题（第 4 节），换成真实句柄读出索引；确定话题失败时整次读取失败，错误与写入相同（第 5 节）。读当前话题与写入一样可能为这一轮建立新话题、在池满时触发最久没用的话题退役，这一轮之后的写入与回流沿用它；第一次读要等一次话题路由，这一轮已经写入过时直接沿用；
-- 没有轮次信息时 `topic:current` 未解析（例如插件更新之前的连接器）：未解析的 alias 一行之后再加一句说明，它需要 HiveMemory 插件补上这一轮的信息、重试不会改变结果；全部未解析且其中有 `topic:current` 时，以 `request.turn_required` 拒绝，而不是资源不存在：资源不存在的投影只有固定说明，放不下这句提示。不支持 `topic:current#n`，它按不合语法的句柄未解析。
+- 话题读不到（不存在或不属于本 Workspace）时，读取交付“当前无法读取这个话题”的说明；它是正常的工具结果，不列入未解析的 alias，也不是 `isError`。话题池外的话题照常读得到；
+- 写法错误、旧的进展条目句柄 `topic:<话题 id>#<n>`、轮次或事件不在话题中都算未解析：在“未找到以下 alias：…”一行之后，每个这样的目标各加一句纠错提示，写明原因与正确写法；全部未解析时错误仍是 `workspace.resource.not_found`，纠错提示放进错误的 `issues`，每项的 `loc` 是 `["aliases", 请求中的位置]`，`type` 是 `topic_target`，`message` 是提示；
+- 读取目标只由系统签发或由读者按写法写出：读到的结果中带着下一步可以直接读取的目标，Claude Code 插件在会话压缩之后注入的指针带着话题的句柄（第 6 节）；
+- `topic:current` 由 agent 写出，读这个会话这一轮所在的话题：带着轮次信息时，入口交出确定话题的回调，actor API 在授权之后为这一轮确定话题（第 4 节），换成真实句柄打开这个话题；确定话题失败时整次读取失败，错误与写入相同（第 5 节）。读当前话题与写入一样可能为这一轮建立新话题、在池满时触发最久没用的话题退役，这一轮之后的写入与回流沿用它；第一次读要等一次话题路由，这一轮已经写入过时直接沿用；
+- 没有轮次信息时 `topic:current` 未解析（例如插件更新之前的连接器）：未解析的 alias 一行之后再加一句说明，它需要 HiveMemory 插件补上这一轮的信息、重试不会改变结果；全部未解析且其中有 `topic:current` 时，以 `request.turn_required` 拒绝，而不是资源不存在：资源不存在的投影只有固定说明，放不下这句提示。`topic:current` 不能附加读法，带后缀时按写法错误未解析。
 
 ## 4. 确定话题、操作入口与授权
 
@@ -119,7 +118,7 @@ MCP 入口复用 HTTP 出口的 `project_error` 投影，不另建映射；投�
 | 认证失败 | `AdmissionDeniedError`：`unknown_principal`、`adapter_mismatch`、`invalid_credential`、`actor_not_allowed_for_principal`、`system_actor_not_allowed`、`actor_not_owner`、`actor_not_admitted` | `workspace.admission_denied`，带 reason |
 | 认证网关已关闭（系统停止中） | `AdmissionDeniedError`：`authentication_gateway_closed` | `workspace.admission_denied`，说明“认证服务已关闭” |
 | 缺少操作许可 | `OperationDeniedError`：`operation_not_allowed` | `workspace.operation_denied`，带 reason |
-| 读取的 alias 全部未解析（其中没有 `topic:current`）；更新的基础 alias 不存在或不可见 | `ResourceNotFoundError` | `workspace.resource.not_found` |
+| 读取的 alias 全部未解析（其中没有 `topic:current`）；更新的基础 alias 不存在或不可见，或是话题目标 | `ResourceNotFoundError` | `workspace.resource.not_found`；读取中有话题目标时另带 `issues`（第 3.1 节） |
 | 更新的基础仍是在途句柄 | `PendingUpdateNotAllowedError` | `workspace.memory.intent.pending_update_not_allowed`（409） |
 | 生成队列拒绝接纳 | `IntentDispatchRejectedError`，句柄已标记 FAILED | `workspace.memory.intent.dispatch_rejected`（503） |
 | 派发结果未知（以同一意图重试后仍然不明） | `IntentDispatchUnknownError`，句柄保留 MATERIALIZING | `workspace.memory.intent.dispatch_unknown`（500） |
@@ -184,7 +183,7 @@ Claude Code 改变命名规则时识别会静默失效，回声恢复，表现�
 - pi 的记忆工具不对 codemode 开放，由 codemode 编排的任务不能在脚本中访问记忆。
 - 后台运行的子代理在用户发出下一条消息之后才写入时，写入落在那时的当前一轮，而不是启动它的那一轮：hook 输入只给出会话当时的当前一轮。dsh 的子 Agent 同样落在顶层会话那时最近的一轮。
 - 一轮中第一次写入或读 `topic:current` 要等一次 Gateway 路由，写入还要等生成队列接纳；同一外部会话正在导入上一轮时，还要等那次导入结束。
-- 话题句柄只读得到话题池中的话题：话题退役之后、日志删除之前（最后一次沉淀完成之前）同样按已过期交付。压缩之后注入的指针只保证交到模型手里，不保证模型会去读它；agent 也不一定按 skill 在回到之前的工作时读 `topic:current`。
+- 话题的读取结果至多 4 万字符，混读的正式记忆全文另计；Claude Code 对没有声明单独上限的工具，文本结果超过 5 万字符或缺省的 2.5 万 token 时存成文件、对话中只留路径（[Patchouli](../patchouli/README.md#读者凭话题句柄阅读历史)）。压缩之后注入的指针只保证交到模型手里，不保证模型会去读它；agent 也不一定按 skill 在回到之前的工作时读 `topic:current`。
 - 写入经过查重：与已有记忆相似时，内容先保存为一条新记忆，之后由合并任务并入已有记忆，`memory_write` 返回的句柄随之改指到保留的记忆；合并完成之前读取句柄得到新建的那条（[记忆生成](../patchouli/generation.md#41-合并任务)）。改指事件丢失时句柄指向已删除的记忆，读不到正式目标。
 
 ## 9. 代码与测试入口
@@ -192,4 +191,4 @@ Claude Code 改变命名规则时识别会静默失效，回声恢复，表现�
 - 入口包：`src/hivememory/mcp_server/server.py`（服务、工具、错误投影与日志）；接入：`src/hivememory/server/app.py`（路由与 lifespan）；声明解析：`src/hivememory/server/deps.py`；错误投影：`src/hivememory/server/error_handlers.py`。
 - 操作入口：`src/hivememory/workspace/capability/operations.py`；确定话题：`src/hivememory/system/application/import_bus_service.py` 与 `src/hivememory/system/services/import_bus/ingestor.py`；编译：`src/hivememory/engines/memory_compiler/`。
 - 插件声明：`integrations/hivememory/.mcp.json`、`integrations/hivememory/hooks/hooks.json`；轮次信息：`integrations/hivememory/connector/claude_code/hooks.py`；回声标记：`integrations/hivememory/connector/claude_code/reader.py`；Codex 的声明：`integrations/hivememory/codex.mcp.json`、`integrations/hivememory/hooks/codex.json`，轮次信息与回声标记：`integrations/hivememory/connector/codex/`；dsh 插件的工具注册与轮次信息：`integrations/hivememory/node/dsh/tools.js`，回声标记：`integrations/hivememory/node/dsh/turns.js`、`integrations/hivememory/node/core/memory-tools.js`；pi 扩展的工具注册：`integrations/hivememory/node/pi/tools.js`，轮次信息与回声标记：`integrations/hivememory/node/pi/turns.js`、`integrations/hivememory/node/core/memory-tools.js`。
-- 测试：`tests/unit/mcp_server/`（身份取自请求头、一次调用认证一次、写入与更新以确定话题的回调提交、读取带轮次信息时交出回调与不带时不交、缺少轮次信息与确定话题失败、`topic:current` 未解析时的说明与全部未解析时的错误、错误投影、结果编译、不提供订阅）；`tests/integration/system/test_mcp_memory_access.py`（真实认证授权与操作入口下的检索、读取、拒绝，每次工具调用认证一次、写入时确定话题由系统认证执行，被拒的写入与未获准的 `topic:current` 读取不确定话题，以及写入后读到在途句柄、结算后重定向、回流落在写入派发的话题；读 `topic:current` 读出这一轮所在话题的索引、回流沿用这个话题；一次读取混读话题的索引、条目与记忆，只有记忆记录引用）；`tests/integration/workspace/test_operation_requests.py`（请求级写入与更新、回调与请求类型不符时的拒绝、更新在基础冷读之后与登记之前确定话题、请求级读取 `topic:current` 在读取之前确定话题、被拒的请求不确定话题）；`tests/unit/server/routers/test_app_lifespan.py`（`/mcp` 路由与会话管理器接线）；`tests/unit/architecture/test_access_boundaries.py`（调用面守护）；`tests/unit/connectors/`（Claude Code 与 Codex 的 `PreToolUse` 轮次信息，读取只在读 `topic:current` 时补上，回声标记与清单一致性，Claude Code 压缩之后的 `SessionStart` 只注入指针、不发网络请求，dsh 插件、pi 扩展与本 server 的工具名、参数一致）；`integrations/hivememory/node/test/`（dsh 插件与 pi 扩展的工具注册、写入与读当前话题的轮次信息与回声标记，`npm test`）。
+- 测试：`tests/unit/mcp_server/`（身份取自请求头、一次调用认证一次、写入与更新以确定话题的回调提交、读取带轮次信息时交出回调与不带时不交、缺少轮次信息与确定话题失败、`topic:current` 未解析时的说明与全部未解析时的错误、话题目标的纠错提示与 `issues`、错误投影、结果编译、不提供订阅）；`tests/integration/system/test_mcp_memory_access.py`（真实认证授权与操作入口下的检索、读取、拒绝，每次工具调用认证一次、写入时确定话题由系统认证执行，被拒的写入与未获准的 `topic:current` 读取不确定话题，以及写入后读到在途句柄、结算后重定向、回流落在写入派发的话题；读 `topic:current` 打开这一轮所在的话题、回流沿用这个话题；一次读取混读话题与记忆，只有记忆记录引用）；`tests/integration/workspace/test_operation_requests.py`（请求级写入与更新、回调与请求类型不符时的拒绝、更新在基础冷读之后与登记之前确定话题、请求级读取 `topic:current` 在读取之前确定话题、被拒的请求不确定话题）；`tests/unit/server/routers/test_app_lifespan.py`（`/mcp` 路由与会话管理器接线）；`tests/unit/architecture/test_access_boundaries.py`（调用面守护）；`tests/unit/connectors/`（Claude Code 与 Codex 的 `PreToolUse` 轮次信息，读取只在读 `topic:current` 时补上，回声标记与清单一致性，Claude Code 压缩之后的 `SessionStart` 只注入指针、不发网络请求，dsh 插件、pi 扩展与本 server 的工具名、参数一致）；`integrations/hivememory/node/test/`（dsh 插件与 pi 扩展的工具注册、写入与读当前话题的轮次信息与回声标记，`npm test`）。

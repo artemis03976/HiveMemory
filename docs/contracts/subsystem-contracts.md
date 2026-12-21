@@ -18,7 +18,7 @@ related_contracts:
 related_docs:
   - docs/workspace/README.md
   - docs/system/import-bus.md
-last_reviewed: 2026-12-16
+last_reviewed: 2026-12-20
 ---
 
 # 子系统公共契约
@@ -320,9 +320,9 @@ Alice 不注册执行总线路由，组合根构造 AliceSystem 时不传全局�
 
 | 请求 | MTP 动词 | 参数 | 结果 `R` | actor 操作 |
 |:---|:---|:---|:---|:---|
-| `ResolveReferencesRequest` | READ（含 CALL 的 `context_refs`） | `aliases: tuple[str, ...]`，可以混有话题句柄 | `list[ReferenceResolution]`（话题句柄读到话题时 kind 为 `topic`） | `memory.read` |
+| `ResolveReferencesRequest` | READ（含 CALL 的 `context_refs`，话题目标在提交之前跳过） | `aliases: tuple[str, ...]`，可以混有话题读取目标 | `list[ReferenceResolution]`（读到话题时 kind 为 `topic`，`topic` 是 `TopicReading`） | `memory.read` |
 | `RetrieveRequest` | SEARCH | `semantic_query`、`keywords=()`、`filters=None`；条数由 `retrieval.retriever.top_k` 决定 | `list[MemoryAtom]` | `memory.search` |
-| `ResolveRunTargetRequest` | RUN 的记忆目标（解析后一律以不可运行拒绝） | `alias: str` | `ReferenceResolution` | `memory.run` |
+| `ResolveRunTargetRequest` | RUN 的记忆目标（解析后一律以不可运行拒绝） | `alias: str` | `ReferenceResolution`（话题目标不读话题，kind 为 `topic`、`topic` 为空） | `memory.run` |
 | `SubmitWriteIntentRequest` | WRITE | `focus: WriteFocus` | `PendingAtom` | `memory.write` |
 | `SubmitUpdateIntentRequest` | UPDATE | `base_alias`、`instruction`、`content=None` | `PendingAtom` | `memory.update` |
 | `DeriveCallThreadRequest`（不是 `OperationRequest`） | CALL（只有 Alice 使用） | `agent_alias=None` | 经 `derive_child_thread` 得到子线程的 `ExecutionThread`：线程描述（目标 `AgentProfile`、被调用方的操作快照与标签）与子线程的句柄，只交付 CPU 驱动 | `agent.call`（内置同样需要） |

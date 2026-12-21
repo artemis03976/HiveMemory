@@ -15,7 +15,7 @@ related_contracts:
   - docs/contracts/routes-and-events.md
 related_docs:
   - docs/workspace/README.md
-last_reviewed: 2026-12-01
+last_reviewed: 2026-12-20
 ---
 
 # Memory Tool Protocol (MTP)
@@ -37,7 +37,7 @@ MTP 是 Alice Agent 在生成循环中调用记忆、系统工具和子 Agent �
 - 左右定界符：`⟪` / `⟫`；
 - 分隔符：`|`，仅前两个用于分段，ARGS 内的 `|` 保留为内容；
 - VERB 不区分输入大小写，解析后规范化为大写；
-- TARGET 支持 `*` / `global`、单 alias、`[alias1, alias2]`；列表项可以含 `:`、`#` 与 `-`，因此也可以列出话题句柄（`topic:<id>`、`topic:<id>#<n>`）；
+- TARGET 支持 `*` / `global`、单 alias、`[alias1, alias2]`；列表项可以含 `:`、`#` 与 `-`，因此也可以列出话题读取目标（`topic:<id>`、`topic:<id>#browse:21-25`、`topic:<id>#raw:24:e7` 等）；
 - ARGS 支持 `key="value"`、可多行的 ``key=`raw content` `` 和 `key=["a", "b"]`；
 - LLM stop sequence 是右定界符；`complete_and_parse` 可以补齐被 stop 截断的右定界符；
 - parser 只解析文本中出现的第一条完整 MTP 指令。
@@ -96,7 +96,7 @@ SEARCH 返回可继续消费的检索上下文，而不是把“没有找到”�
 - 全部 alias 未命中时返回 error；
 - 部分未命中时返回已解析内容，并把缺失 alias 放入 warnings；
 - 提交 `ResolveReferencesRequest`；workspace 对交付的正式 atom 与可读 redirect 目标自动记录 `workspace.reference_read` citation，同次请求按正式 UUID 去重，缓存命中同样计数；
-- TARGET 也可以是话题句柄，可以与记忆 alias 混在一个列表里：`topic:<id>` 读话题的进展记录索引，`topic:<id>#<n>` 读第 n 条的全文与它覆盖的原文；话题已离开话题池时交付过期说明，不合语法或条目越界按未命中处理；`topic:current` 同样按未命中处理：线程提交的读取不带确定话题的回调，不为这一轮确定话题；读话题不记录 citation（[短期记忆](../architecture/short-term-memory.md#61-拉取按句柄读话题)第 6.1 节）。条目原文中的外部工具结果按缺省的截断上限截断：Alice 的装配不持有生成材料的截断配置。
+- TARGET 也可以是话题读取目标，可以与记忆 alias 混在一个列表里：`topic:<id>` 打开话题，`#browse:<首轮>-<末轮>` 浏览节选，`#raw:<首轮>-<末轮>` 展开原文，`#raw:<轮号>:e<事件序号>` 单读一个事件（[读话题历史](../patchouli/README.md#读者凭话题句柄阅读历史)）。话题读不到时交付“当前无法读取”的说明；写法错误、旧的进展条目句柄、轮次或事件不在话题中按未命中处理，warning 带上纠错提示（`mtp.read.topic_target_unread`），全部未命中时提示写进 `mtp.read.alias_not_found` 的列表。`topic:current` 同样按未命中处理：线程提交的读取不带确定话题的回调，不为这一轮确定话题，提示改用已知的具体句柄。读话题不记录 citation；同一次 READ 中的话题结果共用篇幅，与 MCP 的 `memory_read` 经同一个编译函数交付。
 
 alias 是运行期稳定称呼，不等于永久 UUID。它让模型使用可读、短小的引用，又允许 Runtime 把同一名称解析为正式 atom、尚未结算的 PendingAtom 或修订后的 redirect。redirect 保留旧称呼的可追踪性，但通过 warning 提醒 Agent 目标已经演化；terminal 状态则防止一个失败或过期意图继续伪装成有效记忆。
 
@@ -113,7 +113,7 @@ READ 列表是协议中显式支持的批量读取，而不是多命令特例。
 1. `sys_*` 工具走 syscall 注册表中注册的 syscall；未注册的 `sys_*` alias 直接返回 `mtp.alias.not_found`，不转为记忆解析；
 2. 其他 alias 经 PendingAtom/正式记忆解析；解析到的记忆一律不可运行。
 
-系统工具不设 Agent 权限，所有已注册的 `sys_*` 对所有 Agent 可用，在 Alice 本地执行、不提交操作请求。记忆目标仍通过 `ResolveRunTargetRequest` 读取，要求 actor 操作 `memory.run`（不要求 `memory.read`），没有 `memory.run` 时由 actor API 拒绝；pending 和 terminal alias 照旧给出各自的提示。解析到的记忆，包括 redirect 指向的正式记忆，都以 `mtp.argument.invalid`（`mtp.run.memory_not_runnable`）拒绝：提示写明当前不支持运行记忆、RUN 只执行系统工具，需要执行其中的代码时用 READ 取得后自行运行。拒绝不构成一次使用，不记录 citation；系统 syscall 不读取正式原子，同样不计数。话题句柄解析到话题时同样拒绝，以 `mtp.argument.invalid`（`mtp.run.topic_not_runnable`）提示话题只能 READ。
+系统工具不设 Agent 权限，所有已注册的 `sys_*` 对所有 Agent 可用，在 Alice 本地执行、不提交操作请求。记忆目标仍通过 `ResolveRunTargetRequest` 读取，要求 actor 操作 `memory.run`（不要求 `memory.read`），没有 `memory.run` 时由 actor API 拒绝；pending 和 terminal alias 照旧给出各自的提示。解析到的记忆，包括 redirect 指向的正式记忆，都以 `mtp.argument.invalid`（`mtp.run.memory_not_runnable`）拒绝：提示写明当前不支持运行记忆、RUN 只执行系统工具，需要执行其中的代码时用 READ 取得后自行运行。拒绝不构成一次使用，不记录 citation；系统 syscall 不读取正式原子，同样不计数。话题目标同样拒绝，以 `mtp.argument.invalid`（`mtp.run.topic_not_runnable`）提示话题只能 READ：actor API 在授权之后识别话题目标，不读话题，只交回不带话题的结果。
 
 不运行记忆的理由：能否运行是某一份内容相对某个环境的性质，不是类型的，而记忆上没有这项判定；生成链写下的是知识，不产出可执行物，以前按类型放行的代码记忆基本运行不了。六项 actor 操作与 MTP 动词的对应、`memory.run` 的访问登记都保留，可运行的判定出现时只需放开这一处拒绝。
 
