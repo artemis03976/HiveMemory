@@ -15,7 +15,7 @@ related_contracts:
   - docs/architecture/boundaries.md
 related_docs:
   - docs/workspace/README.md
-last_reviewed: 2026-12-16
+last_reviewed: 2026-12-21
 ---
 
 # Gateway 话题与查询分析
@@ -29,7 +29,7 @@ Gateway 的分析层要回答两个不同的问题：这条消息属于哪段对
 ```text
 raw message + IdentityScope
   -> L1 entry interception
-  -> candidate TopicSnapshot list
+  -> candidate TopicListItem list
   -> Topic Router
   -> simple chat defaults（简单寒暄与 PASSIVE_MEMORY）
      或 selected TopicRecentInteractions（已有话题时）+ UserQueryAnalysisResolver
@@ -42,10 +42,10 @@ L1 只做确定性快速判断。系统命令属于[命令文档](./commands.md)
 
 Gateway 不拥有话题数据。`GlobalBusGatewayContextProvider` 通过 Patchouli 公共 route 分两次读取：
 
-1. `prepare_candidate_topics()` 获取不可变 `TopicSnapshot` tuple，用于候选菜单和路由：候选只有 Patchouli 话题池中的话题，每个话题至多带最后一轮的节选，不读其他历史；
+1. `prepare_candidate_topics()` 获取不可变 `TopicListItem` tuple，用于候选菜单和路由：候选只有 Patchouli 话题池中的话题，每个话题至多带最后一轮的节选与末条进展的正文，不读其他历史；
 2. `prepare_routed_topic()` 只为最终选中的已有话题获取它的背景 `TopicRecentInteractions`：话题当前的标题与摘要，以及话题时间线上最近至多 `gateway.user_query_analysis.context_block_limit` 轮交互，与查询分析读的轮数一致；`NEW_TOPIC` 直接返回 `None`。背景只给查询分析读，以默认值收口的轮次（简单寒暄与 PASSIVE_MEMORY）不读取它。
 
-Provider 负责读取和类型验证，不做决策。Patchouli 若返回非 tuple、非 `TopicSnapshot` 或非 `TopicRecentInteractions`，属于契约违约并直接失败；中立存储/资源不可用才转换为 `RecoverableGatewayError`，由 workflow 决定是否降级。缺失 route、授权拒绝和 handler 程序错误原样传播，不能当作没有话题。
+Provider 负责读取和类型验证，不做决策。Patchouli 若返回非 tuple、非 `TopicListItem` 或非 `TopicRecentInteractions`，属于契约违约并直接失败；中立存储/资源不可用才转换为 `RecoverableGatewayError`，由 workflow 决定是否降级。缺失 route、授权拒绝和 handler 程序错误原样传播，不能当作没有话题。
 
 这种设计避免 Gateway 缓存第二份权威话题状态，也避免把所有活跃话题的完整 transcript 送入模型。代价是路由后可能多一次读取，但失败可以局部降级为“没有 routed topic context”，而不必推翻已经完成的话题选择。
 
@@ -69,7 +69,7 @@ Provider 负责读取和类型验证，不做决策。Patchouli 若返回非 tup
 
 先写意图是让模型先写出判断，选择规则写在提示词里；Engine 只读 `target_topic`，不校验意图是否合法、是否与选择一致。
 
-**输入的排布**：`TopicRouterEngine` 接收原始消息、候选 `TopicSnapshot` 和会话 `session_turns`。system 提示词只有固定的说明（粒度、各块的含义、意图与选择规则、输出格式），每轮都变的材料按下面的顺序写进 user 消息，块之间空一行：
+**输入的排布**：`TopicRouterEngine` 接收原始消息、候选 `TopicListItem` 和会话 `session_turns`。system 提示词只有固定的说明（粒度、各块的含义、意图与选择规则、输出格式），每轮都变的材料按下面的顺序写进 user 消息，块之间空一行：
 
 1. `<other_topics>`：其余候选话题，按话题标识排序。Patchouli 按话题池中最近访问的先后交来候选，一轮首次确认归属到某个话题时它就换到最前；按标识排序后，菜单只在话题进出话题池或内容变化时才变。
 2. `<session_prev_topic>`：本会话上一轮所在的话题。取会话最近一轮的 `topic_id`，它在本次候选中时单列在这里，不再出现在 `<other_topics>` 中；会话第一轮、上一轮的话题未知或已不在话题池中时整块省去，模型只能 `open` 或 `return`。判定与下文路由失败时续接上一轮相同。
@@ -78,7 +78,7 @@ Provider 负责读取和类型验证，不做决策。Patchouli 若返回非 tup
 
 固定说明独占 system，前缀缓存每次都能命中它；候选按标识排序，让菜单在话题池不变时也能整段命中。会话块每轮都变、命不中缓存，判断延续只需要每轮的开头，所以截得最短。例如会话上一轮在“话题路由计划”上，用户说“请帮我打个新包”：这个话题单列在 `<session_prev_topic>` 中，会话块里是刚才几轮的开头，模型输出 `{"intent":"continue","target_topic":"<这个话题的标识>"}`。
 
-**候选话题的写法**：`<session_prev_topic>` 与 `<other_topics>` 中的 `<topic>` 写法相同：话题标识与标题是 `id`、`title` 属性，子元素是话题摘要（`<summary>`）、最近一条进展记录的节选（`<latest_progress>`，快照带进展记录时，截到 200 字符；开发线上的话题列表不提供进展记录，这一项不出现）与最后一轮的节选（`<last_turn>`，收到过交互时，取自快照的 `last_turn_excerpt`：用户消息与最后一条助手消息，各 200 字符）。最后一轮说明话题眼下在做什么：标题与摘要只在命名时写一次，进展记录又落后于最近几轮。话题的折叠摘要不进入路由：它只给一次性生成沉淀时读。还没有命名的话题，标题是“新建话题”，摘要是它的第一条用户消息；新话题的标题与摘要不由路由写，而由 Patchouli 在话题的首轮写成之后命名（[Patchouli](../patchouli/README.md#34-话题时间线上的交互归属与话题池)）。路由的输出只有选择，它只允许返回：
+**候选话题的写法**：`<session_prev_topic>` 与 `<other_topics>` 中的 `<topic>` 写法相同：话题标识与标题是 `id`、`title` 属性，子元素是话题摘要（`<summary>`）、末条进展的节选（`<latest_progress>`，列表项带末条进展时由路由自行截到 200 字符；短期记忆停用、还没有进展或拿不到时这一项不出现）与最后一轮的节选（`<last_turn>`，收到过交互时，取自列表项的 `last_turn_excerpt`：用户消息与最后一条助手消息，各 200 字符）。最后一轮说明话题眼下在做什么：标题与摘要只在命名时写一次，进展又落后于最近几轮。话题的折叠摘要不进入路由：它只给一次性生成沉淀时读。还没有命名的话题，标题是“新建话题”，摘要是它的第一条用户消息；新话题的标题与摘要不由路由写，而由 Patchouli 在话题的首轮写成之后命名（[Patchouli](../patchouli/README.md#34-话题时间线上的交互归属与话题池)）。路由的输出只有选择，它只允许返回：
 
 - 候选列表中的一个 `topic_id`；
 - `NEW_TOPIC`。

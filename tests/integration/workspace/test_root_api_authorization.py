@@ -104,6 +104,12 @@ _ROUTED_CASES = [
     _Case("topic", "list_active_topics", PatchouliRoutes.TOPIC_LIST_ACTIVE),
     _Case(
         "topic",
+        "get_topic_detail",
+        PatchouliRoutes.TOPIC_GET_DETAIL,
+        keywords=(("topic_id", "topic-1"),),
+    ),
+    _Case(
+        "topic",
         "settle_and_retire_topic",
         PatchouliRoutes.SETTLE_AND_RETIRE_TOPIC,
         keywords=(("topic_id", "topic-1"),),

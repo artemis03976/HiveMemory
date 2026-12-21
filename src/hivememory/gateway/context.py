@@ -8,15 +8,15 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from hivememory.components.bus.global_bus import GlobalSystemBus
 from hivememory.core.errors import ResourceUnavailableError, StorageOfflineError, StorageReadError
-from hivememory.core.models import IdentityScope, TopicRecentInteractions, TopicSnapshot
+from hivememory.core.models import IdentityScope, TopicListItem, TopicRecentInteractions
 from hivememory.gateway.errors import RecoverableGatewayError
 from hivememory.patchouli.contracts import PatchouliRoutes
 
 
 class CandidateTopics(BaseModel):
-    """话题路由前可见的候选话题。"""
+    """话题路由前可见的候选话题：话题池列表的各项，按最近访问的先后。"""
 
-    topic_snapshots: tuple[TopicSnapshot, ...] = Field(default_factory=tuple)
+    topics: tuple[TopicListItem, ...] = Field(default_factory=tuple)
 
     model_config = ConfigDict(frozen=True)
 
@@ -65,7 +65,7 @@ class GlobalBusGatewayContextProvider:
         identity_scope: IdentityScope,
     ) -> CandidateTopics:
         try:
-            snapshots = await self._global_bus.request(
+            topics = await self._global_bus.request(
                 PatchouliRoutes.TOPIC_LIST_ACTIVE,
                 identity_scope=identity_scope,
                 include_empty=self._include_empty_topics,
@@ -73,11 +73,11 @@ class GlobalBusGatewayContextProvider:
         except (StorageOfflineError, StorageReadError, ResourceUnavailableError) as exc:
             raise RecoverableGatewayError("Patchouli candidate topics 不可用") from exc
 
-        if not isinstance(snapshots, tuple) or not all(
-            isinstance(snapshot, TopicSnapshot) for snapshot in snapshots
+        if not isinstance(topics, tuple) or not all(
+            isinstance(topic, TopicListItem) for topic in topics
         ):
             raise TypeError("Patchouli TOPIC_LIST_ACTIVE 违反只读 tuple 契约")
-        return CandidateTopics(topic_snapshots=snapshots)
+        return CandidateTopics(topics=topics)
 
     async def prepare_routed_topic(
         self,

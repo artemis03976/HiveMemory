@@ -155,8 +155,8 @@ async def _read(instance: _Instance, topic_id: str, **ends: int) -> tuple[Progre
 
 
 async def _pool(instance: _Instance) -> list[str]:
-    snapshots = await instance.topics.topics.list_active_topics(identity_scope=_SCOPE)
-    return [snapshot.topic_id for snapshot in snapshots]
+    items = await instance.topics.topics.list_active_topics(identity_scope=_SCOPE)
+    return [item.overview.topic.topic_id for item in items]
 
 
 def _prompt_turns(prompt: str) -> list[int]:

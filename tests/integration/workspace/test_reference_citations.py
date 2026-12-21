@@ -261,7 +261,10 @@ async def test_topic_targets_read_real_topic_history_without_citation_or_touchin
             )
             for scope, interaction_id in ((own, "i-empty"), (other, "i-foreign"))
         ]
-        pool = [s.topic_id for s in await services.topics.list_active_topics(identity_scope=own)]
+        pool = [
+            s.overview.topic.topic_id
+            for s in await services.topics.list_active_topics(identity_scope=own)
+        ]
 
         results = await _resolve(
             chain,
@@ -276,7 +279,8 @@ async def test_topic_targets_read_real_topic_history_without_citation_or_touchin
             f"topic:{worked}#raw:2:e5",
         )
         pool_after = [
-            s.topic_id for s in await services.topics.list_active_topics(identity_scope=own)
+            s.overview.topic.topic_id
+            for s in await services.topics.list_active_topics(identity_scope=own)
         ]
 
     assert [result.kind for result in results] == [

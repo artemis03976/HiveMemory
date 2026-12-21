@@ -14,6 +14,7 @@ last_reviewed: 2026-12-21
 
 ## v0.8.2 之后（版本未定）
 
+- TopicSnapshot 的解构与消费者适配：话题池列表改为按需组装的列表项，每个话题只读末轮与末条进展，带进展条数与末条正文；单个话题的详情按编号列出全部进展与还没有整理的轮次；Gateway、管理页与 Lab 历史导出一并迁移：2026-12-21，PR #297（合入 `dev/memory-redesign`）；删除前最后一版在提交 `fc551aec`；[Patchouli](../../patchouli/README.md#35-读取话题概况增量与按位置回读)、[管理页](../../frontend/management-views.md#12-短期话题池)。
 - 短期记忆的读取：短期库按编号或连续范围读回进展，负数从这次读取看到的末条向前数，追加之后编号仍指向原记录；短期使魔常驻，读取只要求库已打开，未配置写作者时照常可读，加工仍以缺少写作者拒绝：2026-12-21，PR #296（合入 `dev/memory-redesign`）；删除前最后一版在提交 `ae43608c`；[短期记忆](../../architecture/short-term-memory.md#43-写进展记录)、[MemoryLibrary](../../patchouli/memory-library.md#11-短期进展条目)。
 - 话题原始交互的阅读：读者只凭话题句柄打开话题、浏览各轮节选、展开一轮或几轮原文、单读一个事件，三层记忆与检索都不装配时也能核对工具结果；回查历史时记忆操作只保留请求与结局；同一次读取的话题结果共用 4 万字符，放不下时给出续读目标；RUN、UPDATE 与 CALL 不读话题：2026-12-20，PR #295（合入 `dev/memory-redesign`）；删除前最后一版在该 PR 的提交 `081f6c6a`；[Patchouli](../../patchouli/README.md#读者凭话题句柄阅读历史)、[MemoryCompiler](../../patchouli/memory-compiler.md#41-话题读取的结果)
 - 新感知系统的建立：感知按周期发现话题时间线上新增的交互，按原文积量与停顿划出整轮范围，整批交给短期记忆；短期记忆按话题依次写成、跨话题轮转，失败按原范围有限再试，重启后按短期库末条找回缺口；话题索引保存每轮的估算 token 数，可按范围只取计量；Lab 回放与线上共用同一套划分规则：2026-12-19，PR #294（合入 `dev/memory-redesign`）；删除前最后一版在该 PR 的提交 `e1c7dfc3`；[感知](../../patchouli/perception.md#4-发现新增交互与划出进展范围)、[短期记忆](../../architecture/short-term-memory.md#43-写进展记录)、[MemoryLibrary 与存储层](../../patchouli/memory-library.md#16-话题时间线独立保存的交互原文)

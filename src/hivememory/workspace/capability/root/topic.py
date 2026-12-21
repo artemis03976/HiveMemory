@@ -1,4 +1,5 @@
-"""root Topic API：话题列表、沉淀并退役、删除，以及为一轮确定话题；每次调用在入口 root 授权一次。
+"""root Topic API：话题列表、单个话题的详情、沉淀并退役、删除，以及为一轮确定话题；每次调用在入口 root
+授权一次。
 
 确定话题服务于写入派发：任务进程按 Gateway 的决定确认已有话题，或在第一次写入时建立新话题；
 外部 harness 的一轮没有任务进程，在方法内先查这一轮已有的归属，未知时才以 PASSIVE_MEMORY 路由。
@@ -11,6 +12,7 @@ from typing import TYPE_CHECKING
 from hivememory.patchouli.contracts import PatchouliRoutes
 from hivememory.patchouli.contracts.topic_management import (
     TopicDeleteResult,
+    TopicDetail,
     TopicSettleResult,
 )
 from hivememory.workspace.capability.root.passive_routing import (
@@ -21,7 +23,7 @@ from hivememory.workspace.capability.root.passive_routing import (
 if TYPE_CHECKING:
     from hivememory.components.bus.global_bus import GlobalSystemBus
     from hivememory.core.access import WorkingActor
-    from hivememory.core.models import TopicSnapshot, WorkspaceIdentity
+    from hivememory.core.models import TopicListItem, WorkspaceIdentity
     from hivememory.core.protocol.gateway import GatewayDecision
     from hivememory.workspace.authorization import WorkspaceOperationAuthorizer
 
@@ -45,12 +47,28 @@ class RootTopicService:
         *,
         target_workspace: WorkspaceIdentity,
         actor: WorkingActor,
-    ) -> tuple[TopicSnapshot, ...]:
-        """列出活跃 Topic 快照（root 管理读取）。"""
+    ) -> tuple[TopicListItem, ...]:
+        """列出话题池中的话题（root 管理读取）：概况、末轮节选、进展条数与末条正文。"""
         scope = self._authorizer.authorize_root(actor, target_workspace)
         return await self._global_bus.request(
             PatchouliRoutes.TOPIC_LIST_ACTIVE,
             identity_scope=scope,
+        )
+
+    async def get_topic_detail(
+        self,
+        *,
+        target_workspace: WorkspaceIdentity,
+        topic_id: str,
+        actor: WorkingActor,
+    ) -> TopicDetail:
+        """读取单个话题的详情（root 管理读取）；不存在或不属于目标 Workspace 时由 Patchouli 报告
+        ``ResourceNotFoundError``。可读详情不赋予指定路由、结算或丢弃的权限。"""
+        scope = self._authorizer.authorize_root(actor, target_workspace)
+        return await self._global_bus.request(
+            PatchouliRoutes.TOPIC_GET_DETAIL,
+            identity_scope=scope,
+            topic_id=topic_id,
         )
 
     async def settle_and_retire_topic(

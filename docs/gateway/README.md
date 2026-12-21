@@ -12,7 +12,7 @@ related_contracts:
   - docs/architecture/boundaries.md
 related_docs:
   - docs/workspace/README.md
-last_reviewed: 2026-12-16
+last_reviewed: 2026-12-21
 ---
 
 # Gateway
@@ -36,7 +36,7 @@ Gateway 当前负责：
 
 - 区分 `ACTIVE_CHAT` 与 `PASSIVE_MEMORY` 两种入口策略；
 - 在主动入口中识别、解析、授权和分发系统指令；
-- 读取候选话题快照并选择已有话题或 `NEW_TOPIC`；
+- 读取候选话题的列表项并选择已有话题或 `NEW_TOPIC`；
 - 对路由后的用户输入生成意图、query rewrite、关键词和检索计划；
 - 对可恢复的上下文或模型能力失败应用局部保守降级；
 - 处理整次请求的 deadline 与 RuntimeEvent 观测；外层 task cancellation 原样传播，不建立 Gateway 私有取消协议；

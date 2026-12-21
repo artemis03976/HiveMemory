@@ -17,7 +17,7 @@ related_docs:
   - docs/workspace/execution-threads.md
   - docs/workspace/read-view-and-write-intents.md
   - docs/system/attachments.md
-last_reviewed: 2026-12-20
+last_reviewed: 2026-12-21
 ---
 
 # 能力层
@@ -67,7 +67,7 @@ RUN 不要求 READ，WRITE 不授予 UPDATE；只持有 `agent.call` 的 actor �
 | `RootAgentProfileService` | `create_agent_profile`、`update_agent_profile`、`delete_agent_profile`、`list_agent_profiles` | 授权后把字段转交 Patchouli 的 Profile 管理路由，字段校验与文件读写都由 Patchouli 负责；`agent_id` 创建后不可改，Profile 不承载运行时权限 |
 | `RootSessionService` | `create_session`、`list_sessions`、`get_session`、`rename_session`、`delete_session` | 委托共享会话服务（[会话资源](./sessions.md)） |
 | `RootAccessService` | `list_records`、`put_record`、`delete_record` | 管理目标 Workspace 的访问记录（准入与 actor 操作白名单），不新增可登记给 actor 的管理 operation。列表不含保留的 `system` 记录，它也不能修改或删除：root 授权以它准入 `system`。编辑写回登记文件，授权者在下一次授权时按新内容判定（[认证与访问登记](./authentication.md#2-两类访问登记)第 2 节） |
-| `RootTopicService` | `list_active_topics`、`settle_and_retire_topic`、`delete_topic`、`determine_topic` | 授权后以返回的 scope 经 Patchouli topic route 交给 Topic 所有者，不根据 ID 或缓存自行判断 Workspace 可见性和生命周期。`determine_topic` 为一轮确认或建立话题，只返回真实话题标识，不检索：话题来源是任务进程的 Gateway 决定，或一轮待路由的外部交互（`PassiveTurnRouting`：用户消息、最近几轮，以及续接上一轮所需的话题或交互标识）。后者先按交互标识向 Patchouli 查这一轮的归属（已经确认、尚待写入，或已经写进时间线），已知时直接返回，未知时才以 PASSIVE_MEMORY 模式请求 Gateway 路由；然后带着交互标识经 Patchouli 的话题准备路由确认：这一轮已有归属时沿用，否则确认已有话题并刷新话题池，或以这一轮的用户消息建立新话题（池满时最久没有访问的话题移出话题池）：外部交互取它自己的用户消息，Gateway 的决定不带原始消息，由调用方以 `user_message` 给出，任务进程给出请求的消息。`settle_and_retire_topic` 与 `delete_topic` 依赖记忆加工，开发线上的版本调用时报错（[Patchouli](../patchouli/README.md)）。它供任务进程的线程表与 Import Bus 的编排器使用，没有 HTTP 管理路由 |
+| `RootTopicService` | `list_active_topics`、`get_topic_detail`、`settle_and_retire_topic`、`delete_topic`、`determine_topic` | 授权后以返回的 scope 经 Patchouli topic route 交给 Topic 所有者，不根据 ID 或缓存自行判断 Workspace 可见性和生命周期。`determine_topic` 为一轮确认或建立话题，只返回真实话题标识，不检索：话题来源是任务进程的 Gateway 决定，或一轮待路由的外部交互（`PassiveTurnRouting`：用户消息、最近几轮，以及续接上一轮所需的话题或交互标识）。后者先按交互标识向 Patchouli 查这一轮的归属（已经确认、尚待写入，或已经写进时间线），已知时直接返回，未知时才以 PASSIVE_MEMORY 模式请求 Gateway 路由；然后带着交互标识经 Patchouli 的话题准备路由确认：这一轮已有归属时沿用，否则确认已有话题并刷新话题池，或以这一轮的用户消息建立新话题（池满时最久没有访问的话题移出话题池）：外部交互取它自己的用户消息，Gateway 的决定不带原始消息，由调用方以 `user_message` 给出，任务进程给出请求的消息。`settle_and_retire_topic` 与 `delete_topic` 依赖记忆加工，开发线上的版本调用时报错（[Patchouli](../patchouli/README.md)）。它供任务进程的线程表与 Import Bus 的编排器使用，没有 HTTP 管理路由 |
 | `RootMemoryTaskService` | `list_memory_tasks`、`get_memory_task`、`cancel_memory_task` | Patchouli 将 scope 的目标 Workspace 与任务的 `belong_to` 比对；不存在与越域任务统一隐藏，HTTP 查询和取消都映射为同一 404。不从任务对象推导第二套状态机 |
 | `RootWorkspaceAssetService` | `upload_asset` | 编排附件的接收、原子注册和请求内解析，保留首次创建/重放回执语义；在接收与注册副作用之前执行 root 授权，注册与解析交接只使用授权返回的 scope；链路事实见 [Chat 附件链路](../system/attachments.md) |
 | `RootInteractionService` | `submit_interaction` | 交互提交的唯一入口，任务进程与 Import Bus 共用：授权后把交互标识、来源会话、参与者与封口载荷组合成一份不可变的交互，交给 Patchouli 并等待它写进话题时间线，成功时返回交互标识、实际所在的话题、这次是否新增（原样重交时为否）与这次是否新建了话题。交互中的 Agent 作为参与者显式传递、写进交互本身，scope 只提供归属。话题来源三选一：已确定的话题、Gateway 的决定（目标为 `NEW_TOPIC` 时话题在写入时以这一轮的用户消息建立）、一轮待路由的外部交互。待路由的交互先按交互标识查这一轮的归属，已知时不再路由，未知时才以 PASSIVE_MEMORY 路由；已知归属也提交完整的交互，由时间线核对是否原样重交，同一标识写成过不同的内容时报告冲突。这一轮已有归属时 Patchouli 沿用它，不按这次提交的目标重新确认。等待时限从交给话题线程时起算，为空时等到结束（任务进程不设时限，导入设时限）；没有交给话题线程、交出后没能确认写成、写入被拒分别以不同的异常传出，调用方据此区分原因（[Import Bus](../system/import-bus.md)、[任务进程](./task-process.md#8-封口部分输出与结算)） |

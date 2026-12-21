@@ -15,7 +15,6 @@ from hivememory.core.models.interaction import (
     Interaction,
     TurnEvent,
     TurnRecord,
-    final_assistant_message,
     truncate_text,
     turn_reply_text,
     turn_user_message,
@@ -28,7 +27,7 @@ UNNAMED_TOPIC_TITLE = "新建话题"
 
 
 class TopicLastTurn(BaseModel):
-    """话题快照中的最后一轮展示值。"""
+    """话题详情中的末轮：用户消息，与这一轮按顺序拼接的全部助手正文。"""
 
     user: str = ""
     assistant: str = ""
@@ -53,7 +52,7 @@ class TopicProgressEntry(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
 
-# 快照只带最近这么多轮还没有整理的交互的节选，供话题池展示；原文留在交互记录里。
+# 话题详情只带最近这么多轮还没有整理的交互的节选；原文留在话题时间线上。
 UNRECORDED_TURN_EXCERPTS = 3
 # 每轮的用户消息与回复各截到这么多字符。
 TURN_EXCERPT_MAX_CHARS = 200
@@ -206,43 +205,20 @@ class TopicOverview:
     named: bool
 
 
-class TopicSnapshot(BaseModel):
-    """供 Gateway 路由和前端话题池使用的只读快照。
+@dataclass(frozen=True)
+class TopicListItem:
+    """话题池列表中的一项：这一次取得的概况、末轮的节选，以及短期记忆写成的进展条数与末条正文。
 
-    累计 token、未沉淀标志、进展记录与未整理轮次来自记忆加工；没有记忆加工提供它们时为 ``None``，
-    表示此刻不可用，不表示零条或已经处理完。
+    列表为每个话题至多读末轮与末条进展，取材量与历史进展的条数无关；完整进展由单个话题的详情交付。
+    ``progress_count`` 与 ``latest_progress`` 为 ``None`` 表示这一次拿不到进展（短期记忆停用、短期库
+    没有打开，或末条越过了概况中的末轮）；条数为 0 才表示还没有进展。空话题没有末轮节选；末轮节选
+    与进展覆盖到哪里无关，全部轮次都已整理时仍在。
     """
 
-    topic_id: str
-    workspace_identity: WorkspaceIdentity
-    topic_title: str
-    topic_summary: str = ""
-    last_turn: TopicLastTurn | None = None
-    total_tokens: int | None = Field(
-        default=None, description="话题全部交互的 token 估算之和；不可用时为空"
-    )
-    block_count: int = Field(default=0, description="话题收到的交互轮数")
-    model_used: str = ""
-    last_update: float = Field(description="话题最近一次写入的 Unix 时间戳（秒）")
-    has_unsettled_interactions: bool | None = Field(
-        default=None, description="话题是否有还没有沉淀为长期记忆的交互；不可用时为空"
-    )
-    progress_record: tuple[TopicProgressEntry, ...] | None = Field(
-        default=None, description="话题的进展记录，按写下的顺序；不可用时为空"
-    )
-    unrecorded_turn_count: int | None = Field(
-        default=None, ge=0, description="进展记录还没有覆盖到的交互轮数；不可用时为空"
-    )
-    unrecorded_turns: tuple[TopicTurnExcerpt, ...] | None = Field(
-        default=None,
-        description="进展记录还没有覆盖到的交互中最近的几轮的节选，按轮次先后；不可用时为空",
-    )
-    last_turn_excerpt: TopicTurnExcerpt | None = Field(
-        default=None,
-        description="最后一轮的节选，截法与未整理轮次的节选相同；话题还没有收到交互时为空",
-    )
-
-    model_config = ConfigDict(frozen=True, use_enum_values=True)
+    overview: TopicOverview
+    last_turn_excerpt: TopicTurnExcerpt | None
+    progress_count: int | None
+    latest_progress: str | None
 
 
 class TopicRecentInteractions(BaseModel):
@@ -438,51 +414,6 @@ class TopicData(BaseModel):
             return ()
         return self.interactions[-limit:]
 
-    def to_topic_snapshot(self) -> TopicSnapshot:
-        last_turn = None
-        if self.interactions:
-            last_block = self.interactions[-1]
-            last_turn = TopicLastTurn(
-                user=last_block.user_message,
-                assistant=last_block.reply_text,
-            )
-        first_excerpt = max(self.recorded_until, self.interaction_count - UNRECORDED_TURN_EXCERPTS)
-        unrecorded_turns = tuple(
-            _turn_excerpt(index + 1, block)
-            for index, block in enumerate(self.interactions[first_excerpt:], start=first_excerpt)
-        )
-        # 最后一轮的节选不取自未整理轮次：进展记录覆盖到最后一轮时那里为空，最后一轮却仍在。
-        last_turn_excerpt = (
-            _turn_excerpt(self.interaction_count, self.interactions[-1])
-            if self.interactions
-            else None
-        )
-        return TopicSnapshot(
-            topic_id=self.topic_id,
-            workspace_identity=self.workspace_identity,
-            topic_title=self.topic_title,
-            topic_summary=self.topic_summary,
-            last_turn=last_turn,
-            total_tokens=self.total_tokens,
-            block_count=self.interaction_count,
-            model_used=self.model_used,
-            last_update=self.last_update,
-            has_unsettled_interactions=self.has_unsettled_interactions,
-            progress_record=self.progress_record,
-            unrecorded_turn_count=self.interaction_count - self.recorded_until,
-            unrecorded_turns=unrecorded_turns,
-            last_turn_excerpt=last_turn_excerpt,
-        )
-
-
-def _turn_excerpt(turn_number: int, block: LogicalBlock) -> TopicTurnExcerpt:
-    """一轮的节选：用户消息与最后一条助手消息各从开头截到话题池节选的长度。"""
-    return TopicTurnExcerpt(
-        turn_number=turn_number,
-        user=topic_excerpt(block.user_message),
-        assistant=topic_excerpt(final_assistant_message(block.turn_events)),
-    )
-
 
 # 话题的读取目标，与记忆 alias 共用读取入口。``topic:<话题 id>`` 是系统签发的话题句柄，读它即打开
 # 话题；``#browse:<首轮>-<末轮>`` 浏览这几轮的节选，``#raw:<首轮>-<末轮>`` 展开这几轮的原文，
@@ -610,13 +541,13 @@ __all__ = [
     "TopicFold",
     "TopicInteraction",
     "TopicLastTurn",
+    "TopicListItem",
     "TopicOverview",
     "TopicProgressEntry",
     "TopicReadMode",
     "TopicReadTarget",
     "TopicReading",
     "TopicRecentInteractions",
-    "TopicSnapshot",
     "TopicTargetProblem",
     "TopicTurnExcerpt",
     "format_topic_target",

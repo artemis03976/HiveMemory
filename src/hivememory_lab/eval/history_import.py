@@ -48,10 +48,12 @@ Codex 会话记录）。有两处与日常导入不同：
   ``new_topic``（导入器第一次见到这个话题）、``routing``（``path`` 为 ``router``、``fallback``
   或 ``empty_message``，兜底时 ``fallback_reasons`` 是话题路由一步的兜底原因）、``wait``
   （``settled``、``timed_out`` 或 ``interrupted``，用了几秒，超时时仍未结束的维护）与 ``pool``
-  （等待之后的话题池，每个话题的标识、标题、摘要、收到的轮数与进展记录的条数）。
-- ``topics.jsonl``：导入期间见过的全部话题，每行是话题列表中这个话题最后一次读到的样子（含进展
-  记录的全文），``resident`` 表示最后一次读话题池时它还在池中，``last_seen_after`` 是读到它的那一轮。
-  话题退役之后读不到，导出的是它退役之前最后的样子。
+  （等待之后的话题池，每个话题的标识、标题、摘要、收到的轮数与进展的条数）。
+- ``topics.jsonl``：导入期间见过的全部话题，每行是话题列表中这个话题最后一次读到的样子，
+  ``resident`` 表示最后一次读话题池时它还在池中，``last_seen_after`` 是读到它的那一轮。
+  ``progress_record`` 是那一次看到的全部进展：进展写成后不变、编号连续，导入结束时对有进展的话题
+  各读一次详情，保留前 N 条（N 是最后一次在列表中看到的条数），此后写成的不进入导出；还没有进展时
+  为空列表，拿不到时为 ``null``。话题退役之后读不到，导出的是它退役之前最后的样子。
 - ``runs.jsonl``：每次 ``run`` 一行，记下代码版本、输入与窗口。
 - ``library.jsonl``：开着生成时，导入结束、沉淀完之后 Workspace 中的全部记忆，每行一条，取管理接口
   的返回。之后再导入轮次时先删去，沉淀完重写。
@@ -331,6 +333,13 @@ class Instance:
         topics: list[dict[str, Any]] = response.json()["topics"]
         return topics
 
+    def topic_detail(self, topic_id: str) -> dict[str, Any]:
+        """单个话题的详情，含短期记忆写成的全部进展。"""
+        response = self.http.get(f"/api/v1/topics/{topic_id}", headers={"X-User-ID": self.user})
+        response.raise_for_status()
+        detail: dict[str, Any] = response.json()
+        return detail
+
 
 def submit(client: ImportClient, body: dict[str, Any]) -> SubmitResult:
     """提交一轮：服务暂不可用时退避重试，服务器内部错误至多提交三次后作为这一轮的结果返回。
@@ -385,9 +394,7 @@ def pool_summary(topics: list[dict[str, Any]]) -> list[dict[str, Any]]:
             "summary": topic["topic_summary"],
             "block_count": topic["block_count"],
             # 进展由短期记忆提供，实例没有装配它时为空。
-            "progress": (
-                len(topic["progress_record"]) if topic["progress_record"] is not None else None
-            ),
+            "progress": topic["progress_count"],
         }
         for topic in topics
     ]
@@ -592,6 +599,7 @@ def run(args: argparse.Namespace) -> None:
                     f"{row['routing']['path']} wait={row['wait']['status']}:{row['wait'].get('seconds')}s",
                     flush=True,
                 )
+            complete_progress(instance, topics)
         finally:
             write_jsonl(topics_path, topics.values())
         if spec.history_generation:
@@ -619,6 +627,31 @@ def settle_window(instance: Instance, library_path: Path) -> None:
     statuses, library = asyncio.run(settle())
     write_jsonl(library_path, library.values())
     print(f"窗口末尾沉淀：生成任务 {statuses}，库中 {len(library)} 条记忆", flush=True)
+
+
+def complete_progress(instance: Instance, topics: dict[str, dict[str, Any]]) -> None:
+    """为最后一次在列表中看到的进展补上正文：只取当时看到的前 N 条，此后写成的不进入导出。
+
+    进展写成后不变、编号连续，导入结束时读到的前 N 条就是当时看到的 N 条，导入过程中因此不逐轮读详情。
+    上次运行已经补齐、条数没有变化的话题不再读；旧版本导出的行没有条数，保持原样。读不到这 N 条时
+    整次导出失败，不把缺失的部分当作没有进展。
+    """
+    for topic in topics.values():
+        if "progress_count" not in topic:
+            continue
+        count = topic["progress_count"]
+        if count is None or count == 0:
+            topic["progress_record"] = None if count is None else []
+            continue
+        recorded = topic.get("progress_record")
+        if recorded is not None and len(recorded) == count:
+            continue
+        entries = instance.topic_detail(topic["topic_id"])["progress_entries"]
+        if entries is None or len(entries) < count:
+            raise SystemExit(
+                f"话题 {topic['topic_id']} 读不到最后一次看到的前 {count} 条进展，这次导出失败"
+            )
+        topic["progress_record"] = entries[:count]
 
 
 def record_pool(

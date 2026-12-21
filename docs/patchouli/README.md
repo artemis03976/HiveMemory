@@ -100,7 +100,7 @@ PatchouliSystem
 
 **面向公开用例的组合结果由 Patchouli 的 API 层（应用服务）组装。** 应用服务在授权范围内决定取哪些材料，经局部总线取得材料并组装只读结果。使魔和运行时提供有独立业务含义的能力，不为某个调用方的提示词、页面或响应格式增设专用方法。调用方改变展示方式时，领域操作的含义应当保持稳定。
 
-例如，列出话题池需要每个话题的末轮，读取选中话题的背景需要最近若干轮。[话题应用服务](../../src/hivememory/patchouli/application/topic_management_service.py)分别确定范围，复用[话题使魔](../../src/hivememory/patchouli/services/topics.py)的概况查询和按位置回读，组装话题快照与选中话题的背景。Gateway 负责把材料写进提示词，HTTP 入口负责把获准交付的字段转成响应。
+例如，列出话题池需要每个话题的末轮与末条进展，单个话题的详情需要全部进展与还没有整理的最近几轮，读取选中话题的背景需要最近若干轮。[话题应用服务](../../src/hivememory/patchouli/application/topic_management_service.py)分别确定范围，复用[话题使魔](../../src/hivememory/patchouli/services/topics.py)的概况查询和按位置回读、[短期使魔](../../src/hivememory/patchouli/services/short_term.py)的按编号读回，组装列表项、详情与选中话题的背景。Gateway 负责把材料写进提示词，HTTP 入口负责把获准交付的字段转成响应。
 
 领域业务本身需要的组合仍由使魔完成。例如[感知使魔](../../src/hivememory/patchouli/services/perception.py)根据引擎划出的范围组装进展生成任务，交给短期记忆。判断组装职责时，看谁决定结果的业务含义。模型定义的位置取决于共享范围和包的依赖方向。即使类型定义在 Core，组装实例的职责仍归相应的用例。
 
@@ -235,7 +235,7 @@ RetrievalRequest
 
 ### 3.5 读取话题：概况、增量与按位置回读
 
-几种读者要的是同一份话题历史中的不同部分：Gateway 准备路由时要知道话题池里有哪些候选、各自最后一轮说了什么，选中话题之后要它最近几轮；管理页列出话题池；在后台整理话题的读者（例如补写进展）还要发现池外的话题又收到了交互，并按固定范围回读原话。如果每种读法都由话题系统组装一种成品，话题系统就要一直承担各个调用方的取材和展示规则；而“最近五轮”这样的成品在新一轮追加之后就变了，后台读者没法据此固定一段材料。所以**话题系统只回答三类事实：交互归属、话题概况与指定范围的原文，使用方决定查哪些话题、读哪几轮、怎样组织结果**。
+几种读者要的是同一份话题历史中的不同部分：Gateway 准备路由时要知道话题池里有哪些候选、各自最后一轮说了什么，选中话题之后要它最近几轮；管理页列出话题池，再查看选中的一个话题；在后台整理话题的读者（例如补写进展）还要发现池外的话题又收到了交互，并按固定范围回读原话。如果每种读法都由话题系统组装一种成品，话题系统就要一直承担各个调用方的取材和展示规则；而“最近五轮”这样的成品在新一轮追加之后就变了，后台读者没法据此固定一段材料。所以**话题系统只回答三类事实：交互归属、话题概况与指定范围的原文，使用方决定查哪些话题、读哪几轮、怎样组织结果**。
 
 **一个例子**。评测 A 收到第 10 轮之后被换出话题池，重启后用户没有再访问这个 Workspace。一个已经整理到 A 第 8 轮的后台读者先列出建过话题库的 Workspace，在这个库里取全部话题的概况，看到 A 到了第 10 轮，并记下本库最后追加的一轮作为末端。之后 A 收到第 11～13 轮、B 收到第 4 轮。读者从末端查增量，得到 B 到第 4 轮、A 到第 13 轮，以及新的末端。它回读 A 的第 9～13 轮：即使读取前第 14 轮已经到了，交回的也恰好是这五轮，第 14 轮留给下一次从末端接续的查询。
 
@@ -256,18 +256,22 @@ RetrievalRequest
 
 这些查询都是纯读：不确认归属、不算访问、不改变话题池，也不触发命名或建题事件。只确认、还没写成的一轮可以查到归属，但它不在时间线上，既不出现在增量中，也不能作为增量的起点。
 
-**前台的三项公开读取**。话题管理的应用服务由至多两次局部请求组合出三项公开读取：
+**前台的四项公开读取**。话题管理的应用服务向话题系统至多发两次局部请求，需要进展时再向短期记忆读取，组合出四项公开读取：
 
-- **列出话题池**（Gateway 的候选与管理页）：先查话题池的概况，按是否列出空话题过滤，再把每个非空话题的末轮位置合成一次回读，组装快照：末轮的用户消息、助手回复与节选、原轮号、所用模型与更新时间。没有用户消息的一轮（例如后台唤醒引发的）用户一侧为空；空话题没有末轮，更新时间取建立时间；来自记忆加工的几项为空。池里有五个候选也至多交给话题线程两次，没有末轮要读时只有一次。
+- **列出话题池**（Gateway 的候选与管理页）：先查话题池的概况，按是否列出空话题过滤，再把每个非空话题的末轮位置合成一次回读，取得末轮的节选（用户消息与最后一条助手消息，带原轮号）；最后经短期记忆为每个话题只取末条进展：进展从 1 连续编号，末条的编号就是条数，正文交给 Gateway 与管理页各自节选。话题 A 写了 30 条进展，列表也只读第 30 条，取材量与进展的条数无关。没有用户消息的一轮（例如后台唤醒引发的）用户一侧为空；空话题没有末轮节选。池里有五个候选也至多交给话题线程两次，没有末轮要读时只有一次。
+- **读取单个话题的详情**（管理页）：先按标识查概况，不存在或归属不符时报告不存在；再经短期记忆取全部进展；最后一次回读末轮与进展还没有覆盖的最近至多 3 轮，重叠只取一次。末轮交付用户消息与按顺序拼接的全部助手正文、所用模型，节选只取最后一条助手消息。进展还没有覆盖的轮数是轮数减去末条覆盖到的位置：A 有 14 轮、第 3 条覆盖到第 13 轮时是 1 轮，它可以多于展开的节选。池外的话题同样可读。
 - **读取选中话题**（Gateway 的路由背景）：先按标识查概况，不存在或归属不符时为空；空话题或轮数上限不为正时只交回元信息，不回读；否则以概况中的末轮为终点，读取最近至多上限那么多轮。池外的话题同样可读。
 - **按读取目标读历史**（读者经读取操作读话题）：先按标识查概况，不存在或归属不符时为空；再按目标决定回读哪几轮或哪一个事件，规则见下文“读者凭话题句柄阅读历史”。
 
-一次公开读取以取得概况时的事实为准：两次请求之间话题换出、改名或追加了新轮次，结果仍是第一次的成员、顺序、标题与位置。原文只追加、位置不变、话题不会删除，按第一次给出的位置去读，读到的正是概况所说的那几轮，不需要锁或快照。第二次请求被拒或失败时整次读取失败，不交回缺了原文的快照，也不重新查询来扩大范围。
+**进展拿不到时**。短期记忆停用或短期库没有打开时，列表与详情照常交付话题自身的资料，进展（条数、末条、详情中的进展与未整理的部分）为空值，与还没有进展（0 条、空列表）区分开；其余短期故障（读取失败、正在关闭）照常传出，不解释成没有进展或已经整理完。进展的末条越过概况中的末轮时，这个话题这一次也不交付进展并记一条诊断日志，不能把概况之外的轮次算进来，也不能把未整理的轮数改成 0。越过有两种来源：概况之后新的一轮已经写成进展，下一次读取就恢复；短期库与话题时间线分别从备份恢复，持续到数据修复（[短期记忆](../architecture/short-term-memory.md#7-保存与重启)第 7 节）。
+
+一次公开读取以取得概况时的事实为准：两次请求之间话题换出、改名或追加了新轮次，结果仍是第一次的成员、顺序、标题与位置；进展可以晚于概况写成，只要不越过概况中的末轮就照常交付。原文只追加、位置不变、话题不会删除，按第一次给出的位置去读，读到的正是概况所说的那几轮，不需要锁或快照。第二次请求被拒或失败时整次读取失败，不交回缺了原文的快照，也不重新查询来扩大范围。
 
 **限制**。
 
 - 后台读者读到哪里由读者自己保存，话题系统不保存；读者登记完结果再推进末端，失败时从原起点重查。
 - 公开读取由一次线程交接变为至多两次，第二次也可能遇到名额已满。
+- 列表为每个话题读一次短期库。Gateway 每一轮都读列表，短期库开库之后的读取故障会让候选话题整体读取失败，Gateway 按可恢复错误降级，直到故障排除；停用与开库失败不受影响。
 - 回读的范围没有上限，一次回读很长的原文会占住全部 Workspace 共用的话题线程，调用方应按自己的预算分段读取。
 
 #### 读者凭话题句柄阅读历史
@@ -312,7 +316,7 @@ RetrievalRequest
 短期记忆为话题写进展，保存在独立的短期库中。哪几轮写成一条由感知决定：感知按周期发现话题新增的交互，按积量与停顿划出整轮范围，整批交给短期记忆（[感知](./perception.md#4-发现新增交互与划出进展范围)第 4 节）；短期记忆接纳之后按话题依次写成，失败时按原范围再试（[短期记忆](../architecture/short-term-memory.md#43-写进展记录)第 4.3 节）。短期库见[MemoryLibrary](./memory-library.md#11-短期进展条目)第 1.1 节。Patchouli 以下面几部分提供这项能力：
 
 - **装配**：运行时总是装配短期使魔。`patchouli.short_term.enabled` 为真时，再为整个实例装配一个短期运行时与它的短期库，交给短期使魔；停用时不构造它们，也不创建库文件。写作者与话题命名共用，配置了模型时才有。感知使魔总是装配，只在短期记忆能加工时才被周期调用。开关与库路径只在装配时读取，重启后生效。
-- **局部路由**：`short_term.read_entries(topic_id, *, belong_to, first_entry, last_entry)` 按编号读回已写成的进展（[短期记忆](../architecture/short-term-memory.md#43-写进展记录)第 4.3 节），目前还没有调用方；`short_term.get_scheduled_until(topic_ids, *, belong_to)` 回答各话题的已安排位置，`short_term.submit_progress_tasks(tasks)` 整批接纳一个话题的几项任务，只有感知调用这两条。三条路由在启动时直接绑定到短期使魔，由它判断这一次能否进行：读取只要求短期库已经打开，查已安排位置与接纳属于加工，还要求写作者。不能进行时以 `ResourceUnavailableError`（`resource` 为 `short_term`）拒绝，依次判断停用（`short_term_disabled`）、短期库没有打开（`short_term_storage_unavailable`）与没有配置模型（`short_term_writer_unavailable`），不读库、不排队；短期运行时开始关闭之后，先于这些原因以 `shutting_down` 拒绝，否则关闭结束时库已记为没有打开，会被误报为开库失败。接纳一旦成功返回就承诺本次运行承担整批任务，所以不能接纳时只拒绝，不以空结果代替。写成一项不挂路由，只由写作的执行者调用。
+- **局部路由**：`short_term.read_entries(topic_id, *, belong_to, first_entry, last_entry)` 按编号读回已写成的进展（[短期记忆](../architecture/short-term-memory.md#43-写进展记录)第 4.3 节），话题管理的应用服务读列表与详情时调用（第 3.5 节）；`short_term.get_scheduled_until(topic_ids, *, belong_to)` 回答各话题的已安排位置，`short_term.submit_progress_tasks(tasks)` 整批接纳一个话题的几项任务，只有感知调用这两条。三条路由在启动时直接绑定到短期使魔，由它判断这一次能否进行：读取只要求短期库已经打开，查已安排位置与接纳属于加工，还要求写作者。不能进行时以 `ResourceUnavailableError`（`resource` 为 `short_term`）拒绝，依次判断停用（`short_term_disabled`）、短期库没有打开（`short_term_storage_unavailable`）与没有配置模型（`short_term_writer_unavailable`），不读库、不排队；短期运行时开始关闭之后，先于这些原因以 `shutting_down` 拒绝，否则关闭结束时库已记为没有打开，会被误报为开库失败。接纳一旦成功返回就承诺本次运行承担整批任务，所以不能接纳时只拒绝，不以空结果代替。写成一项不挂路由，只由写作的执行者调用。
 - **短期运行时**：管理短期库的生命周期、每个话题的待办、唯一的写作执行者与关闭标记。执行者在开库成功之后由 Patchouli 启动一次，运行时自己拒绝第二次启动、库没打开或已经开始关闭时的启动；它只在关闭时退出，意外结束时记下错误，此后的查询与接纳以 `consumer_stopped` 拒绝。正在关闭时以 `shutting_down` 拒绝，话题停止了自动尝试时以 `progress_paused` 拒绝这个话题的新批次。这三种状态都只限制加工：读取直接访问短期库，只在开始关闭之后被拒绝。
 
 启动时短期库打不开（文件不可访问或不是可用的数据库）是唯一被隔离的故障：记下启动错误，短期使魔以存储不可用拒绝读取与加工，不启动执行者、不注册感知的周期检查，实例与话题系统照常启动；库文件不清空、不改名重建，也不自动重试，修复后重启即可接续。启用短期记忆不装配中期记忆、预检索、沉淀或退役，存储可用性仍回答不可用。
@@ -357,7 +361,7 @@ RetrievalRequest
 
 装配并运行的：
 
-- **话题系统**（第 3.4、3.5 节）：话题运行时（含话题线程与话题命名）、存储层的话题库管理与话题使魔，六条话题局部路由（接收一轮交互、为一轮确认话题、查询交互归属、列出建过话题库的 Workspace、按范围查话题概况、按位置回读原文），以及三项公开读取：列出话题池、读取选中话题与按读取目标读历史。读者凭话题句柄阅读历史因此照常可用。
+- **话题系统**（第 3.4、3.5 节）：话题运行时（含话题线程与话题命名）、存储层的话题库管理与话题使魔，六条话题局部路由（接收一轮交互、为一轮确认话题、查询交互归属、列出建过话题库的 Workspace、按范围查话题概况、按位置回读原文），以及四项公开读取：列出话题池、读取单个话题的详情、读取选中话题与按读取目标读历史。读者凭话题句柄阅读历史因此照常可用。
 - **短期记忆与感知**（第 3.6 节，`patchouli.short_term.enabled`，默认关闭）：短期运行时、短期库、短期使魔与三条局部路由，感知使魔与它的周期检查；停用时短期使魔与三条路由仍然装配，以停用拒绝，周期检查不注册。
 - **Agent Profile**：Profile 存储由运行时直接持有，Profile 的管理照常；解析直接读 Profile 存储，不经检索使魔（[记忆检索](./retrieval.md#24-agent-profile-解析)）。
 - **存储可用性**：固定回答不可用。任务进程据此在提示词中加入离线提示，Agent 不再发出依赖记忆存储的操作；提示说明已知的话题仍可以读取。
@@ -401,7 +405,7 @@ RetrievalRequest
 | 内部业务服务 | `src/hivememory/patchouli/services/`、`control/` |
 | 话题的局部路由 | `TOPIC_RECEIVE_INTERACTION`、`TOPIC_PREPARE`、`TOPIC_OF_INTERACTION`、`TOPIC_LIST_WORKSPACES`、`TOPIC_LIST_OVERVIEWS`（范围 `TopicOverviewSelection`：`pool`、`by_id`、`all`、`changed`）、`TOPIC_READ_INTERACTIONS`（视图 `TopicInteractionView`：`full`、`measure`，经调用函数 `read_topic_interactions` 请求）（`src/hivememory/patchouli/contracts/local_routes.py`） |
 | 话题使魔（局部路由的实现、建题事件与开始命名） | `TopicFamiliar`（`receive_interaction`、`prepare_topic`、`topic_of_interaction`、`list_workspaces`、`list_topic_overviews`、`read_interactions`；`src/hivememory/patchouli/services/topics.py`）；测试见 [`test_topics.py`](../../tests/unit/patchouli/services/test_topics.py) |
-| 前台的三项公开读取 | `TopicManagementService.list_active_topics`、`get_topic_data`、`read_history`（打开取 `OPEN_RECENT_TURNS` 即 3 轮，一次至多取 `HISTORY_READ_MAX_TURNS` 即 32 轮；`src/hivememory/patchouli/application/topic_management_service.py`），公开路由 `TOPIC_GET_DATA`、`TOPIC_READ_HISTORY`（`patchouli.public.topic.read_history`）；测试见 [`test_topic_management_service.py`](../../tests/unit/patchouli/application/test_topic_management_service.py) 与[真实话题访问链路](../../tests/integration/patchouli/test_topic_access_chain.py) |
+| 前台的四项公开读取 | `TopicManagementService.list_active_topics`（结果 `TopicListItem`，`src/hivememory/core/models/topic.py`）、`get_topic_detail`（结果 `TopicDetail`，派生属性 `unrecorded_turn_count`，`src/hivememory/patchouli/contracts/topic_management.py`；未整理节选至多 `UNRECORDED_TURN_EXCERPTS` 即 3 轮）、`get_topic_data`、`read_history`（打开取 `OPEN_RECENT_TURNS` 即 3 轮，一次至多取 `HISTORY_READ_MAX_TURNS` 即 32 轮；`src/hivememory/patchouli/application/topic_management_service.py`），公开路由 `TOPIC_LIST_ACTIVE`、`TOPIC_GET_DETAIL`（`patchouli.public.topic.get_detail`）、`TOPIC_GET_DATA`、`TOPIC_READ_HISTORY`（`patchouli.public.topic.read_history`）；进展越过末轮的诊断日志原因码 `progress_beyond_timeline`；测试见 [`test_topic_management_service.py`](../../tests/unit/patchouli/application/test_topic_management_service.py) 与[真实话题访问链路](../../tests/integration/patchouli/test_topic_access_chain.py) |
 | 读者凭句柄阅读话题历史 | 读取目标 `TopicReadTarget`（读法 `open`、`browse`、`raw`，可选首末轮与事件序号）由 `parse_topic_target` 与 `format_topic_target` 读写，读取结果是 `TopicReading`（`src/hivememory/core/models/topic.py`）；解析在 `MemoryReader`（`src/hivememory/workspace/resolution/memory.py`），总线适配器 `BusCanonicalReadBackend.read_topic_history`；RUN 与 UPDATE 的识别在 `ActorMemoryService`，CALL 的跳过在 `CallContextProvider`；编排见 [MemoryCompiler](./memory-compiler.md#41-话题读取的结果)。测试见[话题模型](../../tests/unit/core/models/test_topic.py)、[读取视图](../../tests/unit/workspace/resolution/test_memory_reader.py)、[真实话题库上的读取](../../tests/integration/workspace/test_reference_citations.py)与[沿目标浏览历史](../../tests/integration/workspace/test_topic_history_navigation.py) |
 | 话题运行时（话题线程、交接与名额、调用方离开之后的收尾、命名与启停，话题状态还没有库时向存储层要库） | `TopicRuntime`（`run` 查询，`run_detached` 确认与接收，`run_internal` 命名的读写，`list_workspaces`、`start_naming`、`start`、`close`）、`DEFAULT_OPERATION_LIMIT`（256）（`src/hivememory/patchouli/topics/runtime.py`）；测试见 [`test_runtime.py`](../../tests/unit/patchouli/topics/test_runtime.py)。目录、建库、列出与关闭各库由 `TopicStores`（`src/hivememory/memory_library/topics/stores.py`）负责，见[记忆存储层](./memory-library.md#8-参考) |
 | 话题状态：交互归属、待交付登记、话题池与没有库时的回答 | `TopicState`、`ReceivedInteraction`、`NEW_TOPIC`、`new_topic_id`（`src/hivememory/patchouli/topics/state.py`）；测试见 [`test_state.py`](../../tests/unit/patchouli/topics/test_state.py) |

@@ -11,8 +11,6 @@ from hivememory.core.models import (
     ActorIdentity,
     FrozenDict,
     TopicData,
-    TopicLastTurn,
-    TopicSnapshot,
     TurnEvent,
 )
 from hivememory.core.protocol.gateway import (
@@ -35,6 +33,7 @@ from hivememory.gateway.workflow import (
     GatewayStepResult,
 )
 from tests.helpers.sessions import make_logical_block
+from tests.helpers.topics import make_topic_list_item
 from tests.helpers.workspace import make_identity_scope
 
 
@@ -69,20 +68,11 @@ def test_canonical_topic_object_graph_is_recursively_immutable() -> None:
         event.tool_args["filters"]["tags"] += ("new",)
 
 
-def test_topic_snapshot_last_turn_and_identity_are_frozen() -> None:
+def test_actor_identity_is_frozen() -> None:
     identity = ActorIdentity(agent_id="omni_doll", user_id="user-1")
-    snapshot = TopicSnapshot(
-        last_update=1_700_000_000.0,
-        topic_id="topic-1",
-        topic_title="Gateway",
-        workspace_identity=make_identity_scope(user_id="user-1").workspace_identity,
-        last_turn=TopicLastTurn(user="问题", assistant="回答"),
-    )
 
     with pytest.raises(ValidationError):
         identity.user_id = "other"
-    with pytest.raises(ValidationError):
-        snapshot.last_turn.user = "被修改"
 
 
 def test_public_gateway_result_is_immutable_and_serializable() -> None:
@@ -112,12 +102,11 @@ def test_public_gateway_result_is_immutable_and_serializable() -> None:
 
 def test_private_context_contracts_do_not_duplicate_identity() -> None:
     candidates = CandidateTopics(
-        topic_snapshots=[
-            TopicSnapshot(
-                last_update=1_700_000_000.0,
-                topic_id="topic-1",
-                topic_title="Gateway",
+        topics=[
+            make_topic_list_item(
+                "topic-1",
                 workspace_identity=make_identity_scope(user_id="user-1").workspace_identity,
+                title="Gateway",
             )
         ],
     )
@@ -128,7 +117,7 @@ def test_private_context_contracts_do_not_duplicate_identity() -> None:
         topic_id="topic-1",
     )
 
-    assert isinstance(candidates.topic_snapshots, tuple)
+    assert isinstance(candidates.topics, tuple)
     assert context.candidate_topics is candidates
 
 

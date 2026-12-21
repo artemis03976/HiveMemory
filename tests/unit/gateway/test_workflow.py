@@ -16,7 +16,7 @@ from hivememory.config.gateway import (
     UserQueryAnalysisConfig,
 )
 from hivememory.core.contracts.runtime_events import RuntimeEventType
-from hivememory.core.models import Topic, TopicRecentInteractions, TopicSnapshot
+from hivememory.core.models import Topic, TopicRecentInteractions
 from hivememory.core.protocol.gateway import (
     CommandParseResult,
     CommandParseStatus,
@@ -40,6 +40,7 @@ from hivememory.gateway.workflow import (
 )
 from hivememory.gateway.workflow.topology import build_gateway_workflow
 from hivememory.infrastructure.llm.base import LLMUsage
+from tests.helpers.topics import make_topic_list_item
 from tests.helpers.workspace import make_identity_scope
 
 
@@ -47,12 +48,11 @@ class _Provider:
     def __init__(self) -> None:
         self.prepare_candidate_topics = AsyncMock(
             return_value=CandidateTopics(
-                topic_snapshots=(
-                    TopicSnapshot(
-                        last_update=1_700_000_000.0,
-                        topic_id="topic-1",
-                        topic_title="Gateway",
+                topics=(
+                    make_topic_list_item(
+                        "topic-1",
                         workspace_identity=make_identity_scope(user_id="u1").workspace_identity,
+                        title="Gateway",
                     ),
                 ),
             )
@@ -233,7 +233,7 @@ async def test_standard_branch_applies_one_complete_analysis_result() -> None:
     resolver.resolve.assert_awaited_once()
     context = resolver.resolve.await_args.args[0]
     assert context.topic_id == "topic-1"
-    assert context.candidate_topics.topic_snapshots[0].topic_id == "topic-1"
+    assert context.candidate_topics.topics[0].overview.topic.topic_id == "topic-1"
     assert context.routed_topic_data == routed
 
 

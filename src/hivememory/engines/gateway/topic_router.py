@@ -6,7 +6,7 @@ from collections.abc import Sequence
 
 from hivememory.config.gateway import TopicRouterConfig
 from hivememory.core.errors import ModelProviderError
-from hivememory.core.models import TopicSnapshot, topic_excerpt
+from hivememory.core.models import TopicListItem, topic_excerpt
 from hivememory.core.protocol.gateway import GatewaySessionTurn
 from hivememory.engines.gateway.llm import json_analysis_params
 from hivememory.engines.gateway.models import TopicRoutingResult
@@ -52,7 +52,7 @@ class TopicRouterEngine:
         self,
         message: str,
         *,
-        topic_snapshots: Sequence[TopicSnapshot],
+        topics: Sequence[TopicListItem],
         session_turns: tuple[GatewaySessionTurn, ...] = (),
     ) -> TopicRoutingResult:
         """选择已有话题或 NEW_TOPIC，不派生其他 Gateway 决策。"""
@@ -66,7 +66,7 @@ class TopicRouterEngine:
             {"role": "system", "content": get_topic_router_system_prompt(self._language)},
             {
                 "role": "user",
-                "content": self._user_prompt(message, topic_snapshots, session_turns),
+                "content": self._user_prompt(message, topics, session_turns),
             },
         ]
         try:
@@ -81,13 +81,13 @@ class TopicRouterEngine:
         except JSONParseError as exc:
             raise TopicRouterError("Topic Router 返回无效 JSON") from exc
         return TopicRoutingResult(
-            topic_id=self._validate_result(payload, topic_snapshots), usage=completion.usage
+            topic_id=self._validate_result(payload, topics), usage=completion.usage
         )
 
     def _user_prompt(
         self,
         message: str,
-        topic_snapshots: Sequence[TopicSnapshot],
+        topics: Sequence[TopicListItem],
         session_turns: tuple[GatewaySessionTurn, ...],
     ) -> str:
         """user 消息：本会话上一轮所在的话题在候选中时单列，其余候选按话题标识排序。
@@ -98,11 +98,11 @@ class TopicRouterEngine:
         """
         previous_id = session_turns[-1].topic_id if session_turns else None
         previous = next(
-            (snapshot for snapshot in topic_snapshots if snapshot.topic_id == previous_id), None
+            (item for item in topics if item.overview.topic.topic_id == previous_id), None
         )
         others = sorted(
-            (snapshot for snapshot in topic_snapshots if snapshot is not previous),
-            key=lambda snapshot: snapshot.topic_id,
+            (item for item in topics if item is not previous),
+            key=lambda item: item.overview.topic.topic_id,
         )
         return get_topic_router_user_prompt(
             self._language,
@@ -119,16 +119,14 @@ class TopicRouterEngine:
         )
 
     @staticmethod
-    def _render_topic(snapshot: TopicSnapshot, tag: str) -> str:
-        """一个候选话题渲染为 ``tag`` 元素：最近一条进展记录取节选（写过进展记录时），轮次只有最后
-        一轮的节选（收到过交互时）。
+    def _render_topic(item: TopicListItem, tag: str) -> str:
+        """一个候选话题渲染为 ``tag`` 元素：末条进展取节选（写成过进展时），轮次只有最后一轮的节选
+        （收到过交互时）。
 
-        最后一轮说明话题眼下在做什么：标题与摘要只在命名时写一次，进展记录又落后于最近几轮。
+        最后一轮说明话题眼下在做什么：标题与摘要只在命名时写一次，进展又落后于最近几轮。
         """
-        latest_progress = (
-            topic_excerpt(snapshot.progress_record[-1].text) if snapshot.progress_record else None
-        )
-        last_turn = snapshot.last_turn_excerpt
+        latest_progress = topic_excerpt(item.latest_progress) if item.latest_progress else None
+        last_turn = item.last_turn_excerpt
         turns = (
             f"<last_turn>\n{render_turn_body(last_turn.user, last_turn.assistant)}\n</last_turn>"
             if last_turn is not None
@@ -136,9 +134,9 @@ class TopicRouterEngine:
         )
         return render_topic_element(
             tag,
-            topic_id=snapshot.topic_id,
-            title=snapshot.topic_title,
-            summary=snapshot.topic_summary,
+            topic_id=item.overview.topic.topic_id,
+            title=item.overview.topic.topic_title,
+            summary=item.overview.topic.topic_summary,
             latest_progress=latest_progress,
             turns=turns,
         )
@@ -146,7 +144,7 @@ class TopicRouterEngine:
     @staticmethod
     def _validate_result(
         payload: object,
-        topic_snapshots: Sequence[TopicSnapshot],
+        topics: Sequence[TopicListItem],
     ) -> str:
         """校验并返回选中的话题标识。只读 ``target_topic``：模型先写的 ``intent`` 只是让它先写出
         判断，与多给的字段一样不读取。"""
@@ -155,7 +153,7 @@ class TopicRouterEngine:
         topic_id = payload.get("target_topic")
         if not isinstance(topic_id, str) or not topic_id:
             raise TopicRouterError("Topic Router 缺少 target_topic")
-        allowed_ids = {snapshot.topic_id for snapshot in topic_snapshots}
+        allowed_ids = {item.overview.topic.topic_id for item in topics}
         if topic_id != "NEW_TOPIC" and topic_id not in allowed_ids:
             raise TopicRouterError("Topic Router 返回了候选列表之外的话题")
         return topic_id

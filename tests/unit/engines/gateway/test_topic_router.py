@@ -8,7 +8,7 @@ import pytest
 
 from hivememory.config.gateway import TopicRouterConfig
 from hivememory.core.errors import ModelProviderError
-from hivememory.core.models import TopicProgressEntry, TopicSnapshot, TopicTurnExcerpt
+from hivememory.core.models import TopicTurnExcerpt
 from hivememory.core.protocol.gateway import GatewaySessionTurn
 from hivememory.engines.gateway.models import TopicRoutingResult
 from hivememory.engines.gateway.topic_router import (
@@ -17,18 +17,14 @@ from hivememory.engines.gateway.topic_router import (
 )
 from hivememory.infrastructure.llm.base import LLMCompletion, LLMUsage
 from tests.helpers.llm import DEFAULT_LLM_PARAMS, ScriptedLLMService, ScriptedResult
+from tests.helpers.topics import make_topic_list_item
 from tests.helpers.workspace import make_identity_scope
 
 WORKSPACE = make_identity_scope(user_id="u1").workspace_identity
 
 
-def _snapshot(topic_id: str, title: str = "话题") -> TopicSnapshot:
-    return TopicSnapshot(
-        last_update=1_700_000_000.0,
-        topic_id=topic_id,
-        topic_title=title,
-        workspace_identity=WORKSPACE,
-    )
+def _item(topic_id: str, title: str = "话题"):
+    return make_topic_list_item(topic_id, workspace_identity=WORKSPACE, title=title)
 
 
 def _router(*payloads: ScriptedResult) -> tuple[TopicRouterEngine, ScriptedLLMService]:
@@ -47,54 +43,36 @@ async def test_topic_router_selects_a_listed_topic() -> None:
         LLMCompletion(text='{"intent":"continue","target_topic":"topic-1"}', usage=usage)
     )
 
-    result = await router.route("继续实现", topic_snapshots=(_snapshot("topic-1"),))
+    result = await router.route("继续实现", topics=(_item("topic-1"),))
 
     assert result == TopicRoutingResult(topic_id="topic-1", usage=usage)
     # 组件参数原样沿用，只追加 JSON 输出要求。
     assert llm.calls[-1].params == DEFAULT_LLM_PARAMS.model_copy(update={"json_output": True})
 
 
-def _progress_entry(text: str, covered_until: int) -> TopicProgressEntry:
-    return TopicProgressEntry(
-        text=text,
-        from_turn_id="turn-a",
-        to_turn_id="turn-b",
-        to_event_seq=1,
-        covered_until=covered_until,
-        written_at=1_700_000_000.0,
-    )
-
-
 @pytest.mark.asyncio
 async def test_candidate_topics_render_as_topic_elements_with_latest_progress_and_last_turn():
-    """候选话题渲染为 <topic>：标识与标题在属性里，属性中的引号转义；写过进展记录时带最近一条的
-    节选（截到 200 个字符，截掉了内容时写上截断提示），收到过交互时带最后一轮的节选；都没有时只有
-    话题摘要。"""
+    """候选话题渲染为 <topic>：标识与标题在属性里，属性中的引号转义；写成过进展时带末条的节选（截到
+    200 个字符，截掉了内容时写上截断提示），收到过交互时带最后一轮的节选；都没有时只有话题摘要。"""
     router, llm = _router('{"intent":"open","target_topic":"topic-1"}')
 
     await router.route(
         "继续",
-        topic_snapshots=(
-            TopicSnapshot(
-                last_update=1_700_000_000.0,
-                topic_id="topic-1",
-                topic_title='Gateway "拆分"',
-                topic_summary="拆分话题路由",
+        topics=(
+            make_topic_list_item(
+                "topic-1",
                 workspace_identity=WORKSPACE,
-                progress_record=(
-                    _progress_entry("讨论了拆分方式", 2),
-                    _progress_entry("定" * 250, 4),
-                ),
+                title='Gateway "拆分"',
+                summary="拆分话题路由",
+                interaction_count=5,
                 last_turn_excerpt=TopicTurnExcerpt(
                     turn_number=5, user="继续拆", assistant="已拆出路由"
                 ),
+                progress_count=2,
+                latest_progress="定" * 250,
             ),
-            TopicSnapshot(
-                last_update=1_700_000_000.0,
-                topic_id="topic-2",
-                topic_title="部署",
-                topic_summary="发布流程",
-                workspace_identity=WORKSPACE,
+            make_topic_list_item(
+                "topic-2", workspace_identity=WORKSPACE, title="部署", summary="发布流程"
             ),
         ),
     )
@@ -110,7 +88,6 @@ async def test_candidate_topics_render_as_topic_elements_with_latest_progress_an
         '<topic id="topic-2" title="部署">\n<summary>发布流程</summary>\n</topic>\n'
         "</other_topics>"
     ) in user_prompt
-    assert "讨论了拆分方式" not in user_prompt
 
 
 @pytest.mark.asyncio
@@ -121,7 +98,7 @@ async def test_previous_topic_is_listed_on_its_own_and_other_topics_are_sorted_b
 
     await router.route(
         "打个新包",
-        topic_snapshots=(_snapshot("topic-c"), _snapshot("topic-b", "打包"), _snapshot("topic-a")),
+        topics=(_item("topic-c"), _item("topic-b", "打包"), _item("topic-a")),
         session_turns=(GatewaySessionTurn(user_message="改完了吗", topic_id="topic-b"),),
     )
 
@@ -142,7 +119,7 @@ async def test_previous_topic_outside_the_candidates_is_not_listed():
 
     await router.route(
         "继续",
-        topic_snapshots=(_snapshot("topic-a"),),
+        topics=(_item("topic-a"),),
         session_turns=(GatewaySessionTurn(user_message="改完了吗", topic_id="topic-gone"),),
     )
 
@@ -158,10 +135,10 @@ async def test_system_prompt_does_not_change_with_candidates_session_turns_or_in
         '{"intent":"continue","target_topic":"topic-a"}',
     )
 
-    await router.route("第一件事", topic_snapshots=())
+    await router.route("第一件事", topics=())
     await router.route(
         "接着做",
-        topic_snapshots=(_snapshot("topic-a"),),
+        topics=(_item("topic-a"),),
         session_turns=(GatewaySessionTurn(user_message="第一件事", topic_id="topic-a"),),
     )
 
@@ -183,7 +160,7 @@ async def test_topic_router_reads_only_the_target_topic(payload: str) -> None:
     """选择只读 target_topic：intent 只是让模型先写出判断，新话题的标题与摘要也不由路由写。"""
     router, _ = _router(payload)
 
-    result = await router.route("新问题", topic_snapshots=())
+    result = await router.route("新问题", topics=())
 
     assert result == TopicRoutingResult(topic_id="NEW_TOPIC")
 
@@ -203,7 +180,7 @@ async def test_topic_router_converts_invalid_output_to_recoverable_error(
     router, _ = _router(payload)
 
     with pytest.raises(TopicRouterError):
-        await router.route("问题", topic_snapshots=())
+        await router.route("问题", topics=())
 
 
 @pytest.mark.asyncio
@@ -213,7 +190,7 @@ async def test_topic_router_reports_missing_capability() -> None:
     )
 
     with pytest.raises(TopicRouterError, match="未配置"):
-        await router.route("问题", topic_snapshots=())
+        await router.route("问题", topics=())
 
 
 @pytest.mark.asyncio
@@ -222,7 +199,7 @@ async def test_topic_router_classifies_provider_failure():
     failure = ModelProviderError("private")
     router, _ = _router(failure)
     with pytest.raises(TopicRouterError, match="提供商调用失败") as caught:
-        await router.route("问题", topic_snapshots=())
+        await router.route("问题", topics=())
     assert caught.value.__cause__ is failure
     assert "private" not in str(caught.value)
 
@@ -233,5 +210,5 @@ async def test_topic_router_propagates_program_errors_and_cancellation(failure):
     """程序缺陷与取消不能伪装为模型格式无效。"""
     router, _ = _router(failure)
     with pytest.raises(type(failure)) as caught:
-        await router.route("问题", topic_snapshots=())
+        await router.route("问题", topics=())
     assert caught.value is failure
