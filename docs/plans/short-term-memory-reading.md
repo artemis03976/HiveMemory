@@ -8,7 +8,6 @@ updates:
   - docs/patchouli/README.md
   - docs/patchouli/memory-library.md
   - docs/architecture/short-term-memory.md
-  - docs/help/setup.md
   - docs/ROADMAP.md
 code_paths:
   - src/hivememory/core/models/topic.py
@@ -23,8 +22,11 @@ code_paths:
   - tests/unit/memory_library/short_term/test_store.py
   - tests/unit/memory_library/short_term/test_sqlite_storage.py
   - tests/unit/patchouli/services/test_short_term.py
+  - tests/unit/patchouli/services/test_perception.py
+  - tests/unit/patchouli/short_term/test_runtime.py
   - tests/unit/patchouli/runtime/test_route_bindings.py
   - tests/unit/patchouli/test_patchouli_system.py
+  - tests/helpers/topics.py
   - tests/integration/patchouli/test_short_term_writing.py
 related_contracts:
   - docs/architecture/short-term-memory.md
@@ -63,28 +65,30 @@ async def SHORT_TERM_READ_ENTRIES(
     topic_id: str,
     *,
     belong_to: WorkspaceIdentity,
-    first: int | None = None,
-    last: int | None = None,
+    first_entry: int | None = None,
+    last_entry: int | None = None,
 ) -> tuple[ProgressEntry, ...]: ...
 ```
 
-沿用从 1 开始的条目编号，首末都包含。省略 `first` 从第一条开始，省略 `last` 读到本次可见的末条。负数从末条向前数，`-1` 指最后一条。以 A 的第 4 条写成前后为例。
+沿用从 1 开始的条目编号，首末都包含。省略 `first_entry` 从第一条开始，省略 `last_entry` 读到本次可见的末条。负数从末条向前数，`-1` 指最后一条。以 A 的第 4 条写成前后为例。
 
 | 想读什么 | 范围参数 | 写成前的编号 | 写成后的编号 |
 |---|---|---|---|
-| 第 3 条 | `first=3, last=3` | 3 | 3 |
-| 第 2～3 条 | `first=2, last=3` | 2、3 | 2、3 |
-| 第 2 条到倒数第 2 条 | `first=2, last=-2` | 2 | 2、3 |
-| 前两条 | `last=2` | 1、2 | 1、2 |
-| 最近一条 | `first=-1` | 3 | 4 |
-| 最近三条 | `first=-3` | 1、2、3 | 2、3、4 |
+| 第 3 条 | `first_entry=3, last_entry=3` | 3 | 3 |
+| 第 2～3 条 | `first_entry=2, last_entry=3` | 2、3 | 2、3 |
+| 第 2 条到倒数第 2 条 | `first_entry=2, last_entry=-2` | 2 | 2、3 |
+| 前两条 | `last_entry=2` | 1、2 | 1、2 |
+| 最近一条 | `first_entry=-1` | 3 | 4 |
+| 最近三条 | `first_entry=-3` | 1、2、3 | 2、3、4 |
 | 全部进展 | 省略两端 | 1、2、3 | 1、2、3、4 |
 
-- **读取用条目编号，核对依据用交互位置。** 第 3 条的 `entry_number` 是 3，`first_position` 和 `last_position` 是 9 和 13。读片段也保留[原条目](../../src/hivememory/core/models/topic.py)的编号、正文、写成时间和原文坐标。无需先读第 2 条来推算第 3 条从哪一轮开始。
+- **读取用条目编号，核对依据用交互位置。** 第 3 条的 `entry_number` 是 3，`first_position` 和 `last_position` 是 9 和 13。读片段也保留[原条目](../../src/hivememory/core/models/topic.py)的编号、正文、写成时间和原文坐标。无需先读第 2 条来推算第 3 条从哪一轮开始。范围参数因此带 `_entry` 后缀，与条目自身的轮次坐标和话题读取中表示轮次的首末区分开。
 - **一次读取只认一个末端。** 以本次可见的末条编号 `N` 为准，无条目时 `N = 0`。两端可混用正负数，负数 `k` 对应 `N + 1 + k`。确定范围和取回正文使用同一份可见结果。要重复读取同一段，用上次返回的绝对编号。
-- **先换算，再取交集。** 任一端显式传 0 时抛出 `ValueError`。其余范围与 `[1, N]` 取交集。首末倒置、指定单条不存在或没有进展时返回 `()`。只有两条时，`first=-3` 读到两条，`first=-3, last=-3` 读到空。无需查询话题是否存在。
+- **先换算，再取交集。** 任一端显式传 0 时抛出 `ValueError`。其余范围与 `[1, N]` 取交集。首末倒置、指定单条不存在或没有进展时返回 `()`。只有两条时，`first_entry=-3` 读到两条，`first_entry=-3, last_entry=-3` 读到空。无需查询话题是否存在。
 
-[存储端口与 Store](../../src/hivememory/memory_library/short_term/store.py)的 `list_entries` 增加同义的可选关键字参数 `first`、`last`。范围语义由端口约定，介质实现负责在一次一致的读取中选取条目。使魔无需预查条数。[SQLite 实现](../../src/hivememory/memory_library/short_term/sqlite_storage.py)利用现有归属、话题和编号组成的主键，只加载选中条目的正文。无需改表、迁移数据或保存新的计数。
+[存储端口与 Store](../../src/hivememory/memory_library/short_term/store.py)的 `list_entries` 增加同义的可选关键字参数 `first_entry`、`last_entry`。范围语义由端口约定，介质实现负责在一次一致的读取中选取条目。使魔无需预查条数。
+
+[SQLite 实现](../../src/hivememory/memory_library/short_term/sqlite_storage.py)的读写都在同一把锁内经同一个连接依次执行。换算末端和选取条目放在同一次存储调用中完成，读取期间的追加只会整体落在这次读取之前或之后。这一点由结构保证，并在代码旁写明理由。并发测试无法强制让追加插进两次调用之间，拆成两次调用的实现也可能通过，因此不作为验收依据。查询利用现有归属、话题和编号组成的主键，只加载选中条目的正文。无需改表、迁移数据或保存新的计数。
 
 写作取前文时省略两端，继续读取全部已写成的进展。写入结果不明时仍用 `get_entry` 按原编号核对，保留单条不存在时返回 `None` 的语义。
 
@@ -112,15 +116,15 @@ async def SHORT_TERM_READ_ENTRIES(
 | 库已打开，无写作者 | 可读 | `short_term_writer_unavailable` | 均不启动 |
 | 库已打开，有写作者 | 可读 | 可加工 | 启动唯一消费者，按现有调度条件注册检查 |
 
-按表中顺序判断，开库失败优先于缺少写作者。开库失败仍由短期运行时隔离，话题系统照常工作。已开库后的读取故障传播 `StorageReadError`，不能作为空结果返回。
+按表中顺序判断，开库失败优先于缺少写作者。运行时开始关闭后，关闭的拒绝先于表中各项（4.3）。开库失败仍由短期运行时隔离，话题系统照常工作。已开库后的读取故障传播 `StorageReadError`，不能作为空结果返回。
 
 短期使魔统一根据库是否已打开、写作者是否已配置判断能否加工。[`PatchouliSystem`](../../src/hivememory/patchouli/system.py) 在开库后复用这一判断，决定是否启动消费者、注册感知扫描。注册扫描还要求有调度器且开启扫描。装配层和路由层不另存可用状态。
 
 ### 4.3 运行中与关闭时
 
-读取直接访问短期库，不查队列、不等模型、不取原文、不触发加工。话题普通换出后仍可读取，不刷新访问或换入。关闭感知扫描、任务正在重试、某话题暂停或消费者意外结束都不影响查阅已写成的进展。原有的暂停拒绝 `progress_paused` 只影响该话题的新提交，`consumer_stopped` 影响加工查询与提交。
+读取直接访问短期库，不查队列、不等模型、不取原文、不触发加工。话题普通换出后仍可读取，不刷新访问或换入。关闭感知扫描、任务正在重试、某话题暂停或消费者意外结束都不影响查阅已写成的进展。原有的暂停拒绝 `progress_paused` 只影响该话题的新提交，`consumer_stopped` 影响加工查询与提交。运行时现有的不可用检查同时判断关闭和消费者结束，读取只判断关闭，不沿用这项检查。
 
-短期运行时开始关闭后，以 `shutting_down` 拒绝新读取和加工请求。已交给存储执行的读写沿用现有关闭保护，完成后再释放连接。保留已开始的进展提交及其结果核对，取消按原链路传播。读取不占用写作队列，也不延长尚未提交的生成任务。
+短期运行时开始关闭后，先于 4.2 表中各项以 `shutting_down` 拒绝新读取和加工请求。关闭结束时库已记为未打开，若后判断关闭，关闭后的读取会被误报为开库失败。已交给存储执行的读写沿用现有关闭保护，完成后再释放连接。保留已开始的进展提交及其结果核对，取消按原链路传播。读取不占用写作队列，也不延长尚未提交的生成任务。
 
 ## 5. 分阶段实施与验收
 
@@ -130,15 +134,17 @@ async def SHORT_TERM_READ_ENTRIES(
 
 一起调整存储端口、Store、SQLite 实现和相应测试替身。完成后可直接通过 Store 读单条与片段，原来的写作流程和两条局部路由照常工作。
 
-- 在 [Store 测试](../../tests/unit/memory_library/short_term/test_store.py)中验证第 3 节的范围、空结果及非法边界。同一条进展单读、随片段读和重启后读到的正文与依据一致。不同 Workspace 下标识相同的话题互不可见。保留全量读取和写入结果不明时按原编号确认的验证。
-- 在 [SQLite 测试](../../tests/unit/memory_library/short_term/test_sqlite_storage.py)中验证只取末条不加载前文。第 4 条追加期间读取最近三条，只能得到第 1～3 条或第 2～4 条。核对接续冲突仍在追加时被拒绝。
+- [Store 测试](../../tests/unit/memory_library/short_term/test_store.py)以真实的 SQLite 库验证第 3 节的范围、空结果及非法边界。同一条进展单读、随片段读和重启后读到的正文与依据一致。另一 Workspace 下同名话题的条目更多时，负数端仍按本 Workspace 的末条换算。保留全量读取和写入结果不明时按原编号确认的验证。
+- 一次读取的一致与只加载选中条目由第 3 节所述的 SQLite 实现结构保证，不另设并发或加载量测试。
 
 ### 第二阶段　通过常驻的短期使魔读取进展
 
 一起调整使魔依赖、运行时、启动与关闭、局部路由声明与绑定，迁移[装配夹具](../../tests/helpers/topics.py)和直接构造使魔的调用处。完成后从局部总线即可验收整份计划。
 
-- 在[使魔](../../tests/unit/patchouli/services/test_short_term.py)、[路由绑定](../../tests/unit/patchouli/runtime/test_route_bindings.py)与[系统启动](../../tests/unit/patchouli/test_patchouli_system.py)各自负责的边界验证能力矩阵、参数检查、拒绝原因及调度条件。停用时不建库，开库失败不损坏原文件。
-- 在[短期运行时](../../tests/unit/patchouli/short_term/test_runtime.py)验证关闭期间拒绝新读取、等待在途存储操作、已开始的提交仍可完成。消费者退出与暂停加工时，已写成的进展仍可读。
+- **能否读取、能否加工由使魔判断。** [使魔测试](../../tests/unit/patchouli/services/test_short_term.py)验证完整的能力矩阵与拒绝原因，包括关闭先于表中各项、消费者意外结束或话题暂停时仍可读，以及端点为 0 的参数检查。
+- **[系统启动测试](../../tests/unit/patchouli/test_patchouli_system.py)沿用按配置装配实例的现有用例。** 核对停用时不建库、开库失败不损坏原文件、各配置下的拒绝原因，以及消费者与感知检查的启动条件。读取的能力矩阵不在这一层重复。
+- **[路由绑定](../../tests/unit/patchouli/runtime/test_route_bindings.py)不再选择处理函数。** 删除按可写性选择绑定的测试。覆盖全部声明路由的测试会纳入新路由。
+- **关闭时等待在途存储操作、保留已开始的提交，仍由现有测试守住。** [SQLite 测试](../../tests/unit/memory_library/short_term/test_sqlite_storage.py)与[短期运行时测试](../../tests/unit/patchouli/short_term/test_runtime.py)中的对应用例不随本计划改变，不另写读取的版本。
 - **整体验收使用同一份库跨重启核对。** 在[集成测试](../../tests/integration/patchouli/test_short_term_writing.py)中写成 A 的前三条进展。第 4 条等待生成时经总线读末条得到第 3 条，写成后读到第 4 条，指定第 3 条仍返回原记录。将 A 换出，不配置写作者重启，再读回相同条目。确认读取前后池成员与次序不变、没有回读原文或启动加工，提交任务仍按缺少写作者拒绝。
 
 收尾时按实际实现更新 `updates` 所列文档，核对后续话题快照工作的读取前提。局部读取可用不改变对外的记忆存储可用性声明。
