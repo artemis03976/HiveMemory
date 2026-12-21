@@ -21,7 +21,7 @@ related_docs:
   - docs/ideas/memory-read-side.md
   - docs/ideas/memory-three-tier-architecture.md
   - docs/evaluation/merit-2026-12-11.md
-last_reviewed: 2026-12-20
+last_reviewed: 2026-12-21
 ---
 
 # 话题系统：交错对话中的上下文连续性
@@ -318,7 +318,9 @@ Gateway 选择“新开”时还没有具体的话题标识。只有确认已有
 
 假设用户上个月做面时明确说过“我平常吃微辣”。直接查到那句原话，或从记忆中读到这项偏好，都有机会理解今天的“照旧”。但要把面做对，还得结合今天的两轮交互，分清哪一碗给用户、哪一碗给客人。这里可以独立检验记忆系统能否更容易地找回一贯偏好，也能检验它会不会把个人偏好错误地套到客人身上。
 
-接入记忆系统后，各层可以在同一批资料上提供不同的帮助。
+**打开话题时，读者可以一次看到来自多个系统的资料。** 话题自身提供标题、摘要、时间、轮数、最近交互节选和历史导航。最近交互帮助辨认眼下在谈什么，即使进展已经覆盖到末轮，这部分仍有价值。每个记忆系统可以独立交付自己的内容，Patchouli 在读取时按需组合，关闭某一层就去掉相应部分。组合后的概览无需持久化，也不要求话题持有各层的加工状态。
+
+各层可以在同一批资料上提供不同的帮助。中期接入后，一种候选做法是把这个话题上生成过、当前读者又能查阅的记忆连同摘要和别名列入概览。读者可以直接选择要读的记忆，不必先知道它属于哪一层。
 
 | 能力 | 对读者增加的帮助 |
 |---|---|
@@ -341,7 +343,7 @@ Gateway 选择“新开”时还没有具体的话题标识。只有确认已有
 | [被动沉淀](../../src/hivememory/engines/perception/models.py) | 截至本批末轮的原文、参与者与实际使用的附件引用 | 完成与在途位置决定增量。一次性生成使用折叠，馆长使用进展目录，两者都要考虑本话题已生成的记忆 |
 | [核对生成来源](../../src/hivememory/patchouli/services/source_artifacts.py) | 当时取用的原文、话题元信息与附件关联 | 生成任务固定当时的取材范围及随材料交付的折叠，后来追加的原文不能改变旧依据 |
 | [Gateway 路由](../../src/hivememory/engines/gateway/topic_router.py)与[查询分析](../../src/hivememory/engines/gateway/query_understanding.py) | 路由比较近期话题的标题、摘要和最后一轮节选。查询分析可补读选中话题最近几轮 | 最近一条进展可作补充线索。未写过进展时仍应能判断接续关系 |
-| [Agent 读进展](../../src/hivememory/engines/memory_compiler/handlers/topic.py)与[管理页展示](../../src/hivememory/server/models/topic.py) | 话题身份、轮数、最近交互节选，展开条目时按范围取原文 | 短期提供目录与条目边界，生成侧提供沉淀进度，读者按用途与权限组合 |
+| [Agent 打开话题](../../src/hivememory/engines/memory_compiler/handlers/topic.py)与[管理页展示](../../src/hivememory/server/models/topic.py) | 话题概况与最近交互节选。读者要求核实时再按范围读原文 | [短期概览](./short-term-memory-and-context-compaction.md#31-进展条目与未整理的部分)独立提供进展正文与覆盖位置，组合时对照话题末轮标出未整理范围 |
 
 以[上一个基线的沉淀取材](../patchouli/generation.md#21-材料与渲染)为例，假设没有在途沉淀，第 7～13 轮是判断积量的增量，生成任务会冻结第 1～13 轮供本批取材。短期写成第 9～13 轮的进展，既不会改变沉淀起点，也不会使前 8 轮原文失效。这三种范围可以同时成立。
 

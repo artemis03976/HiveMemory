@@ -16,11 +16,12 @@ related_current:
   - docs/patchouli/memory-library.md
 related_ideas:
   - docs/ideas/topic-system.md
+  - docs/ideas/short-term-memory-and-context-compaction.md
   - docs/ideas/memory-three-tier-architecture.md
   - docs/ideas/memory-read-side.md
   - docs/ideas/memory-write-side.md
   - docs/ideas/tool-results-in-memory-processing.md
-last_reviewed: 2026-12-19
+last_reviewed: 2026-12-21
 ---
 
 # MemoryCompiler 如何统一表达话题交互与三层记忆
@@ -35,7 +36,7 @@ last_reviewed: 2026-12-19
 
 ## 2. 表达规则散落在哪里
 
-[MemoryCompiler](../patchouli/memory-compiler.md) 已能从同一份记忆编译出检索注入、读取、共享和向量化所需的表达。它也有[话题读取处理器](../../src/hivememory/engines/memory_compiler/handlers/topic.py)，不过这条路径从旧的 `TopicData` 切出进展及其原文，还要从感知层取得事件渲染方法。新的[时间线交互和独立进展条目](../../src/hivememory/core/models/topic.py)可以各自取得，编译时不应要求先拼回一个完整的旧话题。
+[MemoryCompiler](../patchouli/memory-compiler.md) 已能从同一份记忆编译出检索注入、读取、共享和向量化所需的表达。[话题读取处理器](../../src/hivememory/engines/memory_compiler/handlers/topic.py)按读取目标交付节选、原文与导航。[短期记忆概览](./short-term-memory-and-context-compaction.md#31-进展条目与未整理的部分)可以只用已写成的条目表达。两者一起交付时也无需重建持有完整历史和加工状态的 `TopicData`。
 
 同一轮交互的表达分散在几个地方。[写作者](../../src/hivememory/engines/perception/topic_writer.py)分别为命名和进展挑选不同细节，[材料渲染](../../src/hivememory/engines/perception/material.py)负责事件顺序、结局和工具输出，[中期生成视图](../../src/hivememory/prompts/transcript/generation.py)还要标注可引用的段。命名只读问答节选有其理由，查证却必须知道哪次工具调用失败、哪部分原文曾被截断。若各处分别解释原文位置、完成状态和引用，读者可能很难判断两段文字是否在说同一件事。
 
@@ -48,7 +49,7 @@ last_reviewed: 2026-12-19
 | 输入 | 编译时需要保留的区别 | 评测示例 |
 |---|---|---|
 | 话题与原始交互 | 哪一轮、哪个事件、谁说了什么、工具实际返回了什么 | 两个缓存键相同，可以回查工具输出 |
-| 短期进展 | 截至哪一轮形成的认识、覆盖了哪段变化、还有哪些原文未整理 | 第 2 条曾判断提升，第 3 条要求重跑 |
+| 短期进展 | 写成时间、正文和覆盖范围。与话题末轮对照后才能说明还有哪些交互未整理 | 第 2 条曾判断提升，第 3 条要求重跑 |
 | 中期记忆 | 哪个版本的知识、适用条件、支持或修正它的依据 | 评测时怎样检查缓存隔离 |
 | 长期记忆 | 跨工作仍有意义的认识、适用范围与例外，具体形态待验证 | 假设形成了先复核异常提升的习惯，它可以提示检查，不能替代本次证据 |
 
