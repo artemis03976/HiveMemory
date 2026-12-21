@@ -16,11 +16,10 @@ last_reviewed: 2026-12-20
 
 ## 已成型（`planned`）
 
-当前没有。
+- [话题原始交互的阅读](./topic-interaction-reading.md) | Agent 只凭已知话题句柄浏览历史、按轮次或事件核对原文，在没有进展和检索时也能查证工具结果
 
 ## 未成型（`draft`）
 
-- [话题原始交互的阅读](./topic-interaction-reading.md) | Agent 只凭已知话题句柄浏览历史、按位置展开原文，在没有进展和检索时也能核实工具结果
 - [短期记忆的读取与交付](./short-term-memory-reading.md) | 用进展目录接续工作，补读尚未整理的交互，沿条目核对依据，向 Gateway 与管理页交付进展
 - [记忆层的开关与记忆加工的暂停](./memory-layer-switch-and-processing-pause.md) | 关闭中期记忆或跨层暂停加工时，交互照常接收，调用方可判断哪些能力可用
 - [旧话题日志迁入话题时间线](./topic-log-migration.md)：日常实例升级时转换旧话题日志，旧话题能接续，旧轮次重发能核对首次结果
