@@ -6,6 +6,7 @@ scope: topic-snapshot-decomposition
 depends_on: []
 updates:
   - docs/architecture/data-model.md
+  - docs/architecture/short-term-memory.md
   - docs/patchouli/README.md
   - docs/contracts/routes-and-events.md
   - docs/contracts/subsystem-contracts.md
@@ -109,7 +110,7 @@ class TopicDetail:
 
 ### 3.1 并发追加与读取失败
 
-列表与详情是两次独立观察。列表看到 3 条，打开详情时第 4 条已经写成，详情就显示 4 条。一次请求内不因后来换出、改名或追加交互改变已经取得的概况。进展可以晚于概况写成，前提是它覆盖的轮次未超出 `T`。若末条越过 `T`，本次仅把该话题的进展部分标为未知并记录诊断，不能拼入未来轮次、截断一条进展或把负数改成 0。下一次请求重新取材。
+列表与详情是两次独立观察。列表看到 3 条，打开详情时第 4 条已经写成，详情就显示 4 条。一次请求内不因后来换出、改名或追加交互改变已经取得的概况。进展可以晚于概况写成，前提是它覆盖的轮次未超出 `T`。末条越过 `T` 有两种来源：一次请求内，概况取得之后新的一轮到达并写成进展；或者短期库与话题时间线分别从备份恢复，进展覆盖到时间线上没有的轮次（[短期记忆](../architecture/short-term-memory.md#7-保存与重启)第 7 节）。两种情况都只把该话题的进展部分标为未知并记录诊断，不能拼入未来轮次、截断一条进展或把负数改成 0。前一种在下一次请求重新取材时消失，后一种持续到数据修复。
 
 - 短期停用或未能开库时，按第 2 节交付话题自身的资料。只识别短期读取的 `short_term_disabled` 和 `short_term_storage_unavailable` 两种拒绝。没有写作者仍可读。
 - 话题或进展实际读取失败、关闭中拒绝、授权失败、取消和契约错误沿既有路径传播。不能把故障解释成空话题池、零条进展或已整理完毕。Gateway 保留[既有的可恢复错误处理](../gateway/analysis.md#2-两阶段话题上下文)。
@@ -138,7 +139,7 @@ class TopicDetail:
 
 - [Gateway](../../src/hivememory/gateway/context.py) 校验不可变列表项序列。候选校验、指定话题与上一话题的匹配从 `overview.topic` 取得标识。[路由引擎](../../src/hivememory/engines/gateway/topic_router.py)沿用原有顺序、标题、摘要和末轮节选，自行节选 `latest_progress`，不请求详情。
 - [会话标题](../../frontend/src/hooks/useTopicTitles.ts)、[话题选择器](../../frontend/src/components/chat/TopicPicker.tsx)和列表只用列表项。卡片用条数显示进展，用末条正文作[副标题](../../frontend/src/utils/topicPool.ts)，缺少时用话题摘要。
-- [管理页](../../frontend/src/components/memory/TopicPool.tsx)在选中话题或刷新时只读当前选中项的详情。按编号展示进展和原文范围，区分未整理总轮数与展开的节选数。删除根据停顿阈值承诺“稍后会写进展”的文案，不因进展可读就认定加工可用。
+- [管理页](../../frontend/src/components/memory/TopicPool.tsx)在选中话题或刷新时只读当前选中项的详情。按编号展示进展和原文范围，区分未整理总轮数与展开的节选数。删除根据停顿阈值承诺“稍后会写进展”的文案，不因进展可读就认定加工可用。列表与详情都不再提供累计 token 与未沉淀标志，卡片与信息栏的 token 数和按沉淀阈值估算的“约 N 分钟后沉淀”一并删除。
 - [前端状态](../../frontend/src/stores/topic/topicStore.ts)分开管理列表与当前详情的载入和错误。选择或 Workspace 改变后清除旧详情，同一选择只接收最近一次请求的结果。详情失败保留列表，列表刷新后沿用现有选中规则，不能把迟到的详情套在其他话题上。
 
 ### 4.3 Lab 保存观察当时的结果
@@ -146,8 +147,8 @@ class TopicDetail:
 [历史导入](../../src/hivememory_lab/eval/history_import.py)需要重现当时的观察。后续运行无法从当前状态还原哪个话题何时在池中，这份[实验记录](../help/history-import.md#7-结果)由 Lab 自己保存。
 
 - `turns.jsonl` 直接用列表中的 `progress_count` 写每轮统计，沿用既有输出键。遍历话题的 [Lab 实例](../../src/hivememory_lab/instance.py)仍只取标识。
-- `topics.jsonl` 保留最后一次看到的列表资料和当时的全部进展，沿用导出字段 `progress_record`。只有条数大于 0 时才需从详情补齐对应编号的正文，标题和轮数仍取自列表。条数为 0 时写 `[]`，未知时写 `null`。若无法取得已观察到的完整前缀，明确报告该次导出失败，不能将缺失部分当作空记录。
-- 换出后只更新 `resident`，保留上次正文和 `last_seen_after`。不在导入结束时用最新详情覆盖历史。已有导出文件仍可查看，无须改写。
+- `topics.jsonl` 保留最后一次看到的列表资料和当时的全部进展，沿用导出字段 `progress_record`，其中的条目改用短期库的形态：原编号、正文、写成时间、起止位置、首末交互标识与末事件序号。进展写成后不变、编号连续，所以导入结束时对条数大于 0 的话题各读一次详情，保留前 N 条（N 为最后一次在列表中看到的条数），就与当时看到的一致，导入过程中不逐轮读详情。标题和轮数仍取自列表。条数为 0 时写 `[]`，未知时写 `null`。若无法取得已观察到的完整前缀，明确报告该次导出失败，不能将缺失部分当作空记录。
+- 换出后只更新 `resident`，保留上次的条数和 `last_seen_after`。导入结束时读到的详情只用来补齐这些条数内的正文，此后写成的条目不进入导出。已有导出文件仍可查看，查看页只用其中的标题，无须改写。
 
 ## 5. 分阶段实施与验收
 
@@ -158,7 +159,7 @@ class TopicDetail:
 打通 `TopicDetail`、应用服务、公开路由、root 授权、HTTP 及管理页详情。列表暂时保留原契约，Gateway 和 Lab 照常工作。只访问详情即可核对第 2 节的所有覆盖状态。
 
 - [应用服务](../../tests/unit/patchouli/application/test_topic_management_service.py)验证末轮的两种表达、没有用户消息、空话题、未整理超过 3 轮、短期不可用与读取失败。[真实话题链路](../../tests/integration/patchouli/test_topic_access_chain.py)核对换出后按 ID 读取不改变池与次序，概况取得后的新交互不混入结果。
-- 验证并发追加。取得第 14 轮概况后，若读到的新进展已经覆盖到第 15 轮，本次仍展示第 14 轮，进展和未整理部分均为未知且有诊断。再次读取时能看到第 15 轮和新进展。
+- 验证进展越过 `T`。话题时间线只有 14 轮，短期库中预置的末条覆盖到第 15 轮时，详情仍展示第 14 轮，进展和未整理部分均为未知且有诊断。用预置数据代替在两次读取之间插入写作，结果确定，请求内并发写成的情形走同一分支。
 - [root 授权](../../tests/integration/workspace/test_root_api_authorization.py)与 [HTTP](../../tests/unit/server/routers/test_topics.py)核对未授权时不触达下游、跨 Workspace 隔离和响应字段。[前端](../../frontend/tests/topic-pool.test.mjs)验证切换与刷新时的迟到响应、出错与空记录。
 
 ### 第二阶段　切换列表与其余消费者
@@ -166,7 +167,7 @@ class TopicDetail:
 同一阶段切换 `list_active` 的类型、[公共契约测试](../../tests/unit/system/contracts/test_public_routes.py)、Gateway、HTTP 列表、前端与 Lab，清理旧投影及其测试。回退本阶段后第一阶段的独立详情仍可用。
 
 - 以多条进展和多轮交互验证列表只读末条与末轮，整份历史留给详情。[Gateway](../../tests/unit/gateway/test_context_provider.py) 与[路由渲染](../../tests/unit/engines/gateway/test_topic_router.py)验证新类型、候选顺序、空话题策略和提示词节选。用列表请求验证前端标题与副标题不依赖详情。
-- 用 Lab 的导入与查看路径验证并发追加、换出与旧导出回读。最后一次在池中看到 A 时有 3 条进展。无论第 4 条是在读取详情前写成，还是在 A 换出后写成，导出都只保留前 3 条全文。换出后标为不再驻留。
+- 用 Lab 的导入与查看路径验证换出与旧导出回读。最后一次在池中看到 A 时有 3 条进展，第 4 条在 A 换出之后写成，导入结束读详情时已有 4 条，导出仍只保留前 3 条全文，A 标为不再驻留。
 
 **整体验收复用第 1 节的话题 A。** 列表与详情在第 4 条写成前后分别显示 3 条和 4 条，未整理轮数从 1 变为 0。此前取得的列表项保持不变，下一次路由看到第 4 条。无写作者重启仍能读取，停用短期记忆后话题本身仍可列出和查看。核对跨边界测试、总线路由静态检查、前端测试与构建后，按实际结果更新 `updates` 所列文档。
 
