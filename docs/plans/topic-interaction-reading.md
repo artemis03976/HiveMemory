@@ -35,13 +35,20 @@ code_paths:
   - src/hivememory/workspace/resolution/backing.py
   - src/hivememory/workspace/resolution/memory.py
   - src/hivememory/engines/memory_compiler/compiler.py
+  - src/hivememory/engines/memory_compiler/ir.py
+  - src/hivememory/engines/memory_compiler/models.py
   - src/hivememory/engines/memory_compiler/builders/topic.py
   - src/hivememory/engines/memory_compiler/handlers/topic.py
   - src/hivememory/mcp_server/server.py
   - src/hivememory/agent_runtime/mtp/verbs/read.py
+  - src/hivememory/agent_runtime/mtp/verbs/run.py
+  - src/hivememory/alice/orchestration/call/context.py
   - src/hivememory/prompts/compilation.py
+  - src/hivememory/prompts/mtp.py
   - src/hivememory/i18n/prompts.py
   - src/hivememory/i18n/mcp.py
+  - src/hivememory/i18n/memory_compiler.py
+  - src/hivememory/i18n/mtp_runtime.py
   - integrations/hivememory/skill-languages/
 related_contracts:
   - docs/patchouli/README.md
@@ -98,7 +105,7 @@ Patchouli 应用服务组合[已有的话题局部读取能力](../patchouli/REA
 
 [日常样本](../ideas/tool-results-in-memory-processing.md#21-提前写与多写)的 1,566 轮中，224 轮标为取消，其中 217 轮仍有助手正文。用户和助手正文都为空的 4 轮中，2 轮有工具调用，另外 2 轮只留下子 Agent 回传。按结局或问答是否齐全过滤都会漏掉线索。
 
-从[时间线上的整轮交互](../../src/hivememory/core/models/topic.py)和[有序事件](../../src/hivememory/core/models/interaction.py)直接提取。相同材料与规则产生相同节选，不调用模型、不另存目录。工作发生了哪些变化由[短期进展](../ideas/short-term-memory-and-context-compaction.md#31-进展条目与未整理的部分)归纳。
+从[时间线上的整轮交互](../../src/hivememory/core/models/topic.py)和[有序事件](../../src/hivememory/core/models/interaction.py)直接提取。相同材料与规则产生相同节选，不调用模型、不另存目录。工作发生了哪些变化由[短期进展](../ideas/short-term-memory-and-context-compaction.md#31-进展条目与未整理的部分)归纳。这套节选与[话题池快照](../../src/hivememory/core/models/topic.py)的节选分开设定：后者把用户消息与回复各截 200 字符，供前端和 Gateway 辨认话题，不随本计划改变。
 
 | 节选内容 | 提取规则 |
 |---|---|
@@ -149,6 +156,8 @@ topic:B#raw:39:e21  Bash 报错  省略参数和结果
 
 只从 `targets` 和 `SEARCH` 的 `tool_args.query` 提取表中允许展示的线索，不回填可能含有相同正文的 MTP 指令原文或完整参数。`ACK` 只说明请求已接纳。结果缺失、返回空文本和有结果但因回声省去正文分别说明。普通外部工具即使名为 `READ` 也不按记忆操作处理。`RUN`、`CALL` 和无法识别的调用按实际记录展开，缺失名称或结局时标明未知，不从自由文本猜测记忆操作。用户的纠正、Agent 随后写下的判断和其他工具产生的新证据照常保留。
 
+这套规则只用于再次交付历史。[生成材料](../../src/hivememory/engines/perception/material.py)对读取和检索只留一行，省去写入与修订。[压缩减重](../../src/hivememory/prompts/transcript/reduction.py)服务于同一会话中继续工作的 Agent，保留报错原文供它恢复。三处的读者不同，只共用按动词识别记忆操作，各自决定展示什么，不互相复用渲染。
+
 历史目标只说明当时请求了什么。回查不重新执行操作，不把旧的 `topic:current` 换成本轮话题。读者另行读取具体目标时重新授权，取得的是该次请求可见的内容，不承诺复现当时的返回值。
 
 ### 2.4 话题句柄与可见性
@@ -174,6 +183,8 @@ topic:B#raw:39:e21  Bash 报错  省略参数和结果
 按完整目标解析，保留已有话题标识的写法。关键字区分大小写，数字用十进制 ASCII 数字，不带符号和多余的前导零，目标内部不插空格。相等的首末轮合法，生成目标时写成单轮。识别到 `topic:` 前缀后只走话题解析，非法后缀、数字无法解析或不支持的旧写法都不回退到记忆别名。
 
 工具说明、结果中的示例和两个入口的解析规则使用同一套写法。遇到 `#turn:24`、`#browse:24:e7`、`#raw:23-25:e7` 或倒置范围，指出出错的目标和正确写法。指定的轮次或事件不存在时，说明未找到该位置，不改读相邻事件、整轮或概况。
+
+未读到的原因只判定一次。解析函数失败时给出写法错误或旧进展引用。解析成功、读取视图却按未命中交付，就是位置不存在。两个入口对未解析的话题目标调用编译器包中与 [`readable_source`](../../src/hivememory/engines/memory_compiler/compiler.py) 并列的同一个函数取得提示文本，只负责包装，不各写一份判断。`topic:current` 未解析时沿用第 3.3 节的提示。
 
 `topic:current` 只用于打开当前话题，不能附加后缀。随后用返回的具体句柄指定轮次与事件。旧的 `topic:A#3` 指第 3 条进展。本次不提供进展读取，遇到旧目标时明确提示只能用具体话题句柄重新打开历史，不猜测这条进展覆盖的范围，也不把 3 当作轮号。
 
@@ -212,13 +223,13 @@ topic:B#raw:39:e21  Bash 报错  省略参数和结果
 **先确定可交付内容，再计算篇幅。** 第 2.3 节省去的记忆正文不参与长度比较或余量分配。下文的完整展开指展示该事件本次允许交付的全部内容。行为线索和省略说明已列全时，该事件就已读完。
 
 1. **先给每个目标留出基本内容。** 打开话题保留概况、最近几轮的节选和导航。浏览保留所选轮次的节选和导航。读整轮保留每个事件的定位线索，若完整事件比提示更短，直接放入原文。明确指定一个事件时优先交付该事件的可读内容。基本内容合计已超限时按第 2.8 节处理。
-2. **再把余量均分给尚可展开的目标。** 已经交付完整的目标不再分。除不尽时按请求顺序分配剩下的几个字符。各项在份额内按第 2.8 节展开完整事件，把用剩的篇幅合起来再分。若本次均分后没有一个事件放得下，合并余量后先尝试额外开销最小的事件，同样大时按请求顺序。连它也放不下时停止，不为耗尽余量切开事件。
+2. **再用余量展开事件。** 余量不按目标分份，已经交付完整的目标不再参与。整批原文目标中尚未展开的事件按第 2.8 节的次序依次展开，下一个放不下时停止，不为耗尽余量切开事件。一项里的许多短事件可能先于另一项中较长的事件展开，较长的事件仍保留定位线索，可以单读。
 
-例如同时读 `[topic:B#raw:39, topic:B#raw:40]`。用完整 UUID 和第 2.3 节的紧凑写法估算，两轮的事件定位线索分别约占 16,800 和 3,650 字符。先保留两轮的线索和必要提示，再均分剩余篇幅。若第二项换成一段已经完整交付的浏览节选，第 39 轮就可以使用全部余量。
+例如同时读 `[topic:B#raw:39, topic:B#raw:40]`。用完整 UUID 和第 2.3 节的紧凑写法估算，两轮的事件定位线索分别约占 16,800 和 3,650 字符。先保留两轮的线索和必要提示，剩余篇幅按两轮全部事件的额外篇幅从小到大展开。若第二项换成一段已经完整交付的浏览节选，余量只用于第 39 轮的事件。
 
 ### 2.8 超长交互怎样展开与续读
 
-**按完整展开所需的额外字符数选择事件，按原顺序展示。** 在每个原文目标内，用完整事件的展示长度减去它原本那行定位提示的长度。额外篇幅小的先展开，同样大时按轮号、原事件序号依次选择。最后仍按时间线排列，未展开的事件就地保留提示。这样一段长日志不会挡住后面的短消息和工具结果。规则偏向短事件，长事件保留独立读取的入口，不根据内容猜测哪一条更重要。
+**按完整展开所需的额外字符数选择事件，按原顺序展示。** 一个事件的额外篇幅是它完整展示的长度减去原本那行定位提示的长度。整批原文目标中的事件共用一个次序：额外篇幅小的先展开，同样大时依次按请求顺序、轮号、原事件序号选择。每项最后仍按时间线排列，未展开的事件就地保留提示。这样一段长日志不会挡住后面的短消息和工具结果。规则偏向短事件，长事件保留独立读取的入口，不根据内容或所属目标猜测哪一条更重要。
 
 **续读目标必须能让读者取得本次没有看到的材料。** 分配篇幅时预留说明和续读目标的位置，明确区分预算截断、回声省略、原记录缺失和读取失败。只因回声省去的正文不提供展开或重试入口，仍可沿原序号继续读后面的事件。
 
@@ -247,12 +258,12 @@ topic:B#raw:39:e21  Bash 报错  省略参数和结果
 
 | 契约 | 需要表达的事实 |
 |---|---|
-| [Core 的话题模型](../../src/hivememory/core/models/topic.py) | `TopicReadTarget` 由统一的解析与格式化函数读写，包含具体话题标识、读法（打开、浏览、原文）、可选首末轮及原事件序号。打开没有范围，单轮用相同首末轮表达。只有通过语法校验的具体目标才能交给 Patchouli |
+| [Core 的话题模型](../../src/hivememory/core/models/topic.py) | `TopicReadTarget` 由统一的解析与格式化函数读写，包含具体话题标识、读法（打开、浏览、原文）、可选首末轮及原事件序号。打开没有范围，单轮用相同首末轮表达。解析失败时给出固定原因（写法错误或旧进展引用）。只有通过语法校验的具体目标才能交给 Patchouli |
 | [公开路由](../../src/hivememory/patchouli/contracts/public_routes.py)与[绑定](../../src/hivememory/patchouli/runtime/bridge.py) | `TOPIC_READ_HISTORY` 对应 `patchouli.public.topic.read_history`，签名为 `(*, identity_scope: IdentityScope, target: TopicReadTarget) -> TopicReading \| None`。应用服务按一项目标取材。同步路由清单、[读取端口](../../src/hivememory/workspace/resolution/backing.py)和[总线适配器](../../src/hivememory/workspace/capability/backing.py)，去掉 Workspace 对旧签名的调用 |
-| `TopicReading` | 保留请求目标和 [`TopicOverview`](../../src/hivememory/core/models/topic.py)。读多轮或整轮时携带实际取回的 `TopicInteraction` 序列，原位置即实际范围。单读事件时只带选出的 `TurnEvent` 和下一事件序号（若有），不构造只剩一条事件的假交互。空话题可以打开。可见话题中指定的位置不存在时保留概况，材料为空，由读取视图按未命中处理 |
-| [`ReferenceResolution`](../../src/hivememory/core/models/reference.py) 与[话题编译单元](../../src/hivememory/engines/memory_compiler/ir.py) | 沿用 `kind="topic"`，两处的 `topic` 都承载同一份 `TopicReading`，移除读取链路中的 `TopicData` 与 `topic_entry`。由[话题 builder](../../src/hivememory/engines/memory_compiler/builders/topic.py)按实际话题和请求范围生成规范目标，不带工作 actor、授权范围或存储对象 |
+| `TopicReading` | 与 `TopicReadTarget` 同在 Core 的话题模型中，保留请求目标和 [`TopicOverview`](../../src/hivememory/core/models/topic.py)。读多轮或整轮时携带实际取回的 `TopicInteraction` 序列，原位置即实际范围。单读事件时只带选出的 `TurnEvent` 和下一事件序号（若有），不构造只剩一条事件的假交互。空话题可以打开，只有打开允许材料为空。浏览与原文的材料为空即可见话题中指定的位置不存在，此时保留概况，由读取视图按未命中处理 |
+| [`ReferenceResolution`](../../src/hivememory/core/models/reference.py) 与[话题编译单元](../../src/hivememory/engines/memory_compiler/ir.py) | 沿用 `kind="topic"`，两处的 `topic` 都承载同一份 `TopicReading`，移除读取链路中的 `TopicData` 与 `topic_entry`。RUN 解析话题目标时只以 `kind="topic"` 表明目标是话题，不带材料（第 3.4 节），只有 READ 的话题结果交给编译器。由[话题 builder](../../src/hivememory/engines/memory_compiler/builders/topic.py)按实际话题和请求范围生成规范目标，不带工作 actor、授权范围或存储对象 |
 
-**整批只算一次预算。** 在现有 [`READ_RESULT` 编译路径](../../src/hivememory/engines/memory_compiler/compiler.py)中，列表输入先按原位置建立单元，集中处理其中的话题单元，再按原位置放回。只剩一个可交付结果时沿用单项编译行为，走同一套篇幅规则。保留每项各自的请求别名、重定向和在途句柄。两个入口共用可读性判断、编译与按序拼接，话题阅读不再传入生成用的 `transcript_config`。不增加跨层 IR、检索策略或第二套文本拼装逻辑。
+**整批只算一次预算。** 在现有 [`READ_RESULT` 编译路径](../../src/hivememory/engines/memory_compiler/compiler.py)中，列表输入先按原位置建立单元，集中处理其中的话题单元，再按原位置放回。只剩一个可交付结果时沿用单项编译行为，走同一套篇幅规则。保留每项各自的请求别名、重定向和在途句柄：请求别名在建立单元时写入各自的单元，不经整批共用的编译选项传递，免得前一项的别名落到后面各项。两个入口共用可读性判断、编译与按序拼接。话题阅读不再使用生成用的 `transcript_config`，它在编译选项中只有旧的进展原文渲染一个使用方，随之删除。不增加跨层 IR、检索策略或第二套文本拼装逻辑。
 
 ### 3.3 未命中、故障与取消
 
@@ -264,14 +275,14 @@ topic:B#raw:39:e21  Bash 报错  省略参数和结果
 | 没有当轮信息 | MCP 中的 `topic:current` 未解析并提示需要连接器补充，其他项照常。MTP 不确定话题，提示改用已知的具体句柄。当前话题的确定过程本身失败时整次失败 |
 | 总线或存储不可用、超时、读出的范围有缺口 | 整次按原有技术错误路径失败。已核对合法的范围必须连续完整，不能当作空历史或恰好读到了结尾。混读中期记忆时若中期读取报错也遵循此规则。只读话题不依赖中期健康检查 |
 
-部分未解析时保留成功项，MTP 通过 warning、MCP 在结果末尾说明。全部未解析时保留 MTP 的 `mtp.read.alias_not_found` 和 MCP 的 `workspace.resource.not_found`，MCP 缺当轮信息时仍优先 `request.turn_required`。话题的纠错提示在各协议本次返回中给出，只含请求项号、固定原因和用法，不将异常正文、其他 Workspace 的信息或原文写入错误和日志。
+部分未解析时保留成功项，MTP 通过 warning、MCP 在结果末尾说明。全部未解析时保留 MTP 的 `mtp.read.alias_not_found` 和 MCP 的 `workspace.resource.not_found`，MCP 缺当轮信息时仍优先 `request.turn_required`。话题的纠错提示由第 2.5 节的同一个函数生成，在各协议本次返回中给出，只含请求项号、固定原因和用法，不将异常正文、其他 Workspace 的信息或原文写入错误和日志。
 
 取消沿调用链传播，停止后按现有读取视图和话题运行时的关闭规则拒绝新读。读取不留游标，不重试，不回滚已经确定的当前话题。直接读取可以用同一位置重新发起。并发追加不会挪动原位置，重新打开话题则可能看到更新的概况。
 
 ### 3.4 兼容与使用提示
 
 - 沿用 `memory_read(aliases, turn)`、MTP READ 和现有操作请求。连接器仍只为读 `topic:current` 补充本轮信息。已发出的具体句柄可直接打开新时间线中同一话题，旧进展引用按第 2.5 节提示。无需迁移数据、改配置或启用短期记忆。旧日志导入、话题退役与丢弃均不在本次范围内。
-- [RUN](../../src/hivememory/agent_runtime/mtp/verbs/run.py) 与 UPDATE 也会经过引用解析。各自授权后，对话题目标在取材前拒绝，保留话题不能运行、不能作为更新基础的语义。不能让只获这两项许可的调用方得到历史。[CALL 的共享引用](../../src/hivememory/alice/orchestration/call/context.py)继续只交付原已支持的内容，不把话题原文注入子线程。
+- [RUN](../../src/hivememory/agent_runtime/mtp/verbs/run.py) 与 UPDATE 也会经过引用解析。actor API 在各自授权之后、进入读取视图之前识别 `topic:` 前缀，不读话题。RUN 得到不带材料的 `kind="topic"`，仍由 MTP 报话题不能运行。UPDATE 沿用基础不存在的错误。只获这两项许可的调用方因此得不到历史，也不会为一次被拒的请求取回整段原文。[CALL 的共享引用](../../src/hivememory/alice/orchestration/call/context.py)在提交读取前跳过话题目标，按未找到记日志，不取材，也不把话题原文注入子线程。
 - [MTP 教学](../../src/hivememory/prompts/mtp.py)只在允许 READ 时说明可用的具体目标。[存储离线提示](../../src/hivememory/prompts/compilation.py)区分话题原文与依赖中期库的能力，保持原有存储健康结果。同步 [MCP 说明](../../src/hivememory/i18n/mcp.py)和[连接器中英文使用说明](../../integrations/hivememory/skill-languages/)，明确 `topic:current` 的适用条件。保留压缩后只交付指针的做法，不向 Agent 额外推送话题或正文。
 
 ## 4. 整体验收
@@ -293,11 +304,11 @@ topic:B#raw:39:e21  Bash 报错  省略参数和结果
 
 | 阶段 | 可单独验收的结果与改动边界 | 验证与回退 |
 |---|---|---|
-| 一、打开与浏览 | 贯通第 3 节的公开路由、读取视图与编译，接通具体句柄、MCP 当前话题和 `#browse`。能连续向前翻到 A 的第 24 轮，看到取消与工具成功。批读从第一阶段就有整批上限和超限说明。暂不签发原文目标，旧进展入口给出说明 | 验第 2、6、7 项及第 4 项的节选。至少一次从真正的操作入口经生产总线绑定到临时话题库，核对空话题、池外读取与授权。回退后回到开发线只能内部按范围取材的状态 |
-| 二、整轮与事件 | 接通 `#raw:24`、`#raw:24:e7`，节选带单轮目标。完成回声过滤、事件定位、单项展开与截断。此阶段多个目标按请求顺序在总上限内交付，放不下的项明确提示单读。暂不接受跨轮原文范围 | 验第 1、3、4、5、9、10 项中单轮与事件的行为，核对 B 的短报错和 C 的回声。回退保留浏览和全部节选 |
-| 三、多轮与批量分配 | 接通 `#raw:23-25`，让多轮、同批多个目标共用第 2.7、2.8 节的分配与接续规则。核对两种语言、两个入口的示例与结果 | 验第 8、9 项和多轮范围，再在组合后的系统上完成第 4 节全体验收。回退保留单轮、事件和整批硬上限 |
+| 一、打开与浏览 | 贯通第 3 节的公开路由、读取视图与编译，接通具体句柄、MCP 当前话题和 `#browse`。能连续向前翻到 A 的第 24 轮，看到取消与工具成功。批读从第一阶段就有整批上限和超限说明。暂不签发原文目标，旧进展入口给出说明 | 验第 2、6 项，第 7 项中与指定事件无关的部分，以及第 4 项的节选，全量 mypy 通过。至少一次从真正的操作入口经生产总线绑定到临时话题库，核对空话题、池外读取与授权。回退后回到开发线只能内部按范围取材的状态 |
+| 二、整轮与事件 | 接通 `#raw:24`、`#raw:24:e7`，节选带单轮目标。完成回声过滤、事件定位、单个事件的截断，以及第 2.7、2.8 节的整批分配与续读。暂不接受跨轮原文范围 | 验第 8 项，以及第 1、3、4、5、9、10 项中单轮与事件的行为，核对 B 的短报错和 C 的回声。回退保留浏览和全部节选 |
+| 三、多轮原文 | 接通 `#raw:23-25`，多轮原文沿用整批分配，超限时按第 2.8 节从首个未展示轮次续读。核对两种语言、两个入口的示例与结果 | 验第 9 项的多轮续读和多轮范围，再在组合后的系统上完成第 4 节全体验收。回退保留单轮、事件和整批分配 |
 
-**验证入口。** 按[测试归属规则](../governance/testing/test-design-standards.md#41-归属层)在已有测试中更新旧契约。Core 验目标往返，Patchouli 验按概况取材和资源隔离，Workspace 验授权、分派与引用副作用，编译器验节选、回声、预算和导航。协议测试只验入口差异和一条代表性完整路径。用脱敏样本复现分布，不提交日常实例数据。正式原子混读在已有的可读原子测试环境核对，开发线的独立验收不需要中期库或真实模型。
+**验证入口。** 按[测试归属规则](../governance/testing/test-design-standards.md#41-归属层)在已有测试中更新旧契约。旧签名的替身在 MCP 集成测试与 `tests/helpers/operations.py` 的读取端口替身中，阶段一一并改写。Core 验目标往返，Patchouli 验按概况取材和资源隔离，Workspace 验授权、分派与引用副作用，编译器验节选、回声、预算和导航。协议测试只验入口差异和一条代表性完整路径。用脱敏样本复现分布，不提交日常实例数据。正式原子混读在已有的可读原子测试环境核对，开发线的独立验收不需要中期库或真实模型。
 
 第 1 项用真实操作入口逐次跟随已展示的目标，记录到达证据的路径。这个验收能证明只给句柄时读者有足够的线索继续读。具体模型是否主动选择阅读，需要另做使用观察，不能由协议测试推出。
 
@@ -313,6 +324,6 @@ python -m pytest -q tests/integration/mtp/test_read_chain.py tests/integration/m
 
 本次只解决[已知话题内的原文阅读](../ideas/topic-system.md#63-从话题概况到一轮原文候选)，最小可指定的范围是一个事件。回声处理只作用于历史阅读的交付，不改交互接收、原文存储、感知计量、进展写作或中期生成。不做话题发现、词法或语义检索、进展目录、跨层选材或检索使魔重构。不改变话题归属和生命周期，不开放手动退役或丢弃的话题。
 
-**仍有的限制。** 单读事件仍需加载所在整轮。32 轮限制每项目标的取材范围，40,000 字符只限制话题文本，两者都不能保证整批内存占用或模型上下文一定够用。单个事件内部的分页后置，超长结果可能无法完全核对。只有通用命令、没有结构化动词的回流，可能仍含重复材料。验收时把资料未保存、取材失败、按规则省略与读者没有找到分开记录。
+**仍有的限制。** 单读事件仍需加载所在整轮。32 轮限制每项目标的取材范围，40,000 字符只限制话题文本，两者都不能保证整批内存占用或模型上下文一定够用。宿主对单次工具结果另有上限：[Claude Code](https://code.claude.com/docs/en/mcp#mcp-output-limits-and-warnings) 对没有声明单独上限的 MCP 工具，文本结果超过 50,000 字符或默认的 25,000 token 时存成文件，对话中只留文件路径。混读的正式记忆全文不计入话题预算，批读可能越过前者，以中文为主的话题文本也可能接近后者，读者这时要再读一次文件。其他宿主的上限未核对。单个事件内部的分页后置，超长结果可能无法完全核对。只有通用命令、没有结构化动词的回流，可能仍含重复材料。验收时把资料未保存、取材失败、按规则省略与读者没有找到分开记录。
 
 **最终收尾。** 按 [文档晋升门禁](../DOCUMENTATION.md#27-开发分支设计稿晋升门禁)处理 `updates`。在 Patchouli 的话题读取机制中说明从概况到原文的完整读法，编译文档说明预算与回声。短期文档分清进展和原文，Workspace 与契约文档只写各自的权限、接口和失败语义。修正项目概览、离线说明与插件示例中关于话题不可读或必定返回进展的描述。复核近期工作，移除已完成计划与索引项，登记归档索引。
