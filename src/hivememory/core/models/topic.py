@@ -485,9 +485,9 @@ def _turn_excerpt(turn_number: int, block: LogicalBlock) -> TopicTurnExcerpt:
 
 
 # 话题的读取目标，与记忆 alias 共用读取入口。``topic:<话题 id>`` 是系统签发的话题句柄，读它即打开
-# 话题；``#browse:<首轮>-<末轮>`` 浏览这几轮的节选，``#raw:<轮号>`` 展开一轮的原文，
-# ``#raw:<轮号>:e<事件序号>`` 只读其中一个事件；首末相同时只写一个轮号。目标只用于定位，每次读取都
-# 另行授权。记忆 alias 不得以这个前缀开头。
+# 话题；``#browse:<首轮>-<末轮>`` 浏览这几轮的节选，``#raw:<首轮>-<末轮>`` 展开这几轮的原文，
+# ``#raw:<轮号>:e<事件序号>`` 只读一轮中的一个事件；首末相同时只写一个轮号。目标只用于定位，每次
+# 读取都另行授权。记忆 alias 不得以这个前缀开头。
 TOPIC_HANDLE_PREFIX = "topic:"
 
 # 这个会话这一轮所在的话题：读取时先为这一轮确定话题，再换成真实句柄。它由 agent 写出，不是
@@ -513,7 +513,7 @@ class TopicReadTarget(BaseModel):
     """一次话题读取的目标：具体话题、读法、范围与事件。
 
     打开（``open``）读话题概况与最近几轮，没有范围；浏览（``browse``）读首末两轮之间各轮的节选；
-    原文（``raw``）展开一轮的事件，给出 ``event`` 时只读这一轮中原序号为它的事件。轮次是话题时间线上
+    原文（``raw``）展开首末两轮之间各轮的事件，单轮时给出 ``event`` 只读这一轮中原序号为它的事件。轮次是话题时间线上
     从 1 起的位置，首末都含，单轮时首末相同；事件序号沿用原记录，可以从任意值开始、可以有缺口。
     位置只追加、不移动，同一目标之后再读仍指向同样的材料。
     """
@@ -543,8 +543,8 @@ def parse_topic_target(text: str) -> TopicReadTarget | TopicTargetProblem:
     """按完整写法解析话题读取目标；不合写法时交回原因，不猜测、不回退到记忆 alias。
 
     ``topic:current`` 不是具体话题，同样是写法不对：它在读取之前由确定话题的回调换成真实句柄，
-    换不成时读不到。倒置的范围与浏览中指定事件是写法不对；首末相同的范围合法。原文按单轮展开，
-    跨轮的原文范围同样是写法不对。
+    换不成时读不到。倒置的范围、浏览中指定事件与跨轮范围中指定事件是写法不对；首末相同的范围
+    合法。
     """
     match = _TOPIC_TARGET.fullmatch(text)
     if match is None or match.group(1) == _CURRENT_TOPIC_ID:
@@ -554,9 +554,9 @@ def parse_topic_target(text: str) -> TopicReadTarget | TopicTargetProblem:
         return TopicReadTarget(topic_id=topic_id, mode="open")
     first_turn = int(first)
     last_turn = first_turn if last is None else int(last)
-    if first_turn > last_turn or (mode == "raw" and first_turn != last_turn):
+    if first_turn > last_turn:
         return "malformed"
-    if event is not None and mode != "raw":
+    if event is not None and (mode != "raw" or first_turn != last_turn):
         return "malformed"
     return TopicReadTarget(
         topic_id=topic_id,

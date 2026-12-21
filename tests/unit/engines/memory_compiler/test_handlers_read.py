@@ -740,3 +740,76 @@ def test_a_batch_that_fits_reads_the_same_as_each_target_alone():
     opened = _topic_result(_reading(_turns(2)))
 
     assert _read(turn, opened, turn) == [_read(turn)[0], _read(opened)[0], _read(turn)[0]]
+
+
+def _raw_turns(turn_events, *, first, last=None, count=None, topic_id="t1"):
+    """几轮原文的读取结果：``turn_events`` 依次是从 ``first`` 起各轮的事件。"""
+    interactions = [
+        make_interaction(f"{topic_id}-{first + offset}", turn_events=tuple(events))
+        for offset, events in enumerate(turn_events)
+    ]
+    base = _reading(interactions, topic_id=topic_id, first_position=first, count=count)
+    last = first + len(interactions) - 1 if last is None else last
+    target = TopicReadTarget(topic_id=topic_id, mode="raw", first=first, last=last)
+    return replace(base, target=target)
+
+
+def _chat(question: str, answer: str) -> list[TurnEvent]:
+    return [_message("user_message", 0, question), _message("assistant_message", 1, answer)]
+
+
+def _busy_turn(calls: int) -> list[TurnEvent]:
+    """一轮有许多调用：每个调用的完整展开都比定位线索长，基本内容只列定位线索。"""
+    return [_message("user_message", 0, "go")] + [
+        _bash(sequence, "r" * 100) for sequence in range(1, calls + 1)
+    ]
+
+
+def test_several_turns_are_expanded_turn_by_turn_in_original_order():
+    reading = _raw_turns([_chat("q23", "a23"), _chat("q24", "a24")], first=23)
+
+    text = _read(_topic_result(reading))[0]
+
+    assert text.startswith("[topic:t1#raw:23-24] ")
+    assert (
+        "Original text of turns 23–24:\nTurn 23 · source time unknown · completed\n\n"
+        "Event 0 · User\nq23\n\nEvent 1 · Assistant\na23\n\n"
+        "Turn 24 · source time unknown · completed\n\n"
+        "Event 0 · User\nq24\n\nEvent 1 · Assistant\na24"
+    ) in text
+    assert "Later" not in text
+
+
+def test_turns_that_do_not_fit_continue_from_the_first_unshown_turn_to_the_requested_last():
+    """多轮原文的定位线索仍然过多时，从首轮起展示放得下的整轮，标出剩余范围，续读目标沿用原读法
+    与原末轮。"""
+    reading = _raw_turns([_busy_turn(250) for _ in range(4)], first=1)
+
+    text = _read(_topic_result(reading))[0]
+
+    assert len(text) <= 40_000
+    assert "\nTurn 2 · " in text and "\nTurn 3 · " not in text
+    assert text.endswith("Turns 3–4 were not shown this time.\nLater  topic:t1#raw:3-4")
+
+
+def test_a_first_turn_too_long_lists_its_first_events_and_still_continues_with_later_turns():
+    """首轮连定位线索也列不完时先处理这一轮：同时给出它第一个未列出的事件与余下轮次的目标。"""
+    reading = _raw_turns([_busy_turn(1_000), _chat("q40", "a40"), _chat("q41", "a41")], first=39)
+
+    text = _read(_topic_result(reading))[0]
+
+    listed = [line for line in text.splitlines() if line.startswith("topic:t1#raw:39:e")]
+    last_listed = int(listed[-1].split(":e")[1].split()[0])
+    assert len(text) <= 40_000
+    assert f"Next event  topic:t1#raw:39:e{last_listed + 1}\n" in text
+    assert text.endswith("Later  topic:t1#raw:40-41")
+
+
+def test_a_raw_range_cut_short_by_the_fetch_limit_continues_from_the_first_unfetched_turn():
+    reading = _raw_turns(
+        [_chat(f"q{n}", "a") for n in range(1, 33)], first=1, last=2000, count=2000
+    )
+
+    text = _read(_topic_result(reading))[0]
+
+    assert text.endswith("Turns 33–2000 were not shown this time.\nLater  topic:t1#raw:33-2000")

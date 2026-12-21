@@ -353,7 +353,7 @@ _TOPIC_READ_TEXT_ZH = {
     "hint_malformed": (
         "{target} 不是可以读取的话题目标。写法：topic:<话题标识> 打开话题；"
         "topic:<话题标识>#browse:<首轮>-<末轮> 浏览这几轮的节选，只看一轮时写一个轮号；"
-        "topic:<话题标识>#raw:<轮号> 展开一轮的原文；topic:<话题标识>#raw:<轮号>:e<事件序号> "
+        "topic:<话题标识>#raw:<首轮>-<末轮> 展开这几轮的原文；topic:<话题标识>#raw:<轮号>:e<事件序号> "
         "只读其中一个事件。"
     ),
     "hint_progress_entry": (
@@ -364,6 +364,7 @@ _TOPIC_READ_TEXT_ZH = {
     ),
     "hint_current": "这次读取不能确定当前话题；请改用已知的具体话题句柄 topic:<话题标识>。",
     "raw_header_turn": "第 {turn} 轮的原文：",
+    "raw_header_range": "第 {first}～{last} 轮的原文：",
     "event_header": "第 {turn} 轮的事件 {sequence}：",
     "next_event": "下一事件  {target}",
     "events_unlisted": "本轮还有 {count} 个事件没有列出。",
@@ -435,9 +436,9 @@ _TOPIC_READ_TEXT_EN = {
     "hint_malformed": (
         "{target} is not a readable topic target. Forms: topic:<topic id> opens the topic; "
         "topic:<topic id>#browse:<first turn>-<last turn> browses excerpts of those turns, "
-        "with a single turn number for one turn; topic:<topic id>#raw:<turn> expands the "
-        "original text of one turn; topic:<topic id>#raw:<turn>:e<event sequence> reads one "
-        "event of it."
+        "with a single turn number for one turn; topic:<topic id>#raw:<first turn>-<last turn> "
+        "expands the original text of those turns; topic:<topic id>#raw:<turn>:e<event sequence> "
+        "reads one event of a turn."
     ),
     "hint_progress_entry": (
         "{target} is an old progress entry handle, which can no longer be read by entry; reopen "
@@ -452,6 +453,7 @@ _TOPIC_READ_TEXT_EN = {
         "topic:<topic id> instead."
     ),
     "raw_header_turn": "Original text of turn {turn}:",
+    "raw_header_range": "Original text of turns {first}–{last}:",
     "event_header": "Event {sequence} of turn {turn}:",
     "next_event": "Next event  {target}",
     "events_unlisted": "{count} more events of this turn are not listed.",

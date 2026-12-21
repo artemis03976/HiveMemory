@@ -204,10 +204,19 @@ class TestTopicReadTarget:
             TopicReadTarget(topic_id=_TOPIC_ID, mode="browse", first=21, last=25),
             TopicReadTarget(topic_id=_TOPIC_ID, mode="browse", first=24, last=24),
             TopicReadTarget(topic_id=_TOPIC_ID, mode="raw", first=24, last=24),
+            TopicReadTarget(topic_id=_TOPIC_ID, mode="raw", first=23, last=25),
             TopicReadTarget(topic_id=_TOPIC_ID, mode="raw", first=24, last=24, event=0),
             TopicReadTarget(topic_id=_TOPIC_ID, mode="raw", first=24, last=24, event=7),
         ],
-        ids=["open", "browse-range", "browse-one-turn", "raw-turn", "raw-event-0", "raw-event"],
+        ids=[
+            "open",
+            "browse-range",
+            "browse-one-turn",
+            "raw-turn",
+            "raw-range",
+            "raw-event-0",
+            "raw-event",
+        ],
     )
     def test_parse_reverses_format(self, target):
         assert parse_topic_target(format_topic_target(target)) == target
@@ -237,7 +246,6 @@ class TestTopicReadTarget:
             "topic:t1#browse:3-",
             "topic:t1#turn:24",
             "topic:t1#browse:24:e7",
-            "topic:t1#raw:23-25",
             "topic:t1#raw:23-25:e7",
             "topic:t1#raw:24:e07",
             "topic:t1#raw:24:E7",
@@ -251,7 +259,7 @@ class TestTopicReadTarget:
     )
     def test_malformed_targets_are_rejected_without_guessing(self, text):
         """倒置或从 0 起的范围、前导零、大小写不符、带空白、未知读法、浏览或跨轮范围中指定事件、
-        跨轮的原文范围、不是话题目标，或是当前话题（不论带不带后缀）时都是写法不对。"""
+        不是话题目标，或是当前话题（不论带不带后缀）时都是写法不对。"""
         assert parse_topic_target(text) == "malformed"
 
 
