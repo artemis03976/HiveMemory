@@ -34,7 +34,7 @@ _SYSTEM_PROMPT_TEXT_EN = {
 
 _MTP_VERB_TEXT_ZH = {
     "SEARCH": '发现未知记忆。Target=`*`。参数: `query="..."`，可选 `filter="type:RESOURCE"` (类型: FACT, REFLECTION, PROFILE, RESOURCE)。',
-    "READ": "获取完整内容。Target=`alias` 或 `[alias1, alias2]` (使用列表批量读取)。也可以读已知的话题：`topic:<id>` 打开话题，看概况与最近几轮的节选；`topic:<id>#browse:<首轮>-<末轮>` 浏览这几轮的节选，结果中给出前后可读的目标。",
+    "READ": "获取完整内容。Target=`alias` 或 `[alias1, alias2]` (使用列表批量读取)。也可以读已知的话题：`topic:<id>` 打开话题，看概况与最近几轮的节选；`topic:<id>#browse:<首轮>-<末轮>` 浏览这几轮的节选；`topic:<id>#raw:<轮号>` 展开一轮的原文，`topic:<id>#raw:<轮号>:e<事件序号>` 只读其中一个事件。结果中给出可以直接读取的目标。",
     "RUN": '执行系统工具。Target=`tool_alias`。参数: `key="value"`。',
     "WRITE": '保存有价值的洞察。Target=`*`。参数: `title="..." content=`...``。返回运行时 pending alias (draft_*)。',
     "UPDATE": '修正已有记忆。Target=`alias`。参数: `instruction="..."`。返回运行时 pending alias (rev_*)。',
@@ -43,7 +43,7 @@ _MTP_VERB_TEXT_ZH = {
 
 _MTP_VERB_TEXT_EN = {
     "SEARCH": 'Discover unknown memories. Target=`*`. Args: `query="..."`, optional `filter="type:RESOURCE"` (types: FACT, REFLECTION, PROFILE, RESOURCE).',
-    "READ": "Fetch full content. Target=`alias` or `[alias1, alias2]` (use LIST for batching). Known topics can be read too: `topic:<id>` opens a topic with its overview and excerpts of the latest turns; `topic:<id>#browse:<first>-<last>` browses excerpts of those turns, and the result gives readable targets before and after them.",
+    "READ": "Fetch full content. Target=`alias` or `[alias1, alias2]` (use LIST for batching). Known topics can be read too: `topic:<id>` opens a topic with its overview and excerpts of the latest turns; `topic:<id>#browse:<first>-<last>` browses excerpts of those turns; `topic:<id>#raw:<turn>` expands the original text of one turn, and `topic:<id>#raw:<turn>:e<event>` reads one event of it. Results give targets you can read directly.",
     "RUN": 'Execute a system tool. Target=`tool_alias`. Args: `key="value"`.',
     "WRITE": 'Save valuable insights. Target=`*`. Args: `title="..." content=`...``. Returns a pending alias (draft_*).',
     "UPDATE": 'Patch existing memory. Target=`alias`. Args: `instruction="..."`. Returns a pending alias (rev_*).',

@@ -3,8 +3,8 @@
 被测对象：L1 命中不回源且逐次授权、L2 冷读受 Workspace 代次守护（代次变化
 拒绝旧值回填与成功返回）、归属纵深防御、不写负缓存、alias 批读的顺序与
 去重、语义检索的协作预热，以及关闭语义；话题读取目标按形态分派到话题读取，读不到为
-已过期，写法不对、旧的进展条目句柄与不在话题中的轮次为 not_found，只有打开允许没有交互的
-空话题。backing 以内存替身实现（被测单元边界之外的 Patchouli），按 backing 契约只返回当前
+已过期，写法不对、旧的进展条目句柄与不在话题中的轮次或事件为 not_found，只有打开允许没有
+材料的空话题。backing 以内存替身实现（被测单元边界之外的 Patchouli），按 backing 契约只返回当前
 Actor 可读的原子与 scope 的 Workspace 中的话题。
 
 resolver 与 backing 位于授权点以下：只流动
@@ -30,6 +30,7 @@ from hivememory.core.models import (
     PendingAtomSettlement,
     TopicReading,
     TopicReadTarget,
+    TurnEvent,
     UpdateFocus,
     WorkspaceIdentity,
     WriteFocus,
@@ -578,18 +579,37 @@ async def test_topic_targets_resolve_to_readings_in_request_order_beside_memorie
 
 
 @pytest.mark.asyncio
-async def test_only_opening_reads_a_topic_without_turns():
-    """空话题可以打开；浏览的轮次不在话题中时 backing 只交回概况，按未命中交付。"""
+async def test_only_opening_reads_a_topic_without_material():
+    """空话题可以打开；浏览的轮次或单读的事件不在话题中时 backing 只交回概况，按未命中交付。"""
     backing = _FakeBacking()
     empty = backing.add_reading(make_topic_reading(workspace_identity=MAIN, topic_id="empty"))
     backing.add_reading(
         make_topic_reading(workspace_identity=MAIN, topic_id="t1", count=4, browse=(5, 6))
     )
+    event_target = TopicReadTarget(topic_id="t1", mode="raw", first=2, last=2, event=7)
+    missing_target = TopicReadTarget(topic_id="t1", mode="raw", first=2, last=2, event=9)
+    overview = empty.overview
+    found = backing.add_reading(
+        TopicReading(
+            target=event_target,
+            overview=overview,
+            event=TurnEvent(kind="assistant_message", sequence=7, content="答"),
+        )
+    )
+    backing.add_reading(TopicReading(target=missing_target, overview=overview))
     resolver, _, _ = _resolver(backing)
 
-    results = await resolver.resolve_references(["topic:empty", "topic:t1#browse:5-6"], scope=A2)
+    results = await resolver.resolve_references(
+        ["topic:empty", "topic:t1#browse:5-6", "topic:t1#raw:2:e7", "topic:t1#raw:2:e9"],
+        scope=A2,
+    )
 
-    assert [(r.kind, r.topic) for r in results] == [("topic", empty), ("not_found", None)]
+    assert [(r.kind, r.topic) for r in results] == [
+        ("topic", empty),
+        ("not_found", None),
+        ("topic", found),
+        ("not_found", None),
+    ]
 
 
 @pytest.mark.asyncio

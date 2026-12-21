@@ -117,8 +117,8 @@ class MemoryReader:
         """话题读取目标：话题读不到（不存在或不属于这个 Workspace）时按已过期交付。
 
         写法不对与旧的进展条目句柄在读取之前就是 not_found，不读话题；``topic:current``
-        到这里时没有换成真实句柄（这次读取没有确定话题的回调），同样是 not_found。浏览的
-        轮次不在话题中时也是 not_found：只有打开允许读到一个没有交互的空话题。
+        到这里时没有换成真实句柄（这次读取没有确定话题的回调），同样是 not_found。指定的
+        轮次或事件不在话题中时也是 not_found：只有打开允许读到一个没有交互的空话题。
         """
         target = parse_topic_target(text)
         if not isinstance(target, TopicReadTarget):
@@ -126,7 +126,7 @@ class MemoryReader:
         reading = await self._backing.read_topic_history(target, scope=scope)
         if reading is None:
             return ReferenceResolution(kind="expired", requested_alias=requested)
-        if target.mode != "open" and not reading.interactions:
+        if target.mode != "open" and not reading.has_material:
             return ReferenceResolution(kind="not_found", requested_alias=requested)
         return ReferenceResolution(kind="topic", requested_alias=requested, topic=reading)
 

@@ -1,5 +1,8 @@
 """读取结果（``READ_RESULT``）的渲染：正式原子全文、重定向、在途句柄、终态；话题读取的节选、
-导航与同一次读取共用的篇幅，未读到的话题目标的纠错提示，以及话题读不到时的说明。"""
+导航、整轮原文与单个事件、记忆操作的回声处理、同一次读取共用的篇幅与续读，未读到的话题目标的纠错
+提示，以及话题读不到时的说明。"""
+
+from dataclasses import replace
 
 import pytest
 
@@ -10,6 +13,8 @@ from hivememory.core.models import (
     MemoryType,
     PayloadLayer,
     ReferenceResolution,
+    TopicReading,
+    TopicReadTarget,
     TurnEvent,
 )
 from hivememory.engines.memory_compiler import (
@@ -185,7 +190,7 @@ def test_opening_a_topic_shows_its_overview_latest_turns_and_where_to_read_earli
     )
     assert lines[1:3] == ["Summary  Deploy by hand", "Excerpts of turns 26–28:"]
     assert lines[4:7] == [
-        "Turn 26 · source time unknown · completed",
+        "Turn 26 · source time unknown · completed  topic:t1#raw:26",
         "User  question 0",
         "Last assistant message  answer 0",
     ]
@@ -233,7 +238,7 @@ def test_a_cancelled_turn_without_messages_still_shows_its_position_outcome_and_
     text = _read(_topic_result(_reading([turn], first_position=24, count=28, browse=(24, 24))))[0]
 
     assert (
-        "\n\n第 24 轮 · 来源时间未知 · 本轮已取消\n工具  evaluate×1\n共 1 次调用，记录为成功 1 次\n"
+        "\n\n第 24 轮 · 来源时间未知 · 本轮已取消  topic:t1#raw:24\n工具  evaluate×1\n共 1 次调用，记录为成功 1 次\n"
         in text
     )
     assert "B 组测试失败" not in text
@@ -388,7 +393,10 @@ def test_a_single_target_over_the_budget_shows_the_turns_that_fit_and_continues_
     [
         ("topic:t1#browse:9-3", "topic:t1#browse:9-3 is not a readable topic target. Forms:"),
         ("topic:t1#3", "topic:t1#3 is an old progress entry handle"),
-        ("topic:t1#browse:9-12", "names turns that are not in this topic; read topic:t1 to see"),
+        (
+            "topic:t1#browse:9-12",
+            "names turns or an event that are not in this topic; read topic:t1 to see",
+        ),
         ("topic:current", "This read cannot determine the current topic"),
     ],
     ids=["malformed", "progress-entry", "position-missing", "current"],
@@ -432,3 +440,303 @@ def test_an_unreadable_topic_only_says_it_cannot_be_read_now(language, expected)
 
     assert text.endswith(expected)
     assert "pool" not in text and "话题池" not in text
+
+
+def _raw_reading(events, *, turn=1, topic_id="t1", event=None, next_event=None, **fields):
+    """整轮原文的读取结果；给出 ``event`` 时是单读其中这个事件的结果。"""
+    interaction = make_interaction(f"{topic_id}-{turn}", turn_events=tuple(events))
+    base = _reading([interaction], topic_id=topic_id, first_position=turn, **fields)
+    target = TopicReadTarget(topic_id=topic_id, mode="raw", first=turn, last=turn, event=event)
+    if event is None:
+        return replace(base, target=target)
+    selected = next(item for item in events if item.sequence == event)
+    return TopicReading(
+        target=target, overview=base.overview, event=selected, next_event=next_event
+    )
+
+
+def _message(kind: str, sequence: int, content: str) -> TurnEvent:
+    return TurnEvent(kind=kind, sequence=sequence, content=content)
+
+
+def test_a_turn_expands_its_events_in_original_order_with_how_each_call_ended():
+    """整轮原文按原序号展开：消息保留换行，调用给出记录的参数与结果原文；没有记录结果与返回空文本
+    分别说明，不写成同一回事。"""
+    events = [
+        _message("user_message", 0, "line one\nline two"),
+        _message("thought", 1, "think it over"),
+        TurnEvent(
+            kind="tool_call",
+            sequence=2,
+            content="",
+            action_id="c2",
+            tool_name="Bash",
+            tool_args={"command": "ls"},
+            status="success",
+            result="a.txt",
+        ),
+        _call(3, tool_name="fetch"),
+        _call(4, tool_name="noop", status="success", result=""),
+        _message("subagent_message", 5, "report back"),
+        _message("assistant_message", 6, "done"),
+    ]
+
+    text = _read(_topic_result(_raw_reading(events)))[0]
+
+    expected = [
+        "Original text of turn 1:\nTurn 1 · source time unknown · completed\n",
+        "\nEvent 0 · User\nline one\nline two\n",
+        "\nEvent 1 · Thought\nthink it over\n",
+        '\nEvent 2 · Tool Bash · succeeded\narguments  {"command": "ls"}\nresult\na.txt\n',
+        "\nEvent 3 · Tool fetch · no recorded result\n",
+        "\nEvent 4 · Tool noop · succeeded\nThe result is empty text\n",
+        "\nEvent 5 · Sub-agent return\nreport back\n",
+        "\nEvent 6 · Assistant\ndone",
+    ]
+    positions = [text.index(block) for block in expected]
+    assert positions == sorted(positions)
+    assert text.startswith("[topic:t1#raw:1] ")
+
+
+def test_memory_operations_keep_only_what_was_requested_and_how_it_ended():
+    """读取、检索、写入与修订只交付目标、查询、发起写入这件事与结局，省去返回内容、写入正文与修订
+    指令；同名的外部工具与 RUN 照常展开。"""
+    events = [
+        _message("user_message", 0, "go"),
+        TurnEvent(
+            kind="tool_call",
+            sequence=1,
+            content="⟪ READ | [topic:C#raw:10, fact_x] | ⟫",
+            action_id="c1",
+            verb="READ",
+            targets=("topic:C#raw:10", "fact_x"),
+            status="success",
+            result="old report body",
+        ),
+        TurnEvent(
+            kind="tool_call",
+            sequence=2,
+            content="",
+            action_id="c2",
+            verb="SEARCH",
+            tool_args={"query": "cache key"},
+            status="success",
+            result="found memory text",
+        ),
+        TurnEvent(
+            kind="tool_call",
+            sequence=3,
+            content="",
+            action_id="c3",
+            verb="WRITE",
+            tool_args={"content": "secret write body"},
+            status="ack",
+            result="draft_1 accepted",
+        ),
+        TurnEvent(
+            kind="tool_call",
+            sequence=4,
+            content="",
+            action_id="c4",
+            verb="UPDATE",
+            targets=("fact_x",),
+            tool_args={"instruction": "change the key"},
+            status="ack",
+            result="rev_1 accepted",
+        ),
+        _call(5, tool_name="READ", status="success", result="file text"),
+        _call(6, verb="READ", status="success", result=""),
+        _call(7, verb="READ"),
+        TurnEvent(
+            kind="tool_call",
+            sequence=8,
+            content="",
+            action_id="c8",
+            verb="RUN",
+            targets=("sys_clock",),
+            status="success",
+            result="12:00",
+        ),
+    ]
+
+    text = _read(_topic_result(_raw_reading(events)))[0]
+
+    for echoed in ("old report body", "⟪", "found memory text", "secret write body"):
+        assert echoed not in text
+    for echoed in ("change the key", "draft_1", "rev_1"):
+        assert echoed not in text
+    assert "Event 1 · capability READ · succeeded\ntargets  topic:C#raw:10, fact_x\n" in text
+    assert "Event 2 · capability SEARCH · succeeded\nquery  cache key\n" in text
+    assert "Event 3 · capability WRITE · accepted\nAn explicit write was requested\n" in text
+    assert "Event 4 · capability UPDATE · accepted\ntargets  fact_x\n" in text
+    assert text.count("A result was recorded; it is not repeated when reading history") == 4
+    assert "Event 5 · Tool READ · succeeded\nresult\nfile text" in text
+    assert "Event 6 · capability READ · succeeded\nThe result is empty text" in text
+    assert "Event 7 · capability READ · no recorded result\n" in text
+    assert "Event 8 · capability RUN · succeeded\ntargets  sys_clock\nresult\n12:00" in text
+
+
+def _bash(sequence: int, result: str, *, status: str = "success") -> TurnEvent:
+    return TurnEvent(
+        kind="tool_call",
+        sequence=sequence,
+        content="",
+        action_id=f"c{sequence}",
+        tool_name="Bash",
+        tool_args={"command": "run"},
+        status=status,
+        result=result,
+    )
+
+
+def test_a_long_event_is_only_located_while_the_shorter_events_after_it_expand():
+    """一段长日志不挡住其后的短报错与回复：长事件只给定位线索，其余展开，仍按原顺序排列。"""
+    events = [
+        _message("user_message", 0, "run the evaluation"),
+        _bash(1, "log line\n" * 5_000),
+        _bash(3, "B group failed", status="error"),
+        _message("assistant_message", 4, "done"),
+    ]
+
+    text = _read(_topic_result(_raw_reading(events)))[0]
+
+    located = text.index("\ntopic:t1#raw:1:e1  Bash succeeded  arguments, result omitted\n")
+    error = text.index("\nEvent 3 · Tool Bash · error\n")
+    assert located < error < text.index("\nEvent 4 · Assistant\ndone")
+    assert "B group failed" in text
+    assert len(text) <= 40_000
+
+
+def test_the_budget_expands_the_cheapest_events_of_the_batch_before_earlier_requests():
+    """余量不按目标分份、也不按请求顺序：整批中额外篇幅小的事件先展开，下一个放不下就停。"""
+    a = _raw_reading([_message("user_message", 0, "a"), _bash(1, "x" * 30_000)], topic_id="ta")
+    b = _raw_reading(
+        [_message("user_message", 0, "b"), _bash(1, "y" * 12_000), _bash(2, "z" * 12_000)],
+        topic_id="tb",
+    )
+
+    first, second = _read(_topic_result(a), _topic_result(b))
+
+    assert "topic:ta#raw:1:e1  Bash succeeded" in first
+    assert ("y" * 12_000 in second, "z" * 12_000 in second) == (True, True)
+
+
+@pytest.mark.parametrize("order", ["a-first", "b-first"])
+def test_events_of_equal_extra_length_expand_in_request_order(order):
+    a = _raw_reading([_message("user_message", 0, "a"), _bash(1, "x" * 25_000)], topic_id="ta")
+    b = _raw_reading([_message("user_message", 0, "b"), _bash(1, "y" * 25_000)], topic_id="tb")
+    readings = [a, b] if order == "a-first" else [b, a]
+
+    first, second = _read(*(_topic_result(reading) for reading in readings))
+
+    assert ("Event 1 · Tool Bash" in first, "Event 1 · Tool Bash" in second) == (True, False)
+
+
+def test_a_turn_whose_locators_do_not_fit_lists_its_first_events_and_where_to_continue():
+    """一轮连定位线索也列不完时从头列出放得下的事件，标出未列出的数目，给出第一个未列出事件的实际
+    目标；序号有缺口时不靠加一推算。"""
+    events = [_message("user_message", 0, "go")] + [
+        _bash(sequence, "r" * 100) for sequence in range(2, 2_002, 2)
+    ]
+
+    text = _read(_topic_result(_raw_reading(events)))[0]
+
+    listed = [line for line in text.splitlines() if line.startswith("topic:t1#raw:1:e")]
+    last_listed = int(listed[-1].split(":e")[1].split()[0])
+    assert len(text) <= 40_000
+    assert f"{1_000 - len(listed)} more events of this turn are not listed." in text
+    assert text.endswith(f"Next event  topic:t1#raw:1:e{last_listed + 2}")
+
+
+def test_reading_one_event_shows_it_whole_and_where_the_next_event_is():
+    events = [_message("user_message", 0, "go"), _bash(7, "B group failed", status="error")]
+    reading = _raw_reading(events, turn=2, event=7, next_event=9)
+
+    text = _read(_topic_result(reading))[0]
+
+    assert text.startswith("[topic:t1#raw:2:e7] ")
+    assert (
+        "Event 7 of turn 2:\n\nEvent 7 · Tool Bash · error\n"
+        'arguments  {"command": "run"}\nresult\nB group failed\n\n'
+        "Next event  topic:t1#raw:2:e9"
+    ) in text
+
+
+def test_reading_one_memory_operation_still_keeps_its_echo_out():
+    event = TurnEvent(
+        kind="tool_call",
+        sequence=3,
+        content="",
+        action_id="c3",
+        verb="READ",
+        targets=("topic:C#raw:10",),
+        status="success",
+        result="old report body",
+    )
+    reading = _raw_reading([_message("user_message", 0, "go"), event], event=3)
+
+    text = _read(_topic_result(reading))[0]
+
+    assert "old report body" not in text
+    assert "targets  topic:C#raw:10" in text
+    assert "Next event" not in text
+
+
+def test_an_event_over_the_budget_keeps_its_outcome_and_the_head_and_tail_of_its_result():
+    """单个事件独占预算仍然过长时保留位置、种类与结局，超长的结果保留首尾并写明省略的字符数，
+    仍给出下一个事件；事件内部不分页，不把同一目标列作续读入口。"""
+    reading = _raw_reading(
+        [_message("user_message", 0, "go"), _bash(7, "H" + "m" * 60_000 + "T", status="error")],
+        turn=2,
+        event=7,
+        next_event=9,
+    )
+
+    text = _read(_topic_result(reading))[0]
+
+    assert len(text) <= 40_000
+    assert '\nEvent 7 · Tool Bash · error\narguments  {"command": "run"}\nresult\nH' in text
+    assert "characters omitted]…" in text
+    assert text.endswith("mT\n\nNext event  topic:t1#raw:2:e9")
+    assert "topic:t1#raw:2:e7\n" not in text
+
+
+def test_an_event_whose_arguments_fill_the_budget_names_the_fields_not_shown():
+    long_args = TurnEvent(
+        kind="tool_call",
+        sequence=7,
+        content="",
+        action_id="c7",
+        tool_name="Write",
+        tool_args={"content": "c" * 60_000},
+        status="success",
+        result="written",
+    )
+    reading = _raw_reading([_message("user_message", 0, "go"), long_args], event=7)
+
+    text = _read(_topic_result(reading))[0]
+
+    assert len(text) <= 40_000
+    assert text.endswith("Not shown: result")
+    assert "written" not in text
+
+
+def test_an_item_whose_beginning_does_not_fit_shortens_its_summary():
+    """极长的摘要也计入篇幅：放不下时缩短并标出省略，读取目标与轮数仍在开头。"""
+    reading = _reading(_turns(1), summary="s" * 45_000)
+
+    (text,) = _read(_topic_result(reading))
+
+    assert len(text) <= 40_000
+    assert text.startswith('[topic:t1] HiveMemory topic "Deploy flow", 1 turns.')
+    assert "s…\n" in text
+
+
+def test_a_batch_that_fits_reads_the_same_as_each_target_alone():
+    """都能完整放下时，批读与逐项读的内容一致，顺序与重复项不变。"""
+    turn = _topic_result(
+        _raw_reading([_message("user_message", 0, "go"), _bash(1, "short result")])
+    )
+    opened = _topic_result(_reading(_turns(2)))
+
+    assert _read(turn, opened, turn) == [_read(turn)[0], _read(opened)[0], _read(turn)[0]]

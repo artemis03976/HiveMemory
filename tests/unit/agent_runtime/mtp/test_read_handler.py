@@ -91,7 +91,7 @@ async def test_read_explains_why_a_topic_target_was_not_read() -> None:
 
     assert result.response_status == "success"
     assert "[topic:t1#browse:9-12]: [Topic Not Read]" in result.formatted_response
-    assert "names turns that are not in this topic" in result.formatted_response
+    assert "names turns or an event that are not in this topic" in result.formatted_response
 
 
 @pytest.mark.asyncio

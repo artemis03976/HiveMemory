@@ -324,7 +324,7 @@ async def test_unread_topic_target_gets_its_correction_hint_after_the_unresolved
 
     *_, unresolved, hint = tool_text(result).splitlines()
     assert unresolved == "未找到以下 alias：topic:t1#browse:9-12"
-    assert hint.startswith("topic:t1#browse:9-12 指定的轮次不在这个话题中")
+    assert hint.startswith("topic:t1#browse:9-12 指定的轮次或事件不在这个话题中")
 
 
 @pytest.mark.asyncio

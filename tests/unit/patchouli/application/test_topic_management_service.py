@@ -9,8 +9,9 @@ workspace 能力层与任务进程阶段完成。local bus 是按局部路由交
   一轮用户一侧为空，空话题的更新时间取建立时间，记忆加工提供的几项为空；
 - 池内快照只回读各个非空话题的末轮，并在一次请求中读完；没有要读的末轮时不发回读请求；
 - 选中话题的背景读取以概况中的末轮为终点、至多若干轮；空话题或上限不为正时只交回元信息，不回读；
-- 按读取目标取历史：打开时取到概况中的末轮为止最近 3 轮，空话题只交回概况；浏览先按概况核对整个
-  范围，越界时只交回概况、不回读，合法时从首轮起至多取 32 轮；
+- 按读取目标取历史：打开时取到概况中的末轮为止最近 3 轮，空话题只交回概况；浏览与原文先按概况核对
+  整个范围，越界时只交回概况、不回读，合法时从首轮起至多取 32 轮；单读事件只取所在的一轮，按原
+  序号选出事件与实际的下一个序号，序号不在这一轮时只交回概况；
 - 话题不在或下游返回越域话题时按不存在交回空值，不回读。
 """
 
@@ -229,6 +230,50 @@ def test_browsing_a_long_range_reads_at_most_32_turns_from_its_first_turn():
 
     assert [turn.position for turn in reading.interactions] == list(range(1, 33))
     assert reading.target == _browse("A", 1, 2000)
+
+
+def _raw(topic_id: str, turn: int, event: int | None = None) -> TopicReadTarget:
+    return TopicReadTarget(topic_id=topic_id, mode="raw", first=turn, last=turn, event=event)
+
+
+_GAPPED = (
+    TurnEvent(kind="user_message", sequence=0, content="问"),
+    TurnEvent(kind="assistant_message", sequence=7, content="第一段"),
+    TurnEvent(kind="assistant_message", sequence=9, content="第二段"),
+)
+
+
+def test_reading_a_turn_reads_only_that_turn():
+    bus = _TopicBus((_overview("A", 5),), tuple(_turn("A", n) for n in range(1, 6)))
+
+    reading = _history(bus, _raw("A", 3))
+
+    assert [turn.position for turn in reading.interactions] == [3]
+    assert bus.reads == [(("A", 3, 3),)]
+
+
+@pytest.mark.parametrize(
+    ("sequence", "following"), [(0, 7), (7, 9), (9, None)], ids=["first", "gap", "last"]
+)
+def test_reading_an_event_selects_it_by_its_original_sequence(sequence, following):
+    """只取事件所在的一轮，按原序号选出事件；下一个事件的序号取实际的后继，不靠加一推算，最后一个
+    事件没有后继。"""
+    bus = _TopicBus((_overview("A", 2),), (_turn("A", 2, turn_events=_GAPPED),))
+
+    reading = _history(bus, _raw("A", 2, sequence))
+
+    assert reading.event.sequence == sequence
+    assert reading.next_event == following
+    assert reading.interactions == ()
+
+
+def test_reading_a_missing_event_gives_only_the_overview():
+    bus = _TopicBus((_overview("A", 2),), (_turn("A", 2, turn_events=_GAPPED),))
+
+    reading = _history(bus, _raw("A", 2, 1))
+
+    assert (reading.event, reading.interactions) == (None, ())
+    assert not reading.has_material
 
 
 def test_history_of_a_foreign_topic_is_none():

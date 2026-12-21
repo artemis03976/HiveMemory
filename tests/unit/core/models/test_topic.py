@@ -9,8 +9,8 @@
 - 判空看是否接收过交互：全部折叠之后仍不为空；
 - 快照带进展记录还没有覆盖到的交互中最近至多 3 轮的节选，取自交互记录（被折叠的轮次也算），
   用户消息与回复各截到固定长度，回复从最后一条助手正文开始往前取；
-- 话题读取目标的格式化与解析互逆，单轮范围写成一个轮号；旧的进展条目句柄单独识别，其余不合写法
-  的目标不猜测含义；
+- 话题读取目标（打开、浏览、整轮原文与单个事件）的格式化与解析互逆，单轮范围写成一个轮号，事件
+  序号按原值可以是 0；旧的进展条目句柄单独识别，其余不合写法的目标不猜测含义；
 - 时间线上的话题建立时标题为“新建话题”，摘要是初始请求合并空白后的节选，没有请求时为空。
 """
 
@@ -203,8 +203,11 @@ class TestTopicReadTarget:
             TopicReadTarget(topic_id=_TOPIC_ID, mode="open"),
             TopicReadTarget(topic_id=_TOPIC_ID, mode="browse", first=21, last=25),
             TopicReadTarget(topic_id=_TOPIC_ID, mode="browse", first=24, last=24),
+            TopicReadTarget(topic_id=_TOPIC_ID, mode="raw", first=24, last=24),
+            TopicReadTarget(topic_id=_TOPIC_ID, mode="raw", first=24, last=24, event=0),
+            TopicReadTarget(topic_id=_TOPIC_ID, mode="raw", first=24, last=24, event=7),
         ],
-        ids=["open", "browse-range", "browse-one-turn"],
+        ids=["open", "browse-range", "browse-one-turn", "raw-turn", "raw-event-0", "raw-event"],
     )
     def test_parse_reverses_format(self, target):
         assert parse_topic_target(format_topic_target(target)) == target
@@ -214,6 +217,9 @@ class TestTopicReadTarget:
 
         assert format_topic_target(target) == "topic:t1#browse:24"
         assert parse_topic_target("topic:t1#browse:24-24") == target
+        assert parse_topic_target("topic:t1#raw:24-24:e7") == TopicReadTarget(
+            topic_id="t1", mode="raw", first=24, last=24, event=7
+        )
 
     def test_an_old_progress_entry_handle_is_recognised_apart_from_malformed_targets(self):
         """旧的进展条目句柄单独给出原因，不把条目序号当作轮号。"""
@@ -231,6 +237,11 @@ class TestTopicReadTarget:
             "topic:t1#browse:3-",
             "topic:t1#turn:24",
             "topic:t1#browse:24:e7",
+            "topic:t1#raw:23-25",
+            "topic:t1#raw:23-25:e7",
+            "topic:t1#raw:24:e07",
+            "topic:t1#raw:24:E7",
+            "topic:t1#raw:24:e",
             "topic:t1#0",
             "topic:t 1",
             "topic:current",
@@ -239,8 +250,8 @@ class TestTopicReadTarget:
         ],
     )
     def test_malformed_targets_are_rejected_without_guessing(self, text):
-        """倒置或从 0 起的范围、前导零、大小写不符、带空白、未知读法、浏览中指定事件、不是话题目标，
-        或是当前话题（不论带不带后缀）时都是写法不对。"""
+        """倒置或从 0 起的范围、前导零、大小写不符、带空白、未知读法、浏览或跨轮范围中指定事件、
+        跨轮的原文范围、不是话题目标，或是当前话题（不论带不带后缀）时都是写法不对。"""
         assert parse_topic_target(text) == "malformed"
 
 

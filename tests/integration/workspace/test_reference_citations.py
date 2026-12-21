@@ -237,8 +237,8 @@ async def test_topic_targets_read_real_topic_history_without_citation_or_touchin
     chain, tmp_path
 ):
     """话题读取目标经公开读取路由到真实的话题库，以本次授权的 scope 读取：被挤出话题池的话题仍能
-    打开与浏览，空话题可以打开，别的 Workspace 的话题按已过期交付，指定不在话题中的轮次未命中；
-    话题不记引用，读取也不改变话题池。"""
+    打开、浏览、展开一轮与单读其中一个事件，空话题可以打开，别的 Workspace 的话题按已过期交付，
+    指定不在话题中的轮次或事件未命中；话题不记引用，读取也不改变话题池。"""
     atom = _add_atom(chain)
     own, other = make_identity_scope(), make_identity_scope(workspace_id="other_workspace")
     async with open_topic_services(tmp_path / "topics", pool_capacity=1) as services:
@@ -271,6 +271,9 @@ async def test_topic_targets_read_real_topic_history_without_citation_or_touchin
             "canonical",
             f"topic:{foreign}",
             f"topic:{worked}#browse:4",
+            f"topic:{worked}#raw:2",
+            f"topic:{worked}#raw:2:e1",
+            f"topic:{worked}#raw:2:e5",
         )
         pool_after = [
             s.topic_id for s in await services.topics.list_active_topics(identity_scope=own)
@@ -283,12 +286,18 @@ async def test_topic_targets_read_real_topic_history_without_citation_or_touchin
         "atom",
         "expired",
         "not_found",
+        "topic",
+        "topic",
+        "not_found",
     ]
     assert [[turn.position for turn in result.topic.interactions] for result in results[:3]] == [
         [1, 2, 3],
         [1, 2],
         [],
     ]
+    whole_turn, one_event = results[6].topic, results[7].topic
+    assert [turn.interaction.interaction_id for turn in whole_turn.interactions] == ["i2"]
+    assert (one_event.event.content, one_event.next_event) == ("回答", None)
     assert worked not in pool
     assert pool_after == pool
     assert [(memory_id, source) for memory_id, source, _ in chain.backing.citations] == [

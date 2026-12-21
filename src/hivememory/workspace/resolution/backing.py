@@ -61,7 +61,7 @@ class CanonicalReadBackend(Protocol):
         self, target: TopicReadTarget, *, scope: IdentityScope
     ) -> TopicReading | None:
         """按读取目标取 scope 的 Workspace 中一个话题的历史，话题池外的同样可读；不存在或越域时
-        为 ``None``。指定的轮次不在话题中时交回概况、不带交互。"""
+        为 ``None``。指定的轮次或事件不在话题中时交回概况、不带材料。"""
         ...
 
     async def get_agent_profile(self, agent_alias: str | None) -> AgentProfile:

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
 from hivememory.core.models import (
@@ -12,6 +13,7 @@ from hivememory.core.models import (
     TopicRecentInteractions,
     TopicSnapshot,
     TopicTurnExcerpt,
+    TurnEvent,
     WorkspaceIdentity,
     final_assistant_message,
     require_identity_scope,
@@ -119,9 +121,10 @@ class TopicManagementService:
     ) -> TopicReading | None:
         """按读取目标无副作用地取话题历史；话题池外的话题同样可读，话题不在时为空。
 
-        打开时取最近 ``OPEN_RECENT_TURNS`` 轮，空话题只交回概况。浏览时先按概况核对整个范围，末轮
-        超出当时的轮数就只交回概况、不读原文；范围合法时从首轮起至多取 ``HISTORY_READ_MAX_TURNS``
-        轮，读者仍可以指定任意长的范围，这个上限只约束一次取多少。
+        打开时取最近 ``OPEN_RECENT_TURNS`` 轮，空话题只交回概况。浏览与读原文时先按概况核对整个
+        范围，末轮超出当时的轮数就只交回概况、不读原文；范围合法时从首轮起至多取
+        ``HISTORY_READ_MAX_TURNS`` 轮，读者仍可以指定任意长的范围，这个上限只约束一次取多少。只读
+        一个事件时取所在的一轮，按原序号选出事件与下一个事件的序号；这一轮中没有这个序号时只交回概况。
         """
         workspace = require_identity_scope(identity_scope).workspace_identity
         found, _ = await self._bus.request(
@@ -138,7 +141,9 @@ class TopicManagementService:
             return TopicReading(target=target, overview=overview)
         first, last = span
         turns = await self._read(((target.topic_id, first, last),), workspace)
-        return TopicReading(target=target, overview=overview, interactions=turns)
+        if target.event is None:
+            return TopicReading(target=target, overview=overview, interactions=turns)
+        return _select_event(target, overview, turns[0].interaction.turn_events)
 
     async def topic_of_interaction(
         self,
@@ -222,6 +227,17 @@ def _history_span(target: TopicReadTarget, count: int) -> tuple[int, int] | None
     if target.last > count:
         return None
     return target.first, min(target.last, target.first + HISTORY_READ_MAX_TURNS - 1)
+
+
+def _select_event(
+    target: TopicReadTarget, overview: TopicOverview, events: Sequence[TurnEvent]
+) -> TopicReading:
+    """一轮中原序号为目标事件的那个事件，与它之后的下一个事件的序号；序号不靠加一推算。"""
+    for index, event in enumerate(events):
+        if event.sequence == target.event:
+            following = events[index + 1].sequence if index + 1 < len(events) else None
+            return TopicReading(target=target, overview=overview, event=event, next_event=following)
+    return TopicReading(target=target, overview=overview)
 
 
 def _snapshot(

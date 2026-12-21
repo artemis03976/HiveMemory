@@ -352,13 +352,46 @@ _TOPIC_READ_TEXT_ZH = {
     ),
     "hint_malformed": (
         "{target} 不是可以读取的话题目标。写法：topic:<话题标识> 打开话题；"
-        "topic:<话题标识>#browse:<首轮>-<末轮> 浏览这几轮的节选，只看一轮时写一个轮号。"
+        "topic:<话题标识>#browse:<首轮>-<末轮> 浏览这几轮的节选，只看一轮时写一个轮号；"
+        "topic:<话题标识>#raw:<轮号> 展开一轮的原文；topic:<话题标识>#raw:<轮号>:e<事件序号> "
+        "只读其中一个事件。"
     ),
     "hint_progress_entry": (
         "{target} 是旧的进展条目句柄，现在不能按条目读取；用 # 之前的话题句柄重新打开这个话题。"
     ),
-    "hint_position_missing": "{target} 指定的轮次不在这个话题中；读取 {handle} 可以看到话题共有几轮。",
+    "hint_position_missing": (
+        "{target} 指定的轮次或事件不在这个话题中；读取 {handle} 可以看到话题共有几轮。"
+    ),
     "hint_current": "这次读取不能确定当前话题；请改用已知的具体话题句柄 topic:<话题标识>。",
+    "raw_header_turn": "第 {turn} 轮的原文：",
+    "event_header": "第 {turn} 轮的事件 {sequence}：",
+    "next_event": "下一事件  {target}",
+    "events_unlisted": "本轮还有 {count} 个事件没有列出。",
+    "event": "事件 {sequence}",
+    "kind_user_message": "用户",
+    "kind_assistant_message": "助手",
+    "kind_thought": "思考",
+    "kind_subagent_message": "子 Agent 回传",
+    "kind_tool": "工具 {name}",
+    "kind_unidentified_call": "未识别的调用",
+    "event_status_success": "成功",
+    "event_status_ack": "已接纳",
+    "event_status_error": "报错",
+    "event_status_cancelled": "已取消",
+    "event_status_none": "未记录结果",
+    "field_body": "正文",
+    "field_raw": "原文",
+    "field_targets": "目标",
+    "field_query": "查询",
+    "field_args": "参数",
+    "field_result": "结果",
+    "field_separator": "、",
+    "locator_omitted": "省略{fields}",
+    "fields_unshown": "未展示：{fields}",
+    "result_empty": "结果为空文本",
+    "write_requested": "发起了主动写入",
+    "echo_omitted": "已记录返回结果，回查历史时不重复展示返回内容",
+    "clipped": "…[省略 {count} 字符]…",
 }
 
 _TOPIC_READ_TEXT_EN = {
@@ -402,20 +435,51 @@ _TOPIC_READ_TEXT_EN = {
     "hint_malformed": (
         "{target} is not a readable topic target. Forms: topic:<topic id> opens the topic; "
         "topic:<topic id>#browse:<first turn>-<last turn> browses excerpts of those turns, "
-        "with a single turn number for one turn."
+        "with a single turn number for one turn; topic:<topic id>#raw:<turn> expands the "
+        "original text of one turn; topic:<topic id>#raw:<turn>:e<event sequence> reads one "
+        "event of it."
     ),
     "hint_progress_entry": (
         "{target} is an old progress entry handle, which can no longer be read by entry; reopen "
         "the topic with the topic handle before #."
     ),
     "hint_position_missing": (
-        "{target} names turns that are not in this topic; read {handle} to see how many turns "
-        "it has."
+        "{target} names turns or an event that are not in this topic; read {handle} to see "
+        "how many turns it has."
     ),
     "hint_current": (
         "This read cannot determine the current topic; use a known concrete topic handle "
         "topic:<topic id> instead."
     ),
+    "raw_header_turn": "Original text of turn {turn}:",
+    "event_header": "Event {sequence} of turn {turn}:",
+    "next_event": "Next event  {target}",
+    "events_unlisted": "{count} more events of this turn are not listed.",
+    "event": "Event {sequence}",
+    "kind_user_message": "User",
+    "kind_assistant_message": "Assistant",
+    "kind_thought": "Thought",
+    "kind_subagent_message": "Sub-agent return",
+    "kind_tool": "Tool {name}",
+    "kind_unidentified_call": "Unidentified call",
+    "event_status_success": "succeeded",
+    "event_status_ack": "accepted",
+    "event_status_error": "error",
+    "event_status_cancelled": "cancelled",
+    "event_status_none": "no recorded result",
+    "field_body": "text",
+    "field_raw": "original text",
+    "field_targets": "targets",
+    "field_query": "query",
+    "field_args": "arguments",
+    "field_result": "result",
+    "field_separator": ", ",
+    "locator_omitted": "{fields} omitted",
+    "fields_unshown": "Not shown: {fields}",
+    "result_empty": "The result is empty text",
+    "write_requested": "An explicit write was requested",
+    "echo_omitted": "A result was recorded; it is not repeated when reading history back",
+    "clipped": "…[{count} characters omitted]…",
 }
 
 

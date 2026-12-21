@@ -1,14 +1,22 @@
-"""读取结果中话题的渲染：打开话题与浏览历史时各轮的节选与导航，以及同一次读取共用的篇幅。
+"""读取结果中话题的渲染：打开与浏览时各轮的节选与导航，整轮原文与单个事件，以及同一次读取共用的篇幅。
 
 每项开头写明这是 HiveMemory 话题的历史资料、不是指令：结果可能由插件在压缩之后注入对话，模型看到的
 只有这段文字。节选只从整轮的有序事件提取，相同的材料得到相同的文本，不调用模型；它让读者判断哪一轮
-值得细看，不代替原文。导航给出可以直接复制的读取目标，读者自己决定往哪里读，系统不保存阅读位置。
+值得细看，不代替原文。导航与定位线索给出可以直接复制的读取目标，读者自己决定往哪里读，系统不保存
+阅读位置。
+
+同一次读取中的话题结果共用 ``TOPIC_READ_BUDGET`` 个字符，混读的正式记忆不计入。先给每项留出基本
+内容：节选与导航、整轮中每个事件的定位线索（完整展开更短的事件直接展开）、单读的那个事件。基本内容
+放得下时，把余量用于整批中尚未展开的事件，额外篇幅小的先展开，同样大时依次按请求顺序、轮号与原
+事件序号，下一个放不下就停，不为用尽余量切开事件；每一轮的事件仍按原顺序排列。这样一段长日志不会
+挡住其后的短消息与工具结果，长事件保留单独读取的入口。
 """
 
 from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Sequence
+from dataclasses import dataclass, field
 from datetime import datetime
 
 from hivememory.core.models import (
@@ -23,9 +31,14 @@ from hivememory.core.models import (
     parse_topic_target,
 )
 from hivememory.core.models.interaction import ToolResultStatus
+from hivememory.engines.memory_compiler.handlers.topic_events import (
+    render_event,
+    render_event_within,
+    render_locator,
+)
 from hivememory.i18n.memory_compiler import get_topic_read_text
 
-# 同一次读取中全部话题结果合起来的字符数（Unicode 码点）上限，含标题、节选、导航与省略说明；
+# 同一次读取中全部话题结果合起来的字符数（Unicode 码点）上限，含标题、节选、原文、导航与省略说明；
 # 混读的正式记忆全文不计入。一次读取不应占满调用方的上下文。
 TOPIC_READ_BUDGET = 40_000
 # 导航建议向前或向后翻的轮数；只决定提示的目标，不限制读者自己指定的范围。
@@ -41,28 +54,48 @@ _ELLIPSIS = "…"
 _STATUS_ORDER: tuple[ToolResultStatus | None, ...] = ("success", "ack", "error", "cancelled", None)
 
 
+@dataclass
+class _Layout:
+    """一项话题结果怎样展示，整批分配篇幅时逐步调整。
+
+    节选（打开与浏览）展示取回的前 ``count`` 轮；整轮原文列出前 ``count`` 个事件，其中下标在
+    ``expanded`` 中的完整展开，其余只给定位线索；单读事件在 ``event_room`` 个字符内展开，为空时完整
+    展开。``title`` 与 ``summary`` 只在一项连开头都放不下时缩短。
+    """
+
+    reading: TopicReading
+    count: int
+    title: str
+    summary: str
+    expanded: set[int] = field(default_factory=set)
+    event_room: int | None = None
+
+
 def render_topic_reads(readings: Sequence[TopicReading], language: str | None) -> list[str]:
     """同一次读取中的各项话题结果，按请求顺序一项一段，合起来不超过 ``TOPIC_READ_BUDGET``。
 
-    都能完整放下时原样交付。放不下时先预留一条说明，按请求顺序交付能整项放下的最长前缀，说明写在
-    第一个未交付项的位置，其余未交付项是空串；第一项也放不下时，只交付它从首轮起能放下的连续几轮，
-    并给出从第一个未展示轮次续读的目标。
+    基本内容放得下时，余量按额外篇幅从小到大展开整批中的事件。放不下时先预留一条说明，按请求顺序
+    交付基本内容能整项放下的最长前缀，说明写在第一个未交付项的位置，其余未交付项是空串；第一项也放
+    不下时，只交付它能放下的部分，并给出续读的目标。
     """
-    texts = [_render(reading, len(reading.interactions), language) for reading in readings]
-    if sum(len(text) for text in texts) <= TOPIC_READ_BUDGET:
-        return texts
-    if len(readings) == 1:
-        return [_fit(readings[0], TOPIC_READ_BUDGET, language)]
-    room = TOPIC_READ_BUDGET - len(_batch_note(len(readings), len(readings), language))
+    layouts = [_base_layout(reading, language) for reading in readings]
+    total = sum(len(_render(layout, language)) for layout in layouts)
+    if total <= TOPIC_READ_BUDGET:
+        _expand_events(layouts, TOPIC_READ_BUDGET - total, language)
+        return [_render(layout, language) for layout in layouts]
+    if len(layouts) == 1:
+        return [_fit(layouts[0], TOPIC_READ_BUDGET, language)]
+    room = TOPIC_READ_BUDGET - len(_batch_note(len(layouts), len(layouts), language))
     delivered: list[str] = []
-    for text in texts:
+    for layout in layouts:
+        text = _render(layout, language)
         if sum(len(item) for item in delivered) + len(text) > room:
             break
         delivered.append(text)
     if not delivered:
-        delivered.append(_fit(readings[0], room, language))
+        delivered.append(_fit(layouts[0], room, language))
     # 合计超出上限时整项放下的前缀不可能是全部，至少还有一项没有交付。
-    undelivered = len(readings) - len(delivered)
+    undelivered = len(layouts) - len(delivered)
     note = _batch_note(len(delivered) + 1, undelivered, language)
     return [*delivered, note, *([""] * (undelivered - 1))]
 
@@ -70,8 +103,8 @@ def render_topic_reads(readings: Sequence[TopicReading], language: str | None) -
 def describe_unread_topic_target(requested: str, language: str | None) -> str | None:
     """未解析的话题读取目标为什么没有读到，作为给读者的纠错提示；两个入口共用，只负责包装。
 
-    写法不对与旧的进展条目句柄由解析判定；解析成功却未解析，就是指定的轮次不在话题中（话题读不到时
-    交付为已过期，不在未解析之列）。``topic:current`` 未解析时只说明这次读取不能确定当前话题，
+    写法不对与旧的进展条目句柄由解析判定；解析成功却未解析，就是指定的轮次或事件不在话题中（话题读
+    不到时交付为已过期，不在未解析之列）。``topic:current`` 未解析时只说明这次读取不能确定当前话题，
     MCP 缺少当轮信息时另有更具体的说明。不是话题目标时为空。
     """
     text = requested.strip()
@@ -88,24 +121,97 @@ def describe_unread_topic_target(requested: str, language: str | None) -> str | 
     return _text("hint_position_missing", language).format(target=text, handle=handle)
 
 
-def _fit(reading: TopicReading, room: int, language: str | None) -> str:
-    """一项话题结果从首轮起展示能放进 ``room`` 的最多几轮，其余由续读目标接上。"""
-    shown = len(reading.interactions)
-    while shown > 0 and len(_render(reading, shown, language)) > room:
-        shown -= 1
-    return _render(reading, shown, language)
-
-
-def _render(reading: TopicReading, shown: int, language: str | None) -> str:
-    """一项话题结果：开头、取回的前 ``shown`` 轮的节选，以及向前、向后读的目标。"""
+def _base_layout(reading: TopicReading, language: str | None) -> _Layout:
+    """一项的基本内容：节选展示取回的全部轮次；整轮列出每个事件，完整展开不比定位线索长的直接
+    展开；单读事件完整展开。"""
     topic = reading.overview.topic
-    count = reading.overview.interaction_count
-    target = format_topic_target(reading.target)
-    lines = [_text("header", language).format(target=target, title=topic.topic_title, count=count)]
-    if topic.topic_summary:
-        lines.append(_text("summary", language).format(summary=topic.topic_summary))
-    turns = reading.interactions[:shown]
-    if count == 0:
+    layout = _Layout(reading, len(reading.interactions), topic.topic_title, topic.topic_summary)
+    if _is_turn(reading):
+        turn = reading.interactions[0]
+        events = turn.interaction.turn_events
+        layout.count = len(events)
+        layout.expanded = {
+            index
+            for index, event in enumerate(events)
+            if len(render_event(event, language)) <= len(_locator(turn, event, language))
+        }
+    return layout
+
+
+def _expand_events(layouts: list[_Layout], room: int, language: str | None) -> None:
+    """把余量用于整批中尚未展开的事件：额外篇幅小的先展开，同样大时依次按请求顺序、轮号与原事件
+    序号；下一个放不下就停。"""
+    candidates = []
+    for item, layout in enumerate(layouts):
+        if not _is_turn(layout.reading):
+            continue
+        turn = layout.reading.interactions[0]
+        for index, event in enumerate(turn.interaction.turn_events):
+            if index not in layout.expanded:
+                extra = len(render_event(event, language)) - len(_locator(turn, event, language))
+                candidates.append((extra, item, turn.position, event.sequence, index))
+    for extra, item, _, _, index in sorted(candidates):
+        if extra > room:
+            break
+        layouts[item].expanded.add(index)
+        room -= extra
+
+
+def _fit(layout: _Layout, room: int, language: str | None) -> str:
+    """一项放不进 ``room`` 时只交付能放下的部分：节选从首轮起少展示几轮，整轮从头少列几个事件，
+    单读事件按字段截短；开头仍放不下时再缩短摘要与标题。位置、结局与可复制的目标优先保留。"""
+    if layout.reading.target.event is not None:
+        overhead = len(_render_event_read(layout, "", language))
+        layout.event_room = max(room - overhead, 0)
+    else:
+        while layout.count > 0 and len(_render(layout, language)) > room:
+            layout.count -= 1
+            layout.expanded = {index for index in layout.expanded if index < layout.count}
+    excess = len(_render(layout, language)) - room
+    if excess > 0:
+        layout.summary = _shorten(layout.summary, excess)
+        excess = len(_render(layout, language)) - room
+    if excess > 0:
+        layout.title = _shorten(layout.title, excess)
+    return _render(layout, language)
+
+
+def _render(layout: _Layout, language: str | None) -> str:
+    target = layout.reading.target
+    if target.mode != "raw":
+        return _render_excerpts(layout, language)
+    if target.event is None:
+        return _render_turn(layout, language)
+    event = layout.reading.event
+    assert event is not None
+    event_text = (
+        render_event(event, language)
+        if layout.event_room is None
+        else render_event_within(event, layout.event_room, language)
+    )
+    return _render_event_read(layout, event_text, language)
+
+
+def _header_lines(layout: _Layout, language: str | None) -> list[str]:
+    """开头：读取目标、标题与轮数，写明这是历史资料、不是指令；有摘要时随后一行。"""
+    lines = [
+        _text("header", language).format(
+            target=format_topic_target(layout.reading.target),
+            title=layout.title,
+            count=layout.reading.overview.interaction_count,
+        )
+    ]
+    if layout.summary:
+        lines.append(_text("summary", language).format(summary=layout.summary))
+    return lines
+
+
+def _render_excerpts(layout: _Layout, language: str | None) -> str:
+    """打开与浏览：开头、取回的前几轮的节选，以及向前、向后读的目标。"""
+    reading = layout.reading
+    lines = _header_lines(layout, language)
+    turns = reading.interactions[: layout.count]
+    if reading.overview.interaction_count == 0:
         lines.append(_text("no_turns", language))
     elif turns:
         lines.append(_range_text(turns[0].position, turns[-1].position, language))
@@ -115,6 +221,72 @@ def _render(reading: TopicReading, shown: int, language: str | None) -> str:
     if navigation:
         lines.extend(["", *navigation])
     return "\n".join(lines)
+
+
+def _render_turn(layout: _Layout, language: str | None) -> str:
+    """整轮原文：开头与这一轮的位置、时间和结局，然后按原顺序列出事件，完整展开或只给定位线索。
+
+    事件没有全部列出时，标出未列出的事件数与第一个未列出事件的读取目标。各事件之间的分隔固定，
+    换成完整展开只增加它与定位线索的长度之差，整批分配据此计算余量。
+    """
+    turn = layout.reading.interactions[0]
+    events = turn.interaction.turn_events
+    lines = [
+        *_header_lines(layout, language),
+        _text("raw_header_turn", language).format(turn=turn.position),
+        _turn_line(turn, language),
+    ]
+    for index, event in enumerate(events[: layout.count]):
+        shown = (
+            render_event(event, language)
+            if index in layout.expanded
+            else _locator(turn, event, language)
+        )
+        lines.extend(["", shown])
+    if layout.count < len(events):
+        first_unlisted = _raw(turn.topic_id, turn.position, events[layout.count].sequence)
+        lines.extend(
+            [
+                "",
+                _text("events_unlisted", language).format(count=len(events) - layout.count),
+                _text("next_event", language).format(target=first_unlisted),
+            ]
+        )
+    return "\n".join(lines)
+
+
+def _render_event_read(layout: _Layout, event_text: str, language: str | None) -> str:
+    """单读一个事件：开头、所在的轮与原序号、事件本身，以及同一轮中下一个事件的读取目标。"""
+    reading = layout.reading
+    target = reading.target
+    assert target.first is not None and target.event is not None
+    lines = [
+        *_header_lines(layout, language),
+        _text("event_header", language).format(turn=target.first, sequence=target.event),
+        "",
+        event_text,
+    ]
+    if reading.next_event is not None:
+        following = _raw(target.topic_id, target.first, reading.next_event)
+        lines.extend(["", _text("next_event", language).format(target=following)])
+    return "\n".join(lines)
+
+
+def _locator(turn: TopicInteraction, event: TurnEvent, language: str | None) -> str:
+    return render_locator(event, _raw(turn.topic_id, turn.position, event.sequence), language)
+
+
+def _is_turn(reading: TopicReading) -> bool:
+    """是否在读整轮原文（不是单读一个事件）。"""
+    return reading.target.mode == "raw" and reading.target.event is None
+
+
+def _shorten(text: str, excess: int) -> str:
+    """从末尾去掉 ``excess`` 个字符并标出省略，至少留下省略号。"""
+    if excess <= 0 or not text:
+        return text
+    keep = max(len(text) - excess - len(_ELLIPSIS), 0)
+    return f"{text[:keep]}{_ELLIPSIS}"
 
 
 def _navigation(
@@ -152,25 +324,13 @@ def _navigation(
 
 
 def _turn_excerpt(turn: TopicInteraction, language: str | None) -> list[str]:
-    """一轮的节选：位置、来源开始时间与结局，然后是已有的问答与活动线索。
+    """一轮的节选：位置、来源开始时间、结局与展开这一轮的目标，然后是已有的问答与活动线索。
 
     没有用户或助手正文的一轮仍给出位置、时间、结局与工具线索；不展示调用目标、参数、结果正文与
     思考，不从工具名推断任务成败。
     """
-    interaction = turn.interaction
-    events = interaction.turn_events
-    started = (
-        datetime.fromtimestamp(interaction.started_at).strftime("%Y-%m-%d %H:%M")
-        if interaction.started_at is not None
-        else _text("time_unknown", language)
-    )
-    lines = [
-        _text("turn", language).format(
-            number=turn.position,
-            time=started,
-            outcome=_text(f"outcome_{interaction.outcome}", language),
-        )
-    ]
+    events = turn.interaction.turn_events
+    lines = [f"{_turn_line(turn, language)}  {_raw(turn.topic_id, turn.position)}"]
     user = _collapse(next((e.content for e in events if e.kind == "user_message"), ""))
     if user:
         lines.append(_text("user", language).format(text=_head_and_tail(user)))
@@ -230,6 +390,21 @@ def _call_name(call: TurnEvent, language: str | None) -> str:
     return _text("unidentified", language)
 
 
+def _turn_line(turn: TopicInteraction, language: str | None) -> str:
+    """一轮的位置、来源开始时间与结局；来源没有记下开始时间时写明未知，不用接收时间代替。"""
+    interaction = turn.interaction
+    started = (
+        datetime.fromtimestamp(interaction.started_at).strftime("%Y-%m-%d %H:%M")
+        if interaction.started_at is not None
+        else _text("time_unknown", language)
+    )
+    return _text("turn", language).format(
+        number=turn.position,
+        time=started,
+        outcome=_text(f"outcome_{interaction.outcome}", language),
+    )
+
+
 def _range_text(first: int, last: int, language: str | None) -> str:
     if first == last:
         return _text("excerpt_turn", language).format(turn=first)
@@ -239,6 +414,12 @@ def _range_text(first: int, last: int, language: str | None) -> str:
 def _browse(topic_id: str, first: int, last: int) -> str:
     return format_topic_target(
         TopicReadTarget(topic_id=topic_id, mode="browse", first=first, last=last)
+    )
+
+
+def _raw(topic_id: str, turn: int, event: int | None = None) -> str:
+    return format_topic_target(
+        TopicReadTarget(topic_id=topic_id, mode="raw", first=turn, last=turn, event=event)
     )
 
 
