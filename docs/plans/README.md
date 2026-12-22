@@ -16,7 +16,7 @@ last_reviewed: 2026-12-22
 
 ## 已成型（`planned`）
 
-当前没有。
+- [话题库的统一装配与生命周期交接](./topic-store-assembly-and-lifecycle.md) | 使魔与运行时共用一份逻辑话题库，按 ID 批量取概况，书库在话题线程上开闭存储
 
 ## 未成型（`draft`）
 
