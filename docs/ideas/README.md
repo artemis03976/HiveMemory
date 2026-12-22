@@ -3,7 +3,7 @@ title: Ideas
 status: current
 owner: project
 scope: unimplemented-design-rules-and-index
-last_reviewed: 2026-12-20
+last_reviewed: 2026-12-21
 ---
 
 # Ideas
@@ -25,6 +25,7 @@ last_reviewed: 2026-12-20
 | [工具调用结果在记忆加工中的计量、表达与取用](./tool-results-in-memory-processing.md) | 工具输出怎样影响进展划分，各层先看什么、何时展开原文核对 |
 | [轻量化：模型依赖、运行内存与包体](./lightweight-footprint.md) | 减少模型依赖、常驻内存、安装包体积与启动耗时 |
 | [记忆置信度：起始值与浮动](./memory-confidence.md) | 置信度的起始值由来源推出，并由带证据的事件推动浮动 |
+| [Patchouli 的最小架构与组件职责](./patchouli-minimal-architecture.md) | 从一轮交互的归属与写回，区分业务判断、运行状态、算法和持久化各由谁负责 |
 | [记忆核心：v0.8.2 之后的候选演进切片](./memory-core-evolution-slices.md) | 记忆核心中可以分别验证的问题、各自的依据与前提 |
 | [记忆核心：类型体系](./memory-type-system.md) | 记忆类型的用途、划分与回放检验 |
 | [记忆核心：写入链路](./memory-write-side.md) | 感知如何发现新增交互、按停顿与积量划出加工范围，中期生成如何按任务目的与生成模式取材 |

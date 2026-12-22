@@ -38,7 +38,7 @@ last_reviewed: 2026-12-21
 
 ### 近期工作
 
-**路由与管理端已能按各自需要读到进展，下一项尚未选定。**
+**[话题系统的业务执行与运行状态分离](./plans/topic-execution-and-runtime-state.md)已成型，尚未开始实施。** 从话题入手检验 [Patchouli 的最小架构](./ideas/patchouli-minimal-architecture.md)。同一轮交互提前确认归属或到写回时才确认，原文可以相同，话题池的顺序却可能不同。让 Lab 与线上使用同一套话题使魔入口，就能用这组时序验证业务和状态的分工，无须先接回中期记忆或扩展读取能力。
 
 [进展与原文怎样交给 Agent](./ideas/memory-read-side.md#36-这次交付之后读者能请求什么)仍为 Candidate。后续可用同一批原文对照不同交付方式，观察能否发现后续改口、避免重复工作。若难点在于找不到相关材料，再比较[词法与语义检索](./ideas/memory-read-side.md#51-选择查找路径)。
 
