@@ -49,6 +49,7 @@ from hivememory.core.models import (
     PendingAtomSettlement,
 )
 from hivememory.engines.generation.models import GenerationAction
+from hivememory.memory_library import MemoryLibrary
 from hivememory.memory_library.agent_profiles import AgentProfileStore
 from hivememory.memory_library.topics import FileTopicStorage, TopicStore
 from hivememory.patchouli.application import (
@@ -84,6 +85,7 @@ from tests.helpers.generation_bus import make_request_preparer
 from tests.helpers.memory import make_memory_metadata
 from tests.helpers.memory_store import open_local_qdrant_mid_term
 from tests.helpers.sessions import make_interaction, make_logical_block
+from tests.helpers.topics import start_topic_runtime, stop_topic_runtime
 from tests.helpers.workspace import (
     AccessTestComposition,
     make_access_composition,
@@ -247,9 +249,10 @@ async def wired(tmp_path):
     )
 
     topic_store = TopicStore(FileTopicStorage(tmp_path / "topics"))
+    topic_library = MemoryLibrary(topics=topic_store)
     topic_runtime = TopicRuntime(store=topic_store, pool_capacity=4)
     topic_familiar = TopicFamiliar(store=topic_store, runtime=topic_runtime)
-    await topic_runtime.start()
+    await start_topic_runtime(topic_runtime, topic_library)
     local_bus.register(
         PatchouliLocalRoutes.TOPIC_RECEIVE_INTERACTION, topic_familiar.receive_interaction
     )
@@ -318,7 +321,7 @@ async def wired(tmp_path):
             root_tasks=root_tasks,
         )
     finally:
-        await topic_runtime.close()
+        await stop_topic_runtime(topic_runtime, topic_library)
         await controller.stop()
         runtime.close()
         access.gateway.close()

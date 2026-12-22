@@ -38,12 +38,14 @@ from hivememory.core.errors import (
     StorageWriteError,
     TopicConflictError,
 )
+from hivememory.memory_library import MemoryLibrary
 from hivememory.memory_library.topics import FileTopicStorage, TopicStore
 from hivememory.memory_library.topics.directory import INDEX_FILE
 from hivememory.memory_library.topics.records import RecordFile
 from hivememory.patchouli.services.topics import NEW_TOPIC, TopicFamiliar, new_topic_id
 from hivememory.patchouli.topics.runtime import TopicRuntime
 from tests.helpers.sessions import make_interaction
+from tests.helpers.topics import start_topic_runtime, stop_topic_runtime
 from tests.helpers.workspace import make_workspace_identity
 
 _WAIT = 5.0
@@ -62,30 +64,30 @@ class _CountingWriter:
         return "标题", "摘要"
 
 
-def _open(root, *, sink=None, writer=None) -> tuple[TopicRuntime, TopicFamiliar]:
-    events = RuntimeEventPublisher(sink) if sink is not None else None
-    store = TopicStore(FileTopicStorage(root))
-    runtime = TopicRuntime(store=store, pool_capacity=3)
-    familiar = TopicFamiliar(
-        store=store, runtime=runtime, topic_writer=writer, runtime_events=events
-    )
-    return runtime, familiar
+@pytest.fixture
+def libraries() -> dict[TopicRuntime, MemoryLibrary]:
+    """``start_topics`` 开启过的话题运行时与它的书库，供中途停止其中一个的测试使用。"""
+    return {}
 
 
 @pytest_asyncio.fixture
-async def start_topics(tmp_path):
-    """开启 ``tmp_path / "topics"`` 上的话题运行时与话题使魔，话题池至多三个；测试结束时关闭运行时。"""
-    opened: list[TopicRuntime] = []
+async def start_topics(tmp_path, libraries):
+    """开启 ``tmp_path / "topics"`` 上的话题运行时与话题使魔，话题池至多三个；测试结束时停止并闭馆。"""
 
     async def start(*, sink=None, writer=None) -> tuple[TopicRuntime, TopicFamiliar]:
-        runtime, familiar = _open(tmp_path / "topics", sink=sink, writer=writer)
-        await runtime.start()
-        opened.append(runtime)
+        events = RuntimeEventPublisher(sink) if sink is not None else None
+        store = TopicStore(FileTopicStorage(tmp_path / "topics"))
+        runtime = TopicRuntime(store=store, pool_capacity=3)
+        familiar = TopicFamiliar(
+            store=store, runtime=runtime, topic_writer=writer, runtime_events=events
+        )
+        libraries[runtime] = MemoryLibrary(topics=store)
+        await start_topic_runtime(runtime, libraries[runtime])
         return runtime, familiar
 
     yield start
-    for runtime in opened:
-        await runtime.close()
+    for runtime, library in libraries.items():
+        await stop_topic_runtime(runtime, library)
 
 
 async def _receive(familiar: TopicFamiliar, interaction, target=NEW_TOPIC):
@@ -281,12 +283,12 @@ async def test_only_the_first_confirmation_visits_a_swapped_out_topic(
 
 
 @pytest.mark.asyncio
-async def test_after_reopening_the_timeline_answers_only_for_written_turns(start_topics):
+async def test_after_reopening_the_timeline_answers_only_for_written_turns(start_topics, libraries):
     runtime, familiar = await start_topics()
     a = await _prepare(familiar, "IA")
     await _receive(familiar, make_interaction("written"), a)
     b = await _prepare(familiar, "unwritten")
-    await runtime.close()
+    await stop_topic_runtime(runtime, libraries[runtime])
 
     _, reopened = await start_topics()
 
@@ -372,13 +374,13 @@ async def test_a_missing_target_changes_nothing_and_the_turn_can_be_confirmed_ag
 
 @pytest.mark.asyncio
 async def test_a_turn_stays_unconfirmed_when_the_pool_cannot_be_read_back(
-    start_topics, monkeypatch
+    start_topics, libraries, monkeypatch
 ):
     """重启后的第一次访问要先读回话题池：话题库此时读不出，这一轮就没有确认，也没有访问，重试即可。"""
     runtime, familiar = await start_topics()
     a = await _prepare(familiar, "IA")
     b = await _prepare(familiar, "IB")
-    await runtime.close()
+    await stop_topic_runtime(runtime, libraries[runtime])
     _, familiar = await start_topics()
 
     def unrecoverable(*_args):
@@ -495,10 +497,10 @@ async def test_the_pool_selection_lists_pooled_topics_recent_first_with_empty_on
 
 
 @pytest.mark.asyncio
-async def test_an_empty_pool_gives_no_topics_although_some_exist(start_topics, tmp_path):
+async def test_an_empty_pool_gives_no_topics_although_some_exist(start_topics, libraries, tmp_path):
     runtime, familiar = await start_topics()
     topic_id = (await _receive(familiar, make_interaction("I"))).topic_id
-    await runtime.close()
+    await stop_topic_runtime(runtime, libraries[runtime])
     # 近期话题表随索引重建清空，话题仍在原始记录中。
     [index] = (tmp_path / "topics").rglob(INDEX_FILE)
     index.unlink()

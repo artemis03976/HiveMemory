@@ -27,7 +27,6 @@ from hivememory.infrastructure.model_service import ModelLoadState
 from hivememory.memory_library import build_memory_library
 from hivememory.memory_library.models import StorageHealthReport
 from hivememory.memory_library.short_term import SQLiteShortTermStorage
-from hivememory.memory_library.topics import FileTopicStorage, TopicStore
 from hivememory.patchouli.control.memory_generation.saved_work import (
     RestoredWorkReport,
     SavedWorkReport,
@@ -111,6 +110,7 @@ class PatchouliRuntime:
 
         self.memory_library = build_memory_library(
             agent_profiles_dir=Path(patchouli_config.agent_profiles.root_dir),
+            topic_dir=self.topic_dir,
         )
         profiles = self.memory_library.agent_profiles
         if profiles is None:
@@ -121,9 +121,11 @@ class PatchouliRuntime:
         self.topic_writer: TopicWriter | None = self._build_topic_writer()
 
         # 话题系统：话题使魔定义话题的确认、接收、查询与命名，经本地路由提供；话题运行时以一个话题线程执行
-        # 它们的读写，保管运行状态并管理启停。两者共用同一份话题库，它由运行时启动时在话题线程上打开，构造
-        # 时不访问目录。
-        topic_store = TopicStore(FileTopicStorage(self.topic_dir))
+        # 它们的读写，保管运行状态。两者共用书库中的同一份话题库，它随书库开闭，由 PatchouliSystem 安排在
+        # 话题线程上执行。
+        topic_store = self.memory_library.topics
+        if topic_store is None:
+            raise RuntimeError("Patchouli 已启用话题系统，书库缺少 TopicStore")
         self.topic_runtime = TopicRuntime(
             store=topic_store,
             pool_capacity=self._patchouli_config.perception.max_resident_topics,

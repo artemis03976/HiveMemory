@@ -52,6 +52,7 @@ from hivememory.core.models import (
     TopicOverview,
     WorkspaceIdentity,
 )
+from hivememory.memory_library import MemoryLibrary
 from hivememory.memory_library.topics import SingleTopicStorage, TopicStore
 from hivememory.patchouli.services.topics import TopicFamiliar
 from hivememory.patchouli.topics.runtime import TopicRuntime
@@ -185,11 +186,12 @@ def read(store: TopicStore, workspace: WorkspaceIdentity, args: argparse.Namespa
 
 
 async def runtime(workspace: WorkspaceIdentity, args: argparse.Namespace) -> None:
-    """装配话题运行时与话题使魔，逐行交给使魔，每条操作输出一行。
+    """装配只含话题库的书库、话题运行时与话题使魔，逐行交给使魔，每条操作输出一行。
 
-    出错的一行停止，报告行号、能取得的标识与原因；无论怎样结束都关闭运行时，释放目录。
+    出错的一行停止，报告行号、能取得的标识与原因；无论怎样结束都收尾、闭馆并退出话题线程，释放目录。
     """
     store = TopicStore(SingleTopicStorage(args.directory, workspace))
+    library = MemoryLibrary(topics=store)
     topic_runtime = TopicRuntime(store=store, pool_capacity=args.capacity)
     familiar = TopicFamiliar(store=store, runtime=topic_runtime)
 
@@ -197,8 +199,10 @@ async def runtime(workspace: WorkspaceIdentity, args: argparse.Namespace) -> Non
         # 提交结果不带位置与接收时间：在话题线程上向同一份库按标识回查。
         return await topic_runtime.run(lambda: store.lookup(workspace, interaction_id))
 
-    await topic_runtime.start()
+    topic_runtime.start()
     try:
+        await library.open(on_topic_thread=topic_runtime.execute_on_thread)
+        topic_runtime.accept_operations()
         with args.input.open("rb") as file:
             for number, raw in enumerate(file, start=1):
                 ids: dict[str, str] = {}
@@ -212,7 +216,11 @@ async def runtime(workspace: WorkspaceIdentity, args: argparse.Namespace) -> Non
                     _fail(f"line {number}{labels}: {_reason(exc)}")
                 _emit({"line": number, **row, "pool": pool})
     finally:
-        await topic_runtime.close()
+        try:
+            await topic_runtime.drain()
+            await library.close(on_topic_thread=topic_runtime.execute_on_thread)
+        finally:
+            topic_runtime.close()
 
 
 async def _pool(familiar: TopicFamiliar, workspace: WorkspaceIdentity) -> list[str]:
@@ -347,7 +355,7 @@ def main(argv: list[str] | None = None) -> None:
             owner_user_id=args.owner, workspace_key=args.workspace, workspace_id=args.workspace
         )
         if args.command == "runtime":
-            # 话题运行时在自己的线程上打开与关闭目录：主线程先打开会占住目录，连接也不能换线程使用。
+            # 话题库在话题线程上打开与关闭：主线程先打开会占住目录，连接也不能换线程使用。
             asyncio.run(runtime(workspace, args))
             return
         storage = SingleTopicStorage(

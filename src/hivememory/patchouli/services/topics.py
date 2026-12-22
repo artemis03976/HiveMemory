@@ -75,7 +75,7 @@ _NAMING_FAILURE_REASON = "topic_naming_failed"
 class TopicFamiliar:
     """话题的确认、接收、只读查询与命名，读写全部经话题运行时执行；规则见模块说明。
 
-    ``store`` 与运行时共用同一份话题库，由运行时打开与关闭。``topic_writer`` 为空时不命名。
+    ``store`` 是与运行时共用的话题库，打开与关闭都不由使魔负责。``topic_writer`` 为空时不命名。
     """
 
     def __init__(

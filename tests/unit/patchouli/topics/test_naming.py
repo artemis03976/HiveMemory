@@ -24,10 +24,12 @@ import pytest_asyncio
 
 from hivememory.components.events.bus import RecordingRuntimeEventSink
 from hivememory.components.events.publisher import RuntimeEventPublisher
+from hivememory.memory_library import MemoryLibrary
 from hivememory.memory_library.topics import FileTopicStorage, TopicStore
 from hivememory.patchouli.services.topics import NEW_TOPIC, TopicFamiliar
 from hivememory.patchouli.topics.runtime import TopicRuntime
 from tests.helpers.sessions import make_interaction
+from tests.helpers.topics import start_topic_runtime, stop_topic_runtime
 from tests.helpers.workspace import make_identity_scope
 
 _WORKSPACE = make_identity_scope(user_id="u1").workspace_identity
@@ -55,13 +57,18 @@ class _ScriptedWriter:
         return self.name
 
 
+@pytest.fixture
+def libraries() -> dict[TopicRuntime, MemoryLibrary]:
+    """``start_topics`` 开启过的话题运行时与它的书库，供中途停止其中一个的测试使用。"""
+    return {}
+
+
 @pytest_asyncio.fixture
-async def start_topics(tmp_path):
-    """开启 ``tmp_path / "topics"`` 上的话题运行时与话题使魔，命名用给出的写作者；测试结束时关闭。
+async def start_topics(tmp_path, libraries):
+    """开启 ``tmp_path / "topics"`` 上的话题运行时与话题使魔，命名用给出的写作者；测试结束时停止并闭馆。
 
     要在命名期间直接改动话题的测试给出自己的 ``store``，只经话题线程使用它。
     """
-    opened: list[TopicRuntime] = []
 
     async def start(
         *, writer=None, sink=None, operation_limit: int = 256, store: TopicStore | None = None
@@ -74,13 +81,13 @@ async def start_topics(tmp_path):
             topic_writer=writer,
             runtime_events=RuntimeEventPublisher(sink) if sink is not None else None,
         )
-        await runtime.start()
-        opened.append(runtime)
+        libraries[runtime] = MemoryLibrary(topics=store)
+        await start_topic_runtime(runtime, libraries[runtime])
         return runtime, familiar
 
     yield start
-    for runtime in opened:
-        await runtime.close()
+    for runtime, library in libraries.items():
+        await stop_topic_runtime(runtime, library)
 
 
 async def _receive(
@@ -111,12 +118,12 @@ def _named_events(sink: RecordingRuntimeEventSink) -> list:
 
 
 @pytest.mark.asyncio
-async def test_an_unnamed_topic_is_named_once_from_its_first_three_turns(start_topics):
+async def test_an_unnamed_topic_is_named_once_from_its_first_three_turns(start_topics, libraries):
     unnamed_runtime, unnamed = await start_topics()
     topic_id = await _receive(unnamed, "I1", "比较两套部署方案")
     for n in (2, 3, 4):
         await _receive(unnamed, f"I{n}", f"第 {n} 轮", topic_id)
-    await unnamed_runtime.close()
+    await stop_topic_runtime(unnamed_runtime, libraries[unnamed_runtime])
     sink, writer = RecordingRuntimeEventSink(), _ScriptedWriter()
     runtime, familiar = await start_topics(writer=writer, sink=sink)
 
@@ -238,14 +245,14 @@ async def test_without_a_model_no_topic_is_named(start_topics):
 
 
 @pytest.mark.asyncio
-async def test_closing_gives_up_naming_still_waiting_for_the_model(start_topics):
+async def test_closing_gives_up_naming_still_waiting_for_the_model(start_topics, libraries):
     writer = _ScriptedWriter()
     writer.gate = asyncio.Event()
     runtime, familiar = await start_topics(writer=writer)
     topic_id = await _receive(familiar, "I1", "比较两套部署方案")
     await asyncio.wait_for(writer.started.wait(), 5)
 
-    await asyncio.wait_for(runtime.close(), 5)
+    await asyncio.wait_for(stop_topic_runtime(runtime, libraries[runtime]), 5)
     left = [task for task in asyncio.all_tasks() if task is not asyncio.current_task()]
     _, reopened = await start_topics()
 
@@ -255,7 +262,9 @@ async def test_closing_gives_up_naming_still_waiting_for_the_model(start_topics)
 
 
 @pytest.mark.asyncio
-async def test_a_name_ready_while_closing_waits_for_an_accepted_turn_is_still_written(start_topics):
+async def test_a_name_ready_while_closing_waits_for_an_accepted_turn_is_still_written(
+    start_topics, libraries
+):
     writer = _ScriptedWriter()
     writer.gate = asyncio.Event()
     runtime, familiar = await start_topics(writer=writer)
@@ -271,7 +280,7 @@ async def test_a_name_ready_while_closing_waits_for_an_accepted_turn_is_still_wr
     await asyncio.to_thread(held.wait, 5)
     accepted = asyncio.create_task(_receive(familiar, "I2", "第二轮", topic_id))
     await asyncio.sleep(0)
-    closing = asyncio.create_task(runtime.close())
+    closing = asyncio.create_task(stop_topic_runtime(runtime, libraries[runtime]))
     await asyncio.sleep(0)
     writer.gate.set()
     # 模型放行之后，命名在同一步里交出写回；这时关闭仍在等 I2。
