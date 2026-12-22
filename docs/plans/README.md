@@ -12,11 +12,11 @@ last_reviewed: 2026-12-22
 
 ## 实施中（`active`）
 
-当前没有。
+- [短期库的统一装配与生命周期交接](./short-term-store-assembly-and-lifecycle.md) | 书库按需装配和开闭短期库，关停时等已交出的读写完成，检查点失败仍释放连接
 
 ## 已成型（`planned`）
 
-- [短期库的统一装配与生命周期交接](./short-term-store-assembly-and-lifecycle.md) | 书库按需装配和开闭短期库，关停时等已交出的读写完成，检查点失败仍释放连接
+当前没有。
 
 ## 未成型（`draft`）
 

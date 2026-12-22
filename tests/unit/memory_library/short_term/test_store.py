@@ -1,8 +1,10 @@
-"""短期记忆库 Store 的单元测试：按整轮材料写成下一条进展、按编号与范围读回与提交结果核对。
+"""短期记忆库 Store 的单元测试：开闭与打开标记，按整轮材料写成下一条进展、按编号与范围读回与提交结果核对。
 
 被测对象：``ShortTermMemoryStore``，以临时目录中的真实 ``SQLiteShortTermStorage`` 为协作者；写入
-结果不明在端口处注入。
+结果不明与关闭失败在端口处注入。
 保护的契约：
+- 打开成功才记为打开，打不开时报告存储不可用、不改动原文件；关闭之后不再记为打开，关闭失败时也一样；
+- 等待打开时被取消，不记为打开，仍等存储打开结束才传出取消；之后关闭照样释放已经建立的连接；
 - 条目从 1 起连续编号，范围、首末交互标识与末轮最后一个事件的原始序号取自材料，写成时间取时钟；
   关库重开后各条原样保留，每条独立指向自己的整轮范围，单读、随片段读与全量读到的是同一条；
 - 范围首末都包含，负数从这次读取看到的末条向前数，追加之后正数编号仍指向原条目；超出已有编号的
@@ -19,11 +21,13 @@
 from __future__ import annotations
 
 import asyncio
+import sqlite3
+import threading
 
 import pytest
 import pytest_asyncio
 
-from hivememory.core.errors import StorageWriteError, TopicConflictError
+from hivememory.core.errors import StorageOfflineError, StorageWriteError, TopicConflictError
 from hivememory.core.models import ProgressEntry, TopicInteraction, TurnEvent, WorkspaceIdentity
 from hivememory.memory_library.short_term import (
     ShortTermMemoryStore,
@@ -98,6 +102,84 @@ async def _write_entries(
             )
         )
     return entries
+
+
+@pytest.mark.asyncio
+async def test_the_store_counts_as_open_only_between_opening_and_closing(tmp_path):
+    store = ShortTermMemoryStore(SQLiteShortTermStorage(tmp_path / "short_term.db"))
+    seen = [store.opened]
+    for step in (store.open, store.close, store.open, store.close, store.close):
+        await step()
+        seen.append(store.opened)
+
+    assert seen == [False, True, False, True, False, False]
+
+
+@pytest.mark.asyncio
+async def test_a_store_that_cannot_open_stays_closed_and_leaves_the_file_alone(tmp_path):
+    path = tmp_path / "short_term.db"
+    damaged = b"not a database" * 64
+    path.write_bytes(damaged)
+    store = ShortTermMemoryStore(SQLiteShortTermStorage(path))
+
+    with pytest.raises(StorageOfflineError):
+        await store.open()
+
+    assert not store.opened
+    await store.close()
+    assert path.read_bytes() == damaged
+
+
+@pytest.mark.asyncio
+async def test_closing_after_a_cancelled_open_releases_the_connection_it_made(
+    tmp_path, monkeypatch
+):
+    connections: list[sqlite3.Connection] = []
+    connecting, release = threading.Event(), threading.Event()
+    connect = sqlite3.connect
+
+    def connect_slowly(*args, **kwargs):
+        connecting.set()
+        assert release.wait(timeout=5)
+        connections.append(connect(*args, **kwargs))
+        return connections[-1]
+
+    monkeypatch.setattr(sqlite3, "connect", connect_slowly)
+    store = ShortTermMemoryStore(SQLiteShortTermStorage(tmp_path / "short_term.db"))
+    opening = asyncio.create_task(store.open())
+    assert await asyncio.to_thread(connecting.wait, 5)
+    opening.cancel()
+    await asyncio.sleep(0)
+    assert not opening.done()
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await opening
+    assert not store.opened
+
+    await store.close()
+
+    (connection,) = connections
+    with pytest.raises(sqlite3.ProgrammingError):
+        connection.execute("SELECT 1")
+
+
+class _FailingToClose(SQLiteShortTermStorage):
+    """释放之后报告失败的存储。"""
+
+    async def close(self) -> None:
+        await super().close()
+        raise OSError("close failed")
+
+
+@pytest.mark.asyncio
+async def test_a_failed_close_is_reported_and_the_store_no_longer_counts_as_open(tmp_path):
+    store = ShortTermMemoryStore(_FailingToClose(tmp_path / "short_term.db"))
+    await store.open()
+
+    with pytest.raises(OSError, match="close failed"):
+        await store.close()
+
+    assert not store.opened
 
 
 @pytest.mark.asyncio

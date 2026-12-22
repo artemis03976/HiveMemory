@@ -15,7 +15,7 @@
 - 消费者不在关闭中却结束时记下错误日志，之后接纳与查询队尾都以 ``consumer_stopped`` 拒绝；
 - 等待再试时关闭，不等到期；
 - 关闭之后接纳与查询队尾都以 ``shutting_down`` 拒绝；
-- 消费者正在读库时关闭：留在线程中的那次读取在可用的连接上完成，之后才关库；
+- 消费者正在读库时关闭：留在线程中的那次读取在可用的连接上完成，消费者随后退出，最后才关库；
 - 等待模型时关闭，写作放弃，重开后缺口仍在；已经开始提交时关闭，提交照常完成，重开后从它之后接续。
 """
 
@@ -413,7 +413,9 @@ class _GatedConnection(sqlite3.Connection):
 
 
 @pytest.mark.asyncio
-async def test_closing_while_the_consumer_reads_waits_for_the_read(tmp_path, monkeypatch):
+async def test_closing_while_the_consumer_reads_waits_for_the_read_and_the_consumer(
+    tmp_path, monkeypatch
+):
     connections: list[_GatedConnection] = []
     connect = sqlite3.connect
 
@@ -423,21 +425,29 @@ async def test_closing_while_the_consumer_reads_waits_for_the_read(tmp_path, mon
         return connection
 
     monkeypatch.setattr(sqlite3, "connect", gated_connect)
-    runtime, familiar = await _started(
-        SQLiteShortTermStorage(tmp_path / "st.db"), _writer(_Model())
-    )
+    runtime = ShortTermRuntime(SQLiteShortTermStorage(tmp_path / "st.db"))
+    await runtime.start()
+    familiar = ShortTermFamiliar(runtime=runtime, topic_writer=_writer(_Model()), bus=_Timeline())
     (connection,) = connections
+
+    async def write(task: ProgressTask) -> None:
+        try:
+            await familiar.write_progress_entry(task)
+        finally:
+            connection.order.append("consumer left")
+
+    runtime.serve(write)
     connection.gated = True
     runtime.accept([_task("A", 1, 3)])
     assert await asyncio.to_thread(connection.held.wait, 5)
 
     closing = asyncio.create_task(runtime.close())
-    # 让关闭先取消消费者、把关库交给线程，再放行停住的读取。
+    # 让关闭先取消消费者，再放行停住的读取。
     await asyncio.sleep(0)
     connection.release.set()
     await closing
 
-    assert connection.order == ["read", "closed"]
+    assert connection.order == ["read", "consumer left", "closed"]
 
 
 @pytest.mark.asyncio

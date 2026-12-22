@@ -3,20 +3,21 @@
 一个 SQLite 文件只保存进展条目，每条一行，以 (owner_user_id, workspace_id, topic_id,
 entry_number) 定位。没有条目的话题不建行，也不另设话题表或进度表。
 
-全部读写经 ``asyncio.to_thread`` 在一把线程锁内、同一个连接上执行：事务严格串行，不阻塞事件
-循环。关库同样持锁，等已经交给线程的读写结束再释放连接。SQLite 的错误在打开时转为
-``StorageOfflineError``（文件不可访问或不是可用的数据库），在读取时转为 ``StorageReadError``，在写入时
-转为 ``StorageWriteError``。
+开库、读写与关库共用一个连接，按请求的先后依次进行：轮到一项时才交给工作线程，等它在线程中真正结束
+再让下一项进入，因此事务严格串行，也不阻塞事件循环。关库排在先到的读写之后，后到的读写只会看到库已经
+关闭。SQLite 的错误在打开时转为 ``StorageOfflineError``（文件不可访问或不是可用的数据库），在读取时转为
+``StorageReadError``，在写入时转为 ``StorageWriteError``；关库时原样传出，这时连接已经释放。
 """
 
 from __future__ import annotations
 
 import asyncio
+import logging
 import sqlite3
-import threading
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
+from hivememory.components.cancellation import join_shielded
 from hivememory.core.errors import (
     DomainError,
     StorageOfflineError,
@@ -27,6 +28,8 @@ from hivememory.core.errors import (
 from hivememory.core.models import ProgressEntry, WorkspaceIdentity
 from hivememory.infrastructure.storage.sqlite import transaction
 from hivememory.memory_library.short_term.store import ShortTermStoragePort
+
+logger = logging.getLogger(__name__)
 
 # 不存 workspace_key：WorkspaceIdentity 要求它与 workspace_id 相同。
 _DDL = """
@@ -75,45 +78,57 @@ class SQLiteShortTermStorage(ShortTermStoragePort):
     def __init__(self, db_path: str | Path) -> None:
         self._db_path = Path(db_path)
         self._conn: sqlite3.Connection | None = None
-        self._lock = threading.Lock()
+        # 先到先得：等在这里的次序就是开闭与读写执行的次序。
+        self._turn = asyncio.Lock()
 
     # ========== 生命周期 ==========
 
     async def initialize(self) -> None:
         try:
-            await asyncio.to_thread(self._open)
+            await self._in_turn(self._open)
         except (sqlite3.Error, OSError) as exc:
             raise StorageOfflineError(
                 str(exc), details={"error_class": type(exc).__name__}
             ) from exc
 
     def _open(self) -> None:
-        with self._lock:
-            if self._conn is not None:
-                return
-            self._db_path.parent.mkdir(parents=True, exist_ok=True)
-            # 自动提交模式下由 transaction 显式开启写事务。
-            conn = sqlite3.connect(self._db_path, check_same_thread=False, isolation_level=None)
-            try:
-                conn.execute("PRAGMA journal_mode=WAL")
-                conn.execute("PRAGMA synchronous=NORMAL")
-                conn.execute("PRAGMA busy_timeout=5000")
-                conn.executescript(_DDL)
-            except BaseException:
-                conn.close()
-                raise
-            self._conn = conn
+        if self._conn is not None:
+            return
+        self._db_path.parent.mkdir(parents=True, exist_ok=True)
+        # 自动提交模式下由 transaction 显式开启写事务。
+        conn = sqlite3.connect(self._db_path, check_same_thread=False, isolation_level=None)
+        try:
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("PRAGMA synchronous=NORMAL")
+            conn.execute("PRAGMA busy_timeout=5000")
+            conn.executescript(_DDL)
+        except BaseException:
+            conn.close()
+            raise
+        self._conn = conn
 
     async def close(self) -> None:
-        await asyncio.to_thread(self._close)
+        await self._in_turn(self._close)
 
     def _close(self) -> None:
-        with self._lock:
-            if self._conn is None:
-                return
-            self._conn.execute("PRAGMA wal_checkpoint(PASSIVE)")
-            self._conn.close()
-            self._conn = None
+        conn, self._conn = self._conn, None
+        if conn is None:
+            return
+        try:
+            conn.execute("PRAGMA wal_checkpoint(PASSIVE)")
+        except Exception:
+            # 传出的是检查点的错误，释放连接又出错时只能在这里留下记录。
+            try:
+                conn.close()
+            except Exception as error:
+                logger.error(
+                    "短期库的检查点失败之后释放连接又出错: "
+                    "reason=short_term_release_failed, error_class=%s",
+                    type(error).__name__,
+                    exc_info=error,
+                )
+            raise
+        conn.close()
 
     # ========== 读写 ==========
 
@@ -128,7 +143,7 @@ class SQLiteShortTermStorage(ShortTermStoragePort):
         if first_entry == 0 or last_entry == 0:
             raise ValueError("entry numbers start at 1; count back from the last entry with -1")
 
-        # 末条编号与所选条目在同一次加锁的调用中读出：所有读写都经这把锁在唯一的连接上依次执行，
+        # 末条编号与所选条目在同一次交给线程的调用中读出：所有读写都在唯一的连接上依次执行，
         # 两条语句之间插不进追加。超出已有编号的部分由 BETWEEN 自然取不到，不必先截到第一条与末条之间。
         def read(conn: sqlite3.Connection) -> tuple[ProgressEntry, ...]:
             params = _topic_params(belong_to, topic_id)
@@ -208,16 +223,24 @@ class SQLiteShortTermStorage(ShortTermStoragePort):
     # ========== 内部 ==========
 
     async def _run[T](self, fn: Callable[[sqlite3.Connection], T], failure: type[DomainError]) -> T:
-        return await asyncio.to_thread(self._locked, fn, failure)
-
-    def _locked[T](self, fn: Callable[[sqlite3.Connection], T], failure: type[DomainError]) -> T:
-        with self._lock:
+        def call() -> T:
             if self._conn is None:
                 raise RuntimeError("短期库尚未打开或已经关闭")
             try:
                 return fn(self._conn)
             except sqlite3.Error as exc:
                 raise failure(str(exc), details={"error_class": type(exc).__name__}) from exc
+
+        return await self._in_turn(call)
+
+    async def _in_turn[T](self, operation: Callable[[], T]) -> T:
+        """轮到时把 ``operation`` 交给工作线程，等它真正结束再让下一项进入。
+
+        还在排队时被取消就不再执行；已经交给线程之后被取消，等它结束再传播取消，下一项不会与它同时使用
+        连接。
+        """
+        async with self._turn:
+            return await join_shielded(asyncio.create_task(asyncio.to_thread(operation)))
 
 
 def _topic_params(belong_to: WorkspaceIdentity, topic_id: str) -> tuple[str, str, str]:

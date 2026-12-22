@@ -5,10 +5,9 @@
 使魔完成，它经 ``serve`` 交来写成一项的方法。停用、库打不开与没有写作者时由短期使魔拒绝；读取进展由
 短期使魔直接访问 ``store``，只受关闭限制（``reject_if_closing``），不受消费者与待办的状态影响。
 
-- **启动。** 把短期库的初始化作为独立任务，以 ``join_shielded`` 等它真正结束才返回或抛出：启动方被取消时，
-  工作线程可能还在建立连接，等它结束之后由关闭交给存储释放。库打不开（``StorageOfflineError``）时只记下
-  启动错误，``opened`` 保持为假，库文件保留原样，不清空、不改名重建，也不自动重试；启动被取消时照样传出
-  取消，不转成库打不开。其余错误照常传出。
+- **启动。** 打开短期库，是否打开以 ``store.opened`` 为准。库打不开（``StorageOfflineError``）时只记下
+  启动错误，库文件保留原样，不清空、不改名重建，也不自动重试；启动被取消时照样传出取消，不转成库打不开，
+  已经取得的连接由关闭释放。其余错误照常传出。
 - **待办。** 每个有待办的话题（按 ``(WorkspaceIdentity, topic_id)`` 区分）一列冻结的任务，按接纳的先后
   排列，并记着首项失败的次数与下次可以尝试的单调时刻。首项是下一条要写的进展，末项给出已经安排到的
   位置；一列写空就移除这个话题，已安排位置改由短期库的末条给出。待办只在内存中，关闭时丢弃。
@@ -30,8 +29,7 @@
   等待再试期间这个话题照常接纳新批次；停止自动尝试之后拒绝接纳，停到本次运行结束，重启后由感知按短期库
   末条重新找回缺口。延迟按单调时钟计。
 - **关闭。** 拒绝新的接纳、查询与读取，取消消费者（已经开始的提交由写作使魔屏蔽取消，提交结束后才传播），不等
-  再试到期，丢弃待办，再把关闭交给存储。启动没有记下开库成功时也交给存储：没有打开时直接返回，打开了就等已经交给线程
-  的读写结束后释放连接。可以重复关闭。
+  再试到期，丢弃待办，再关闭短期库；库没有记为打开时同样交给它关闭。可以重复关闭。
 """
 
 from __future__ import annotations
@@ -45,7 +43,6 @@ from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
-from hivememory.components.cancellation import join_shielded
 from hivememory.core.errors import ResourceUnavailableError, StorageOfflineError
 from hivememory.memory_library.short_term import ShortTermMemoryStore
 
@@ -95,10 +92,8 @@ class ShortTermRuntime:
     def __init__(
         self, storage: ShortTermStoragePort, *, clock: Callable[[], float] = time.monotonic
     ) -> None:
-        self._storage = storage
         self._clock = clock
         self.store = ShortTermMemoryStore(storage)
-        self._opened = False
         self._closing = False
         # 插入顺序就是轮转顺序：尝试过一次的话题移到最后。
         self._queues: dict[tuple[WorkspaceIdentity, str], _TopicQueue] = {}
@@ -106,15 +101,10 @@ class ShortTermRuntime:
         self._write: WriteProgressEntry | None = None
         self._consumer: asyncio.Task[None] | None = None
 
-    @property
-    def opened(self) -> bool:
-        """启动是否打开了短期库。"""
-        return self._opened
-
     async def start(self) -> None:
-        """打开短期库，等初始化真正结束才返回；库打不开时记下启动错误，``opened`` 保持为假。"""
+        """打开短期库；库打不开时只记下启动错误，``store.opened`` 保持为假。"""
         try:
-            await join_shielded(asyncio.create_task(self._storage.initialize()))
+            await self.store.open()
         except StorageOfflineError as error:
             logger.error(
                 "短期库打不开，本次运行拒绝短期写作，库文件保持原样: "
@@ -122,8 +112,6 @@ class ShortTermRuntime:
                 error.details.get("error_class", type(error).__name__),
                 exc_info=error,
             )
-            return
-        self._opened = True
 
     def serve(self, write: WriteProgressEntry) -> None:
         """以 ``write`` 写成每一项，启动唯一的消费者；须在运行中的事件循环里调用。
@@ -133,7 +121,7 @@ class ShortTermRuntime:
         """
         if self._consumer is not None:
             raise RuntimeError("short-term consumer is already started")
-        if not self._opened or self._closing:
+        if not self.store.opened or self._closing:
             raise RuntimeError("short-term consumer needs an open store that is not closing")
         self._write = write
         self._consumer = asyncio.create_task(self._consume(), name="short-term-consumer")
@@ -179,15 +167,14 @@ class ShortTermRuntime:
             )
 
     async def close(self) -> None:
-        """拒绝新的接纳、查询与读取，取消消费者并等它退出，丢弃待办，再把关闭交给存储。"""
+        """拒绝新的接纳、查询与读取，取消消费者并等它退出，丢弃待办，再关闭短期库。"""
         self._closing = True
         if self._consumer is not None:
             self._consumer.cancel()
             await asyncio.gather(self._consumer, return_exceptions=True)
             self._consumer = None
         self._queues.clear()
-        await self._storage.close()
-        self._opened = False
+        await self.store.close()
 
     async def _consume(self) -> None:
         while True:

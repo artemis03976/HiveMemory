@@ -165,7 +165,7 @@ async def test_reading_needs_an_open_store_and_processing_also_needs_a_writer(
     runtime = ShortTermRuntime(storage) if enabled else None
     if runtime is not None:
         await runtime.start()
-        if runtime.opened:
+        if runtime.store.opened:
             await storage.append_entry(_WORKSPACE, _SEED)
     familiar = ShortTermFamiliar(
         runtime=runtime, topic_writer=Mock() if with_writer else None, bus=Mock()

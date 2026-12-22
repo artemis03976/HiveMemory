@@ -178,7 +178,7 @@ class ShortTermFamiliar:
         """读不了短期库的原因，能读时为 ``None``：短期停用，或库没有打开。"""
         if self._runtime is None:
             return "short_term_disabled"
-        if not self._runtime.opened:
+        if not self._runtime.store.opened:
             return "short_term_storage_unavailable"
         return None
 
