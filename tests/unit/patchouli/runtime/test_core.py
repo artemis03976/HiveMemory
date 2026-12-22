@@ -8,6 +8,7 @@ from hivememory.config.patchouli import PatchouliConfig
 from hivememory.config.shared import SharedConfig
 from hivememory.core.errors import StorageOfflineError
 from hivememory.infrastructure.model_service import ModelLoadState
+from hivememory.memory_library import MemoryLibrary
 from hivememory.patchouli.contracts.local_routes import PatchouliLocalRoutes
 from hivememory.patchouli.runtime.bus import PatchouliBus
 from hivememory.patchouli.runtime.core import PatchouliRuntime
@@ -48,6 +49,14 @@ def _create_runtime():
         }
         runtime.storage = Mock()
         return runtime
+
+
+def test_runtime_rejects_a_library_without_the_required_profile_store():
+    with patch(
+        "hivememory.patchouli.runtime.core.build_memory_library", return_value=MemoryLibrary()
+    ):
+        with pytest.raises(RuntimeError, match="缺少 AgentProfileStore"):
+            PatchouliRuntime(patchouli_config=PatchouliConfig(), shared_config=SharedConfig())
 
 
 class TestRuntimeLocalRoutes:

@@ -493,7 +493,7 @@ class AgentProfilesConfig(BaseModel):
     root_dir: str = Field(
         default=".hivememory/agent_profiles",
         description=(
-            "Agent Profile 文件的根目录，其下按 Workspace 分目录、一个 Profile 一个文件；"
+            "所有 Workspace 共用的 Agent Profile 根目录，每个 Agent 对应一个 <agent_id>.md 文件；"
             "相对路径按工作目录解析"
         ),
     )

@@ -11,9 +11,8 @@
     - 持有 Patchouli local bus 与内部能力路由
     - 提供模型预热与空闲卸载、health、shutdown drain 等运行时能力
 
-构造时只装配话题系统、短期记忆与 Agent Profile 存储，不调用中期记忆与记忆生成的装配
-（``_init_infrastructure``、``_build_engines``、``_register_services``）：存储、模型、书库、使魔与
-生成任务控制都不创建，相应的内部路由没有挂载。
+书库只装入 Agent Profile 存储。话题系统与短期记忆各自装配。构造时不调用中期记忆与记忆生成的装配
+（``_init_infrastructure``、``_build_engines``、``_register_services``），相应的内部路由没有挂载。
 
 架构定位：
     PatchouliRuntime 是记忆域的能力运行环境宿主，
@@ -52,7 +51,7 @@ from hivememory.components.work_queue import (
 from hivememory.config.patchouli import LLMSummaryWriterConfig, PatchouliConfig
 from hivememory.config.shared import SharedConfig
 from hivememory.infrastructure.model_service import ModelLoadState
-from hivememory.memory_library.agent_profiles import AgentProfileStore
+from hivememory.memory_library import build_memory_library
 from hivememory.memory_library.models import StorageHealthReport
 from hivememory.memory_library.short_term import SQLiteShortTermStorage
 from hivememory.memory_library.topics import TopicStores
@@ -155,12 +154,17 @@ class PatchouliRuntime:
         self._local_routes: list[str] = []
         self._shutdown_drain_started = False
 
-        # 不装配中期记忆与记忆生成：基础设施初始化、引擎构建与微服务注册都不调用，存储、模型、
-        # 书库、使魔与生成任务控制都不创建。
+        # 不装配中期记忆与记忆生成，保留的引擎与服务不参与启动。
         self._engines: dict[str, Any] = {}
         self._services: _PatchouliServices = {}
 
-        self.agent_profiles = AgentProfileStore(Path(patchouli_config.agent_profiles.root_dir))
+        self.memory_library = build_memory_library(
+            agent_profiles_dir=Path(patchouli_config.agent_profiles.root_dir),
+        )
+        profiles = self.memory_library.agent_profiles
+        if profiles is None:
+            raise RuntimeError("Patchouli 已启用 Profile 管理与解析，书库缺少 AgentProfileStore")
+        self.agent_profiles = profiles
 
         # 话题命名与短期记忆写进展共用一个无状态的话题写作者，没有配置模型时为 None。
         self.topic_writer: TopicWriter | None = self._build_topic_writer()
