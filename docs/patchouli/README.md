@@ -22,7 +22,7 @@ related_contracts:
   - docs/architecture/boundaries.md
 related_docs:
   - docs/workspace/README.md
-last_reviewed: 2026-12-21
+last_reviewed: 2026-12-22
 ---
 
 # Patchouli
@@ -94,7 +94,7 @@ PatchouliSystem
 - Familiar 承担领域用例，Coordinator 构造任务规范，TaskController 管理异步任务终态，Engine 专注计算，MemoryLibrary 管理存储；
 - 内部系统集中管理一组必须一起维护、一起启停的运行状态。
 
-使魔（Familiar）按业务能力划分，内部系统按需要共同维护的状态划分。一次检索可以用到几层记忆，同一层记忆也同时服务检索、生成与维护。话题运行时管理全部 Workspace 的话题状态、读写线程、在途命名和调用方离开后的收尾，短期记忆运行时管理短期库和进展写作队列。各自的使魔解释操作的业务结果，其他使魔与应用服务经局部总线使用这些能力，不取得对方的运行时或存储。只有出现需要共同启停的状态时，才为其他记忆层考虑独立运行时。
+使魔（Familiar）按业务能力划分，内部系统按需要共同维护的状态划分。一次检索可以用到几层记忆，同一层记忆也同时服务检索、生成与维护。话题运行时管理全部 Workspace 的待写回登记与话题池、读写线程、在途命名和调用方离开后的收尾，短期记忆运行时管理短期库和进展写作队列。各自的使魔定义操作做什么、解释它的业务结果，其他使魔与应用服务经局部总线使用这些能力，不取得对方的运行时或存储。只有出现需要共同启停的状态时，才为其他记忆层考虑独立运行时。
 
 ### 公开结果由谁组装
 
@@ -175,7 +175,7 @@ RetrievalRequest
 **基本概念**。
 
 - **交互归属**：一轮交互所在的话题。入口认出的交互标识就是这一轮的身份：任务进程以进程标识作交互标识，主线程与子线程共用；Import Bus 由外部身份推导。话题系统不签发标识，也不按会话、正文或时间猜测两次请求是否同一轮。
-- **确认归属**：调用方给出路由选择，即已有话题的标识或 `NEW_TOPIC`，话题系统确认这个话题在本 Workspace 的话题库中，或者建立它。一轮只确认一次，之后的请求即使给出别的选择或要求新开，也沿用第一次的结果。确认不占用时间线位置；整轮成功追加，话题才算收下这一轮。已经确认、尚未写成的这一对标识称为**待交付登记**。
+- **确认归属**：调用方给出路由选择，即已有话题的标识或 `NEW_TOPIC`，话题系统确认这个话题在本 Workspace 的话题库中，或者建立它。一轮只确认一次，之后的请求即使给出别的选择或要求新开，也沿用第一次的结果。确认不占用时间线位置；整轮成功追加，话题才算收下这一轮。已经确认、尚未写成的这一对标识称为**待写回登记**。
 - **话题池**：近期的注意范围，只记话题标识与访问先后，容量固定，每个 Workspace 各一个。每轮首次成功确认归属，算对那个话题的一次访问。Gateway 只在池中的话题之间选择续接的话题，管理页的话题列表也只列池中的话题。
 
 **一个例子**。池的容量是 5。会话甲的一轮评测在 10:00 确认属于 A；随后会话乙先后推进 B～F，各确认一轮，A 被换出，池中是 B～F。12:00 甲交回结果：这一轮照样追加到 A，成为 A 的第 1 轮，池中仍是 B～F，因为写回不算访问，不会为了收下原文把 B 挤出去。之后用户在甲发起新的一轮，确认继续 A，A 才换回，池变为 C、D、E、F、A。
@@ -184,21 +184,26 @@ RetrievalRequest
 
 **规则**。
 
-- 回答归属时，先查待交付登记，再查时间线已经收下的交互。查询本身不路由、不建立话题、不算访问。时间线已经收下的一轮再次到达，例如重启之后重交，只按原来的结果回答，也不算访问。
+- 回答归属时，先查待写回登记，再查时间线已经收下的交互。查询本身不路由、不建立话题、不算访问。时间线已经收下的一轮再次到达，例如重启之后重交，只按原来的结果回答，也不算访问。
 - 确认已有话题时，池内、池外与空话题一样处理；话题不存在就报告缺失，不自动新开。选择 `NEW_TOPIC` 时，新话题的标识由交互标识确定性地推出：同一轮重试新开总是得到同一个话题，上一次建立的结果不明时，已经写成就沿用，没有写成就重新建立，不会多建一个。新建的空话题从确认起就占一个池位置。
 - 一个 Workspace 还没有建立过话题时没有自己的话题库：查询按空回答，确认已有话题报告缺失，第一次新开时才随首条建立记录建库。建库就是这次确认的一部分，首条建立记录就是这个新话题，这次确认因此算新建了话题；提前确认之后的整轮交付不会再报告一次。
 - 话题池按最近最少使用替换：首次确认时，已在池中的移到末尾，池外的追加到末尾，超出容量时移出最前的一个。换出只缩小近期候选的范围，不删除话题，不影响已经确认的归属，也不等待、触发或取消记忆加工。
-- 整轮交付总是交给已经确认的话题。轮内已经确认过时可以不给选择，给了也不改变归属；还没有确认过时按这次给出的目标首次确认，新话题以这一轮的第一条用户消息作初始请求。是否已经收下由时间线按交互标识完整核对：内容相同时返回首次的位置与接收时间，并说明这次没有新增；内容不同时报告冲突。成功追加之后，这一轮的归属改由时间线回答，待交付登记随之移除。
+- 整轮交付总是交给已经确认的话题。轮内已经确认过时可以不给选择，给了也不改变归属；还没有确认过时按这次给出的目标首次确认，新话题以这一轮的第一条用户消息作初始请求。是否已经收下由时间线按交互标识完整核对：内容相同时返回首次的位置与接收时间，并说明这次没有新增；内容不同时报告冲突。成功追加之后，这一轮的归属改由时间线回答，待写回登记随之移除。
 
-**谁来执行**。时间线的读写是同步的文件与 SQLite 操作：追加要同步落盘，首次打开一个 Workspace 的话题库可能要从原文重建索引，放在事件循环上会拖住其他请求与流式输出；SQLite 连接又只能在打开它的线程上使用。另一方面，有些工作要跨过单次调用：调用方离开之后，这一轮的建题事件与命名仍要发生；停止时，哪些操作要等到结束、哪些命名可以放弃，也要按次序决定。因此话题系统由一个**话题运行时**执行：它为全部 Workspace 只开一个**话题线程**，话题的每一次读写都作为一个完整操作交给它依次执行，它同时持有跨越调用的工作，并管理整个话题系统的启停：
+**谁来执行**。时间线的读写是同步的文件与 SQLite 操作：追加要同步落盘，首次打开一个 Workspace 的话题库可能要从原文重建索引，放在事件循环上会拖住其他请求与流式输出；SQLite 连接又只能在打开它的线程上使用。另一方面，有些工作要跨过单次调用：调用方离开之后，这一轮的建题事件与命名仍要发生；停止时，哪些操作要等到结束、哪些命名可以放弃，也要按次序决定。因此话题系统分成两个角色，**话题使魔决定一次操作做什么，话题运行时保证它怎样执行**：
 
-- 应用服务（交互提交与话题管理）只经本地总线调用话题使魔。话题使魔只持有话题运行时，不持有话题库、线程或任务：它选择操作与读取范围，交给运行时，再解释结果——实际建立了话题时发布建题事件，一轮实际新增时请运行时开始命名，并决定交回什么。运行时让这段处理在调用方离开之后照样完成。
-- 每个 Workspace 第一次被访问时，在话题线程上取得自己的一份**话题状态**：这个 Workspace 的话题库、待交付登记与话题池。Workspace 只用作找到这份状态的分区键。话题库在磁盘上怎样分开、目录在哪里，由存储层的话题库管理决定（[按 Workspace 分库](./memory-library.md#16-话题时间线独立保存的交互原文)）：话题状态还没有库时，运行时向它要这个 Workspace 的库，还没有建立过话题时得到的是没有库，等第一次新开时由确认本身经它建库；首次建库失败留下的目录，也由它在下一次要库时按已有目录打开。话题状态只使用交给它的库，不负责打开或关闭。之后这个 Workspace 的读取、确认、追加与恢复都在话题线程上进行。
-- 一次确认或接收整个交给线程：查询归属、建立话题、追加与刷新话题池之间不让出线程，同一轮的多次请求因此总是依次进入，不另加锁。跨会话的轮次按实际追加的先后排定位置，提前确认不占位置。
+- **话题使魔**定义确认、接收、查询与命名的完整操作：何时沿用已有归属，目标不存在时怎样回答，何时建立话题，什么算一次访问，写成之后是否发布建题事件、开始命名。它把必须一起完成的读写写成一个同步操作交给运行时，再解释交回的结果。应用服务（交互提交与话题管理）只经本地总线调用它。
+- **话题运行时**为全部 Workspace 只开一个**话题线程**，把交来的操作依次执行到底。它保管操作要用的话题库、待写回登记与话题池，只供操作在线程上使用；话题池超出容量时移出哪一个、怎样保存与读回也由它负责。它同时持有跨越调用的工作，即调用方离开之后的收尾与在途的命名，并管理整个话题系统的启停。它不解释操作做什么。
+
+这样分开之后，一条规则只在一处：改变什么算一次访问，看使魔；改变池满时移出哪一个，看运行时。
+
+一次确认或接收整个交给线程：查询归属、建立话题、刷新话题池与追加之间不让出线程，同一轮的多次请求因此总是依次进入，不另加锁。若拆成几次请求，中途就可能有另一次确认进入。跨会话的轮次按实际追加的先后排定位置，提前确认不占位置。
+
+操作每次都带着完整的 Workspace 归属，登记与话题池也按它分开。话题库在磁盘上怎样分开、目录在哪里，由存储层的话题库管理决定（[按 Workspace 分库](./memory-library.md#16-话题时间线独立保存的交互原文)）：操作向它要这个 Workspace 的库，还没有建立过话题时得到的是没有库，只有第一次新开才经它建库，读取不会留下新库；首次建库失败留下的目录，下一次要库时按已有目录打开。运行时不接收已经打开的库，装配方给出的是打开话题库管理的方法，由运行时启动时在话题线程上调用，库的打开、使用与关闭因此都在同一个线程上。
 
 代价是一次慢的磁盘操作会推迟其他 Workspace 的话题请求；模型调用与等待外部响应都不占用话题线程。
 
-**交接与等待**。已交给话题线程、还没结束的操作（等待执行的与执行中的）至多 256 个，查询、确认、接收与命名的读写共用这些名额。交接时名额已满，或话题线程正在关闭，立即拒绝，不另设等待名单；这时这一轮还没有交出，可以原样重发。交出的操作一定执行到底：调用方等待到期或被取消，只结束自己的等待，已经交出、甚至还没开始执行的操作照常完成，结束时才归还名额。接收与确认由话题运行时在自己持有的任务中先等写成、再交给话题使魔处理结果，调用方离开之后，建题事件与命名判断仍随写成发生。例如外部会话交回新话题的首轮，导入请求等到超时：这一轮已经交给话题线程，照常写成，话题发布建题事件并开始命名；连接器以原标识重发时，时间线核对出原样重交，不再触发命名。
+**交接与等待**。已交给话题线程、还没结束的操作（等待执行的与执行中的）至多 256 个，查询、确认、接收与命名的读写共用这些名额。交接时名额已满，或话题线程正在关闭，立即拒绝，不另设等待名单；这时这一轮还没有交出，可以原样重发。交出的操作一定执行到底：调用方等待到期或被取消，只结束自己的等待，已经交出、甚至还没开始执行的操作照常完成，结束时才归还名额。接收与确认由话题运行时在自己持有的任务中先等写成，再以话题使魔给出的处理函数处理结果，调用方离开之后，建题事件与命名判断仍随写成发生。例如外部会话交回新话题的首轮，导入请求等到超时：这一轮已经交给话题线程，照常写成，话题发布建题事件并开始命名；连接器以原标识重发时，时间线核对出原样重交，不再触发命名。
 
 **命名**。新话题建立时标题是“新建话题”，摘要是初始请求的节选。一轮实际新增到还没命名过的话题之后，Patchouli 开始一次命名，调用方不等它完成：
 
@@ -206,11 +211,11 @@ RetrievalRequest
 2. 在话题线程之外调用模型写出标题与摘要。等模型时既不占话题线程，也不占交接名额。
 3. 回到话题线程，以第 1 步读到的标题与摘要为前提成组写入。期间元信息已被改动时这次结果作废，不覆盖新值；模型输出与原值完全相同时不写，话题仍算没有命名。
 
-命名由话题运行时持有，读与写回都经运行时交给话题线程。同一话题同时只有一次命名。原样重交、确认与回读都不触发命名，命名也不算访问，话题换出不取消它。没有可用的模型时不命名：只有折叠摘要的写法配置为 `llm`、组合根又注入了 LLM 时才有。模型失败或结果作废时话题保持原样，之后新增的一轮会再试。
+读什么、何时写回由话题使魔定义，命名的任务由话题运行时持有，读与写回都经它交给话题线程。同一话题同时只有一次命名。原样重交、确认与回读都不触发命名，命名也不算访问，话题换出不取消它。没有可用的模型时不命名：只有折叠摘要的写法配置为 `llm`、组合根又注入了 LLM 时才有。模型失败或结果作废时话题保持原样，之后新增的一轮会再试。
 
-**重启**。待交付登记只在内存中，进程退出即丢失；已经写成的归属由时间线回答，重启后没有记录的轮次重新走正常确认。话题池每次访问之后写进话题库的近期话题表，打开话题库时读回，只留仍然存在的话题，至多池容量个。读不回时从空池开始，写不进只告警、保持内存中的顺序，两者都不改变这次确认的结果。索引从原始记录重建时近期话题表随之清空，池从空开始，原文不受影响。
+**重启**。待写回登记只在内存中，进程退出即丢失；已经写成的归属由时间线回答，重启后没有记录的轮次重新走正常确认。话题池每次访问之后写进话题库的近期话题表，重启后第一次用到这个 Workspace 的话题池时读回，只留仍然存在的话题，至多池容量个；只查归属或只读原文用不到它。近期话题表读不回时从空池开始，写不进只告警、保持内存中的顺序，两者都不改变这次确认的结果；话题库本身打不开时这次请求照常失败，不当作空池。索引从原始记录重建时近期话题表随之清空，池从空开始，原文不受影响。
 
-**启动与关闭**。Patchouli 启动时先开启话题运行时：运行时开启话题线程，在线程上建立话题库管理，由它检查话题根目录：根目录下直接留有旧版本按话题保存的日志（`.jsonl` 文件）时启动失败并报告这个目录，不把它当作空库打开，也不读取、移动或改写这些文件，免得旧话题被悄悄当作不存在。各 Workspace 的话题库在第一次访问时才打开，启动不遍历话题历史。
+**启动与关闭**。Patchouli 启动时先开启话题运行时：运行时开启话题线程，在线程上打开话题库管理，由它检查话题根目录：根目录下直接留有旧版本按话题保存的日志（`.jsonl` 文件）时启动失败并报告这个目录，不把它当作空库打开，也不读取、移动或改写这些文件，免得旧话题被悄悄当作不存在。启动失败或等待被取消时，运行时关闭已经打开的部分并退出线程，不留下占着目录的库。各 Workspace 的话题库在第一次访问时才打开，启动不遍历话题历史。
 
 关闭时，系统已经先让任务进程与外部导入收尾，Patchouli 只调用一次话题运行时的关闭，由运行时依次：
 
@@ -220,15 +225,15 @@ RetrievalRequest
 
 关闭之后 Patchouli 才卸下路由。重新启动时话题库照常打开，关闭前写成的轮次再次交回，核对为原样重交。
 
-**失败**。确认失败时不登记归属、不改池，可以重试。追加失败或结果不明时保留待交付登记，以同一份交互重交，由时间线核对是否已经写成。读取失败照常报告，不当作归属未知，也不因此新开话题。调用方看到的错误分两类：还没交给话题线程（名额已满或正在关闭）与交出之后没能确认写成（等待到期或话题存储故障），前者可以确定这一轮没有交出，后者不能据此断定原文没有写入；各入口怎样投影见[跨边界错误模型](../contracts/error-model.md)。
+**失败**。确认失败时不登记归属、不改池，可以重试。追加失败或结果不明时保留待写回登记，以同一份交互重交，由时间线核对是否已经写成。读取失败照常报告，不当作归属未知，也不因此新开话题。调用方看到的错误分两类：还没交给话题线程（名额已满或正在关闭）与交出之后没能确认写成（等待到期或话题存储故障），前者可以确定这一轮没有交出，后者不能据此断定原文没有写入；各入口怎样投影见[跨边界错误模型](../contracts/error-model.md)。
 
 **访问边界**。话题线程按调用方给出的完整 Workspace 身份找到对应的话题库；操作没有切换 Workspace 的参数，交互中的参与者与来源会话不选择话题库，也不授予访问权。授权在 Workspace 的 root API 入口完成，交给话题线程的只有归属与操作所需的业务数据，不包括工作 actor 或 `IdentityScope`。
 
-开发者用的回放工具在隔离目录中为一份已经打开的话题库直接构造话题状态，与线上用同一套确认、查询与接收（[回查话题时间线](../help/topic-timeline-replay.md#3-运行时回放)），不经话题运行时与话题线程，也不命名。
+开发者用的回放工具单独装配一份话题运行时与话题使魔，只把打开话题库管理的方法换成打开隔离目录中一份已经建好的库，确认、查询、接收与启停都和线上经过同一套代码（[回查话题时间线](../help/topic-timeline-replay.md#3-运行时回放)）。它不装配写作者，因此不命名。
 
 **限制**。
 
-- 始终没有交付的一轮，它的待交付登记一直保留到进程退出，没有超时、容量驱逐或解除。
+- 始终没有交付的一轮，它的待写回登记一直保留到进程退出，没有超时、容量驱逐或解除。
 - 全部 Workspace 共用一个话题线程，不同话题库之间不并行；等待到期无法缩短一次磁盘同步，正常关闭也要等它结束。
 - 原文写成与建题事件、命名之间没有跨重启的交付承诺：进程崩溃时在途的命名不恢复；写成之后才报告失败的一轮，重交得到原样重交，不再触发命名，要等这个话题新增下一轮时再试。
 - 一个 Workspace 首次建库中途失败、留下目录时，之后的访问（同一进程内或重启之后）都按已有目录打开，不再尝试建库：首条建立记录已经写成就照常接着用，这一轮重试新开时不再报告建立了话题，建题事件因此不再发出；首条建立记录没有写完的目录无法打开，每次访问都以话题存储故障报告（导入以可重试的 `topic_storage_unavailable` 拒绝，连接器保留游标），这个 Workspace 的话题要由维护者处理。
@@ -361,7 +366,7 @@ RetrievalRequest
 
 装配并运行的：
 
-- **话题系统**（第 3.4、3.5 节）：话题运行时（含话题线程与话题命名）、存储层的话题库管理与话题使魔，六条话题局部路由（接收一轮交互、为一轮确认话题、查询交互归属、列出建过话题库的 Workspace、按范围查话题概况、按位置回读原文），以及四项公开读取：列出话题池、读取单个话题的详情、读取选中话题与按读取目标读历史。读者凭话题句柄阅读历史因此照常可用。
+- **话题系统**（第 3.4、3.5 节）：话题使魔、话题运行时（含话题线程）、存储层的话题库管理与话题命名，六条话题局部路由（接收一轮交互、为一轮确认话题、查询交互归属、列出建过话题库的 Workspace、按范围查话题概况、按位置回读原文），以及四项公开读取：列出话题池、读取单个话题的详情、读取选中话题与按读取目标读历史。读者凭话题句柄阅读历史因此照常可用。
 - **短期记忆与感知**（第 3.6 节，`patchouli.short_term.enabled`，默认关闭）：短期运行时、短期库、短期使魔与三条局部路由，感知使魔与它的周期检查；停用时短期使魔与三条路由仍然装配，以停用拒绝，周期检查不注册。
 - **Agent Profile**：Profile 存储由运行时直接持有，Profile 的管理照常；解析直接读 Profile 存储，不经检索使魔（[记忆检索](./retrieval.md#24-agent-profile-解析)）。
 - **存储可用性**：固定回答不可用。任务进程据此在提示词中加入离线提示，Agent 不再发出依赖记忆存储的操作；提示说明已知的话题仍可以读取。
@@ -404,12 +409,10 @@ RetrievalRequest
 | 公开管理、交互提交与话题准备用例 | `src/hivememory/patchouli/application/` |
 | 内部业务服务 | `src/hivememory/patchouli/services/`、`control/` |
 | 话题的局部路由 | `TOPIC_RECEIVE_INTERACTION`、`TOPIC_PREPARE`、`TOPIC_OF_INTERACTION`、`TOPIC_LIST_WORKSPACES`、`TOPIC_LIST_OVERVIEWS`（范围 `TopicOverviewSelection`：`pool`、`by_id`、`all`、`changed`）、`TOPIC_READ_INTERACTIONS`（视图 `TopicInteractionView`：`full`、`measure`，经调用函数 `read_topic_interactions` 请求）（`src/hivememory/patchouli/contracts/local_routes.py`） |
-| 话题使魔（局部路由的实现、建题事件与开始命名） | `TopicFamiliar`（`receive_interaction`、`prepare_topic`、`topic_of_interaction`、`list_workspaces`、`list_topic_overviews`、`read_interactions`；`src/hivememory/patchouli/services/topics.py`）；测试见 [`test_topics.py`](../../tests/unit/patchouli/services/test_topics.py) |
+| 话题使魔（局部路由的实现：归属与访问的规则、建题事件、命名的取材与写回） | `TopicFamiliar`（`receive_interaction`、`prepare_topic`、`topic_of_interaction`、`list_workspaces`、`list_topic_overviews`、`read_interactions`）、`NEW_TOPIC`、`new_topic_id`（`src/hivememory/patchouli/services/topics.py`）；命名的模型调用在 `TopicWriter.write_name`（`engines/perception/topic_writer.py`，`NAMING_TURN_LIMIT` 为 3）；测试见 [`test_topics.py`](../../tests/unit/patchouli/services/test_topics.py) 与 [`test_naming.py`](../../tests/unit/patchouli/topics/test_naming.py) |
 | 前台的四项公开读取 | `TopicManagementService.list_active_topics`（结果 `TopicListItem`，`src/hivememory/core/models/topic.py`）、`get_topic_detail`（结果 `TopicDetail`，派生属性 `unrecorded_turn_count`，`src/hivememory/patchouli/contracts/topic_management.py`；未整理节选至多 `UNRECORDED_TURN_EXCERPTS` 即 3 轮）、`get_topic_data`、`read_history`（打开取 `OPEN_RECENT_TURNS` 即 3 轮，一次至多取 `HISTORY_READ_MAX_TURNS` 即 32 轮；`src/hivememory/patchouli/application/topic_management_service.py`），公开路由 `TOPIC_LIST_ACTIVE`、`TOPIC_GET_DETAIL`（`patchouli.public.topic.get_detail`）、`TOPIC_GET_DATA`、`TOPIC_READ_HISTORY`（`patchouli.public.topic.read_history`）；进展越过末轮的诊断日志原因码 `progress_beyond_timeline`；测试见 [`test_topic_management_service.py`](../../tests/unit/patchouli/application/test_topic_management_service.py) 与[真实话题访问链路](../../tests/integration/patchouli/test_topic_access_chain.py) |
 | 读者凭句柄阅读话题历史 | 读取目标 `TopicReadTarget`（读法 `open`、`browse`、`raw`，可选首末轮与事件序号）由 `parse_topic_target` 与 `format_topic_target` 读写，读取结果是 `TopicReading`（`src/hivememory/core/models/topic.py`）；解析在 `MemoryReader`（`src/hivememory/workspace/resolution/memory.py`），总线适配器 `BusCanonicalReadBackend.read_topic_history`；RUN 与 UPDATE 的识别在 `ActorMemoryService`，CALL 的跳过在 `CallContextProvider`；编排见 [MemoryCompiler](./memory-compiler.md#41-话题读取的结果)。测试见[话题模型](../../tests/unit/core/models/test_topic.py)、[读取视图](../../tests/unit/workspace/resolution/test_memory_reader.py)、[真实话题库上的读取](../../tests/integration/workspace/test_reference_citations.py)与[沿目标浏览历史](../../tests/integration/workspace/test_topic_history_navigation.py) |
-| 话题运行时（话题线程、交接与名额、调用方离开之后的收尾、命名与启停，话题状态还没有库时向存储层要库） | `TopicRuntime`（`run` 查询，`run_detached` 确认与接收，`run_internal` 命名的读写，`list_workspaces`、`start_naming`、`start`、`close`）、`DEFAULT_OPERATION_LIMIT`（256）（`src/hivememory/patchouli/topics/runtime.py`）；测试见 [`test_runtime.py`](../../tests/unit/patchouli/topics/test_runtime.py)。目录、建库、列出与关闭各库由 `TopicStores`（`src/hivememory/memory_library/topics/stores.py`）负责，见[记忆存储层](./memory-library.md#8-参考) |
-| 话题状态：交互归属、待交付登记、话题池与没有库时的回答 | `TopicState`、`ReceivedInteraction`、`NEW_TOPIC`、`new_topic_id`（`src/hivememory/patchouli/topics/state.py`）；测试见 [`test_state.py`](../../tests/unit/patchouli/topics/test_state.py) |
-| 话题命名 | `TopicNaming`（`src/hivememory/patchouli/topics/naming.py`），模型调用在 `TopicWriter.write_name`（`engines/perception/topic_writer.py`，`NAMING_TURN_LIMIT` 为 3）；测试见 [`test_naming.py`](../../tests/unit/patchouli/topics/test_naming.py) |
+| 话题运行时（话题线程、交接与名额、待写回登记与话题池、调用方离开之后的收尾、在途的命名与启停） | `TopicRuntime`（`run` 查询，`run_detached` 确认与接收，`run_internal` 命名的读写，`start_naming`、`start`、`close`；供操作在话题线程上使用的 `stores`、`pending_topic`、`add_pending`、`remove_pending`、`recent_topic_ids`、`visit_topic`）、`DEFAULT_OPERATION_LIMIT`（256）、话题库管理的协议 `TopicStoreManager`（`src/hivememory/patchouli/topics/runtime.py`）；测试见 [`test_runtime.py`](../../tests/unit/patchouli/topics/test_runtime.py)。线上的话题库管理是 `TopicStores`（`src/hivememory/memory_library/topics/stores.py`），负责目录、建库、列出与关闭各库，见[记忆存储层](./memory-library.md#8-参考) |
 | 话题的事件与错误 | `topic.created`（`data.created_by` 为 `prepare` 或 `interaction`）、`topic.named`（`started`、`completed`、`failed`，失败原因 `topic_naming_failed`）；话题线程拒绝交接为 `ResourceUnavailableError`（`resource=topic_thread`，`reason` 为 `capacity_rejected` 或 `shutting_down`）；查概况的参数与范围不符、回读的范围非法为 `ValueError`，增量起点不在本库与回读的话题不存在为 `ResourceNotFoundError`；交互提交把它转为 `InteractionAdmissionUnavailableError`，把等待到期与存储故障转为 `InteractionApplyUnavailableError`（`wait_timeout`、`storage_unavailable`）；旧日志拒绝启动为 `StorageReadError`（`stage=open`，`reason=legacy_topic_logs`） |
 | 话题系统的日志原因码 | `topic_pool_save_failed`、`topic_pool_restore_failed`（近期话题表写不进、读不回）、`topic_naming_failed`、`legacy_topic_logs`；交互提交没能确认写成时 `topic_storage_unavailable` |
 | 话题池容量与话题根目录 | `patchouli.perception.max_resident_topics`（默认 5）、`patchouli.perception.topic_dir`（默认 `.hivememory/topics`）；命名与写进展用 `patchouli.llm` 的模型，没有配置时不命名、不写进展，每次调用的时限取 `patchouli.perception.engine.summary_writer.summary_timeout_seconds`（选 `simple` 时为 60 秒） |

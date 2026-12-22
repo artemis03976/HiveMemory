@@ -3,7 +3,7 @@ title: Plans
 status: current
 owner: project
 scope: plan-rules-and-navigation-by-maturity
-last_reviewed: 2026-12-21
+last_reviewed: 2026-12-22
 ---
 
 # Plans
@@ -12,11 +12,11 @@ last_reviewed: 2026-12-21
 
 ## 实施中（`active`）
 
-- [话题系统的业务执行与运行状态分离](./topic-execution-and-runtime-state.md) | 使魔定义话题操作，运行时管理状态与有序执行，Lab 回放与线上共用归属规则
+当前没有。
 
 ## 已成型（`planned`）
 
-当前没有。
+- [MemoryLibrary 的按需装配与 Profile 接入](./memory-library-assembly.md) | 空书库可以正常开闭，开发线由书库提供 Profile，保持中期记忆隔离
 
 ## 未成型（`draft`）
 
