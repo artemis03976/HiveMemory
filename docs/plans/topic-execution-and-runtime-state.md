@@ -119,7 +119,7 @@ last_reviewed: 2026-12-21
 
 ### 第二阶段：收回业务判断，分离运行状态
 
-已实现并验证，等待 owner 验收。
+已实现并验证，owner 已验收。
 
 - **交付。** 删除 `TopicState`、`ReceivedInteraction` 与 `TopicNaming`。[话题使魔](../../src/hivememory/patchouli/services/topics.py)定义确认、接收、查询与命名的完整操作，写作者由 Patchouli 装配交给它。[话题运行时](../../src/hivememory/patchouli/topics/runtime.py)的 `run`、`run_detached` 与 `run_internal` 改为接收已经绑定 Workspace 与输入的同步操作，不再递交状态对象。待写回登记与话题池由运行时按 Workspace 维护，操作在话题线程上经 `stores`、`pending_topic`、`add_pending`、`remove_pending`、`recent_topic_ids`、`visit_topic` 使用它们。六条局部路由、公开请求与结果、事件、错误和磁盘格式没有改变，Lab 只随 `run` 的签名改了回查的一行。
 - **沿三条路径自审。** 确认：使魔的 `_determine` 判断沿用、目标是否存在与是否建题，运行时的 `visit_topic` 负责淘汰与落盘。接收：使魔的 `_receive` 在同一次交接内确认、追加、移除登记，话题库的 `append` 核对重交。命名：使魔的 `_received` 决定是否开始，`_name_topic` 定义取材、调用模型与写回，运行时的 `start_naming` 去重并持有任务，话题库按读到的标题与摘要核对写回。
