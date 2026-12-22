@@ -111,7 +111,7 @@ last_reviewed: 2026-12-22
 
 `patchouli.record_store.db_path`（默认 `.hivememory/memory.db`）指向[中期记录系统](../patchouli/memory-library.md#12-中期记录系统与派生索引)。SQLite 数据库和它的 `-wal`、`-shm` 伴生文件保存正式记录，Qdrant 索引可以从活跃记录重建。开发线正常启动不打开这份数据库，不连接 Qdrant，也不检查或重建集合。
 
-`patchouli.lifecycle.archiver.archive_dir`（默认 `data/archived`）保留旧版本冷归档的位置。**正常启动不会导入旧归档或 Qdrant 中的完整记忆**，已有迁移标记保持原样。随包配置中提到首次启动迁移的注释已失效。`compression` 仍可写在配置中，运行时不使用它。显式执行 `--delete-memory-data` 时仍会清理配置指向的旧归档目录。
+`patchouli.lifecycle.archiver.archive_dir`（默认 `data/archived`）保留旧版本冷归档的位置。**正常启动不会导入旧归档或 Qdrant 中的完整记忆**，已有迁移标记保持原样。`compression` 仍可写在配置中，运行时不使用它。显式执行 `--delete-memory-data` 时仍会清理配置指向的旧归档目录。
 
 会话升级后 `session_id` 实际绑定资源；缺省仍自动新建。SSE 首个事件回传会话 ID，done 以 `topic_id` 标注本轮材料归属；`topic_info` 与 `pool_topics` 已删除。Interaction codec 5 增加 `outcome`，旧版本不重放；会话仅在内存中，后端重启后前端需重新新建。
 
