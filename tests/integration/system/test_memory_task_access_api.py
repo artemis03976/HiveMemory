@@ -18,8 +18,6 @@ from hivememory.core.models import ActorIdentity, WorkspaceIdentity, WriteFocus
 from hivememory.engines.generation.deduplicator import MemoryDeduplicator
 from hivememory.engines.generation.engine import MemoryGenerationEngine
 from hivememory.engines.generation.models import ExtractedMemoryDraft, GenerationRequest
-from hivememory.memory_library.agent_profiles import AgentProfileStore
-from hivememory.memory_library.library import MemoryLibrary
 from hivememory.memory_library.mid_term.sqlite_record_store import SQLiteMemoryRecordStore
 from hivememory.memory_library.mid_term.store import MidTermMemoryStore
 from hivememory.patchouli.application.memory_task_management_service import (
@@ -122,17 +120,13 @@ def task_api_stack(tmp_path) -> Iterator[_TaskApiStack]:
     vector = _BlockingVectorIndex()
     records = SQLiteMemoryRecordStore(tmp_path / "memory.db")
     mid_term = MidTermMemoryStore(records, vector)
-    library = MemoryLibrary(
-        agent_profiles=AgentProfileStore(tmp_path / "agent_profiles"),
-        mid_term=mid_term,
-    )
     generation = MemoryGenerationFamiliar(
         generation_engine=MemoryGenerationEngine(
             mid_term=mid_term,
             extractor=_Extractor(),
             deduplicator=MemoryDeduplicator(DeduplicatorConfig()),
         ),
-        memory_library=library,
+        mid_term=mid_term,
     )
     controller = MemoryGenerationTaskController(
         bus=local_bus, request_preparer=make_request_preparer(local_bus)

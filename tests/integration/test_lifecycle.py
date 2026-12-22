@@ -13,6 +13,7 @@ from hivememory.config.patchouli import (
     ReinforcementEngineConfig,
     VitalityCalculatorConfig,
 )
+from hivememory.core.errors import StorageOfflineError
 from hivememory.core.models import (
     IndexLayer,
     MemoryAtom,
@@ -21,15 +22,14 @@ from hivememory.core.models import (
     WorkspaceMemoryKey,
 )
 from hivememory.engines.lifecycle.engine import MemoryLifecycleEngine
-from hivememory.engines.lifecycle.garbage_collector import PeriodicGarbageCollector
+from hivememory.engines.lifecycle.garbage_collector import create_garbage_collector
 from hivememory.engines.lifecycle.models import EventType, MemoryEvent
 from hivememory.engines.lifecycle.reinforcement import DynamicReinforcementEngine
 from hivememory.engines.lifecycle.vitality import VitalityCalculator
-from hivememory.memory_library import MemoryLibrary
-from hivememory.memory_library.agent_profiles import AgentProfileStore
+from hivememory.patchouli.services.lifecycle import LifecycleFamiliar
 from tests.helpers.memory import make_memory_metadata
 from tests.helpers.memory_store import open_mid_term
-from tests.helpers.workspace import make_identity_scope
+from tests.helpers.workspace import make_identity_scope, make_workspace_identity
 
 
 def _identity_scope():
@@ -75,10 +75,6 @@ async def lifecycle_stack(tmp_path):
             return await real_patch(key, patch)
 
         mid_term.patch_payload = recording_patch  # type: ignore[method-assign]
-        memory_library = MemoryLibrary(
-            agent_profiles=AgentProfileStore(tmp_path / "agent_profiles"),
-            mid_term=mid_term,
-        )
 
         vitality = VitalityCalculator(VitalityCalculatorConfig())
         reinforcement = DynamicReinforcementEngine(
@@ -86,8 +82,8 @@ async def lifecycle_stack(tmp_path):
             vitality_calculator=vitality,
             config=ReinforcementEngineConfig(enable_event_history=True),
         )
-        garbage_collector = PeriodicGarbageCollector(
-            memory_library=memory_library,
+        garbage_collector = create_garbage_collector(
+            mid_term=mid_term,
             config=GarbageCollectorConfig(low_watermark=20.0, batch_size=10),
         )
         engine = MemoryLifecycleEngine(
@@ -96,19 +92,19 @@ async def lifecycle_stack(tmp_path):
             reinforcement_engine=reinforcement,
             garbage_collector=garbage_collector,
         )
-        yield engine, memory_library, patch_calls
+        yield engine, stack, patch_calls
 
 
 @pytest.mark.asyncio
 async def test_reinforcement_updates_mid_term_memory(lifecycle_stack):
-    engine, memory_library, patch_calls = lifecycle_stack
+    engine, stack, patch_calls = lifecycle_stack
     memory = _make_memory()
-    await memory_library.mid_term.upsert(memory)
+    await stack.store.upsert(memory)
 
     result = await engine.record_citation(
         _identity_scope().workspace_identity, memory.id, source="integration"
     )
-    updated = await memory_library.mid_term.get(
+    updated = await stack.store.get(
         _identity_scope().workspace_identity, memory.id, from_actor=_identity_scope().actor_identity
     )
 
@@ -130,67 +126,54 @@ async def test_reinforcement_updates_mid_term_memory(lifecycle_stack):
 
 
 @pytest.mark.asyncio
-async def test_memory_library_archive_and_revive_switch_memory_state(lifecycle_stack):
-    """归档使记忆休眠、读不到；复活后回到活跃且内容完整。"""
-    _, memory_library, _ = lifecycle_stack
+async def test_revive_memory_uses_the_supplied_workspace_and_string_id(lifecycle_stack):
+    """相同 ID 在另一个 Workspace 无法复活，指定正确归属后可读回完整内容。"""
+    engine, stack, _ = lifecycle_stack
+    familiar = LifecycleFamiliar(lifecycle_engine=engine, mid_term=stack.store)
     memory = _make_memory(vitality_score=10.0)
-    await memory_library.mid_term.upsert(memory)
+    await stack.store.upsert(memory)
+    await stack.store.archive(_key(memory))
 
-    await memory_library.archive(_key(memory))
+    other = make_workspace_identity(owner_user_id="user1", workspace_id="other")
+    with pytest.raises(ValueError, match="not found among dormant memories"):
+        await familiar.revive_memory(str(memory.id), belong_to=other)
+    assert await stack.store.is_archived(_key(memory)) is True
 
-    assert (
-        await memory_library.mid_term.get(
-            _identity_scope().workspace_identity,
-            memory.id,
-            from_actor=_identity_scope().actor_identity,
-        )
-        is None
-    )
-    assert await memory_library.is_archived(_key(memory)) is True
+    await familiar.revive_memory(str(memory.id), belong_to=memory.workspace_identity)
 
-    await memory_library.revive(_identity_scope().workspace_identity, memory.id)
-
-    revived = await memory_library.mid_term.get(
-        _identity_scope().workspace_identity,
-        memory.id,
-        from_actor=_identity_scope().actor_identity,
-    )
+    revived = await stack.store.get_by_key(_key(memory))
     assert (revived.index.title, revived.index.tags, revived.payload.content) == (
         "Test",
         ["test"],
         "content",
     )
-    assert await memory_library.is_archived(_key(memory)) is False
+    assert await stack.store.is_archived(_key(memory)) is False
 
 
 @pytest.mark.asyncio
-async def test_garbage_collection_archives_low_vitality_memory(lifecycle_stack):
-    engine, memory_library, _ = lifecycle_stack
+async def test_gardening_archives_low_vitality_memory_even_when_index_offline(lifecycle_stack):
+    """对账失败仍能完成回收，休眠与保留的记忆都以同一份记录系统为准。"""
+    engine, stack, _ = lifecycle_stack
+    familiar = LifecycleFamiliar(lifecycle_engine=engine, mid_term=stack.store)
     low = _make_memory("low", vitality_score=5.0)
     high = _make_memory("high", vitality_score=90.0)
-    await memory_library.mid_term.upsert(low)
-    await memory_library.mid_term.upsert(high)
+    await stack.store.upsert(low)
+    await stack.store.upsert(high)
     engine.vitality_calculator.calculate = lambda memory: (5.0 if memory.id == low.id else 90.0)
+    stack.index.fail_with = StorageOfflineError(details={"operation": "test"})
 
-    archived = await engine.run_garbage_collection(force=True)
+    result = await familiar.run_gardening_once()
 
-    assert archived == 1
-    assert await memory_library.is_archived(_key(low)) is True
-    assert (
-        await memory_library.mid_term.get(
-            _identity_scope().workspace_identity,
-            high.id,
-            from_actor=_identity_scope().actor_identity,
-        )
-        is not None
-    )
+    assert result["archived_count"] == 1
+    assert await stack.store.is_archived(_key(low)) is True
+    assert [atom.id for atom in await stack.store.list_all_for_maintenance()] == [high.id]
 
 
 @pytest.mark.asyncio
 async def test_event_history_is_exposed(lifecycle_stack):
-    engine, memory_library, _ = lifecycle_stack
+    engine, stack, _ = lifecycle_stack
     memory = _make_memory()
-    await memory_library.mid_term.upsert(memory)
+    await stack.store.upsert(memory)
 
     await engine.record_event(
         _identity_scope().workspace_identity,

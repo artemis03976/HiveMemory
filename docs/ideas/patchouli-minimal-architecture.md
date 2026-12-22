@@ -49,9 +49,9 @@ last_reviewed: 2026-12-22
 
 ### 2.1 空书库也能开馆
 
-[开发线的装配](../../src/hivememory/patchouli/runtime/core.py)绕过了书库。话题和短期运行时分别管理自己的存储，Profile 又单独装配。[现有书库](../../src/hivememory/memory_library/library.py)要求提供中期库，开馆先检查 Qdrant。这样一来，隔离中期记忆，连其余存储共同的管理入口也随之消失了。
+[书库的装配与开闭](../patchouli/memory-library.md#3-书库怎样装配与开闭)说明空书库和文件式 Profile 怎样独立工作。话题和短期库各自有线程或队列需要收尾。下面的候选设计要检验，把存储交给书库之后，业务运行时能否只处理执行顺序与在途工作。
 
-最小装配只保留 `PatchouliSystem`、`PatchouliRuntime` 和一份 `MemoryLibrary`。即使没有业务组件、没有任何 Store，系统也能启动和停止，书库也能正常开馆和闭馆，无须创建目录、打开数据库或连接外部服务。
+候选的最小系统只保留 `PatchouliSystem`、`PatchouliRuntime` 和一份 `MemoryLibrary`。即使没有业务组件、没有任何 Store，系统也能启动和停止，书库也能正常开馆和闭馆，无须创建目录、打开数据库或连接外部服务。
 
 **书库统一管理 Patchouli 的存储资源，记忆分层描述各类材料的作用。** 话题保存原始证据，可以在三层记忆全部停用时单独装配。话题、Profile 和 Artifact 的 Store 都归书库管理，无须因此增加记忆层次。
 
@@ -79,7 +79,7 @@ MemoryLibrary
 
 开馆时，书库通知短期 Store 打开，Store 通过端口初始化 Storage。闭馆时沿同一条路径释放连接。装配时由外部借给多个组件使用的共享资源，仍由原所有者最终释放。像 [Profile 文件](../../src/hivememory/memory_library/agent_profiles.py)这样按次读写、没有常驻连接的存储，也无须为统一形式增加开闭操作。
 
-现有的 `LibraryStorage` 让书库和中期 Store 同时持有记录系统与向量索引，书库还要直接操作底层存储。按上述分工，中期库自行协调记录与索引的初始化，书库无需为开闭再保存一份底层引用。
+若中期库也采用这种分工，可由中期库自行协调记录与索引的初始化，避免书库与中期库同时持有底层连接。
 
 ## 3. 使魔决定做什么，运行时保证它能怎样执行
 

@@ -1,169 +1,103 @@
-"""MemoryLibrary 的开馆顺序与存储健康报告聚合。
+"""空书库与文件式 Profile 的装配、开闭和访问边界。"""
 
-归档、复活与删除由 MemoryLibrary 直接委托中期存储，行为在中期存储与记录系统的测试中守护。
-"""
-
-from unittest.mock import AsyncMock, Mock
+import sqlite3
+from pathlib import Path
 
 import pytest
 
-from hivememory.core.errors import StorageOfflineError
-from hivememory.core.models import (
-    IndexLayer,
-    MemoryAtom,
-    MemoryType,
-    PayloadLayer,
-    WorkspaceMemoryKey,
-)
-from hivememory.memory_library import (
-    ArtifactStore,
-    IndexSignature,
-    LibraryStorage,
-    MemoryLibrary,
-    MidTermMemoryStore,
-    SQLiteMemoryRecordStore,
-    StorageHealthComponent,
-)
-from tests.helpers.memory import make_memory_metadata
-from tests.helpers.memory_store import InMemoryVectorIndex, open_mid_term
-from tests.helpers.workspace import make_identity_scope
-
-
-def _library(mid_term, *, artifact_store=None) -> MemoryLibrary:
-    return MemoryLibrary(
-        agent_profiles=Mock(),
-        mid_term=mid_term,
-        artifact_store=artifact_store,
-    )
+from hivememory.core.models import AgentProfile
+from hivememory.memory_library import AgentProfileStore, MemoryLibrary, build_memory_library
 
 
 @pytest.mark.asyncio
-async def test_check_storage_health_reports_record_store_and_vector_index(tmp_path):
-    """报告依次列出记录系统、向量索引与 Artifact 仓库。"""
-    artifact_store = Mock(spec=ArtifactStore)
-    artifact_store.check_health = AsyncMock(
-        return_value=StorageHealthComponent("artifact", True, required=False)
-    )
-    async with open_mid_term(tmp_path) as stack:
-        report = await _library(stack.store, artifact_store=artifact_store).check_storage_health()
-
-    assert report.healthy is True
-    assert [component.name for component in report.components] == [
-        "record_store",
-        "vector_index",
-        "artifact",
-    ]
+async def test_empty_library_can_open_and_close_repeatedly(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    for library in (MemoryLibrary(), build_memory_library()):
+        for _ in range(2):
+            await library.open()
+            assert library.agent_profiles is None
+            report = await library.check_storage_health()
+            assert report.healthy and report.components == ()
+            await library.close()
+    assert not list(tmp_path.iterdir())
 
 
 @pytest.mark.asyncio
-async def test_check_storage_health_fails_when_vector_index_is_offline(tmp_path):
-    """向量索引是必需组件：它离线时整体不健康。"""
-    async with open_mid_term(tmp_path) as stack:
-        stack.index.fail_with = StorageOfflineError(details={"operation": "test"})
-        report = await _library(stack.store).check_storage_health()
-
-    assert report.healthy is False
-    assert [c.name for c in report.components if not c.healthy] == ["vector_index"]
-
-
-@pytest.mark.asyncio
-async def test_check_storage_health_fails_when_record_store_is_closed(tmp_path):
-    """记录系统不可用时整体不健康。"""
-    async with open_mid_term(tmp_path) as stack:
-        await stack.records.close()
-        report = await _library(stack.store).check_storage_health()
-
-    assert report.healthy is False
-    assert [c.name for c in report.components if not c.healthy] == ["record_store"]
-
-
-@pytest.mark.asyncio
-async def test_check_storage_health_ignores_optional_artifact_failure(tmp_path):
-    artifact_store = Mock(spec=ArtifactStore)
-    artifact_store.check_health = AsyncMock(
-        return_value=StorageHealthComponent(
-            "artifact", False, required=False, detail="artifact store down"
-        )
-    )
-    async with open_mid_term(tmp_path) as stack:
-        report = await _library(stack.store, artifact_store=artifact_store).check_storage_health()
-
-    assert report.healthy is True
-    assert report.components[-1].healthy is False
-
-
-@pytest.mark.asyncio
-async def test_check_storage_health_marks_missing_artifact_store_disabled(tmp_path):
-    async with open_mid_term(tmp_path) as stack:
-        report = await _library(stack.store).check_storage_health()
-
-    assert report.healthy is True
-    assert report.components[-1] == StorageHealthComponent(
-        name="artifact",
-        healthy=True,
-        required=False,
-        detail="disabled",
-    )
-
-
-class _LegacyQdrant:
-    """旧集合所在 Qdrant 的替身：就绪即返回，一页交出全部存量点的完整 payload。"""
-
-    def __init__(self, payloads: list[dict]) -> None:
-        self.payloads = payloads
-
-    async def ensure_ready(self) -> None:
-        return None
-
-    async def scroll_payloads(self, *, fields, limit, offset=None):
-        return self.payloads, None
-
-
-def _legacy_point(memory: MemoryAtom) -> dict:
-    """旧版本写进 Qdrant 的 payload：完整原子加平铺的归属投影。"""
-    payload = memory.model_dump(mode="json")
-    workspace = memory.workspace_identity
-    payload["meta"].update(
-        owner_user_id=workspace.owner_user_id,
-        workspace_key=workspace.workspace_key,
-        workspace_id=workspace.workspace_id,
-    )
-    return payload
-
-
-@pytest.mark.asyncio
-async def test_open_migrates_legacy_memories_before_checking_the_index_model(tmp_path):
-    """第一次开馆先迁入存量再检查索引模型：存量向量所在的集合原样保留，迁入的记忆可读可检索。
-
-    捕获先检查模型的缺陷：那时还没有登记模型，集合会被当成别的模型建的而删掉重建。
-    """
-    scope = make_identity_scope(user_id="u1", agent_id="reader")
-    legacy = MemoryAtom(
-        meta=make_memory_metadata(source_agent_id="writer", user_id="u1"),
-        index=IndexLayer(title="Legacy", summary="Legacy memory", memory_type=MemoryType.FACT),
-        payload=PayloadLayer(content="content"),
-    )
-    key = WorkspaceMemoryKey(workspace_identity=legacy.workspace_identity, memory_id=legacy.id)
-    records = SQLiteMemoryRecordStore(tmp_path / "memory.db")
-    index = InMemoryVectorIndex(model_id="Xenova/bge-m3")
-    index.points[key] = (legacy, IndexSignature(vector_input_hash="", projection_hash=""))
-    library = MemoryLibrary(
-        mid_term=MidTermMemoryStore(records, index),
-        agent_profiles=Mock(),
-        storage=LibraryStorage(
-            qdrant_store=_LegacyQdrant([_legacy_point(legacy)]),
-            record_store=records,
-            vector_index=index,
-            legacy_archive_dir=tmp_path / "archived",
-        ),
-    )
+async def test_profile_survives_close_and_reopens_with_either_constructor(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    root = tmp_path / "agents"
+    profile = AgentProfile(agent_id="scribe", persona="记录结论")
+    library = build_memory_library(agent_profiles_dir=root)
+    await library.open()
     try:
-        await library.open()
-
-        hits = await library.mid_term.search(
-            scope.workspace_identity, "query", 5, from_actor=scope.actor_identity
-        )
-        assert index.recreated == 0
-        assert [hit["memory"].id for hit in hits] == [legacy.id]
+        report = await library.check_storage_health()
+        assert report.healthy and report.components == ()
+        assert not root.exists()
+        assert library.agent_profiles is not None
+        library.agent_profiles.save(profile)
     finally:
         await library.close()
+
+    path = root / "scribe.md"
+    content = path.read_bytes()
+    store = AgentProfileStore(root)
+    injected = MemoryLibrary(agent_profiles=store)
+    assert injected.agent_profiles is store
+    for reopened in (library, injected, build_memory_library(agent_profiles_dir=root)):
+        await reopened.open()
+        try:
+            assert reopened.agent_profiles is not None
+            saved = reopened.agent_profiles.get("scribe")
+            assert saved is not None and saved.profile == profile
+        finally:
+            await reopened.close()
+    assert path.read_bytes() == content
+    assert set(tmp_path.rglob("*")) == {root, path}
+
+
+@pytest.mark.asyncio
+async def test_library_leaves_old_records_and_archive_untouched(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    database = tmp_path / ".hivememory" / "memory.db"
+    archive = tmp_path / "data" / "archived" / "archive_index.json"
+    database.parent.mkdir()
+    archive.parent.mkdir(parents=True)
+    database.write_bytes(b"not a database")
+    archive.write_bytes(b"not JSON")
+    before = set(tmp_path.rglob("*"))
+    root = tmp_path / "agents"
+
+    def unexpected_connection(*args, **kwargs):
+        pytest.fail("空书库和 Profile 不需要 SQLite 或 Qdrant 连接")
+
+    def guard(operation):
+        def guarded(path, *args, **kwargs):
+            if path.absolute() in (database, archive, archive.parent):
+                pytest.fail(f"书库意外访问旧资料: {path}")
+            return operation(path, *args, **kwargs)
+
+        return guarded
+
+    with monkeypatch.context() as patch:
+        patch.setattr(sqlite3, "connect", unexpected_connection)
+        patch.setattr(
+            "hivememory.infrastructure.storage.vector_store.create_async_qdrant_client",
+            unexpected_connection,
+        )
+        patch.setattr(Path, "stat", guard(Path.stat))
+        patch.setattr(Path, "open", guard(Path.open))
+        for library in (build_memory_library(), build_memory_library(agent_profiles_dir=root)):
+            await library.open()
+            try:
+                assert (await library.check_storage_health()).components == ()
+                if library.agent_profiles is not None:
+                    profile = AgentProfile(agent_id="scribe", persona="记录结论")
+                    library.agent_profiles.save(profile)
+                    saved = library.agent_profiles.get("scribe")
+                    assert saved is not None and saved.profile == profile
+            finally:
+                await library.close()
+
+    assert database.read_bytes() == b"not a database"
+    assert archive.read_bytes() == b"not JSON"
+    assert set(tmp_path.rglob("*")) == before | {root, root / "scribe.md"}

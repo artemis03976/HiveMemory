@@ -48,7 +48,7 @@ class MidTermMemoryStore:
     **alias 唯一性**：同一 Workspace 的活跃记忆中，一个 alias 至多被一条占用。``upsert`` 在写入
     前校验（含话题句柄前缀），记录系统的唯一约束兜底并发；归档即释放 alias，revive 撞名显式失败。
 
-    **失效通知**：生产 Runtime 注入变更发布端口；提交入口都在 finally 中内联等待失效通知，
+    **失效通知**：注入变更发布端口后，提交入口都在 finally 中内联等待失效通知，
     提交失败与未命中同样通知。只改 ``meta.lifecycle`` 的 patch 不发通知：动态统计字段独立成
     ``MemoryLifecycleState`` 聚合，正是为了让它们的更新不使读取视图失效。
     """
@@ -153,6 +153,7 @@ class MidTermMemoryStore:
             await self._sync_after_commit(key)
         finally:
             await self._publish_change(key.workspace_identity, key.memory_id, "delete")
+        logger.info("记忆已归档为休眠: memory_id=%s", key.memory_id)
 
     async def revive(self, key: WorkspaceMemoryKey) -> None:
         """休眠记忆转回活跃、重新进入热检索；alias 已被占用时抛 ``MemoryAliasConflictError``。"""
@@ -161,6 +162,7 @@ class MidTermMemoryStore:
             await self._sync_after_commit(key)
         finally:
             await self._publish_change(key.workspace_identity, key.memory_id, "upsert")
+        logger.info("记忆已从休眠复活: memory_id=%s", key.memory_id)
 
     async def commit_merge(self, retained: MemoryAtom, absorbed_key: WorkspaceMemoryKey) -> None:
         """在一个事务内写回保留的记忆并删除被吸收的记忆（不留删除记录）。
@@ -360,9 +362,9 @@ class MidTermMemoryStore:
     # ========== 索引 ==========
 
     async def prepare_index(self) -> None:
-        """启动时检查索引是否与当前嵌入模型一致；只做与记忆条数无关的检查。
+        """检查索引与当前嵌入模型是否一致。此操作可能重建集合，书库开馆时不调用。
 
-        登记的模型与当前模型不同时删除并按当前维度重建索引；索引为空而记录系统中有活跃记忆时
+        未登记模型或与当前模型不同时删除并按当前维度重建索引。索引为空而记录系统中有活跃记忆时
         同样需要填满。两种情况都进入“索引重建中”，直到对账完成。
         """
         recorded = await self._records.get_meta(VECTOR_INDEX_MODEL_KEY)

@@ -260,10 +260,9 @@ def _artifact_engine(tmp_path) -> ArtifactEngine:
 
 def _familiar(outcomes: list[GenerationOutcome], artifact_engine, mid_term=None):
     mid_term = mid_term or _InMemoryMidTermPort()
-    library = type("Library", (), {"mid_term": mid_term})()
     familiar = MemoryGenerationFamiliar(
         generation_engine=_StubGenerationEngine(outcomes),
-        memory_library=library,
+        mid_term=mid_term,
         artifact_engine=artifact_engine,
         now=lambda: FIXED_NOW,
     )

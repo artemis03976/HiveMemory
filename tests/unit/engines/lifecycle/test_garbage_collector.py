@@ -1,6 +1,6 @@
 """生命周期垃圾回收器的单元测试。"""
 
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import Mock
 from uuid import uuid4
 
 import pytest
@@ -47,17 +47,28 @@ def _key(memory: MemoryAtom) -> WorkspaceMemoryKey:
     )
 
 
+class _MidTerm:
+    """按归档顺序记录进入休眠的记忆，保留重复归档以便识别漏掉的检查。"""
+
+    def __init__(self):
+        self.archived: list[WorkspaceMemoryKey] = []
+
+    async def is_archived(self, key: WorkspaceMemoryKey) -> bool:
+        return key in self.archived
+
+    async def archive(self, key: WorkspaceMemoryKey) -> None:
+        self.archived.append(key)
+
+
 class TestPeriodicGarbageCollector:
     def setup_method(self):
-        self.mock_library = Mock()
-        self.mock_library.archive = AsyncMock()
-        self.mock_library.is_archived = AsyncMock(return_value=False)
+        self.mid_term = _MidTerm()
         self.config = GarbageCollectorConfig(
             low_watermark=20.0,
             batch_size=10,
         )
         self.gc = PeriodicGarbageCollector(
-            memory_library=self.mock_library,
+            mid_term=self.mid_term,
             config=self.config,
         )
         self.low_vitality_memory = _make_memory("Low", 10.0)
@@ -102,26 +113,25 @@ class TestPeriodicGarbageCollector:
 
     @pytest.mark.asyncio
     async def test_collect_archives_candidates(self):
-        self.mock_library.is_archived.return_value = False
-
         archived = await self.gc.collect([self.low_vitality_memory])
 
         assert archived == 1
-        self.mock_library.archive.assert_awaited_once_with(_key(self.low_vitality_memory))
+        assert self.mid_term.archived == [_key(self.low_vitality_memory)]
 
     @pytest.mark.asyncio
     async def test_collect_skips_already_archived(self):
-        self.mock_library.is_archived.return_value = True
+        key = _key(self.low_vitality_memory)
+        await self.mid_term.archive(key)
 
         archived = await self.gc.collect([self.low_vitality_memory])
 
         assert archived == 0
-        self.mock_library.archive.assert_not_called()
+        assert self.mid_term.archived == [key]
+        assert self.gc.get_stats()["total_skipped"] == 1
 
     @pytest.mark.asyncio
     async def test_collect_respects_batch_size(self):
         memories = [_make_memory(f"M{i}", 15.0) for i in range(20)]
-        self.mock_library.is_archived.return_value = False
 
         archived = await self.gc.collect(memories, batch_size=10)
 
@@ -144,7 +154,6 @@ class TestPeriodicGarbageCollector:
 
     @pytest.mark.asyncio
     async def test_reset_stats(self):
-        self.mock_library.is_archived.return_value = False
         await self.gc.collect([self.low_vitality_memory])
         assert self.gc.get_stats()["total_scanned"] == 1
 
@@ -157,8 +166,6 @@ class TestPeriodicGarbageCollector:
 
     @pytest.mark.asyncio
     async def test_collect_updates_stats(self):
-        self.mock_library.is_archived.return_value = False
-
         await self.gc.collect([self.low_vitality_memory, self.high_vitality_memory])
 
         stats = self.gc.get_stats()
@@ -170,7 +177,6 @@ class TestPeriodicGarbageCollector:
     @pytest.mark.asyncio
     async def test_collect_with_custom_threshold(self):
         medium_vitality_memory = _make_memory("Medium", 30.0)
-        self.mock_library.is_archived.return_value = False
 
         archived = await self.gc.collect(
             [medium_vitality_memory],

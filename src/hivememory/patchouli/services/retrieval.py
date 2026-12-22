@@ -22,7 +22,7 @@ from hivememory.core.models import (
 from hivememory.core.models.query import QueryFilters
 from hivememory.engines.retrieval.engine import RetrievalEngine
 from hivememory.engines.retrieval.models import RetrievalQuery
-from hivememory.memory_library.library import MemoryLibrary
+from hivememory.memory_library.mid_term.store import MidTermMemoryStore
 from hivememory.patchouli.contracts.local_routes import PatchouliLocalRoutes
 from hivememory.patchouli.contracts.memory_management import MemoryListPage
 from hivememory.patchouli.runtime.bus import PatchouliBus
@@ -54,7 +54,7 @@ class RetrievalFamiliar:
     def __init__(
         self,
         engine: RetrievalEngine,
-        memory_library: MemoryLibrary,
+        mid_term: MidTermMemoryStore,
         local_bus: PatchouliBus | None = None,
     ):
         """
@@ -62,11 +62,11 @@ class RetrievalFamiliar:
 
         Args:
             engine: 检索引擎实例
-            memory_library: 记忆书库，用于中期记忆的读入口
+            mid_term: 中期存储，用于读取记忆和更新访问统计
             local_bus: 本地总线，用于与其他服务通信
         """
         self.engine = engine
-        self._memory_library = memory_library
+        self._mid_term = mid_term
         self._local_bus = local_bus
 
         logger.info("RetrievalFamiliar (检索使魔) 初始化完成")
@@ -89,7 +89,7 @@ class RetrievalFamiliar:
         可见性过滤；Agent retrieval 不得使用该开关。
         """
         normalized_id = memory_id if isinstance(memory_id, UUID) else UUID(str(memory_id))
-        return await self._memory_library.mid_term.get(
+        return await self._mid_term.get(
             belong_to,
             normalized_id,
             from_actor=from_actor,
@@ -120,9 +120,8 @@ class RetrievalFamiliar:
         可见性过滤；Agent retrieval 不得使用该开关。
         """
         query_filters = self._build_business_filters(filters, exclude_types)
-        mid_term = self._memory_library.mid_term
         if query:
-            results = await mid_term.search(
+            results = await self._mid_term.search(
                 belong_to,
                 query=query,
                 top_k=limit,
@@ -132,7 +131,7 @@ class RetrievalFamiliar:
             )
             found = tuple(result["memory"] for result in results if "memory" in result)
             return MemoryListPage(memories=found, next_cursor=None, total=len(found))
-        memories, next_cursor = await mid_term.scroll(
+        memories, next_cursor = await self._mid_term.scroll(
             belong_to,
             filters=query_filters,
             limit=limit,
@@ -140,7 +139,7 @@ class RetrievalFamiliar:
             from_actor=from_actor,
             enforce_actor_visibility=enforce_actor_visibility,
         )
-        total = await mid_term.count(
+        total = await self._mid_term.count(
             belong_to,
             filters=query_filters,
             from_actor=from_actor,
@@ -197,7 +196,7 @@ class RetrievalFamiliar:
                 continue
             seen_aliases.add(normalized)
 
-            atom = await self._memory_library.mid_term.get_by_alias(
+            atom = await self._mid_term.get_by_alias(
                 belong_to,
                 normalized,
                 from_actor=from_actor,
@@ -236,7 +235,7 @@ class RetrievalFamiliar:
         for memory in memories:
             try:
                 # 受限局部更新：只推进访问计数与最近访问时间。
-                await self._memory_library.mid_term.patch_payload(
+                await self._mid_term.patch_payload(
                     WorkspaceMemoryKey(
                         workspace_identity=belong_to,
                         memory_id=memory.id,

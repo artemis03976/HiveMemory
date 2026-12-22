@@ -14,12 +14,13 @@ from uuid import UUID
 from hivememory.core.models import (
     MemoryAtom,
     WorkspaceIdentity,
+    WorkspaceMemoryKey,
 )
 from hivememory.utils.uuid import normalize_uuid
 
 if TYPE_CHECKING:
     from hivememory.engines.lifecycle.engine import MemoryLifecycleEngine
-    from hivememory.memory_library.library import MemoryLibrary
+    from hivememory.memory_library.mid_term.store import MidTermMemoryStore
 
 logger = logging.getLogger(__name__)
 
@@ -31,10 +32,10 @@ class LifecycleFamiliar:
         self,
         *,
         lifecycle_engine: MemoryLifecycleEngine,
-        memory_library: MemoryLibrary,
+        mid_term: MidTermMemoryStore,
     ) -> None:
         self.lifecycle_engine = lifecycle_engine
-        self._memory_library = memory_library
+        self._mid_term = mid_term
         logger.info("LifecycleFamiliar 初始化完成")
 
     async def run_gardening_once(self) -> dict[str, Any]:
@@ -44,7 +45,7 @@ class LifecycleFamiliar:
         不影响回收。回收自身的失败不在这里捕获：异常交给调度器，由它发出失败事件并记录堆栈。
         """
         start = monotonic()
-        await self._memory_library.reconcile_index()
+        await self._mid_term.reconcile_quietly()
         archived = await self.lifecycle_engine.run_garbage_collection(force=False)
         return {
             "archived_count": int(archived or 0),
@@ -109,11 +110,12 @@ class LifecycleFamiliar:
         *,
         belong_to: WorkspaceIdentity,
     ) -> None:
-        """从长期存储复活记忆到中期存储。"""
-        await self._memory_library.revive(
-            belong_to,
-            normalize_uuid(memory_id),
+        """让指定 Workspace 内休眠的中期记忆重新可见。"""
+        key = WorkspaceMemoryKey(
+            workspace_identity=belong_to,
+            memory_id=normalize_uuid(memory_id),
         )
+        await self._mid_term.revive(key)
 
 
 __all__ = ["LifecycleFamiliar"]

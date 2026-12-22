@@ -4,7 +4,6 @@ import pytest
 import pytest_asyncio
 
 from hivememory.core.models import IdentityScope, IndexLayer, MemoryAtom, MemoryType, PayloadLayer
-from hivememory.memory_library.library import MemoryLibrary
 from hivememory.memory_library.mid_term.store import MidTermMemoryStore
 from hivememory.patchouli.application import MemoryManagementService
 from hivememory.patchouli.contracts import PatchouliLocalRoutes
@@ -22,7 +21,7 @@ async def listing(tmp_path):
         local_bus = PatchouliBus()
         familiar = RetrievalFamiliar(
             engine=object(),  # 列表不经检索引擎
-            memory_library=MemoryLibrary(mid_term=stack.store, agent_profiles=object()),
+            mid_term=stack.store,
         )
         local_bus.register(PatchouliLocalRoutes.MEMORY_LIST, familiar.list_memories)
         yield stack.store, MemoryManagementService(bus=local_bus)

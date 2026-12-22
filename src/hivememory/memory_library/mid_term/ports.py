@@ -8,9 +8,8 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from datetime import datetime
 from typing import TYPE_CHECKING, Literal, Protocol
 from uuid import UUID
 
@@ -154,14 +153,6 @@ class MemoryRecordStoragePort(ABC):
     @abstractmethod
     async def commit_merge(self, retained: MemoryAtom, absorbed_key: WorkspaceMemoryKey) -> None:
         """在一个事务内删除被吸收的记忆并写回保留的记忆。"""
-
-    @abstractmethod
-    async def import_legacy(
-        self,
-        records: Sequence[tuple[MemoryAtom, MemoryState, datetime | None]],
-        meta: Mapping[str, str],
-    ) -> None:
-        """在一个事务内导入存量记忆（状态与归档时间）并写入库级元数据。"""
 
     @abstractmethod
     async def check_health(self) -> StorageHealthComponent: ...

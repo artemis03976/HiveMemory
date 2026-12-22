@@ -12,6 +12,7 @@ from hivememory.components.events.publisher import RuntimeEventPublisher
 from hivememory.components.scheduler.global_scheduler import GlobalMaintenanceScheduler
 from hivememory.config.workspace import WorkspaceSessionConfig
 from hivememory.core.constants import SYSTEM_AGENT_ID
+from hivememory.memory_library import build_memory_library
 from hivememory.memory_library.topics import TopicStores
 from hivememory.patchouli.application import InteractionSubmissionService
 from hivememory.patchouli.contracts.errors import InteractionAdmissionUnavailableError
@@ -35,7 +36,7 @@ from tests.helpers.sessions import make_interaction
 from tests.helpers.workspace import make_identity_scope, make_workspace_read_view
 
 
-def _build_runtime_with_local_bus():
+def _build_runtime_with_local_bus(tmp_path):
     runtime = MagicMock()
     runtime._local_bus = PatchouliBus()
     runtime._local_routes = []
@@ -46,10 +47,9 @@ def _build_runtime_with_local_bus():
     # 短期记忆按停用装配：没有短期运行时，写作路由照常挂载。
     runtime.short_term_runtime = None
     runtime.short_term.processing_unavailable_reason = "short_term_disabled"
-    runtime.ensure_storage_ready = AsyncMock()
+    runtime.memory_library = build_memory_library(agent_profiles_dir=tmp_path / "agents")
+    runtime.agent_profiles = runtime.memory_library.agent_profiles
     runtime.stop_inference_workers = AsyncMock()
-    runtime.close_storage = AsyncMock()
-    runtime.memory_library.reconcile_index = AsyncMock()
     runtime.mount_local_routes = PatchouliRuntime.mount_local_routes.__get__(
         runtime, PatchouliRuntime
     )
@@ -72,7 +72,7 @@ def _with_patchouli_lifecycle(patchouli: MagicMock) -> MagicMock:
 
 
 @pytest.fixture
-def mock_patchouli():
+def mock_patchouli(tmp_path):
     p = _with_patchouli_lifecycle(MagicMock())
     runtime = MagicMock()
     runtime.is_models_ready.return_value = True
@@ -81,10 +81,9 @@ def mock_patchouli():
     runtime.topic_runtime.close = AsyncMock()
     runtime.short_term_runtime = None
     runtime.short_term.processing_unavailable_reason = "short_term_disabled"
-    runtime.ensure_storage_ready = AsyncMock()
+    runtime.memory_library = build_memory_library(agent_profiles_dir=tmp_path / "agents")
+    runtime.agent_profiles = runtime.memory_library.agent_profiles
     runtime.stop_inference_workers = AsyncMock()
-    runtime.close_storage = AsyncMock()
-    runtime.memory_library.reconcile_index = AsyncMock()
     runtime.mount_local_routes = MagicMock(
         side_effect=lambda service: setattr(runtime, "local_routes_registered", True)
     )
@@ -261,8 +260,8 @@ class TestHiveMemorySystemLifecycle:
 
 class TestPatchouliSystemLocalRoutes:
     @pytest.mark.asyncio
-    async def test_start_registers_runtime_local_routes_and_stop_unregisters(self):
-        runtime = _build_runtime_with_local_bus()
+    async def test_start_registers_runtime_local_routes_and_stop_unregisters(self, tmp_path):
+        runtime = _build_runtime_with_local_bus(tmp_path)
         patchouli = _with_patchouli_lifecycle(MagicMock())
         patchouli.runtime = runtime
         patchouli._scheduler = None

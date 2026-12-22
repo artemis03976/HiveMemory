@@ -21,7 +21,7 @@ related_docs:
   - docs/help/deepseek-harness-plugin.md
   - docs/help/codex-plugin.md
   - docs/help/pi-plugin.md
-last_reviewed: 2026-12-21
+last_reviewed: 2026-12-22
 ---
 
 # 安装与启动 HiveMemory
@@ -253,7 +253,9 @@ Copy-Item scripts\hivememory-dev.env.example .hivememory\dev.env
 
 ### 4.8 记忆系统重设计开发线上的版本
 
-开发线上的版本指 `dev/memory-redesign` 分支上的版本，它只运行话题接收与话题历史的阅读：Controller 的对话与外部 harness 导入的每一轮都写进话题时间线，话题路由、话题池与新话题的命名照常进行；Agent 可以凭话题句柄读话题的历史（打开、浏览节选、展开原文与单读事件，[Patchouli](../patchouli/README.md#读者凭话题句柄阅读历史)）。中期记忆、记忆生成、话题的沉淀，以及 Controller 的预检索都没有装配，后端不连接 Qdrant 也能启动。短期记忆可以用 `patchouli.short_term.enabled` 启用（默认关闭）：配置了 `patchouli.llm` 时，感知每 30 秒检查话题新增的交互，按积量与停顿划出整轮范围，由短期记忆依次写成进展，第一次检查会为已有话题的全部历史缺口调用模型（[短期记忆](../architecture/short-term-memory.md#43-写进展记录)）。写成的进展在管理页的话题池中可见：列表标出条数并以末条作副标题，选中的话题列出全部进展与还没有整理的轮次；没有配置模型时已写成的进展照常可读，短期记忆停用时这几处不显示进展。开发线上的 Patchouli 装配了哪些能力见 [Patchouli](../patchouli/README.md)。主线上的版本不受影响。
+在 `dev/memory-redesign` 开发线上，无须启动 Qdrant 就能管理和使用 Agent Profile。直接修改 [Profile 文件](../patchouli/memory-library.md#15-agent-profile人偶图纸)，下次按别名解析时即可读到修改。启动不会把旧版 Qdrant 或冷归档中的记忆自动导入 SQLite。
+
+话题接收与历史阅读独立运行。Controller 的对话与外部 harness 导入的每一轮都写进话题时间线，话题路由、话题池与新话题的命名照常进行；Agent 可以凭话题句柄读话题的历史（打开、浏览节选、展开原文与单读事件，[Patchouli](../patchouli/README.md#读者凭话题句柄阅读历史)）。中期记忆、记忆生成、话题的沉淀，以及 Controller 的预检索都没有装配，后端不连接 Qdrant 也能启动。短期记忆可以用 `patchouli.short_term.enabled` 启用（默认关闭）：配置了 `patchouli.llm` 时，感知每 30 秒检查话题新增的交互，按积量与停顿划出整轮范围，由短期记忆依次写成进展，第一次检查会为已有话题的全部历史缺口调用模型（[短期记忆](../architecture/short-term-memory.md#43-写进展记录)）。写成的进展在管理页的话题池中可见：列表标出条数并以末条作副标题，选中的话题列出全部进展与还没有整理的轮次；没有配置模型时已写成的进展照常可读，短期记忆停用时这几处不显示进展。开发线上的 Patchouli 装配了哪些能力见 [Patchouli](../patchouli/README.md)。主线上的版本不受影响。
 
 **调用时报错的能力**。下面这些能力的代码仍在，但没有装配，调用时返回错误，而不是空结果：
 

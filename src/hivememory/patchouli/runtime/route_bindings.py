@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+from functools import partial
 from typing import TYPE_CHECKING
 
 from hivememory.components.bus.binding import RouteBinding
@@ -16,6 +17,7 @@ from hivememory.patchouli.contracts.local_routes import PatchouliLocalRoutes
 from hivememory.patchouli.services.agent_profiles import resolve_agent_profile
 
 if TYPE_CHECKING:
+    from hivememory.memory_library import MidTermMemoryStore
     from hivememory.patchouli.runtime.core import PatchouliRuntime
     from hivememory.patchouli.service import PatchouliService
 
@@ -54,11 +56,13 @@ def build_patchouli_route_bindings(
     )
 
 
-def build_memory_route_bindings(runtime: PatchouliRuntime) -> tuple[RouteBinding, ...]:
+def build_memory_route_bindings(
+    runtime: PatchouliRuntime, *, mid_term: MidTermMemoryStore
+) -> tuple[RouteBinding, ...]:
     """中期记忆与记忆生成的局部路由绑定：推理模型、存储健康、生成提交与任务控制、记忆读写、
     检索、命中与生命周期。
 
-    要求运行时已经装配中期记忆与记忆生成（存储、书库、使魔、生成协调器与任务控制器）。
+    要求运行时已经装配中期记忆与记忆生成（使魔、生成协调器与任务控制器）。
     """
 
     # 同步查询保留原有直接调用接口；只在 RPC 边界适配为异步 handler。
@@ -109,7 +113,10 @@ def build_memory_route_bindings(runtime: PatchouliRuntime) -> tuple[RouteBinding
         RouteBinding.of(PatchouliLocalRoutes.RUNTIME_MODELS_PREFETCH, runtime.prefetch_models),
         RouteBinding.of(PatchouliLocalRoutes.RUNTIME_MODELS_READY, models_ready),
         RouteBinding.of(PatchouliLocalRoutes.RUNTIME_MODELS_FAILED, models_failed),
-        RouteBinding.of(PatchouliLocalRoutes.RUNTIME_STORAGE_HEALTH, runtime.check_storage_health),
+        RouteBinding.of(
+            PatchouliLocalRoutes.RUNTIME_STORAGE_HEALTH,
+            partial(runtime.check_storage_health, mid_term),
+        ),
         RouteBinding.of(
             PatchouliLocalRoutes.MEMORY_CREATE,
             runtime.memory_generation_familiar.create_external_memory,
@@ -127,7 +134,7 @@ def build_memory_route_bindings(runtime: PatchouliRuntime) -> tuple[RouteBinding
             PatchouliLocalRoutes.MEMORY_UPDATE,
             runtime.memory_generation_familiar.update_external_memory,
         ),
-        RouteBinding.of(PatchouliLocalRoutes.MEMORY_DELETE, runtime.memory_library.delete),
+        RouteBinding.of(PatchouliLocalRoutes.MEMORY_DELETE, mid_term.delete),
         RouteBinding.of(
             PatchouliLocalRoutes.REFRESH_MEMORY_VITALITY,
             runtime.lifecycle_familiar.refresh_memory_vitality,

@@ -13,7 +13,7 @@ related_contracts:
   - docs/contracts/routes-and-events.md
   - docs/contracts/mtp.md
   - docs/contracts/mcp.md
-last_reviewed: 2026-12-20
+last_reviewed: 2026-12-22
 ---
 
 # HiveMemory 项目总览
@@ -151,7 +151,7 @@ HiveMemory 不是通用 AGI，也不是已经完成的分布式 Agent 平台。�
 
 ## 5. 当前已具备的能力
 
-记忆系统重设计开发线上的版本只装配话题接收与按配置启用的短期记忆：Controller 与 Import Bus 交回的每一轮写进话题时间线，话题路由、话题池与命名照常进行；启用短期记忆并配置了模型时，感知周期检查话题新增的交互，按积量与停顿划出整轮范围，短期记忆整批接纳、按话题依次写成进展，保存在独立的短期库。中期记忆（检索、读取、管理与生命周期）、记忆生成、话题的沉淀，以及 Controller 的预检索都保留代码、不装配，经 MTP、MCP 与管理页调用这些能力时报错，模型预热与就绪检查也报错（[Patchouli 总览](./patchouli/README.md)、[安装与启动](./help/setup.md#48-记忆系统重设计开发线上的版本)）。下面各节列出的能力中，依赖这些部分的在开发线上的版本中不可用。
+记忆系统重设计开发线上的版本支持 Agent Profile 管理与解析、话题接收和按配置启用的短期记忆。Controller 与 Import Bus 交回的每一轮写进话题时间线，话题路由、话题池与命名照常进行；启用短期记忆并配置了模型时，感知周期检查话题新增的交互，按积量与停顿划出整轮范围，短期记忆整批接纳、按话题依次写成进展，保存在独立的短期库。中期记忆（检索、读取、管理与生命周期）、记忆生成、话题的沉淀，以及 Controller 的预检索都保留代码、不装配，经 MTP、MCP 与管理页调用这些能力时报错，模型预热与就绪检查也报错（[Patchouli 总览](./patchouli/README.md)、[安装与启动](./help/setup.md#48-记忆系统重设计开发线上的版本)）。下面各节列出的能力中，依赖这些部分的在开发线上的版本中不可用。
 
 ### 5.1 入口与对话
 
@@ -226,7 +226,7 @@ Gateway 把原始入口消息投影为命令终态或稳定 `GatewayDecision`。
 
 ### 7.2 Patchouli
 
-Patchouli 拥有长期记忆、话题、Agent Profile、检索、感知、生成、生命周期和记忆任务。它为主动 chat 与 Import Bus 提供同一个交互提交入口（交给话题线程，等待这一轮写进话题时间线）与话题的确认、建立，MTP 所需的长期记忆能力也由它通过公开路由提供。记忆系统重设计开发线上的版本中，Patchouli 只装配话题系统与 Agent Profile 存储，其余能力的代码保留、不装配。
+Patchouli 拥有长期记忆、话题、Agent Profile、检索、感知、生成、生命周期和记忆任务。它为主动 chat 与 Import Bus 提供同一个交互提交入口（交给话题线程，等待这一轮写进话题时间线）与话题的确认、建立，MTP 所需的长期记忆能力也由它通过公开路由提供。在记忆系统重设计开发线上，Patchouli 的书库为管理与别名解析提供同一份 Agent Profile 存储。话题系统与按配置启用的短期记忆各自管理自己的库，中期记忆和记忆生成保持隔离。
 
 代码入口：`src/hivememory/patchouli/system.py`、`runtime/`、`application/`、`services/`、`control/`、`memory_library/`，以及由它拥有的 `src/hivememory/engines/{perception,generation,retrieval,lifecycle,artifacts,memory_compiler}/`。
 

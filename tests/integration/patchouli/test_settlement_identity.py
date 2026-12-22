@@ -30,10 +30,8 @@ from hivememory.engines.generation.models import (
     GenerationTurn,
 )
 from hivememory.engines.perception.models import TopicSettleMaterial, TriggerReason
-from hivememory.memory_library.agent_profiles import AgentProfileStore
 from hivememory.memory_library.artifacts.filesystem import FilesystemArtifactStorageAdapter
 from hivememory.memory_library.artifacts.store import ArtifactStore
-from hivememory.memory_library.library import MemoryLibrary
 from hivememory.memory_library.mid_term.sqlite_record_store import SQLiteMemoryRecordStore
 from hivememory.memory_library.mid_term.store import MidTermMemoryStore
 from hivememory.patchouli.contracts.local_routes import PatchouliLocalRoutes
@@ -166,11 +164,6 @@ async def test_settlement_persists_public_memory_without_merging_similar_private
     artifacts = ArtifactStore(
         FilesystemArtifactStorageAdapter(root_dir=str(tmp_path / "artifacts"))
     )
-    library = MemoryLibrary(
-        agent_profiles=AgentProfileStore(tmp_path / "agent_profiles"),
-        mid_term=mid_term,
-        artifact_store=artifacts,
-    )
     bus = PatchouliBus()
     # 一次性生成、提取器开着，准备请求的组件请求折叠；话题一侧是表替身，不折叠。
     coordinator = MemoryGenerationCoordinator(bus=bus, recent_block_limit=5)
@@ -189,7 +182,7 @@ async def test_settlement_persists_public_memory_without_merging_similar_private
             extractor=_Extractor(),
             deduplicator=MemoryDeduplicator(DeduplicatorConfig()),
         ),
-        memory_library=library,
+        mid_term=mid_term,
         artifact_engine=ArtifactEngine.from_store(artifacts, ArtifactConfig(enabled=True)),
     )
     bus.register(PatchouliLocalRoutes.GENERATION_SUBMIT_SETTLEMENT, coordinator.submit_settlement)

@@ -160,7 +160,7 @@ class PatchouliLocalRoutes:
 
     @route("memory.revive")
     async def MEMORY_REVIVE(memory_id: UUID | str, *, belong_to: WorkspaceIdentity) -> None:
-        """从长期存储复活记忆到中期存储。"""
+        """将指定 Workspace 的中期记忆从休眠转为活跃。"""
         raise NotImplementedError  # 仅声明签名，不执行此函数。
 
     @route("lifecycle.refresh_memory_vitality")

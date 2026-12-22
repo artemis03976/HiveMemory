@@ -4,6 +4,8 @@
 被测对象：真实装配的 ``PatchouliSystem``（不装配中期记忆与记忆生成，不连向量服务），经全局总线
 调用它的公开路由，短期写作经它的局部路由提交任务、由短期的消费者写成；话题根目录由测试夹具隔离到临时目录，模型是可控的替身。
 保护的契约：
+- 开馆后管理与解析共用书库里的 Profile 存储，手改的正文下一次解析即生效，重启后仍能读回；
+  书库健康时，中期记忆仍不可用；
 - 一轮交互经公开提交路由写进话题时间线；停止之后重新启动，交互的归属与话题池都还在；
 - 重复启停不读回、不保存、也不清理记忆生成的工作：保存的生成工作、任务历史与拒绝文件的字节不变；
 - 话题根目录留有旧版本的话题日志时启动失败，日志字节不变，话题线程已关闭、没有挂载路由、短期库没有
@@ -19,7 +21,7 @@
   是取消；已经建立的连接随收尾关闭，话题线程已关闭，没有挂载路由；
 - 挂载公共入口到一半失败：传出原来的错误，已挂载的局部路由、事件转发与公共路由都已撤销，其他组件的
   注册保留，短期库与话题线程都已关闭，再次停止可以安全返回；收尾中某一步失败时其余步骤照常执行，
-  传出的仍是最初的启动错误；正常停止时某一步失败，其余步骤照常执行，停止报告这一步的错误。
+  传出的仍是最初的启动错误；正常停止时报告首个错误。卸载入口后才闭馆。
 """
 
 import asyncio
@@ -119,12 +121,31 @@ async def _write(system: PatchouliSystem, topic_id: str, first: int, last: int) 
     return entries[-1]
 
 
+async def _check_profiles(system: PatchouliSystem, bus: GlobalSystemBus) -> None:
+    library = system.runtime.memory_library
+    assert library.agent_profiles is not None
+    assert system.runtime.agent_profiles is library.agent_profiles
+    assert (await library.check_storage_health()).healthy
+    assert await bus.request(PatchouliRoutes.STORAGE_AVAILABLE) is False
+
+    await bus.request(PatchouliRoutes.AGENT_PROFILE_CREATE, "scribe", {"persona": "记录结论"})
+    profile = await bus.request(PatchouliRoutes.GET_AGENT_PROFILE, "scribe")
+    assert profile.persona == "记录结论"
+
+
 @pytest.mark.asyncio
-async def test_the_system_receives_a_turn_and_resumes_its_topics_after_a_restart(tmp_path):
+async def test_restart_preserves_edited_profile_and_does_not_append_the_same_turn_twice(tmp_path):
     bus = GlobalSystemBus()
     system = _system(tmp_path, bus)
+    path = tmp_path / "agents" / "scribe.md"
     await system.start()
     try:
+        assert not path.parent.exists()
+        await _check_profiles(system, bus)
+        edited = path.read_bytes().replace("记录结论".encode(), "记录结论和依据".encode())
+        path.write_bytes(edited)
+        profile = await bus.request(PatchouliRoutes.GET_AGENT_PROFILE, "scribe")
+        assert profile.persona == "记录结论和依据"
         result = await _submit(bus, "I1")
     finally:
         await system.stop()
@@ -132,6 +153,9 @@ async def test_the_system_receives_a_turn_and_resumes_its_topics_after_a_restart
     restarted = _system(tmp_path, bus)
     await restarted.start()
     try:
+        profile = await bus.request(PatchouliRoutes.GET_AGENT_PROFILE, "scribe")
+        assert profile.persona == "记录结论和依据"
+        assert await bus.request(PatchouliRoutes.STORAGE_AVAILABLE) is False
         known = await bus.request(
             PatchouliRoutes.TOPIC_OF_INTERACTION, identity_scope=_ROOT_SCOPE, interaction_id="I1"
         )
@@ -139,33 +163,90 @@ async def test_the_system_receives_a_turn_and_resumes_its_topics_after_a_restart
             PatchouliRoutes.TOPIC_LIST_ACTIVE, identity_scope=_ROOT_SCOPE, include_empty=True
         )
         resent = await _submit(bus, "I1")
+        detail = await bus.request(
+            PatchouliRoutes.TOPIC_GET_DETAIL, identity_scope=_ROOT_SCOPE, topic_id=result.topic_id
+        )
     finally:
         await restarted.stop()
 
+    assert path.read_bytes() == edited
+    assert list(path.parent.iterdir()) == [path]
     assert (result.appended, result.new_topic) == (True, True)
     assert known == result.topic_id
     assert [item.overview.topic.topic_id for item in pool] == [result.topic_id]
     assert (resent.topic_id, resent.appended) == (result.topic_id, False)
+    assert detail.overview.interaction_count == 1
+    assert detail.last_turn.user == "比较两套部署方案"
+
+
+def _observe_library_close(
+    system: PatchouliSystem, bus: GlobalSystemBus, monkeypatch
+) -> asyncio.Event:
+    """文件式 Profile 没有连接可供检查，在真实闭馆时核对两级入口都已撤下。"""
+    other_routes = set(bus.list_routes())
+    library = system.runtime.memory_library
+    close = library.close
+    closed = asyncio.Event()
+
+    async def close_after_unmount() -> None:
+        assert set(bus.list_routes()) == other_routes
+        assert not system.runtime.local_routes_registered
+        await close()
+        closed.set()
+
+    monkeypatch.setattr(library, "close", close_after_unmount)
+    return closed
 
 
 @pytest.mark.asyncio
-async def test_repeated_start_and_stop_leave_generation_work_files_untouched(tmp_path):
+async def test_repeated_start_and_stop_leave_unassembled_storage_and_work_untouched(
+    tmp_path, monkeypatch
+):
+    monkeypatch.chdir(tmp_path)
     saved = tmp_path / "saved"
-    saved.mkdir()
     files = {
+        tmp_path / ".hivememory" / "memory.db": b"not a database",
+        tmp_path / "data" / "archived" / "archive_index.json": b"not JSON",
         saved / "pending_generation.json": b'{"items":[{"kind":"settle"}]}',
         saved / "task_history.json": b'{"tasks":[]}',
         saved / "pending_generation.rejected-20261201.json": b"broken",
     }
     for path, content in files.items():
+        path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(content)
+    before = set(tmp_path.rglob("*"))
 
     for _ in range(2):
-        system = _system(tmp_path)
+        bus = GlobalSystemBus()
+        system = _system(tmp_path, bus)
+        closed = _observe_library_close(system, bus, monkeypatch)
         await system.start()
         await system.stop()
+        assert closed.is_set()
 
+    assert set(tmp_path.rglob("*")) == before
     assert {path: path.read_bytes() for path in files} == files
+
+
+@pytest.mark.asyncio
+async def test_library_open_failure_stops_before_topics_and_still_closes(tmp_path, monkeypatch):
+    bus = GlobalSystemBus()
+    system = _system(tmp_path, bus)
+    closed = _observe_library_close(system, bus, monkeypatch)
+    failure = OSError("library open failed")
+
+    async def fail_open() -> None:
+        with pytest.raises(ResourceUnavailableError):
+            await system.runtime.topics.list_workspaces()
+        raise failure
+
+    monkeypatch.setattr(system.runtime.memory_library, "open", fail_open)
+    with pytest.raises(OSError) as error:
+        await system.start()
+
+    assert error.value is failure
+    assert closed.is_set()
+    await _assert_shut_down(system)
 
 
 @pytest.mark.asyncio
@@ -431,7 +512,11 @@ async def test_cancelled_start_waits_for_the_store_to_open_and_closes_what_it_op
     database = tmp_path / "short_term.db"
     gate = _GatedOpen(database, fail=open_fails)
     monkeypatch.setattr(sqlite3, "connect", gate)
-    system = _system(tmp_path, llm=_model(), short_term={"enabled": True, "db_path": str(database)})
+    bus = GlobalSystemBus()
+    system = _system(
+        tmp_path, bus, llm=_model(), short_term={"enabled": True, "db_path": str(database)}
+    )
+    closed = _observe_library_close(system, bus, monkeypatch)
 
     starting = asyncio.create_task(system.start())
     assert await asyncio.to_thread(gate.entered.wait, 5)
@@ -443,6 +528,7 @@ async def test_cancelled_start_waits_for_the_store_to_open_and_closes_what_it_op
 
     with pytest.raises(asyncio.CancelledError):
         await starting
+    assert closed.is_set()
     assert len(gate.connections) == opened
     for connection in gate.connections:
         with pytest.raises(sqlite3.ProgrammingError):
@@ -478,6 +564,7 @@ async def test_start_interrupted_while_mounting_undoes_its_mounts_and_closes_its
     )
     global_routes = set(bus.list_routes())
     local_events = set(system.runtime.local_bus.list_events())
+    closed = _observe_library_close(system, bus, monkeypatch)
     _failing_registration(bus, monkeypatch, PatchouliRoutes.TOPIC_LIST_ACTIVE)
 
     with pytest.raises(RuntimeError, match="register failed"):
@@ -485,6 +572,7 @@ async def test_start_interrupted_while_mounting_undoes_its_mounts_and_closes_its
 
     assert set(bus.list_routes()) == global_routes
     assert set(system.runtime.local_bus.list_events()) == local_events
+    assert closed.is_set()
     assert database.exists()
     await _assert_shut_down(system)
 
@@ -495,6 +583,7 @@ async def test_failed_cleanup_step_does_not_hide_the_start_error_or_skip_the_res
 ):
     bus = GlobalSystemBus()
     system = _system(tmp_path, bus, llm=_model(), short_term={"enabled": True})
+    closed = _observe_library_close(system, bus, monkeypatch)
     _failing_registration(bus, monkeypatch, PatchouliRoutes.TOPIC_LIST_ACTIVE)
     short_term = system.runtime.short_term_runtime
     close_short_term = short_term.close
@@ -509,13 +598,16 @@ async def test_failed_cleanup_step_does_not_hide_the_start_error_or_skip_the_res
         await system.start()
 
     assert not bus.list_routes()
+    assert closed.is_set()
     # 之后再次停止时不再注入关闭失败。
     monkeypatch.setattr(short_term, "close", close_short_term)
     await _assert_shut_down(system)
 
 
 @pytest.mark.asyncio
-async def test_stop_reports_a_failed_step_after_running_the_rest(tmp_path, monkeypatch):
+async def test_stop_reports_the_first_failure_even_when_library_close_also_fails(
+    tmp_path, monkeypatch, caplog
+):
     bus = GlobalSystemBus()
     system = _system(tmp_path, bus, llm=_model(), short_term={"enabled": True})
     await system.start()
@@ -526,11 +618,16 @@ async def test_stop_reports_a_failed_step_after_running_the_rest(tmp_path, monke
         await close_short_term()
         raise OSError("close failed")
 
+    async def fail_library_close() -> None:
+        raise RuntimeError("library close failed")
+
     monkeypatch.setattr(short_term, "close", close_then_fail)
+    monkeypatch.setattr(system.runtime.memory_library, "close", fail_library_close)
 
     with pytest.raises(OSError, match="close failed"):
         await system.stop()
 
+    assert "step=memory_library" in caplog.text
     assert not bus.list_routes()
     with pytest.raises(ResourceUnavailableError):
         await system.runtime.topics.list_workspaces()

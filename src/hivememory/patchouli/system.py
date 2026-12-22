@@ -3,14 +3,13 @@
 
 定位：话题与记忆的子系统外壳，负责装配、公共路由与启停。
 职责：
-    - 持有 PatchouliRuntime：话题运行时与话题使魔、感知使魔、启用时的短期运行时与短期使魔、Agent Profile
-      存储；
-      中期记忆的装配保留在运行时中，不调用
-    - 提供 Patchouli 的公开路由；中期记忆与记忆加工没有装配，它们的路由背后没有实现
+    - 持有 PatchouliRuntime：话题运行时与话题使魔、感知使魔、启用时的短期运行时与短期使魔、
+      提供 Agent Profile 存储的书库
+    - 提供 Patchouli 的公开路由。中期记忆与记忆生成没有装配，对应的局部路由不挂载
     - 实现 SubsystemProtocol 契约
 
 数据流:
-    Active: 任务进程 -> 预检索 (memory.retrieve) -> CPU 端口 (Alice)
+    Active: 任务进程 -> 读取 Profile、确认已有话题、查询记忆可用性 -> CPU 端口 (Alice)
             -> root API 提交交互 -> interaction.submit (公开路由) -> 话题线程写入时间线
     Import: ImportBusService -> root API 提交交互 -> interaction.submit (公开路由)
             -> 话题线程写入时间线
@@ -67,7 +66,7 @@ class PatchouliSystem(SubsystemProtocol):
             - PerceptionFamiliar: 发现话题的新增交互，划出进展范围交给短期记忆；短期能加工时周期检查
             - ShortTermRuntime / ShortTermFamiliar: 短期库、按编号读回进展、整批接纳进展任务并依次
               写成；短期运行时启用时装配，短期使魔始终装配
-            - AgentProfileStore: Agent Profile 文件
+            - MemoryLibrary: 为管理与解析提供同一份 AgentProfileStore
     """
 
     def __init__(
@@ -214,15 +213,16 @@ class PatchouliSystem(SubsystemProtocol):
         return scheduler.unregister_owner(self._MAINTENANCE_OWNER)
 
     async def start(self) -> None:
-        """按顺序启动：开启话题运行时（根目录留有旧版本的话题日志时失败），打开短期库，短期能加工时
+        """先开馆，再开启话题运行时（根目录留有旧版本的话题日志时失败），打开短期库，短期能加工时
         启动短期的消费者，开库结果确定之后挂载局部路由与公共入口，最后注册感知的周期检查。
 
         只有一个失败出口：任一步传出异常或启动被取消时，等自身的 ``stop()`` 按实际取得的资源收尾完成，
         再传出原异常或取消，调用方无须再调用 ``stop()``，已经启动的消费者随短期运行时关闭。短期运行时
         已经隔离的开库故障不算失败，短期使魔按原因拒绝加工与读取。只有短期能加工、给了调度器并且开启了
-        感知扫描时才注册周期检查，不连带注册中期记忆的维护任务。中期记忆没有装配：不开馆、不对账向量索引。
+        感知扫描时才注册周期检查。中期记忆没有装配，不注册其维护任务，也不对账向量索引。
         """
         try:
+            await self.runtime.memory_library.open()
             await self.runtime.topic_runtime.start()
             short_term = self.runtime.short_term_runtime
             if short_term is not None:
@@ -242,7 +242,7 @@ class PatchouliSystem(SubsystemProtocol):
             raise
 
     async def stop(self) -> None:
-        """依次注销周期检查、关闭短期运行时与话题运行时，最后卸下公共入口与局部路由。
+        """依次注销周期检查、关闭短期运行时与话题运行时，卸下公共入口与局部路由后闭馆。
 
         任务进程与外部导入的收尾由系统在此之前完成，全局维护调度器也已经停下：在途的周期检查已经结束
         或被取消，注销只移除登记。收尾在独立任务中进行，调用方反复取消也等它做完；
@@ -262,6 +262,7 @@ class PatchouliSystem(SubsystemProtocol):
             ("topics", self.runtime.topic_runtime.close),
             ("bridge", self._bridge.unmount),
             ("local_routes", self.runtime.unmount_local_routes),
+            ("memory_library", self.runtime.memory_library.close),
         )
         failures: list[Exception] = []
         for step, action in steps:

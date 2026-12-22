@@ -42,12 +42,11 @@ from hivememory.engines.generation.models import (
 )
 from hivememory.engines.perception.models import TopicSettleMaterial
 from hivememory.infrastructure.llm.base import LLMRequestParams
-from hivememory.memory_library.agent_profiles import AgentProfileStore
 from hivememory.memory_library.artifacts.filesystem import (
     FilesystemArtifactStorageAdapter,
 )
 from hivememory.memory_library.artifacts.store import ArtifactStore
-from hivememory.memory_library.library import MemoryLibrary
+from hivememory.memory_library.mid_term.store import MidTermMemoryStore
 from hivememory.patchouli.contracts.local_events import PatchouliLocalEvents
 from hivememory.patchouli.contracts.local_routes import PatchouliLocalRoutes
 from hivememory.patchouli.control.memory_generation.controller import (
@@ -324,24 +323,21 @@ async def mid_term_stack():
 
 
 @pytest_asyncio.fixture
-async def memory_library(tmp_path):
-    """真实 MemoryLibrary：真实中期存储（记录系统 + 内存索引替身）。"""
+async def mid_term(tmp_path):
+    """使用真实记录系统与内存索引替身的中期存储。"""
     async with open_mid_term(tmp_path) as stack:
-        yield MemoryLibrary(
-            agent_profiles=AgentProfileStore(tmp_path / "agent_profiles"),
-            mid_term=stack.store,
-        )
+        yield stack.store
 
 
 def _wire_generation_familiar(
     bus: PatchouliBus,
-    memory_library: MemoryLibrary,
+    mid_term: MidTermMemoryStore,
     stub_engine: _StubGenerationEngine,
     artifact_engine: ArtifactEngine,
 ) -> MemoryGenerationFamiliar:
     familiar = MemoryGenerationFamiliar(
         generation_engine=stub_engine,  # type: ignore[arg-type]
-        memory_library=memory_library,
+        mid_term=mid_term,
         artifact_engine=artifact_engine,
     )
     bus.register(PatchouliLocalRoutes.GENERATION_EXECUTE_SPEC, familiar.execute)
@@ -349,7 +345,7 @@ def _wire_generation_familiar(
 
 
 @pytest.mark.asyncio
-async def test_passive_settlement_lands_in_real_mid_term(memory_library, artifact_engine, topics):
+async def test_passive_settlement_lands_in_real_mid_term(mid_term, artifact_engine, topics):
     """被动 SETTLEMENT：真实 Familiar 把生成结果写入真实 mid_term。"""
     bus = PatchouliBus()
     coordinator, controller = _wire_generation_pipeline(bus, topics)
@@ -357,7 +353,7 @@ async def test_passive_settlement_lands_in_real_mid_term(memory_library, artifac
 
     atom = _memory_atom()
     stub = _StubGenerationEngine([GenerationOutcome(atom=atom, action=GenerationAction.CREATE)])
-    _wire_generation_familiar(bus, memory_library, stub, artifact_engine)
+    _wire_generation_familiar(bus, mid_term, stub, artifact_engine)
 
     memory_task = await coordinator.submit_settlement(_settlement_task())
     await controller.wait_task(memory_task.task_id)
@@ -367,7 +363,7 @@ async def test_passive_settlement_lands_in_real_mid_term(memory_library, artifac
     assert completed.canonical_alias == "memory_alias"
     # 数据面：stub engine 被真实 familiar 调用，且结果真实落库 mid_term
     assert stub.requests, "真实 familiar 应调用 stub generation engine"
-    stored = await memory_library.mid_term.get(
+    stored = await mid_term.get(
         _identity_scope().workspace_identity, atom.id, from_actor=_identity_scope().actor_identity
     )
     assert stored is not None, "生成结果应写入真实 mid_term"
@@ -375,7 +371,7 @@ async def test_passive_settlement_lands_in_real_mid_term(memory_library, artifac
 
 
 @pytest.mark.asyncio
-async def test_active_write_lands_in_real_mid_term(memory_library, artifact_engine, topics):
+async def test_active_write_lands_in_real_mid_term(mid_term, artifact_engine, topics):
     """主动 WRITE：真实 Familiar 执行后落库 mid_term 并发布 settlement。"""
     bus = PatchouliBus()
     coordinator, controller = _wire_generation_pipeline(bus, topics)
@@ -384,7 +380,7 @@ async def test_active_write_lands_in_real_mid_term(memory_library, artifact_engi
 
     atom = _memory_atom()
     stub = _StubGenerationEngine([GenerationOutcome(atom=atom, action=GenerationAction.CREATE)])
-    _wire_generation_familiar(bus, memory_library, stub, artifact_engine)
+    _wire_generation_familiar(bus, mid_term, stub, artifact_engine)
     bus.subscribe(
         PatchouliLocalEvents.PENDING_ATOM_SETTLED,
         lambda **kwargs: _capture_event(published, **kwargs),
@@ -401,7 +397,7 @@ async def test_active_write_lands_in_real_mid_term(memory_library, artifact_engi
     assert completed.status == MemoryGenerationTaskStatus.COMPLETED
     assert completed.canonical_alias == "memory_alias"
     # 数据面：真实落库 mid_term
-    stored = await memory_library.mid_term.get(
+    stored = await mid_term.get(
         _identity_scope().workspace_identity, atom.id, from_actor=_identity_scope().actor_identity
     )
     assert stored is not None, "WRITE 生成结果应写入真实 mid_term"
@@ -426,7 +422,7 @@ def _draft(title: str, content: str) -> ExtractedMemoryDraft:
 
 @pytest.mark.asyncio
 async def test_passive_settlement_records_the_cited_segment_of_the_captured_turn(
-    memory_library, tmp_path, topics
+    mid_term, tmp_path, topics
 ):
     """沉淀的材料按响应切段并印出标签；模型引用的段换算为轮次标识加事件区间，写进
     新记忆的版本记录，被引用的轮次就在同一份版本记录指向的交互快照中。"""
@@ -457,12 +453,12 @@ async def test_passive_settlement_records_the_cited_segment_of_the_captured_turn
         _draft("部署改为手动", "部署改为手动").model_copy(update={"source_segments": ["1.2"]})
     ]
     engine = MemoryGenerationEngine(
-        mid_term=memory_library.mid_term,
+        mid_term=mid_term,
         extractor=extractor,
         deduplicator=MemoryDeduplicator(DeduplicatorConfig()),
     )
     _wire_generation_familiar(
-        bus, memory_library, engine, ArtifactEngine.from_store(store, ArtifactConfig(enabled=True))
+        bus, mid_term, engine, ArtifactEngine.from_store(store, ArtifactConfig(enabled=True))
     )
     scope = _identity_scope()
 
@@ -478,7 +474,7 @@ async def test_passive_settlement_records_the_cited_segment_of_the_captured_turn
     await controller.wait_task(task.task_id)
 
     assert "[Segment 1.2]\n[Assistant]: 改为手动部署。" in extractor.extract.call_args.args[0]
-    [hit] = await memory_library.mid_term.search(
+    [hit] = await mid_term.search(
         scope.workspace_identity,
         query="部署",
         top_k=1,
@@ -500,7 +496,7 @@ async def test_passive_settlement_records_the_cited_segment_of_the_captured_turn
 
 @pytest.mark.asyncio
 async def test_passive_draft_restating_this_topics_write_does_not_rewrite_it(
-    memory_library, artifact_engine, topics
+    mid_term, artifact_engine, topics
 ):
     """同一话题先写入、后沉淀：复述写入的被动草稿被丢弃，不产生合并任务，库中只有写入的那条。"""
     bus = PatchouliBus()
@@ -512,11 +508,11 @@ async def test_passive_draft_restating_this_topics_write_does_not_rewrite_it(
     ).model_dump_json()
     extractor.extract.return_value = [_draft("restated title", "the agent's write, restated")]
     engine = MemoryGenerationEngine(
-        mid_term=memory_library.mid_term,
+        mid_term=mid_term,
         extractor=extractor,
         deduplicator=MemoryDeduplicator(DeduplicatorConfig()),
     )
-    _wire_generation_familiar(bus, memory_library, engine, artifact_engine)
+    _wire_generation_familiar(bus, mid_term, engine, artifact_engine)
     scope = _identity_scope()
 
     admission = await coordinator.submit_active(
@@ -530,7 +526,7 @@ async def test_passive_draft_restating_this_topics_write_does_not_rewrite_it(
         MemoryGenerationSource.WRITE,
         MemoryGenerationSource.SETTLE,
     ]
-    stored = await memory_library.mid_term.search(
+    stored = await mid_term.search(
         scope.workspace_identity,
         query="any",
         top_k=10,
@@ -542,7 +538,7 @@ async def test_passive_draft_restating_this_topics_write_does_not_rewrite_it(
 
 @pytest.mark.asyncio
 async def test_second_settlement_drops_draft_restating_the_first_settlements_memory(
-    memory_library, artifact_engine, topics
+    mid_term, artifact_engine, topics
 ):
     """话题停下后沉淀、之后再次沉淀：材料仍是全部交互，复述第一次沉淀所建记忆的草稿被丢弃，
     不产生合并任务，库中只有第一次的那条。"""
@@ -555,11 +551,11 @@ async def test_second_settlement_drops_draft_restating_the_first_settlements_mem
         [_draft("deploy is manual", "deploys are now run by hand, restated")],
     ]
     engine = MemoryGenerationEngine(
-        mid_term=memory_library.mid_term,
+        mid_term=mid_term,
         extractor=extractor,
         deduplicator=MemoryDeduplicator(DeduplicatorConfig()),
     )
-    _wire_generation_familiar(bus, memory_library, engine, artifact_engine)
+    _wire_generation_familiar(bus, mid_term, engine, artifact_engine)
     scope = _identity_scope()
 
     for retires_topic in (False, True):
@@ -572,7 +568,7 @@ async def test_second_settlement_drops_draft_restating_the_first_settlements_mem
         MemoryGenerationSource.SETTLE,
         MemoryGenerationSource.SETTLE,
     ]
-    stored = await memory_library.mid_term.search(
+    stored = await mid_term.search(
         scope.workspace_identity,
         query="any",
         top_k=10,
@@ -584,7 +580,7 @@ async def test_second_settlement_drops_draft_restating_the_first_settlements_mem
 
 @pytest.mark.asyncio
 async def test_librarian_settlement_lists_this_topics_write_and_creates_what_is_missing(
-    memory_library, artifact_engine, topics
+    mid_term, artifact_engine, topics
 ):
     """同一话题先写入、后由馆长结算：馆长列出了写入、检索了库，写下的记忆按新建入库，
     写入的那条保持原样。"""
@@ -603,17 +599,17 @@ async def test_librarian_settlement_lists_this_topics_write_and_creates_what_is_
         tool_call_completion(("finish", {})),
     )
     engine = MemoryGenerationEngine(
-        mid_term=memory_library.mid_term,
+        mid_term=mid_term,
         extractor=extractor,
         deduplicator=MemoryDeduplicator(DeduplicatorConfig()),
         librarian=Librarian(
-            mid_term=memory_library.mid_term,
+            mid_term=mid_term,
             llm_service=llm,
             llm_params=LLMRequestParams(model="test-model"),
             config=LibrarianConfig(),
         ),
     )
-    _wire_generation_familiar(bus, memory_library, engine, artifact_engine)
+    _wire_generation_familiar(bus, mid_term, engine, artifact_engine)
     scope = _identity_scope()
 
     admission = await coordinator.submit_active(
@@ -628,7 +624,7 @@ async def test_librarian_settlement_lists_this_topics_write_and_creates_what_is_
     replies = [json.loads(m["content"]) for m in llm.calls[-1].messages[2:] if m["role"] == "tool"]
     written_alias = replies[0]["result"][0]["alias"]
     assert written_alias in [hit["alias"] for hit in replies[1]["result"]]
-    stored = await memory_library.mid_term.search(
+    stored = await mid_term.search(
         scope.workspace_identity,
         query="any",
         top_k=10,
@@ -645,9 +641,9 @@ def _edit_set_json(*edits: dict, changelog: str = "revised") -> str:
     return json.dumps({"edits": list(edits), "changelog": changelog}, ensure_ascii=False)
 
 
-async def _stored(memory_library: MemoryLibrary) -> list[MemoryAtom]:
+async def _stored(mid_term: MidTermMemoryStore) -> list[MemoryAtom]:
     scope = _identity_scope()
-    hits = await memory_library.mid_term.search(
+    hits = await mid_term.search(
         scope.workspace_identity,
         query="any",
         top_k=10,
@@ -659,7 +655,7 @@ async def _stored(memory_library: MemoryLibrary) -> list[MemoryAtom]:
 
 @pytest.mark.asyncio
 async def test_librarian_settlement_revises_an_existing_memory_instead_of_adding_one(
-    memory_library, artifact_engine, topics
+    mid_term, artifact_engine, topics
 ):
     """馆长读到一条被话题改变的记忆并修订它：库中是这条记忆的新版本，没有多出一条重复。"""
     bus = PatchouliBus()
@@ -667,7 +663,7 @@ async def test_librarian_settlement_revises_an_existing_memory_instead_of_adding
     await controller.start()
     existing = _memory_atom()
     existing.payload.content = "deploys run from CI"
-    await memory_library.mid_term.upsert(existing)
+    await mid_term.upsert(existing)
     llm = ScriptedLLMService(
         tool_call_completion(("search_memories", {"query": "deploy"})),
         tool_call_completion(("read_memory", {"alias": "memory_alias"})),
@@ -686,23 +682,23 @@ async def test_librarian_settlement_revises_an_existing_memory_instead_of_adding
         tool_call_completion(("finish", {})),
     )
     engine = MemoryGenerationEngine(
-        mid_term=memory_library.mid_term,
+        mid_term=mid_term,
         extractor=AsyncMock(),
         deduplicator=MemoryDeduplicator(DeduplicatorConfig()),
         librarian=Librarian(
-            mid_term=memory_library.mid_term,
+            mid_term=mid_term,
             llm_service=llm,
             llm_params=LLMRequestParams(model="test-model"),
             config=LibrarianConfig(),
         ),
     )
-    _wire_generation_familiar(bus, memory_library, engine, artifact_engine)
+    _wire_generation_familiar(bus, mid_term, engine, artifact_engine)
 
     settle_task = await coordinator.submit_settlement(_settlement_task())
     settled = await controller.wait_task(settle_task.task_id)
 
     assert settled.status == MemoryGenerationTaskStatus.COMPLETED
-    [stored] = await _stored(memory_library)
+    [stored] = await _stored(mid_term)
     assert (stored.id, stored.payload.content, stored.meta.version) == (
         existing.id,
         "deploys run by hand",
@@ -729,14 +725,11 @@ async def test_active_update_of_a_value_in_the_title_is_found_by_the_new_title(
     stack = await mid_term_stack.enter_async_context(
         open_mid_term(tmp_path, index=_TitleSearchIndex())
     )
-    memory_library = MemoryLibrary(
-        agent_profiles=AgentProfileStore(tmp_path / "agent_profiles"),
-        mid_term=stack.store,
-    )
+    mid_term = stack.store
     existing = _memory_atom()
     existing.index.title = "service listens on port 3000"
     existing.payload.content = "The service listens on port 3000."
-    await memory_library.mid_term.upsert(existing)
+    await mid_term.upsert(existing)
     bus = PatchouliBus()
     coordinator, controller = _wire_generation_pipeline(bus, topics)
     await controller.start()
@@ -748,15 +741,15 @@ async def test_active_update_of_a_value_in_the_title_is_found_by_the_new_title(
         )
     )
     engine = MemoryGenerationEngine(
-        mid_term=memory_library.mid_term,
+        mid_term=mid_term,
         extractor=LLMMemoryExtractor(ExtractorConfig(), llm, LLMRequestParams(model="m")),
         deduplicator=MemoryDeduplicator(DeduplicatorConfig()),
     )
-    _wire_generation_familiar(bus, memory_library, engine, artifact_engine)
+    _wire_generation_familiar(bus, mid_term, engine, artifact_engine)
     scope = _identity_scope()
 
     async def memory_get(memory_id, *, belong_to, from_actor):
-        return await memory_library.mid_term.get(belong_to, memory_id, from_actor=from_actor)
+        return await mid_term.get(belong_to, memory_id, from_actor=from_actor)
 
     bus.register(PatchouliLocalRoutes.MEMORY_GET, memory_get)
 
@@ -766,7 +759,7 @@ async def test_active_update_of_a_value_in_the_title_is_found_by_the_new_title(
     completed = await controller.wait_task(admission.task.task_id)
 
     assert completed.status == MemoryGenerationTaskStatus.COMPLETED
-    search = memory_library.mid_term.search
+    search = mid_term.search
     [hit] = await search(
         scope.workspace_identity, query="port 8080", top_k=5, from_actor=scope.actor_identity
     )
@@ -785,14 +778,14 @@ async def test_active_update_of_a_value_in_the_title_is_found_by_the_new_title(
 
 @pytest.mark.asyncio
 async def test_two_drafts_of_one_settlement_both_merge_into_the_memory_they_hit(
-    memory_library, artifact_engine, topics
+    mid_term, artifact_engine, topics
 ):
     """同一次结算的两条草稿命中同一条记忆：先各自新建，两次合并都落在这条记忆上，没有中止。"""
     bus = PatchouliBus()
     coordinator, controller = _wire_generation_pipeline(bus, topics)
     await controller.start()
     existing = _memory_atom()
-    await memory_library.mid_term.upsert(existing)
+    await mid_term.upsert(existing)
     extractor = AsyncMock()
     extractor.extract.return_value = [
         _draft("deploy detail one", "first new detail"),
@@ -806,11 +799,11 @@ async def test_two_drafts_of_one_settlement_both_merge_into_the_memory_they_hit(
 
     extractor.merge.side_effect = merge
     engine = MemoryGenerationEngine(
-        mid_term=memory_library.mid_term,
+        mid_term=mid_term,
         extractor=extractor,
         deduplicator=MemoryDeduplicator(DeduplicatorConfig()),
     )
-    _wire_generation_familiar(bus, memory_library, engine, artifact_engine)
+    _wire_generation_familiar(bus, mid_term, engine, artifact_engine)
 
     settle_task = await coordinator.submit_settlement(_settlement_task())
     await controller.wait_task(settle_task.task_id)
@@ -823,7 +816,7 @@ async def test_two_drafts_of_one_settlement_both_merge_into_the_memory_they_hit(
         ("MERGE", "completed"),
         ("SETTLE", "completed"),
     ]
-    [stored] = await _stored(memory_library)
+    [stored] = await _stored(mid_term)
     assert (stored.id, stored.meta.version) == (existing.id, 3)
     assert (
         "first new detail" in stored.payload.content,

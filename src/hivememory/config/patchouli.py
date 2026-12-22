@@ -441,7 +441,7 @@ class ReinforcementEngineConfig(BaseModel):
 
 
 class ArchiverConfig(BaseModel):
-    """旧版本冷归档的位置，只供第一次启动新版本时把其中的记忆迁入记录系统。"""
+    """旧版本冷归档的位置，正常启动不读取归档。"""
 
     archive_dir: str = Field(default="data/archived")
     compression: bool = Field(default=True)
@@ -493,7 +493,7 @@ class AgentProfilesConfig(BaseModel):
     root_dir: str = Field(
         default=".hivememory/agent_profiles",
         description=(
-            "Agent Profile 文件的根目录，其下按 Workspace 分目录、一个 Profile 一个文件；"
+            "所有 Workspace 共用的 Agent Profile 根目录，每个 Agent 对应一个 <agent_id>.md 文件；"
             "相对路径按工作目录解析"
         ),
     )

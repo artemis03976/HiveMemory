@@ -38,7 +38,6 @@ from hivememory.engines.generation.models import GenerationRequest
 from hivememory.memory_library.agent_profiles import AgentProfileStore
 from hivememory.memory_library.artifacts.filesystem import FilesystemArtifactStorageAdapter
 from hivememory.memory_library.artifacts.store import ArtifactStore
-from hivememory.memory_library.library import MemoryLibrary
 from hivememory.memory_library.mid_term.store import MidTermMemoryStore
 from hivememory.patchouli.application.agent_profile_management_service import (
     AgentProfileManagementService,
@@ -153,15 +152,11 @@ async def _chain(tmp_path, exit_stack: AsyncExitStack):
     )
     store = mid_term.store
     profile_store = AgentProfileStore(tmp_path / "agent_profiles")
-    library = MemoryLibrary(
-        mid_term=store,
-        agent_profiles=profile_store,
-    )
-    retrieval = RetrievalFamiliar(_UnusedPort(), library)
+    retrieval = RetrievalFamiliar(_UnusedPort(), store)
     artifacts = ArtifactStore(FilesystemArtifactStorageAdapter(str(tmp_path / "artifacts")))
     generation = MemoryGenerationFamiliar(
         generation_engine=_UnusedPort(),
-        memory_library=library,
+        mid_term=store,
         artifact_engine=ArtifactEngine.from_store(artifacts),
     )
     local_bus.register(PatchouliLocalRoutes.MEMORY_GET, retrieval.get_memory)
@@ -347,7 +342,7 @@ async def test_write_handle_follows_created_memory_through_real_merge(chain, tmp
     )
     familiar = MemoryGenerationFamiliar(
         generation_engine=engine,
-        memory_library=MemoryLibrary(chain.store, _UnusedPort(), chain.profile_store),
+        mid_term=chain.store,
         artifact_engine=ArtifactEngine.from_store(artifacts),
     )
     retained = await familiar.create_external_memory(

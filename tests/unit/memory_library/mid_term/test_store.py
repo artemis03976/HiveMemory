@@ -269,11 +269,29 @@ async def test_archive_moves_memory_out_of_hot_retrieval_and_revive_brings_it_ba
         assert _key(memory) not in stack.index.points
         assert await stack.store.get_by_key(_key(memory)) is None
         assert await stack.store.is_archived(_key(memory)) is True
+        assert await stack.store.search(WORKSPACE, "query", 5, from_actor=READER) == []
 
         await stack.store.revive(_key(memory))
 
         assert _key(memory) in stack.index.points
         assert (await stack.store.get_by_key(_key(memory))).id == memory.id
+        [hit] = await stack.store.search(WORKSPACE, "query", 5, from_actor=READER)
+        assert hit["memory"].id == memory.id
+
+
+@pytest.mark.asyncio
+async def test_delete_removes_the_committed_memory_from_the_index(tmp_path):
+    """显式删除只移除目标的索引点，保留其他活跃记忆。"""
+    async with open_mid_term(tmp_path) as stack:
+        target, retained = _memory("fact_target"), _memory("fact_retained")
+        await stack.store.upsert(target)
+        await stack.store.upsert(retained)
+        assert _key(target) in stack.index.points
+
+        await stack.store.delete(WORKSPACE, target.id)
+
+        assert await stack.store.get_by_key(_key(target)) is None
+        assert set(stack.index.points) == {_key(retained)}
 
 
 # ========== 合并 ==========
@@ -461,9 +479,7 @@ async def test_empty_index_with_active_memories_is_rebuilt(tmp_path):
 async def test_retrieval_familiar_reads_through_the_store(tmp_path):
     """回归：familiar 的点读与无 query 列表带 enforce 参数经门面调用，不因签名不符而失败。"""
     async with open_mid_term(tmp_path) as stack:
-        familiar = RetrievalFamiliar(
-            engine=object(), memory_library=type("_Lib", (), {"mid_term": stack.store})()
-        )
+        familiar = RetrievalFamiliar(engine=object(), mid_term=stack.store)
 
         missing = await familiar.get_memory(uuid4(), belong_to=WORKSPACE, from_actor=READER)
         page = await familiar.list_memories(

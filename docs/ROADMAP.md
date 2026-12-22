@@ -38,7 +38,9 @@ last_reviewed: 2026-12-22
 
 ### 近期工作
 
-**下一步是[MemoryLibrary 的按需装配与 Profile 接入](./plans/memory-library-assembly.md)，计划已成型。** 先验证空书库能独立开闭，再用 Profile 的管理、解析和重启回读检验存储归属。中期保持隔离，话题与短期存储的接入另行设计。
+**[书库](./patchouli/memory-library.md#3-书库怎样装配与开闭)已为 Profile 管理与解析提供同一份存储。** 话题与短期库仍由各自的运行时开闭，中期记忆保持隔离。若继续验证[最小架构](./ideas/patchouli-minimal-architecture.md#23-谁选择存储介质谁管理存储资源)（Candidate），可以先检验读写尚未完成时怎样协调业务收尾与关库，保证重启后重交同一轮不会重复追加原文。
+
+[用 Lab 离线迁移旧中期记忆](./plans/lab-legacy-mid-term-migration.md)单独保留为草稿。需要恢复旧 Qdrant 和冷归档中的完整记忆时再推进，正常开馆与 Profile 接入无须等待迁移工具。
 
 [进展与原文怎样交给 Agent](./ideas/memory-read-side.md#36-这次交付之后读者能请求什么)仍为 Candidate。后续可用同一批原文对照不同交付方式，观察能否发现后续改口、避免重复工作。若难点在于找不到相关材料，再比较[词法与语义检索](./ideas/memory-read-side.md#51-选择查找路径)。
 
