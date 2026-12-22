@@ -67,20 +67,16 @@ def _make_request(query="测试查询", user_id="u1", filters=None):
     )
 
 
-def _make_memory_library():
-    library = Mock()
-    library.mid_term = Mock()
-    library.mid_term.get_by_alias = AsyncMock()
-    library.mid_term.patch_payload = AsyncMock()
-    return library
+def _make_mid_term():
+    return Mock(get_by_alias=AsyncMock(), patch_payload=AsyncMock())
 
 
 class TestRetrievalFamiliarRetrieve:
     def setup_method(self):
-        self.mock_library = _make_memory_library()
+        self.mid_term = _make_mid_term()
         self.mock_engine = Mock()
         self.mock_engine.retrieve = AsyncMock()
-        self.familiar = RetrievalFamiliar(engine=self.mock_engine, memory_library=self.mock_library)
+        self.familiar = RetrievalFamiliar(engine=self.mock_engine, mid_term=self.mid_term)
 
     @pytest.mark.asyncio
     async def test_retrieve_propagates_identity_scope(self):
@@ -165,7 +161,7 @@ class TestRetrievalFamiliarRetrieve:
         bus.register(PatchouliLocalRoutes.REFRESH_MEMORY_VITALITY, AsyncMock(side_effect=_refresh))
         familiar = RetrievalFamiliar(
             engine=self.mock_engine,
-            memory_library=self.mock_library,
+            mid_term=self.mid_term,
             local_bus=bus,
         )
 
@@ -184,7 +180,7 @@ class TestRetrievalFamiliarRetrieve:
         )
         familiar = RetrievalFamiliar(
             engine=self.mock_engine,
-            memory_library=self.mock_library,
+            mid_term=self.mid_term,
             local_bus=bus,
         )
 
@@ -203,9 +199,9 @@ class TestRetrievalFamiliarRetrieve:
 
 class TestRetrievalFamiliarIdentityPropagation:
     def setup_method(self):
-        self.mock_library = _make_memory_library()
+        self.mid_term = _make_mid_term()
         self.mock_engine = AsyncMock()
-        self.familiar = RetrievalFamiliar(engine=self.mock_engine, memory_library=self.mock_library)
+        self.familiar = RetrievalFamiliar(engine=self.mock_engine, mid_term=self.mid_term)
 
     def _get_query(self):
         return self.mock_engine.retrieve.call_args[1]["query"]
@@ -255,20 +251,20 @@ class TestRetrievalFamiliarIdentityPropagation:
 
 class TestRetrievalFamiliarRetrieveByAliases:
     def setup_method(self):
-        self.mock_library = _make_memory_library()
+        self.mid_term = _make_mid_term()
         self.mock_engine = Mock()
-        self.familiar = RetrievalFamiliar(engine=self.mock_engine, memory_library=self.mock_library)
+        self.familiar = RetrievalFamiliar(engine=self.mock_engine, mid_term=self.mid_term)
 
     @pytest.mark.asyncio
     async def test_retrieve_by_aliases_async_refreshes_vitality(self):
         mem = _make_memory("alias memory")
-        self.mock_library.mid_term.get_by_alias.return_value = mem
+        self.mid_term.get_by_alias.return_value = mem
         bus = PatchouliBus()
         refresh = AsyncMock(return_value=[(mem.id, 41.0)])
         bus.register(PatchouliLocalRoutes.REFRESH_MEMORY_VITALITY, refresh)
         familiar = RetrievalFamiliar(
             engine=self.mock_engine,
-            memory_library=self.mock_library,
+            mid_term=self.mid_term,
             local_bus=bus,
         )
 
@@ -284,7 +280,7 @@ class TestRetrievalFamiliarRetrieveByAliases:
     @pytest.mark.asyncio
     async def test_retrieve_by_aliases_deduplicates_and_skips_missing(self):
         mem = _make_memory("alias memory")
-        self.mock_library.mid_term.get_by_alias.side_effect = [mem, None]
+        self.mid_term.get_by_alias.side_effect = [mem, None]
 
         response = await self.familiar.retrieve_by_aliases(
             aliases=["fact_a", "fact_a", "", "fact_missing"],
@@ -292,25 +288,25 @@ class TestRetrievalFamiliarRetrieveByAliases:
             from_actor=make_identity_scope(user_id="u1").actor_identity,
         )
 
-        assert self.mock_library.mid_term.get_by_alias.call_count == 2
+        assert self.mid_term.get_by_alias.call_count == 2
         assert response == [mem]
 
 
 class TestRetrievalFamiliarAccessStats:
     def setup_method(self):
-        self.mock_library = _make_memory_library()
-        self.familiar = RetrievalFamiliar(engine=Mock(), memory_library=self.mock_library)
+        self.mid_term = _make_mid_term()
+        self.familiar = RetrievalFamiliar(engine=Mock(), mid_term=self.mid_term)
 
     @pytest.mark.asyncio
     async def test_update_access_stats_per_item_failure(self):
         m1, m2 = _make_memory("m1"), _make_memory("m2")
-        self.mock_library.mid_term.patch_payload.side_effect = [RuntimeError("fail"), None]
+        self.mid_term.patch_payload.side_effect = [RuntimeError("fail"), None]
         await self.familiar.update_access_stats(
             make_identity_scope(user_id="u1").workspace_identity, [m1, m2]
         )
         # 逐条 patch_payload，单条失败 warning 吞掉，不中断后续条目
-        assert self.mock_library.mid_term.patch_payload.call_count == 2
-        first_call = self.mock_library.mid_term.patch_payload.call_args_list[0]
+        assert self.mid_term.patch_payload.call_count == 2
+        first_call = self.mid_term.patch_payload.call_args_list[0]
         key, patch = first_call.args
         assert key.memory_id == m1.id
         assert key.workspace_identity == make_identity_scope(user_id="u1").workspace_identity
@@ -325,4 +321,4 @@ class TestRetrievalFamiliarAccessStats:
         await self.familiar.update_access_stats(
             make_identity_scope(user_id="u1").workspace_identity, []
         )
-        self.mock_library.mid_term.patch_payload.assert_not_called()
+        self.mid_term.patch_payload.assert_not_called()

@@ -230,7 +230,7 @@ def _familiar(
 ) -> MemoryGenerationFamiliar:
     return MemoryGenerationFamiliar(
         generation_engine=_StubGenerationEngine(actions),
-        memory_library=SimpleNamespace(mid_term=_StubMidTerm()),
+        mid_term=_StubMidTerm(),
         artifact_engine=_StubArtifactEngine(document_builder),
         asset_reader=store,
     )

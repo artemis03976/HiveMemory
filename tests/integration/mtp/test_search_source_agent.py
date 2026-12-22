@@ -25,8 +25,6 @@ from hivememory.core.mtp import MTP_LEFT_DELIMITER, MTP_RIGHT_DELIMITER
 from hivememory.engines.retrieval.engine import RetrievalEngine
 from hivememory.engines.retrieval.reranker import NoopReranker
 from hivememory.engines.retrieval.retriever import DenseRetriever
-from hivememory.memory_library.agent_profiles import AgentProfileStore
-from hivememory.memory_library.library import MemoryLibrary
 from hivememory.memory_library.mid_term.store import MidTermMemoryStore
 from hivememory.patchouli.application.memory_management_service import MemoryManagementService
 from hivememory.patchouli.contracts.local_routes import PatchouliLocalRoutes
@@ -53,10 +51,6 @@ async def search_stack(tmp_path) -> AsyncIterator[tuple[KoakumaRuntime, MidTermM
         tmp_path, collection_name="mtp_search_source_agent"
     ) as stack:
         mid_term = stack.store
-        library = MemoryLibrary(
-            agent_profiles=AgentProfileStore(tmp_path / "agent_profiles"),
-            mid_term=mid_term,
-        )
         retrieval_config = MemoryRetrievalConfig(
             retriever=DenseRetrieverConfig(
                 top_k=5, enable_time_decay=False, enable_confidence_boost=False
@@ -65,7 +59,7 @@ async def search_stack(tmp_path) -> AsyncIterator[tuple[KoakumaRuntime, MidTermM
         retriever = DenseRetriever(mid_term, retrieval_config.retriever, now=lambda: NOW)
         familiar = RetrievalFamiliar(
             RetrievalEngine(retriever, reranker=NoopReranker(), config=retrieval_config),
-            library,
+            mid_term,
         )
         local_bus = PatchouliBus()
         local_bus.register(PatchouliLocalRoutes.MEMORY_RETRIEVE, familiar.retrieve_async)

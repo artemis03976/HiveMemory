@@ -75,7 +75,7 @@ class _UnusedGenerationEngine:
 def _familiar(store, artifact_store) -> MemoryGenerationFamiliar:
     return MemoryGenerationFamiliar(
         generation_engine=_UnusedGenerationEngine(),
-        memory_library=type("Library", (), {"mid_term": store})(),
+        mid_term=store,
         artifact_engine=ArtifactEngine.from_store(store=artifact_store),
         now=lambda: FIXED_NOW,
     )

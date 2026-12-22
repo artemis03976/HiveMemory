@@ -49,7 +49,6 @@ def _build_runtime_with_local_bus():
     runtime.ensure_storage_ready = AsyncMock()
     runtime.stop_inference_workers = AsyncMock()
     runtime.close_storage = AsyncMock()
-    runtime.memory_library.reconcile_index = AsyncMock()
     runtime.mount_local_routes = PatchouliRuntime.mount_local_routes.__get__(
         runtime, PatchouliRuntime
     )
@@ -84,7 +83,6 @@ def mock_patchouli():
     runtime.ensure_storage_ready = AsyncMock()
     runtime.stop_inference_workers = AsyncMock()
     runtime.close_storage = AsyncMock()
-    runtime.memory_library.reconcile_index = AsyncMock()
     runtime.mount_local_routes = MagicMock(
         side_effect=lambda service: setattr(runtime, "local_routes_registered", True)
     )

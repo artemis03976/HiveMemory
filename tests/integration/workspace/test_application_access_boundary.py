@@ -51,7 +51,6 @@ from hivememory.core.models import (
 )
 from hivememory.engines.generation.models import GenerationAction
 from hivememory.memory_library.agent_profiles import AgentProfileStore
-from hivememory.memory_library.library import MemoryLibrary
 from hivememory.memory_library.topics import TopicStores
 from hivememory.patchouli.application import (
     AgentProfileManagementService,
@@ -179,7 +178,7 @@ async def wired(tmp_path):
     profile_store = AgentProfileStore(tmp_path / "agent_profiles")
     familiar = RetrievalFamiliar(
         engine=_FakeRetrievalEngine([]),
-        memory_library=MemoryLibrary(mid_term=qdrant.store, agent_profiles=profile_store),
+        mid_term=qdrant.store,
         local_bus=local_bus,
     )
 

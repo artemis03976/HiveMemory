@@ -1,7 +1,4 @@
-"""MemoryLibrary 的开馆顺序与存储健康报告聚合。
-
-归档、复活与删除由 MemoryLibrary 直接委托中期存储，行为在中期存储与记录系统的测试中守护。
-"""
+"""MemoryLibrary 的开馆顺序与存储健康报告聚合。"""
 
 from unittest.mock import AsyncMock, Mock
 

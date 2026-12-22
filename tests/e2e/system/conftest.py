@@ -161,7 +161,6 @@ async def patchouli_chat_stack(tmp_path) -> AsyncIterator[PatchouliChatStack]:
     agent_profiles = AgentProfileStore(tmp_path / "agent_profiles")
     library = MemoryLibrary(
         agent_profiles=agent_profiles,
-        short_term=short_term,
         mid_term=mid_term,
         artifact_store=artifacts,
     )
@@ -172,7 +171,7 @@ async def patchouli_chat_stack(tmp_path) -> AsyncIterator[PatchouliChatStack]:
             reranker=NoopReranker(),
             config=retrieval_config,
         ),
-        library,
+        mid_term,
         local_bus,
     )
     topics = make_topic_services(
@@ -191,7 +190,7 @@ async def patchouli_chat_stack(tmp_path) -> AsyncIterator[PatchouliChatStack]:
             extractor=extractor,
             deduplicator=MemoryDeduplicator(DeduplicatorConfig()),
         ),
-        memory_library=library,
+        mid_term=mid_term,
         artifact_engine=ArtifactEngine.from_store(artifacts, ArtifactConfig()),
     )
     vitality = VitalityCalculator(VitalityCalculatorConfig())
@@ -200,9 +199,9 @@ async def patchouli_chat_stack(tmp_path) -> AsyncIterator[PatchouliChatStack]:
             mid_term,
             vitality,
             DynamicReinforcementEngine(mid_term, ReinforcementEngineConfig(), vitality),
-            PeriodicGarbageCollector(library, GarbageCollectorConfig()),
+            PeriodicGarbageCollector(mid_term, GarbageCollectorConfig()),
         ),
-        memory_library=library,
+        mid_term=mid_term,
     )
     events = RecordingRuntimeEventSink()
     controller = MemoryGenerationTaskController(

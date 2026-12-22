@@ -153,6 +153,7 @@ class MidTermMemoryStore:
             await self._sync_after_commit(key)
         finally:
             await self._publish_change(key.workspace_identity, key.memory_id, "delete")
+        logger.info("记忆已归档为休眠: memory_id=%s", key.memory_id)
 
     async def revive(self, key: WorkspaceMemoryKey) -> None:
         """休眠记忆转回活跃、重新进入热检索；alias 已被占用时抛 ``MemoryAliasConflictError``。"""
@@ -161,6 +162,7 @@ class MidTermMemoryStore:
             await self._sync_after_commit(key)
         finally:
             await self._publish_change(key.workspace_identity, key.memory_id, "upsert")
+        logger.info("记忆已从休眠复活: memory_id=%s", key.memory_id)
 
     async def commit_merge(self, retained: MemoryAtom, absorbed_key: WorkspaceMemoryKey) -> None:
         """在一个事务内写回保留的记忆并删除被吸收的记忆（不留删除记录）。

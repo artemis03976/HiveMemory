@@ -15,7 +15,7 @@ from hivememory.engines.lifecycle.interfaces import BaseGarbageCollector
 from hivememory.utils.time import utc_now
 
 if TYPE_CHECKING:
-    from hivememory.memory_library.library import MemoryLibrary
+    from hivememory.memory_library.mid_term.store import MidTermMemoryStore
 
 logger = logging.getLogger(__name__)
 
@@ -37,17 +37,17 @@ class PeriodicGarbageCollector(BaseGarbageCollector):
         3. 批量归档
 
     Examples:
-        >>> gc = PeriodicGarbageCollector(memory_library, config)
+        >>> gc = PeriodicGarbageCollector(mid_term, config)
         >>> archived_count = await gc.collect(refreshed_memories, force=True)
         >>> print(f"Archived {archived_count} memories")
     """
 
     def __init__(
         self,
-        memory_library: "MemoryLibrary",
+        mid_term: "MidTermMemoryStore",
         config: GarbageCollectorConfig,
     ):
-        self.memory_library = memory_library
+        self._mid_term = mid_term
         self.config = config
         self._stats: dict[str, Any] = {
             "last_run": None,
@@ -76,7 +76,7 @@ class PeriodicGarbageCollector(BaseGarbageCollector):
             vitality_threshold: 覆盖默认生命力阈值
 
         Returns:
-            List[UUID]: 低生命力记忆ID列表
+            低生命力记忆的 Workspace 与记忆 ID 组成的键列表
         """
         threshold = (
             vitality_threshold if vitality_threshold is not None else self.config.low_watermark
@@ -141,14 +141,13 @@ class PeriodicGarbageCollector(BaseGarbageCollector):
 
         for memory_key in candidate_ids:
             try:
-                if await self.memory_library.is_archived(memory_key):
-                    logger.debug("Memory %s already archived", memory_key.memory_id)
+                if await self._mid_term.is_archived(memory_key):
+                    logger.debug("Memory already archived: memory_id=%s", memory_key.memory_id)
                     skipped_count += 1
                     continue
 
-                await self.memory_library.archive(memory_key)
+                await self._mid_term.archive(memory_key)
                 archived_count += 1
-                logger.debug("Successfully archived memory_id=%s", memory_key.memory_id)
             except Exception as exc:
                 logger.error(
                     "Failed to archive memory_id=%s: %s", memory_key.memory_id, exc, exc_info=True
@@ -196,21 +195,21 @@ class PeriodicGarbageCollector(BaseGarbageCollector):
 
 
 def create_garbage_collector(
-    memory_library: "MemoryLibrary",
+    mid_term: "MidTermMemoryStore",
     config: GarbageCollectorConfig,
 ) -> BaseGarbageCollector:
     """
     创建默认垃圾回收器
 
     Args:
-        memory_library: 记忆书库，负责跨层归档
+        mid_term: 中期存储，负责将低活跃记忆转为休眠
         config: 垃圾回收器配置
 
     Returns:
         BaseGarbageCollector: 垃圾回收器实例
     """
     return PeriodicGarbageCollector(
-        memory_library=memory_library,
+        mid_term=mid_term,
         config=config,
     )
 

@@ -19,7 +19,7 @@ from hivememory.core.models import (
     PayloadLayer,
     WorkspaceMemoryKey,
 )
-from hivememory.memory_library import MemoryLibrary
+from hivememory.memory_library import MidTermMemoryStore
 from hivememory.patchouli.services.lifecycle import LifecycleFamiliar
 from tests.helpers.memory import make_memory_metadata
 from tests.helpers.memory_store import open_mid_term
@@ -29,21 +29,13 @@ from tests.helpers.workspace import make_identity_scope
 class TestLifecycleFamiliar:
     """LifecycleFamiliar 完整测试套件"""
 
-    def _make_familiar(self, lifecycle=None, memory_lib=None):
-        lifecycle = lifecycle or Mock()
-        if memory_lib is None:
-            memory_lib = Mock()
-            memory_lib.reconcile_index = AsyncMock()
-        return LifecycleFamiliar(
-            lifecycle_engine=lifecycle,
-            memory_library=memory_lib,
-        )
-
     @pytest.mark.asyncio
     async def test_run_gardening_once_delegates_to_lifecycle_engine(self):
         lifecycle = Mock()
         lifecycle.run_garbage_collection = AsyncMock(return_value=3)
-        familiar = self._make_familiar(lifecycle=lifecycle)
+        familiar = LifecycleFamiliar(
+            lifecycle_engine=lifecycle, mid_term=Mock(spec=MidTermMemoryStore)
+        )
 
         result = await familiar.run_gardening_once()
 
@@ -65,10 +57,7 @@ class TestLifecycleFamiliar:
             stack.index.fail_with = StorageOfflineError(details={"operation": "test"})
             await stack.store.upsert(memory)
             stack.index.fail_with = None
-            familiar = self._make_familiar(
-                lifecycle=lifecycle,
-                memory_lib=MemoryLibrary(mid_term=stack.store, agent_profiles=Mock()),
-            )
+            familiar = LifecycleFamiliar(lifecycle_engine=lifecycle, mid_term=stack.store)
 
             await familiar.run_gardening_once()
 
@@ -79,7 +68,9 @@ class TestLifecycleFamiliar:
         """整理失败不能被吞成成功结果，否则调度器只会发出 completed。"""
         lifecycle = Mock()
         lifecycle.run_garbage_collection = AsyncMock(side_effect=RuntimeError("GC failed"))
-        familiar = self._make_familiar(lifecycle=lifecycle)
+        familiar = LifecycleFamiliar(
+            lifecycle_engine=lifecycle, mid_term=Mock(spec=MidTermMemoryStore)
+        )
 
         with pytest.raises(RuntimeError, match="GC failed"):
             await familiar.run_gardening_once()
@@ -88,7 +79,9 @@ class TestLifecycleFamiliar:
     async def test_normalize_uuid_converts_string_to_uuid(self):
         lifecycle = Mock()
         lifecycle.record_hit = AsyncMock()
-        familiar = self._make_familiar(lifecycle=lifecycle)
+        familiar = LifecycleFamiliar(
+            lifecycle_engine=lifecycle, mid_term=Mock(spec=MidTermMemoryStore)
+        )
         uuid_obj = uuid4()
         str_id = str(uuid_obj)
 

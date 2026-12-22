@@ -12,11 +12,11 @@ last_reviewed: 2026-12-22
 
 ## 实施中（`active`）
 
-当前没有。
+- [MemoryLibrary 的按需装配与 Profile 接入](./memory-library-assembly.md) | 空书库可以正常开闭，开发线由书库提供 Profile，保持中期记忆隔离
 
 ## 已成型（`planned`）
 
-- [MemoryLibrary 的按需装配与 Profile 接入](./memory-library-assembly.md) | 空书库可以正常开闭，开发线由书库提供 Profile，保持中期记忆隔离
+当前没有。
 
 ## 未成型（`draft`）
 

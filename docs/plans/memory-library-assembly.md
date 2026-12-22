@@ -1,6 +1,6 @@
 ---
 title: MemoryLibrary 的按需装配与 Profile 接入
-status: planned
+status: active
 owner: patchouli
 scope: memory-library-assembly
 depends_on: []
@@ -106,3 +106,15 @@ last_reviewed: 2026-12-22
 ### 整体验收
 
 以没有中期服务的真实 Patchouli 装配串起 Profile 修改、话题提交、停止、重启与原样重交。确认 Profile 可见、原文只追加一次、离线提示的依据不变，Artifact 目录、中期记录、旧归档和待生成工作文件均未触碰。对照实施起点核对包分层、总线路由类型及 PR 快速测试结果。收尾时按 `updates` 区分书库已接管的 Profile、仍独立开闭的话题与短期库，以及仅保留实现的中期路径。
+
+## 6. 实施与收尾记录
+
+实施起点为 `dev/memory-redesign` 的 `04d05559`。
+
+### 第一阶段　已实现并验证，等待 owner 验收
+
+检索、生成、生命周期、垃圾回收和删除绑定直接使用同一份 `MidTermMemoryStore`。书库开闭与开发线挂载范围不变，无设计偏差。
+
+- 定向测试 264 项通过。另用临时 SQLite 与内存索引经局部总线验证创建、读取、休眠后不可见、复活与删除，未创建 Profile 目录。包分层、路由类型、Ruff 和 Black 检查通过。
+- 离线快速集从起点的 3974 项通过增至 3976 项通过，覆盖率为 94.92%。两次失败的都是同样的 9 项 Workspace 测试，原因是测试仍预期执行预检索。另有 1 项 POSIX 权限测试在 Windows 跳过。
+- 系统 E2E 夹具在起点与本阶段均因导入已移除的 `short_term.jsonl_storage` 无法收集。本阶段只适配其中的中期依赖。

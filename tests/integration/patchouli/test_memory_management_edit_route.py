@@ -16,11 +16,7 @@ from hivememory.core.models import (
     WorkspaceMemoryKey,
 )
 from hivememory.engines.artifacts import ArtifactEngine
-from hivememory.memory_library import (
-    ArtifactStore,
-    MemoryLibrary,
-)
-from hivememory.memory_library.agent_profiles import AgentProfileStore
+from hivememory.memory_library import ArtifactStore
 from hivememory.memory_library.artifacts.filesystem import FilesystemArtifactStorageAdapter
 from hivememory.patchouli.application.memory_management_service import MemoryManagementService
 from hivememory.patchouli.contracts.local_routes import PatchouliLocalRoutes
@@ -52,14 +48,9 @@ async def edit_route(tmp_path):
         artifact_store = ArtifactStore(
             FilesystemArtifactStorageAdapter(root_dir=str(tmp_path / "artifacts"))
         )
-        library = MemoryLibrary(
-            agent_profiles=AgentProfileStore(tmp_path / "agent_profiles"),
-            mid_term=mid_term,
-            artifact_store=artifact_store,
-        )
         familiar = MemoryGenerationFamiliar(
             generation_engine=_UnusedGenerationEngine(),
-            memory_library=library,
+            mid_term=mid_term,
             artifact_engine=ArtifactEngine.from_store(artifact_store),
             now=lambda: COMMIT_NOW,
         )

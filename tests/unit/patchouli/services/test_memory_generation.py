@@ -220,11 +220,9 @@ def _with_update_focus(
 def _familiar_with(gen_engine: Mock, mid_term: Mock) -> MemoryGenerationFamiliar:
     """以给定的引擎与中期存储构造数据面，版本记录照常产出。"""
     mid_term.ensure_alias_available = AsyncMock(return_value=None)
-    memory_lib = Mock()
-    memory_lib.mid_term = mid_term
     return MemoryGenerationFamiliar(
         generation_engine=gen_engine,
-        memory_library=memory_lib,
+        mid_term=mid_term,
         artifact_engine=_memory_artifact_engine(),
         now=lambda: FIXED_NOW,
     )
@@ -242,12 +240,9 @@ class TestMemoryGenerationFamiliarExecute:
         mid_term.patch_payload = AsyncMock()
         mid_term.ensure_alias_available = AsyncMock(return_value=None)
 
-        memory_lib = Mock()
-        memory_lib.mid_term = mid_term
-
         return MemoryGenerationFamiliar(
             generation_engine=gen_engine,
-            memory_library=memory_lib,
+            mid_term=mid_term,
             artifact_engine=artifact_engine,
             now=lambda: FIXED_NOW,
         )
@@ -327,12 +322,9 @@ class TestMemoryGenerationFamiliarExecute:
         mid_term.upsert = AsyncMock()
         mid_term.ensure_alias_available = AsyncMock(return_value=None)
 
-        memory_lib = Mock()
-        memory_lib.mid_term = mid_term
-
         familiar = MemoryGenerationFamiliar(
             generation_engine=gen_engine,
-            memory_library=memory_lib,
+            mid_term=mid_term,
             artifact_engine=artifact_engine,
             now=lambda: FIXED_NOW,
         )
@@ -433,11 +425,9 @@ class TestMemoryGenerationFamiliarRunGeneration:
         artifact_engine = (
             artifact_engine if artifact_engine is not None else _memory_artifact_engine()
         )
-        memory_lib = Mock()
-        memory_lib.mid_term = mid_term
         return MemoryGenerationFamiliar(
             generation_engine=gen_engine,
-            memory_library=memory_lib,
+            mid_term=mid_term,
             artifact_engine=artifact_engine,
             now=lambda: FIXED_NOW,
         )
@@ -881,11 +871,9 @@ class TestMemoryGenerationFamiliarArtifacts:
         mid_term.upsert = AsyncMock()
         mid_term.patch_payload = AsyncMock()
         mid_term.ensure_alias_available = AsyncMock(return_value=None)
-        memory_lib = Mock()
-        memory_lib.mid_term = mid_term
         return MemoryGenerationFamiliar(
             generation_engine=gen_engine,
-            memory_library=memory_lib,
+            mid_term=mid_term,
             artifact_engine=artifact_engine,
             now=lambda: FIXED_NOW,
         )
@@ -1269,7 +1257,7 @@ def _merge_spec(retained_id, absorbed_id, *, intent_id=None, pending_alias=None)
 def _merge_familiar(engine, store, artifacts=None) -> MemoryGenerationFamiliar:
     return MemoryGenerationFamiliar(
         generation_engine=engine,
-        memory_library=Mock(mid_term=store),
+        mid_term=store,
         artifact_engine=artifacts or _memory_artifact_engine(),
         now=lambda: FIXED_NOW,
     )

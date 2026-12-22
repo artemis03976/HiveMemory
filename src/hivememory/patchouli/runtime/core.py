@@ -654,18 +654,19 @@ class PatchouliRuntime:
             self._patchouli_config.lifecycle.vitality_calculator
         )
 
+        mid_term = self.memory_library.mid_term
         reinforcement_engine = DynamicReinforcementEngine(
-            mid_term=self.memory_library.mid_term,
+            mid_term=mid_term,
             config=self._patchouli_config.lifecycle.reinforcement,
             vitality_calculator=vitality_calculator,
         )
 
         garbage_collector: BaseGarbageCollector = create_garbage_collector(
-            self.memory_library, self._patchouli_config.lifecycle.garbage_collector
+            mid_term, self._patchouli_config.lifecycle.garbage_collector
         )
 
         return MemoryLifecycleEngine(
-            mid_term=self.memory_library.mid_term,
+            mid_term=mid_term,
             vitality_calculator=vitality_calculator,
             reinforcement_engine=reinforcement_engine,
             garbage_collector=garbage_collector,
@@ -689,15 +690,16 @@ class PatchouliRuntime:
         from hivememory.patchouli.services.memory_generation import MemoryGenerationFamiliar
         from hivememory.patchouli.services.retrieval import RetrievalFamiliar
 
+        mid_term = self.memory_library.mid_term
         self._services["retrieval"] = RetrievalFamiliar(
             engine=self._engines["retrieval"],
-            memory_library=self.memory_library,
+            mid_term=mid_term,
             local_bus=self._local_bus,
         )
 
         self._services["generation"] = MemoryGenerationFamiliar(
             generation_engine=self._engines["generation"],
-            memory_library=self.memory_library,
+            mid_term=mid_term,
             artifact_engine=self._engines["artifact"],
             asset_reader=self._workspace_asset_reader,
         )
@@ -734,7 +736,7 @@ class PatchouliRuntime:
 
         self._services["lifecycle"] = LifecycleFamiliar(
             lifecycle_engine=self._engines["lifecycle"],
-            memory_library=self.memory_library,
+            mid_term=mid_term,
         )
 
     @property

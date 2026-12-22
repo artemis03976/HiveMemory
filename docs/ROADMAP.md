@@ -38,7 +38,7 @@ last_reviewed: 2026-12-22
 
 ### 近期工作
 
-**下一步是[MemoryLibrary 的按需装配与 Profile 接入](./plans/memory-library-assembly.md)，计划已成型。** 先验证空书库能独立开闭，再用 Profile 的管理、解析和重启回读检验存储归属。中期保持隔离，话题与短期存储的接入另行设计。
+**正在实施[MemoryLibrary 的按需装配与 Profile 接入](./plans/memory-library-assembly.md)。** 先让中期业务直接使用中期 Store，再验证空书库能独立开闭，最后用 Profile 的管理、解析和重启回读检验存储归属。中期保持隔离，话题与短期存储的接入另行设计。
 
 [进展与原文怎样交给 Agent](./ideas/memory-read-side.md#36-这次交付之后读者能请求什么)仍为 Candidate。后续可用同一批原文对照不同交付方式，观察能否发现后续改口、避免重复工作。若难点在于找不到相关材料，再比较[词法与语义检索](./ideas/memory-read-side.md#51-选择查找路径)。
 

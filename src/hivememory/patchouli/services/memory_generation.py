@@ -66,7 +66,7 @@ from hivememory.utils.time import require_utc, utc_now
 if TYPE_CHECKING:
     from hivememory.engines.artifacts.engine import ArtifactEngine
     from hivememory.engines.generation.engine import MemoryGenerationEngine
-    from hivememory.memory_library.library import MemoryLibrary
+    from hivememory.memory_library.mid_term.store import MidTermMemoryStore
 
 logger = logging.getLogger(__name__)
 
@@ -82,7 +82,7 @@ class MemoryGenerationFamiliar:
         self,
         *,
         generation_engine: MemoryGenerationEngine,
-        memory_library: MemoryLibrary,
+        mid_term: MidTermMemoryStore,
         artifact_engine: ArtifactEngine | None = None,
         asset_reader: WorkspaceAssetReaderPort | None = None,
         now: Callable[[], datetime] | None = None,
@@ -90,7 +90,7 @@ class MemoryGenerationFamiliar:
         from hivememory.engines.artifacts.engine import ArtifactEngine
 
         self._generation_engine = generation_engine
-        self._mid_term = memory_library.mid_term
+        self._mid_term = mid_term
         self._artifact_engine = artifact_engine or ArtifactEngine.noop()
         # 交互原文与附件的快照：生成的来源，不是记忆。
         self._sources = SourceArtifactRecorder(
