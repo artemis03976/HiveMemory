@@ -6,11 +6,12 @@ from hivememory.components.events.bus import RecordingRuntimeEventSink
 from hivememory.components.events.publisher import RuntimeEventPublisher
 from hivememory.config.patchouli import PatchouliConfig
 from hivememory.config.shared import SharedConfig
+from hivememory.core.errors import StorageOfflineError
 from hivememory.infrastructure.model_service import ModelLoadState
-from hivememory.memory_library.models import StorageHealthComponent, StorageHealthReport
 from hivememory.patchouli.contracts.local_routes import PatchouliLocalRoutes
 from hivememory.patchouli.runtime.bus import PatchouliBus
 from hivememory.patchouli.runtime.core import PatchouliRuntime
+from tests.helpers.memory_store import open_mid_term
 
 
 def _create_runtime():
@@ -46,9 +47,6 @@ def _create_runtime():
             "lifecycle": Mock(),
         }
         runtime.storage = Mock()
-        runtime.memory_library = Mock()
-        runtime.memory_library.mid_term.upsert = Mock()
-        runtime.memory_library.mid_term.delete = Mock()
         return runtime
 
 
@@ -57,7 +55,8 @@ class TestRuntimeLocalRoutes:
         routes = set(PatchouliLocalRoutes.ALL)
         assert not any(route.startswith("patchouli.public.") for route in routes)
 
-    def test_mount_local_routes_registers_the_assembled_capabilities(self):
+    @pytest.mark.asyncio
+    async def test_mount_local_routes_registers_the_assembled_capabilities(self):
         """只挂载装配了的能力：话题、短期记忆、Agent Profile 与存储可用性；短期记忆停用时
         短期路由同样挂载，中期记忆与记忆生成没有挂载。"""
         runtime = _create_runtime()
@@ -65,6 +64,7 @@ class TestRuntimeLocalRoutes:
 
         runtime.mount_local_routes(service)
 
+        assert await runtime.local_bus.request(PatchouliLocalRoutes.RUNTIME_STORAGE_HEALTH) is False
         assert set(runtime.list_local_routes()) == {
             PatchouliLocalRoutes.RUNTIME_STORAGE_HEALTH,
             PatchouliLocalRoutes.GET_AGENT_PROFILE,
@@ -97,37 +97,18 @@ class TestRuntimeLocalRoutes:
 
 class TestRuntimeStorageHealth:
     @pytest.mark.asyncio
-    async def test_check_storage_health_uses_memory_library_report(self):
-        runtime = _create_runtime()
-        runtime.memory_library.check_storage_health = AsyncMock(
-            return_value=StorageHealthReport(
-                components=(
-                    StorageHealthComponent("record_store", True),
-                    StorageHealthComponent("vector_index", True),
-                )
-            )
-        )
+    async def test_mid_term_health_reports_record_and_index_failures(self, tmp_path, caplog):
+        async with open_mid_term(tmp_path) as stack:
+            assert await PatchouliRuntime.check_storage_health(stack.store) is True
 
-        assert await runtime.check_storage_health() is True
-        runtime.memory_library.check_storage_health.assert_awaited_once()
+            stack.index.fail_with = StorageOfflineError(details={"operation": "test"})
+            assert await PatchouliRuntime.check_storage_health(stack.store) is False
+            assert "vector_index" in caplog.text
+            stack.index.fail_with = None
 
-    @pytest.mark.asyncio
-    async def test_check_storage_health_returns_false_on_required_failure(self):
-        runtime = _create_runtime()
-        runtime.memory_library.check_storage_health = AsyncMock(
-            return_value=StorageHealthReport(
-                components=(
-                    StorageHealthComponent(
-                        "vector_index",
-                        False,
-                        detail="qdrant down",
-                    ),
-                )
-            )
-        )
-
-        assert await runtime.check_storage_health() is False
-        runtime.memory_library.check_storage_health.assert_awaited_once()
+        caplog.clear()
+        assert await PatchouliRuntime.check_storage_health(stack.store) is False
+        assert "record_store" in caplog.text
 
 
 class TestRuntimeRerankerAssembly:
@@ -142,7 +123,6 @@ class TestRuntimeRerankerAssembly:
                 "hivememory.infrastructure.rerank.get_fast_embed_reranker_service",
                 reranker_factory,
             ),
-            patch.object(PatchouliRuntime, "_build_memory_library"),
             patch.object(PatchouliRuntime, "_build_engines", return_value={}),
             patch.object(PatchouliRuntime, "_register_services"),
         ):

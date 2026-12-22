@@ -53,9 +53,9 @@ from hivememory.config.patchouli import LLMSummaryWriterConfig, PatchouliConfig
 from hivememory.config.shared import SharedConfig
 from hivememory.infrastructure.model_service import ModelLoadState
 from hivememory.memory_library.agent_profiles import AgentProfileStore
+from hivememory.memory_library.models import StorageHealthReport
 from hivememory.memory_library.short_term import SQLiteShortTermStorage
 from hivememory.memory_library.topics import TopicStores
-from hivememory.patchouli.control.memory_change_publisher import MemoryChangePublisher
 from hivememory.patchouli.control.memory_generation.saved_work import (
     RestoredWorkReport,
     SavedWorkReport,
@@ -83,7 +83,7 @@ if TYPE_CHECKING:
     from hivememory.infrastructure.llm.base import BaseLLMService, LLMRequestParams
     from hivememory.infrastructure.model_service import SingletonModelService
     from hivememory.infrastructure.rerank import FastEmbedRerankerService
-    from hivememory.memory_library import MemoryLibrary
+    from hivememory.memory_library import ArtifactStore, MidTermMemoryStore
     from hivememory.patchouli.control.memory_generation import MemoryGenerationCoordinator
     from hivememory.patchouli.service import PatchouliService
     from hivememory.patchouli.services.lifecycle import LifecycleFamiliar
@@ -367,16 +367,6 @@ class PatchouliRuntime:
         return Path(self._patchouli_config.short_term.db_path)
 
     @property
-    def record_store_path(self) -> Path:
-        """中期记忆记录系统的数据库文件；相对路径按工作目录（数据根）解析。"""
-        return Path(self._patchouli_config.record_store.db_path)
-
-    @property
-    def legacy_archive_dir(self) -> Path:
-        """旧版本的冷归档目录，只在第一次启动时读取；相对路径按工作目录（数据根）解析。"""
-        return Path(self._patchouli_config.lifecycle.archiver.archive_dir)
-
-    @property
     def saved_generation_path(self) -> Path:
         """关闭时保存未执行生成工作的文件；相对路径按工作目录（数据根）解析。"""
         return Path(self._patchouli_config.shutdown.pending_work_file)
@@ -433,7 +423,7 @@ class PatchouliRuntime:
         """
         初始化运行时基础设施组件（单例服务）
 
-        包含：存储层、Reranker、MemoryLibrary
+        包含：存储层、Reranker
         """
         from hivememory.infrastructure.storage import QdrantMemoryStore
 
@@ -450,53 +440,24 @@ class PatchouliRuntime:
         if reranker_config.enabled:
             self.reranker_service = get_fast_embed_reranker_service(config=reranker_config)
 
-        # MemoryLibrary：记忆存储协调层，在引擎构建前初始化以便注入
-        self.memory_library = self._build_memory_library()
-
-    def _build_memory_library(self) -> MemoryLibrary:
-        """装配书库：存储的组成与开馆顺序由书库自己负责，这里只给出路径与共享的 Qdrant 存储。"""
-        from hivememory.memory_library import build_memory_library
-
-        artifact_config = self._patchouli_config.artifacts
-        artifact_store = None
-        if artifact_config.enabled:
-            from hivememory.memory_library.artifacts.filesystem import (
-                FilesystemArtifactStorageAdapter,
-            )
-            from hivememory.memory_library.artifacts.store import ArtifactStore
-
-            artifact_store = ArtifactStore(
-                FilesystemArtifactStorageAdapter(
-                    root_dir=artifact_config.root_dir,
-                    max_inline_summary_chars=artifact_config.max_inline_summary_chars,
-                )
-            )
-
-        return build_memory_library(
-            record_store_path=self.record_store_path,
-            legacy_archive_dir=self.legacy_archive_dir,
-            agent_profiles_dir=Path(self._patchouli_config.agent_profiles.root_dir),
-            artifact_store=artifact_store,
-            qdrant_store=self.storage,
-            change_publisher=MemoryChangePublisher(self._local_bus),
-        )
-
     # ========== 引擎构建 ==========
 
-    def _build_engines(self) -> dict[str, Any]:
+    def _build_engines(
+        self, *, mid_term: MidTermMemoryStore, artifact_store: ArtifactStore | None
+    ) -> dict[str, Any]:
         """
         构建所有引擎，返回字典统一管理
 
         包含：generation, lifecycle, retrieval, artifact
         """
         return {
-            "generation": self._build_generation_engine(),
-            "lifecycle": self._build_lifecycle_engine(),
-            "retrieval": self._build_retrieval_engine(),
-            "artifact": self._build_artifact_engine(),
+            "generation": self._build_generation_engine(mid_term),
+            "lifecycle": self._build_lifecycle_engine(mid_term),
+            "retrieval": self._build_retrieval_engine(mid_term),
+            "artifact": self._build_artifact_engine(artifact_store),
         }
 
-    def _build_retrieval_engine(self):
+    def _build_retrieval_engine(self, mid_term: MidTermMemoryStore):
         """[私有构建器] 构建 Retrieval 引擎"""
         from hivememory.engines.retrieval import (
             BaseMemoryRetriever,
@@ -507,10 +468,7 @@ class PatchouliRuntime:
 
         config = self._patchouli_config.retrieval
 
-        retriever: BaseMemoryRetriever = create_retriever(
-            self.memory_library.mid_term,
-            config.retriever,
-        )
+        retriever: BaseMemoryRetriever = create_retriever(mid_term, config.retriever)
         # 重排序是引擎中召回之后的独立阶段；关闭时由 NoopReranker 顶替。
         reranker = create_reranker(config=config.reranker, service=self.reranker_service)
 
@@ -557,7 +515,7 @@ class PatchouliRuntime:
             return None
         return ShortTermRuntime(SQLiteShortTermStorage(self.short_term_path))
 
-    def _build_generation_engine(self):
+    def _build_generation_engine(self, mid_term: MidTermMemoryStore):
         """[私有构建器] 组装 Generation 引擎"""
         from hivememory.engines.generation import (
             AliasGenerator,
@@ -585,7 +543,7 @@ class PatchouliRuntime:
         # 生成。
         librarian = create_librarian(
             config,
-            mid_term=self.memory_library.mid_term,
+            mid_term=mid_term,
             llm_service=self._llm_service,
             llm_params=self._llm_params,
         )
@@ -597,16 +555,16 @@ class PatchouliRuntime:
         )
 
         return MemoryGenerationEngine(
-            mid_term=self.memory_library.mid_term,
+            mid_term=mid_term,
             extractor=extractor,
             deduplicator=deduplicator,
             # alias 唯一性第一层：生成侧以中期库为占用查询端口。
-            alias_generator=AliasGenerator(self.memory_library.mid_term),
+            alias_generator=AliasGenerator(mid_term),
             librarian=librarian,
         )
 
-    def _build_artifact_engine(self):
-        """[私有构建器] 组装 ArtifactEngine — store 由 MemoryLibrary 统一持有"""
+    def _build_artifact_engine(self, store: ArtifactStore | None):
+        """[私有构建器] 组装 ArtifactEngine"""
         from hivememory.engines.artifacts import (
             ArtifactEngine,
             NoOpMemoryArtifactBuilder,
@@ -616,7 +574,6 @@ class PatchouliRuntime:
         )
 
         config = self._patchouli_config.artifacts
-        store = self.memory_library.artifact_store
         if not config.enabled:
             store = None
 
@@ -640,7 +597,7 @@ class PatchouliRuntime:
             memory=memory_builder,
         )
 
-    def _build_lifecycle_engine(self):
+    def _build_lifecycle_engine(self, mid_term: MidTermMemoryStore):
         """[私有构建器] 组装 Lifecycle 模块"""
         from hivememory.engines.lifecycle import (
             BaseGarbageCollector,
@@ -654,7 +611,6 @@ class PatchouliRuntime:
             self._patchouli_config.lifecycle.vitality_calculator
         )
 
-        mid_term = self.memory_library.mid_term
         reinforcement_engine = DynamicReinforcementEngine(
             mid_term=mid_term,
             config=self._patchouli_config.lifecycle.reinforcement,
@@ -674,7 +630,7 @@ class PatchouliRuntime:
 
     # ========== 服务注册 ==========
 
-    def _register_services(self) -> None:
+    def _register_services(self, *, mid_term: MidTermMemoryStore) -> None:
         """
         注册微服务到运行时
 
@@ -690,7 +646,6 @@ class PatchouliRuntime:
         from hivememory.patchouli.services.memory_generation import MemoryGenerationFamiliar
         from hivememory.patchouli.services.retrieval import RetrievalFamiliar
 
-        mid_term = self.memory_library.mid_term
         self._services["retrieval"] = RetrievalFamiliar(
             engine=self._engines["retrieval"],
             mid_term=mid_term,
@@ -761,17 +716,10 @@ class PatchouliRuntime:
 
     # ========== 健康检查 ==========
 
-    async def check_storage_health(self) -> bool:
-        """
-        存储层健康检查
-
-        用于系统级降级判断：如果 Qdrant 不可达，
-        在 System Prompt 中注入降级通知，阻止 Agent 发出 MTP 指令。
-
-        Returns:
-            bool: True 表示存储可用，False 表示离线
-        """
-        report = await self.memory_library.check_storage_health()
+    @staticmethod
+    async def check_storage_health(mid_term: MidTermMemoryStore) -> bool:
+        """检查中期记忆的记录系统和向量索引，记录必需组件的故障。"""
+        report = StorageHealthReport(components=tuple(await mid_term.check_health()))
         if not report.healthy:
             unhealthy = [
                 component
@@ -781,14 +729,6 @@ class PatchouliRuntime:
             detail = {component.name: component.detail for component in unhealthy}
             logger.warning("存储健康检查失败: %s", detail)
         return report.healthy
-
-    async def ensure_storage_ready(self) -> None:
-        """启动时书库开馆；开馆顺序与它做什么由书库负责。"""
-        await self.memory_library.open()
-
-    async def close_storage(self) -> None:
-        """书库闭馆：合并 WAL 并释放数据库文件；在生成队列停止之后调用。"""
-        await self.memory_library.close()
 
 
 __all__ = [

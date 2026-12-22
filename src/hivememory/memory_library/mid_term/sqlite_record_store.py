@@ -13,7 +13,7 @@ from __future__ import annotations
 import asyncio
 import sqlite3
 import threading
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
@@ -113,14 +113,6 @@ INSERT INTO memories (owner_user_id, workspace_id, memory_id, state, {", ".join(
 VALUES (?, ?, ?, 'active', {", ".join("?" for _ in _EXTRACTED_COLUMNS)})
 ON CONFLICT (owner_user_id, workspace_id, memory_id) DO UPDATE SET
     {", ".join(f"{column} = excluded.{column}" for column in _EXTRACTED_COLUMNS)}
-"""
-
-# 存量迁移直接写入状态：休眠记忆的 alias 不参与活跃唯一约束，不能先按 active 插入。
-_INSERT_WITH_STATE_SQL = f"""
-INSERT INTO memories (
-    owner_user_id, workspace_id, memory_id, state, archived_at, {", ".join(_EXTRACTED_COLUMNS)}
-)
-VALUES (?, ?, ?, ?, ?, {", ".join("?" for _ in _EXTRACTED_COLUMNS)})
 """
 
 _KEY_WHERE = "owner_user_id = ? AND workspace_id = ? AND memory_id = ?"
@@ -400,37 +392,6 @@ class SQLiteMemoryRecordStore(MemoryRecordStoragePort):
                 if deleted.rowcount == 0:
                     raise ValueError(f"被吸收的记忆已不存在: memory_id={absorbed_key.memory_id}")
                 _upsert(conn, retained)
-
-        await self._run(write)
-
-    async def import_legacy(
-        self,
-        records: Sequence[tuple[MemoryAtom, MemoryState, datetime | None]],
-        meta: Mapping[str, str],
-    ) -> None:
-        def write(conn: sqlite3.Connection) -> None:
-            with _transaction(conn):
-                for atom, state, archived_at in records:
-                    try:
-                        conn.execute(
-                            _INSERT_WITH_STATE_SQL,
-                            (
-                                *_key_params(_key_of(atom)),
-                                state,
-                                None if archived_at is None else archived_at.isoformat(),
-                                *_row_values(atom),
-                            ),
-                        )
-                    except sqlite3.IntegrityError as exc:
-                        _raise_if_alias_conflict(exc, atom)
-                        raise
-                imported = conn.execute("SELECT COUNT(*) FROM memories").fetchone()[0]
-                if imported != len(records):
-                    raise RuntimeError(
-                        f"存量迁移后的记录数与期望不符: expected={len(records)}, actual={imported}"
-                    )
-                for key, value in meta.items():
-                    _write_meta(conn, key, value)
 
         await self._run(write)
 

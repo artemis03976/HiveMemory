@@ -195,30 +195,3 @@ async def test_listing_rejects_filters_it_does_not_support(records):
         await records.count_active(
             WORKSPACE, filters=QueryFilters(source_agent_id="writer"), reader=None
         )
-
-
-@pytest.mark.asyncio
-async def test_legacy_import_writes_states_and_meta_in_one_transaction(records):
-    """存量导入按给定状态写入；活跃 alias 冲突时整批回滚，元数据也不写。"""
-    active, dormant = _memory("fact_a"), _memory("fact_a")
-
-    await records.import_legacy(
-        [(active, "active", None), (dormant, "dormant", None)], {"legacy_migration_done": "{}"}
-    )
-
-    assert await records.is_dormant(_key(dormant)) is True
-    assert (await records.get_active_by_alias(WORKSPACE, "fact_a")).id == active.id
-    assert await records.get_meta("legacy_migration_done") == "{}"
-
-
-@pytest.mark.asyncio
-async def test_legacy_import_rolls_back_on_alias_conflict(records):
-    """两条活跃存量记忆占用同一 alias 时整批回滚。"""
-    with pytest.raises(MemoryAliasConflictError):
-        await records.import_legacy(
-            [(_memory("fact_a"), "active", None), (_memory("fact_a"), "active", None)],
-            {"legacy_migration_done": "{}"},
-        )
-
-    assert await records.has_active() is False
-    assert await records.get_meta("legacy_migration_done") is None

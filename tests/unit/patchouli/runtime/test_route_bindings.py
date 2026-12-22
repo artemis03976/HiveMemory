@@ -6,6 +6,7 @@ from unittest.mock import Mock
 import pytest
 
 from hivememory.core.models import IndexLayer, MemoryAtom, MemoryType, PayloadLayer
+from hivememory.memory_library import MidTermMemoryStore
 from hivememory.patchouli.contracts.local_routes import PatchouliLocalRoutes
 from hivememory.patchouli.runtime.route_bindings import (
     build_memory_route_bindings,
@@ -30,7 +31,8 @@ def test_bindings_cover_every_declared_route_except_the_unbound_topic_routes():
     runtime = Mock()
 
     mounted = {route for route, _handler in build_patchouli_route_bindings(runtime, Mock())}
-    memory = {route for route, _handler in build_memory_route_bindings(runtime)}
+    bindings = build_memory_route_bindings(runtime, mid_term=Mock(spec=MidTermMemoryStore))
+    memory = {route for route, _handler in bindings}
 
     assert mounted | memory == set(PatchouliLocalRoutes.ALL) - _UNBOUND_TOPIC_ROUTES
 
@@ -47,8 +49,8 @@ async def test_memory_delete_removes_only_the_target_workspace_record(tmp_path):
     async with open_mid_term(tmp_path) as stack:
         await stack.store.upsert(memory)
         runtime = Mock()
-        runtime.memory_library.mid_term = stack.store
-        delete = dict(build_memory_route_bindings(runtime))[PatchouliLocalRoutes.MEMORY_DELETE]
+        bindings = build_memory_route_bindings(runtime, mid_term=stack.store)
+        delete = dict(bindings)[PatchouliLocalRoutes.MEMORY_DELETE]
 
         assert await delete(other, memory.id) is False
         assert await delete(memory.workspace_identity, memory.id) is True

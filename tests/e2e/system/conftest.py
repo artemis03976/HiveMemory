@@ -46,7 +46,6 @@ from hivememory.gateway.service import GatewayService
 from hivememory.memory_library.agent_profiles import AgentProfileStore
 from hivememory.memory_library.artifacts.filesystem import FilesystemArtifactStorageAdapter
 from hivememory.memory_library.artifacts.store import ArtifactStore
-from hivememory.memory_library.library import MemoryLibrary
 from hivememory.memory_library.mid_term.sqlite_record_store import SQLiteMemoryRecordStore
 from hivememory.memory_library.mid_term.store import MidTermMemoryStore
 from hivememory.memory_library.short_term.store import ShortTermMemoryStore
@@ -64,6 +63,7 @@ from hivememory.patchouli.control.memory_generation.controller import MemoryGene
 from hivememory.patchouli.control.memory_generation.coordinator import MemoryGenerationCoordinator
 from hivememory.patchouli.runtime.bridge import PatchouliBridge, PatchouliPublicApi
 from hivememory.patchouli.runtime.bus import PatchouliBus
+from hivememory.patchouli.runtime.core import PatchouliRuntime
 from hivememory.patchouli.service import PatchouliService
 from hivememory.patchouli.services.lifecycle import LifecycleFamiliar
 from hivememory.patchouli.services.memory_generation import MemoryGenerationFamiliar
@@ -159,11 +159,6 @@ async def patchouli_chat_stack(tmp_path) -> AsyncIterator[PatchouliChatStack]:
         FilesystemArtifactStorageAdapter(root_dir=str(tmp_path / "artifacts"))
     )
     agent_profiles = AgentProfileStore(tmp_path / "agent_profiles")
-    library = MemoryLibrary(
-        agent_profiles=agent_profiles,
-        mid_term=mid_term,
-        artifact_store=artifacts,
-    )
     retrieval_config = MemoryRetrievalConfig(retriever=DenseRetrieverConfig(top_k=5))
     retrieval = RetrievalFamiliar(
         RetrievalEngine(
@@ -212,8 +207,8 @@ async def patchouli_chat_stack(tmp_path) -> AsyncIterator[PatchouliChatStack]:
     coordinator = MemoryGenerationCoordinator(bus=local_bus, recent_block_limit=5)
 
     async def storage_health() -> bool:
-        """读取真实书库健康结果，省去验收范围之外的模型装配。"""
-        return (await library.check_storage_health()).healthy
+        """只检查已接入的中期记忆，省去验收范围之外的模型装配。"""
+        return await PatchouliRuntime.check_storage_health(mid_term)
 
     for route, handler in (
         (PatchouliLocalRoutes.TOPIC_PREPARE, perception.prepare_topic),
