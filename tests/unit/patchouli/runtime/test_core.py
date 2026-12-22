@@ -8,7 +8,7 @@ from hivememory.config.patchouli import PatchouliConfig
 from hivememory.config.shared import SharedConfig
 from hivememory.core.errors import StorageOfflineError
 from hivememory.infrastructure.model_service import ModelLoadState
-from hivememory.memory_library import MemoryLibrary
+from hivememory.memory_library import MemoryLibrary, build_memory_library
 from hivememory.patchouli.contracts.local_routes import PatchouliLocalRoutes
 from hivememory.patchouli.runtime.bus import PatchouliBus
 from hivememory.patchouli.runtime.core import PatchouliRuntime
@@ -51,11 +51,17 @@ def _create_runtime():
         return runtime
 
 
-def test_runtime_rejects_a_library_without_the_required_profile_store():
-    with patch(
-        "hivememory.patchouli.runtime.core.build_memory_library", return_value=MemoryLibrary()
-    ):
-        with pytest.raises(RuntimeError, match="缺少 AgentProfileStore"):
+@pytest.mark.parametrize(
+    ("with_profiles", "missing"), [(False, "AgentProfileStore"), (True, "TopicStore")]
+)
+def test_runtime_rejects_a_library_without_a_required_store(tmp_path, with_profiles, missing):
+    library = (
+        build_memory_library(agent_profiles_dir=tmp_path / "agents")
+        if with_profiles
+        else MemoryLibrary()
+    )
+    with patch("hivememory.patchouli.runtime.core.build_memory_library", return_value=library):
+        with pytest.raises(RuntimeError, match=f"缺少 {missing}"):
             PatchouliRuntime(patchouli_config=PatchouliConfig(), shared_config=SharedConfig())
 
 

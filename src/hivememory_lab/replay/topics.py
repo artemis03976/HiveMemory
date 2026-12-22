@@ -38,6 +38,7 @@ import asyncio
 import json
 import sys
 from collections.abc import Awaitable, Callable
+from contextlib import closing
 from pathlib import Path
 from typing import Any, NoReturn
 
@@ -51,7 +52,8 @@ from hivememory.core.models import (
     TopicOverview,
     WorkspaceIdentity,
 )
-from hivememory.memory_library.topics import TopicStore
+from hivememory.memory_library import MemoryLibrary
+from hivememory.memory_library.topics import SingleTopicStorage, TopicStore
 from hivememory.patchouli.services.topics import TopicFamiliar
 from hivememory.patchouli.topics.runtime import TopicRuntime
 
@@ -108,24 +110,26 @@ def _placement_row(placed: TopicInteraction) -> dict[str, Any]:
     }
 
 
-def create(store: TopicStore, args: argparse.Namespace) -> None:
-    _emit(_topic_row(store.create_topic(args.topic_id, args.request)))
+def create(store: TopicStore, workspace: WorkspaceIdentity, args: argparse.Namespace) -> None:
+    _emit(_topic_row(store.create_topic(workspace, args.topic_id, args.request)))
 
 
-def list_topics(store: TopicStore, args: argparse.Namespace) -> None:
-    for overview in store.list_topics():
+def list_topics(store: TopicStore, workspace: WorkspaceIdentity, args: argparse.Namespace) -> None:
+    overviews, _ = store.list_topics(workspace)
+    for overview in overviews:
         _emit(_overview_row(overview))
 
 
-def show(store: TopicStore, args: argparse.Namespace) -> None:
-    overview = store.get_topic(args.topic_id)
-    if overview is None:
+def show(store: TopicStore, workspace: WorkspaceIdentity, args: argparse.Namespace) -> None:
+    found = store.get_topics(workspace, (args.topic_id,))
+    if not found:
         _fail(f"topic not found: topic_id={args.topic_id}")
-    _emit(_overview_row(overview))
+    _emit(_overview_row(found[0]))
 
 
-def update(store: TopicStore, args: argparse.Namespace) -> None:
+def update(store: TopicStore, workspace: WorkspaceIdentity, args: argparse.Namespace) -> None:
     topic = store.update_metadata(
+        workspace,
         args.topic_id,
         seen_title=args.seen_title,
         seen_summary=args.seen_summary,
@@ -135,7 +139,7 @@ def update(store: TopicStore, args: argparse.Namespace) -> None:
     _emit(_topic_row(topic))
 
 
-def replay(store: TopicStore, args: argparse.Namespace) -> None:
+def replay(store: TopicStore, workspace: WorkspaceIdentity, args: argparse.Namespace) -> None:
     """逐行交付，每确认一轮输出一行；出错的一行停止，报告行号、能取得的标识与原因。"""
     with args.input.open("rb") as file:
         for number, raw in enumerate(file, start=1):
@@ -148,7 +152,7 @@ def replay(store: TopicStore, args: argparse.Namespace) -> None:
                 if not isinstance(body["topic_id"], str):
                     raise ValueError("topic_id must be a string")
                 placed, _appended = store.append(
-                    body["topic_id"], Interaction.model_validate(body["interaction"])
+                    workspace, body["topic_id"], Interaction.model_validate(body["interaction"])
                 )
             except (DomainError, ValueError) as exc:
                 labels = "".join(f" {key}={value}" for key, value in ids.items())
@@ -169,69 +173,36 @@ def _line_ids(body: Any) -> dict[str, str]:
     return ids
 
 
-def lookup(store: TopicStore, args: argparse.Namespace) -> None:
-    placed = store.lookup(args.interaction_id)
+def lookup(store: TopicStore, workspace: WorkspaceIdentity, args: argparse.Namespace) -> None:
+    placed = store.lookup(workspace, args.interaction_id)
     if placed is None:
         _fail(f"interaction not found: interaction_id={args.interaction_id}")
     _emit(_placement_row(placed))
 
 
-def read(store: TopicStore, args: argparse.Namespace) -> None:
-    for placed in store.read(args.topic_id, args.first, args.last):
+def read(store: TopicStore, workspace: WorkspaceIdentity, args: argparse.Namespace) -> None:
+    for placed in store.read(workspace, args.topic_id, args.first, args.last):
         _emit(placed.model_dump(mode="json"))
 
 
-class _GivenLibrary:
-    """``--dir`` 中已经建好的一份话题库，以话题库管理的形式交给话题运行时。
-
-    只打开这一个目录、只服务命令给出的 Workspace，不另拼一层目录，也不建库。``load`` 由话题运行时在话题
-    线程上调用，库因此在同一个线程上打开、使用与关闭。
-    """
-
-    def __init__(self, directory: Path, workspace: WorkspaceIdentity) -> None:
-        self._directory = directory
-        self._workspace = workspace
-        self._store: TopicStore | None = None
-
-    def load(self) -> _GivenLibrary:
-        """打开目录并核对归属；目录缺失、残缺、已被占用或归属不符时失败。"""
-        self._store = TopicStore.open(self._directory, self._workspace)
-        return self
-
-    def open(self, workspace: WorkspaceIdentity) -> TopicStore:
-        # 一次运行的全部操作都用命令给出的 Workspace，打开时已经核对过归属。
-        assert self._store is not None and workspace == self._workspace
-        return self._store
-
-    def create(
-        self, workspace: WorkspaceIdentity, topic_id: str, initial_request: str
-    ) -> TopicStore:
-        # 只有要不到库时才会建库，而 ``open`` 总是交出已经打开的库。
-        raise NotImplementedError("the given library is already built")
-
-    def list_workspaces(self) -> tuple[WorkspaceIdentity, ...]:
-        return (self._workspace,)
-
-    def close(self) -> None:
-        if self._store is not None:
-            self._store.close()
-
-
 async def runtime(workspace: WorkspaceIdentity, args: argparse.Namespace) -> None:
-    """装配话题运行时与话题使魔，逐行交给使魔，每条操作输出一行。
+    """装配只含话题库的书库、话题运行时与话题使魔，逐行交给使魔，每条操作输出一行。
 
-    出错的一行停止，报告行号、能取得的标识与原因；无论怎样结束都关闭运行时，释放目录。
+    出错的一行停止，报告行号、能取得的标识与原因；无论怎样结束都收尾、闭馆并退出话题线程，释放目录。
     """
-    library = _GivenLibrary(args.directory, workspace)
-    topic_runtime = TopicRuntime(library.load, pool_capacity=args.capacity)
-    familiar = TopicFamiliar(runtime=topic_runtime)
+    store = TopicStore(SingleTopicStorage(args.directory, workspace))
+    library = MemoryLibrary(topics=store)
+    topic_runtime = TopicRuntime(store=store, pool_capacity=args.capacity)
+    familiar = TopicFamiliar(store=store, runtime=topic_runtime)
 
     async def look_up(interaction_id: str) -> TopicInteraction | None:
         # 提交结果不带位置与接收时间：在话题线程上向同一份库按标识回查。
-        return await topic_runtime.run(lambda: library.open(workspace).lookup(interaction_id))
+        return await topic_runtime.run(lambda: store.lookup(workspace, interaction_id))
 
-    await topic_runtime.start()
+    topic_runtime.start()
     try:
+        await library.open(on_topic_thread=topic_runtime.execute_on_thread)
+        topic_runtime.accept_operations()
         with args.input.open("rb") as file:
             for number, raw in enumerate(file, start=1):
                 ids: dict[str, str] = {}
@@ -245,7 +216,11 @@ async def runtime(workspace: WorkspaceIdentity, args: argparse.Namespace) -> Non
                     _fail(f"line {number}{labels}: {_reason(exc)}")
                 _emit({"line": number, **row, "pool": pool})
     finally:
-        await topic_runtime.close()
+        try:
+            await topic_runtime.drain()
+            await library.close(on_topic_thread=topic_runtime.execute_on_thread)
+        finally:
+            topic_runtime.close()
 
 
 async def _pool(familiar: TopicFamiliar, workspace: WorkspaceIdentity) -> list[str]:
@@ -305,18 +280,19 @@ def _operation_ids(body: Any) -> dict[str, str]:
     return ids
 
 
-def rebuild(store: TopicStore, args: argparse.Namespace) -> None:
-    overviews = store.list_topics()
+def rebuild(storage: SingleTopicStorage, store: TopicStore, workspace: WorkspaceIdentity) -> None:
+    """索引在打开存储时已经重建，这里只报告结果。"""
+    overviews, _ = store.list_topics(workspace)
     _emit(
         {
             "topics": len(overviews),
             "interactions": sum(overview.interaction_count for overview in overviews),
-            "indexed_bytes": store.indexed_bytes,
+            "indexed_bytes": storage.indexed_bytes,
         }
     )
 
 
-COMMANDS: dict[str, Callable[[TopicStore, argparse.Namespace], None]] = {
+COMMANDS: dict[str, Callable[[TopicStore, WorkspaceIdentity, argparse.Namespace], None]] = {
     "create": create,
     "list": list_topics,
     "show": show,
@@ -324,7 +300,6 @@ COMMANDS: dict[str, Callable[[TopicStore, argparse.Namespace], None]] = {
     "replay": replay,
     "lookup": lookup,
     "read": read,
-    "rebuild": rebuild,
 }
 
 
@@ -380,24 +355,23 @@ def main(argv: list[str] | None = None) -> None:
             owner_user_id=args.owner, workspace_key=args.workspace, workspace_id=args.workspace
         )
         if args.command == "runtime":
-            # 话题运行时在自己的线程上打开与关闭目录：主线程先打开会占住目录，连接也不能换线程使用。
+            # 话题库在话题线程上打开与关闭：主线程先打开会占住目录，连接也不能换线程使用。
             asyncio.run(runtime(workspace, args))
             return
-        if args.command == "create" and args.init:
-            store = TopicStore.initialize(
-                args.directory, workspace, topic_id=args.topic_id, initial_request=args.request
-            )
-        else:
-            store = TopicStore.open(
-                args.directory, workspace, rebuild_index=args.command == "rebuild"
-            )
+        storage = SingleTopicStorage(
+            args.directory,
+            workspace,
+            create=args.command == "create" and args.init,
+            rebuild_index=args.command == "rebuild",
+        )
+        with closing(TopicStore(storage)) as store:
+            store.open()
+            if args.command == "rebuild":
+                rebuild(storage, store, workspace)
+            else:
+                COMMANDS[args.command](store, workspace, args)
     except (DomainError, ValueError, OSError) as exc:
         _fail(_reason(exc))
-    with store:
-        try:
-            COMMANDS[args.command](store, args)
-        except (DomainError, ValueError, OSError) as exc:
-            _fail(_reason(exc))
 
 
 if __name__ == "__main__":

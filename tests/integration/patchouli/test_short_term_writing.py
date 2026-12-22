@@ -51,8 +51,8 @@ from hivememory.core.errors import (
 from hivememory.core.models import ProgressEntry, ProgressTask
 from hivememory.engines.perception import MemoryPerceptionEngine, TopicWriter
 from hivememory.memory_library.short_term import ShortTermMemoryStore, SQLiteShortTermStorage
-from hivememory.memory_library.topics.store import INDEX_FILE
-from hivememory.memory_library.topics.stores import workspace_directory_name
+from hivememory.memory_library.topics.directory import INDEX_FILE
+from hivememory.memory_library.topics.file_storage import workspace_directory_name
 from hivememory.patchouli.contracts.local_routes import PatchouliLocalRoutes
 from hivememory.patchouli.services.perception import PerceptionFamiliar
 from hivememory.patchouli.services.short_term import ShortTermFamiliar

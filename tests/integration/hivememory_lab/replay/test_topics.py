@@ -1,7 +1,7 @@
 """话题时间线回查工具的集成测试：从命令入口在隔离目录中建立话题、回放交互并按原范围读回。
 
 被测对象：``hivememory_lab.replay.topics`` 的命令与真实的 ``TopicStore``，运行时回放另经线上的话题使魔与
-话题运行时；每条命令各自打开、关闭目录。
+话题运行时；每条命令各自打开、关闭目录，无论成功还是失败都不留下话题线程。
 保护的契约：
 - 空话题跨次打开仍在，初始摘要保留请求；空事件序列的一轮在该行被拒绝，话题仍为空；
 - 回放逐轮输出实际话题、位置与接收时间；命名结果晚于后续交互到达，重复建立仍读到它；
@@ -19,6 +19,7 @@
 from __future__ import annotations
 
 import json
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -37,8 +38,13 @@ def _command(directory: Path, *args: str) -> list[str]:
     return ["--dir", str(directory), "--owner", "u1", "--workspace", "w1", *args]
 
 
+def _assert_no_topic_thread() -> None:
+    assert not [t for t in threading.enumerate() if t.name.startswith("patchouli-topics")]
+
+
 def _run(capsys: pytest.CaptureFixture[str], directory: Path, *args: str) -> list[dict[str, Any]]:
     main(_command(directory, *args))
+    _assert_no_topic_thread()
     return [json.loads(line) for line in capsys.readouterr().out.splitlines()]
 
 
@@ -47,6 +53,7 @@ def _fail(capsys: pytest.CaptureFixture[str], directory: Path, *args: str) -> tu
     with pytest.raises(SystemExit) as exit_info:
         main(_command(directory, *args))
     assert exit_info.value.code == 1
+    _assert_no_topic_thread()
     captured = capsys.readouterr()
     return [json.loads(line) for line in captured.out.splitlines()], captured.err
 
@@ -395,7 +402,7 @@ def test_runtime_does_not_report_a_receipt_it_cannot_look_up(tmp_path, capsys, m
     }
     path = _operations(tmp_path / "ops.jsonl", [receive])
 
-    def unreadable(_store, _interaction_id):
+    def unreadable(_store, _workspace, _interaction_id):
         raise StorageReadError(details={"stage": "read"})
 
     with monkeypatch.context() as broken:

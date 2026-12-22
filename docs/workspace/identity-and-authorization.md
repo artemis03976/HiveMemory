@@ -12,7 +12,8 @@ code_paths:
   - src/hivememory/server/deps.py
   - src/hivememory/system/application/import_bus_service.py
   - src/hivememory/mcp_server/
-  - src/hivememory/memory_library/topics/stores.py
+  - src/hivememory/memory_library/topics/store.py
+  - src/hivememory/memory_library/topics/file_storage.py
   - src/hivememory/memory_library/short_term/store.py
 related_contracts:
   - docs/contracts/subsystem-contracts.md
@@ -23,7 +24,7 @@ related_docs:
   - docs/system/import-bus.md
   - docs/architecture/data-model.md
   - docs/governance/security/identity-and-execution-safety.md
-last_reviewed: 2026-12-18
+last_reviewed: 2026-12-22
 ---
 
 # 身份与授权
@@ -157,7 +158,7 @@ Workspace 资源的最终寻址同时包含 WorkspaceIdentity 和资源 ID。复
 | 资源 | 当前寻址结构 | 主要所有者 |
 |:---|:---|:---|
 | ConversationSession | `WorkspaceIdentity + session_id`，管理入口先做 root 授权 | workspace `ConversationSessionService`（[会话资源](./sessions.md)） |
-| Topic | 公共边界为 `IdentityScope + topic_id`；内部为 `belong_to + topic_id`（话题时间线按 Workspace 分库保存，话题标识全局唯一） | Patchouli 话题系统（`TopicFamiliar` / `TopicStores`） |
+| Topic | 公共边界为 `IdentityScope + topic_id`；内部为 `belong_to + topic_id`（话题时间线按 Workspace 分目录保存，话题标识全局唯一） | Patchouli 话题系统（`TopicFamiliar` / `TopicStore`） |
 | 进展条目 | 内部为 `belong_to + topic_id + entry_number`，每次存取显式给出归属；同一话题标识在不同 Workspace 下各有一份进展 | Patchouli 短期记忆（`ShortTermFamiliar` / `ShortTermMemoryStore`） |
 | Memory | `WorkspaceMemoryKey(workspace_identity, memory_id)` | Patchouli `MidTermMemoryStore` / 长期存储 |
 | Artifact | `WorkspaceArtifactKey(workspace_identity, artifact_id)`；`ArtifactRef` 同时带 WorkspaceIdentity | Patchouli `ArtifactStore` 及其适配器 |
@@ -223,5 +224,5 @@ Interaction codec 为 v9，generation codec 的 `schema_version` 为字符串 `"
 
 - 模型：[`identity.py`](../../src/hivememory/core/models/identity.py)、[`workspace.py`](../../src/hivememory/core/models/workspace.py)、[`core/access.py`](../../src/hivememory/core/access.py)（操作目录、工作 actor、调用来源身份与端口）；
 - 授权：[`workspace/authorization.py`](../../src/hivememory/workspace/authorization.py)；任务进程的 Gateway、Profile、附件与取消的授权：[`workspace/process/`](../../src/hivememory/workspace/process/)；交互提交与确定话题的 root 授权：[`workspace/capability/root/`](../../src/hivememory/workspace/capability/root/)；导入与确定话题的系统认证：[`import_bus_service.py`](../../src/hivememory/system/application/import_bus_service.py)；声明解析与请求的工作 actor：[`server/deps.py`](../../src/hivememory/server/deps.py)；
-- 资源边界：[`topic.py`](../../src/hivememory/core/models/topic.py)、[`memory.py`](../../src/hivememory/core/models/memory.py)、[`artifact.py`](../../src/hivememory/core/models/artifact.py)、[`TopicStores`](../../src/hivememory/memory_library/topics/stores.py)、[`ShortTermMemoryStore`](../../src/hivememory/memory_library/short_term/store.py)、[`ShortTermFamiliar`](../../src/hivememory/patchouli/services/short_term.py)；
+- 资源边界：[`topic.py`](../../src/hivememory/core/models/topic.py)、[`memory.py`](../../src/hivememory/core/models/memory.py)、[`artifact.py`](../../src/hivememory/core/models/artifact.py)、[`TopicStore`](../../src/hivememory/memory_library/topics/store.py) 与[按归属定位目录的 `FileTopicStorage`](../../src/hivememory/memory_library/topics/file_storage.py)、[`ShortTermMemoryStore`](../../src/hivememory/memory_library/short_term/store.py)、[`ShortTermFamiliar`](../../src/hivememory/patchouli/services/short_term.py)；
 - 测试：[`tests/unit/workspace/test_access.py`](../../tests/unit/workspace/test_access.py)、[`tests/unit/architecture/test_access_boundaries.py`](../../tests/unit/architecture/test_access_boundaries.py)、[`test_identity_resolution.py`](../../tests/unit/server/routers/test_identity_resolution.py)、[`test_import_bus.py`](../../tests/unit/server/routers/test_import_bus.py)（导入的声明、准入与 `system` 拒绝）、[`test_import_bus_submission.py`](../../tests/integration/system/test_import_bus_submission.py)（交互的发起者是参与者，目标不是参与者驻留的 Workspace 时被拒）、[`test_chat_run_control_contract.py`](../../tests/unit/workspace/process/test_chat_run_control_contract.py)（注册的两次认证与取消的 root 授权）、[`test_gateway_chat_flow.py`](../../tests/unit/workspace/process/test_gateway_chat_flow.py)（系统阶段以 root scope 执行、预检索经操作入口按执行者授权）、[`test_mcp_memory_access.py`](../../tests/integration/system/test_mcp_memory_access.py)（被拒的写入不确定话题）、[`tests/unit/core/models/test_workspace.py`](../../tests/unit/core/models/test_workspace.py)、[`test_application_access_boundary.py`](../../tests/integration/workspace/test_application_access_boundary.py)、[`test_workspace_access_propagation.py`](../../tests/integration/system/test_workspace_access_propagation.py)、[`test_memory_workspace_isolation.py`](../../tests/integration/patchouli/test_memory_workspace_isolation.py)、[`test_topic_access_chain.py`](../../tests/integration/patchouli/test_topic_access_chain.py)。

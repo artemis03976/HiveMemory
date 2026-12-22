@@ -1,6 +1,6 @@
 """Patchouli 运行时负责装配内部组件，持有局部总线并绑定已装配的能力。
 
-书库只提供 Agent Profile 存储。话题与短期记忆各自管理自己的库，话题命名与进展写作
+书库提供 Agent Profile 存储与话题库，短期记忆自己管理短期库。话题命名与进展写作
 共用一个无状态的写作者。短期运行时按配置启用，短期使魔与感知使魔始终装配。
 
 中期记忆、Artifact 与记忆生成保留各自的构建函数，直接接收所需的 Store。
@@ -9,7 +9,6 @@
 
 from __future__ import annotations
 
-import functools
 import logging
 from datetime import timedelta
 from pathlib import Path
@@ -28,7 +27,6 @@ from hivememory.infrastructure.model_service import ModelLoadState
 from hivememory.memory_library import build_memory_library
 from hivememory.memory_library.models import StorageHealthReport
 from hivememory.memory_library.short_term import SQLiteShortTermStorage
-from hivememory.memory_library.topics import TopicStores
 from hivememory.patchouli.control.memory_generation.saved_work import (
     RestoredWorkReport,
     SavedWorkReport,
@@ -112,6 +110,7 @@ class PatchouliRuntime:
 
         self.memory_library = build_memory_library(
             agent_profiles_dir=Path(patchouli_config.agent_profiles.root_dir),
+            topic_dir=self.topic_dir,
         )
         profiles = self.memory_library.agent_profiles
         if profiles is None:
@@ -122,13 +121,17 @@ class PatchouliRuntime:
         self.topic_writer: TopicWriter | None = self._build_topic_writer()
 
         # 话题系统：话题使魔定义话题的确认、接收、查询与命名，经本地路由提供；话题运行时以一个话题线程执行
-        # 它们的读写，保管运行状态并管理启停。按 Workspace 分库的话题库管理由运行时启动时在话题线程上
-        # 打开，这里不访问目录。
+        # 它们的读写，保管运行状态。两者共用书库中的同一份话题库，它随书库开闭，由 PatchouliSystem 安排在
+        # 话题线程上执行。
+        topic_store = self.memory_library.topics
+        if topic_store is None:
+            raise RuntimeError("Patchouli 已启用话题系统，书库缺少 TopicStore")
         self.topic_runtime = TopicRuntime(
-            functools.partial(TopicStores, self.topic_dir),
+            store=topic_store,
             pool_capacity=self._patchouli_config.perception.max_resident_topics,
         )
         self.topics = TopicFamiliar(
+            store=topic_store,
             runtime=self.topic_runtime,
             topic_writer=self.topic_writer,
             runtime_events=self._runtime_events,

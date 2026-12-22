@@ -1,7 +1,7 @@
 """TopicFamiliar 的单元测试：为一轮确认话题、接收一轮交互、交互归属、按范围查概况与按位置读原文。
 
 被测对象：话题使魔，以真实的话题运行时与临时目录中的话题时间线为协作者；占住话题线程的操作以线程事件
-控制，命名模型以计数替身代替，结果不明的写入在话题库的方法边界注入。命名本身的规则另有测试。
+控制，命名模型以计数替身代替，结果不明的写入在存储端口的方法边界注入。命名本身的规则另有测试。
 保护的契约：
 - 一轮只确认一次归属：再次确认、另给目标、要求新开或省去目标，都沿用第一次的话题；提前确认与写回时才
   首次确认落到同一个话题，只有首次确认算一次访问，写回、重交与查询都不改变话题池；
@@ -11,12 +11,13 @@
   内容不同时报告冲突，保留首次的记录；一轮只写进、也只登记在给出的 Workspace；
 - 还没有话题库时查询按空回答、确认已有话题报告缺失，都不建库；第一次新开随首条建立记录建库，只报告一次
   建立了话题；
-- 确认失败不登记、不改池：目标不存在时报告缺失；建库、建题或追加结果不明之后以同一轮重试，不多建话题、
-  不重复追加；缺少首次确认的目标或交互标识为空时，在任何变更之前拒绝；
+- 确认失败不登记、不改池：目标不存在时报告缺失，读不回话题池时照样失败；建库、建题或追加结果不明之后以同一轮
+  重试，不多建话题、不重复追加；缺少首次确认的目标或交互标识为空时，在任何变更之前拒绝；
 - 调用方在操作写成之前离开，操作照常写完，建题事件与命名照常发出，重发核对为重交；
-- 池内概况只给话题池中的话题，最近访问的在前，含空话题；按标识查概况池外也可查，不存在时为空；
-  全部概况按建立顺序给出，增量从游标接续，两者都带同一次读取的末端；查询与回读都不改变话题池；
-- 范围的参数必须与范围相符：按标识查必须给出标识，标识与起点不能用在别的范围；
+- 池内概况只给话题池中的话题，最近访问的在前，含空话题，池为空时不改给全部话题；按标识查概况依次给出
+  要的话题，池外也可查，不存在的跳过，没有给出标识时为空；全部概况按建立顺序给出，增量从游标接续，两者
+  都带同一次读取的末端；查询与回读都不改变话题池；
+- 范围的参数必须与范围相符：按标识查必须给出标识，标识与起点不能用在别的范围，空的一组标识同样算给出；
 - 回读按段的顺序给出各段整轮原文，计量视图按同样的段给出各轮的位置与首次接收时间；没有段、一段越界
   或话题不存在时整批失败，两种视图相同。
 """
@@ -24,7 +25,6 @@
 from __future__ import annotations
 
 import asyncio
-import functools
 import threading
 
 import pytest
@@ -32,12 +32,20 @@ import pytest_asyncio
 
 from hivememory.components.events.bus import RecordingRuntimeEventSink
 from hivememory.components.events.publisher import RuntimeEventPublisher
-from hivememory.core.errors import ResourceNotFoundError, StorageWriteError, TopicConflictError
-from hivememory.memory_library.topics import TopicStore, TopicStores
+from hivememory.core.errors import (
+    ResourceNotFoundError,
+    StorageReadError,
+    StorageWriteError,
+    TopicConflictError,
+)
+from hivememory.memory_library import MemoryLibrary
+from hivememory.memory_library.topics import FileTopicStorage, TopicStore
+from hivememory.memory_library.topics.directory import INDEX_FILE
 from hivememory.memory_library.topics.records import RecordFile
 from hivememory.patchouli.services.topics import NEW_TOPIC, TopicFamiliar, new_topic_id
 from hivememory.patchouli.topics.runtime import TopicRuntime
 from tests.helpers.sessions import make_interaction
+from tests.helpers.topics import start_topic_runtime, stop_topic_runtime
 from tests.helpers.workspace import make_workspace_identity
 
 _WAIT = 5.0
@@ -56,26 +64,30 @@ class _CountingWriter:
         return "标题", "摘要"
 
 
-def _open(root, *, sink=None, writer=None) -> tuple[TopicRuntime, TopicFamiliar]:
-    events = RuntimeEventPublisher(sink) if sink is not None else None
-    runtime = TopicRuntime(functools.partial(TopicStores, root), pool_capacity=3)
-    return runtime, TopicFamiliar(runtime=runtime, topic_writer=writer, runtime_events=events)
+@pytest.fixture
+def libraries() -> dict[TopicRuntime, MemoryLibrary]:
+    """``start_topics`` 开启过的话题运行时与它的书库，供中途停止其中一个的测试使用。"""
+    return {}
 
 
 @pytest_asyncio.fixture
-async def start_topics(tmp_path):
-    """开启 ``tmp_path / "topics"`` 上的话题运行时与话题使魔，话题池至多三个；测试结束时关闭运行时。"""
-    opened: list[TopicRuntime] = []
+async def start_topics(tmp_path, libraries):
+    """开启 ``tmp_path / "topics"`` 上的话题运行时与话题使魔，话题池至多三个；测试结束时停止并闭馆。"""
 
     async def start(*, sink=None, writer=None) -> tuple[TopicRuntime, TopicFamiliar]:
-        runtime, familiar = _open(tmp_path / "topics", sink=sink, writer=writer)
-        await runtime.start()
-        opened.append(runtime)
+        events = RuntimeEventPublisher(sink) if sink is not None else None
+        store = TopicStore(FileTopicStorage(tmp_path / "topics"))
+        runtime = TopicRuntime(store=store, pool_capacity=3)
+        familiar = TopicFamiliar(
+            store=store, runtime=runtime, topic_writer=writer, runtime_events=events
+        )
+        libraries[runtime] = MemoryLibrary(topics=store)
+        await start_topic_runtime(runtime, libraries[runtime])
         return runtime, familiar
 
     yield start
-    for runtime in opened:
-        await runtime.close()
+    for runtime, library in libraries.items():
+        await stop_topic_runtime(runtime, library)
 
 
 async def _receive(familiar: TopicFamiliar, interaction, target=NEW_TOPIC):
@@ -106,7 +118,7 @@ async def _topics(familiar: TopicFamiliar) -> list[tuple[str, int]]:
 
 async def _summary(familiar: TopicFamiliar, topic_id: str) -> str:
     [overview], _ = await familiar.list_topic_overviews(
-        "by_id", belong_to=_WORKSPACE, topic_id=topic_id
+        "by_ids", belong_to=_WORKSPACE, topic_ids=(topic_id,)
     )
     return overview.topic.topic_summary
 
@@ -129,8 +141,8 @@ def _hold(started: threading.Event, release: threading.Event):
 
 
 def _write_fails_once(monkeypatch, method: str, *, written: bool) -> None:
-    """让话题库的方法第一次调用报告写入失败；``written`` 时记录在报告失败之前已经写成。"""
-    original = getattr(TopicStore, method)
+    """让存储的一个写入方法第一次调用报告写入失败；``written`` 时记录在报告失败之前已经写成。"""
+    original = getattr(FileTopicStorage, method)
     failed: list[bool] = []
 
     def failing_once(self, *args):
@@ -143,7 +155,7 @@ def _write_fails_once(monkeypatch, method: str, *, written: bool) -> None:
             details={"stage": "sync" if written else "append", "record_may_be_written": written}
         )
 
-    monkeypatch.setattr(TopicStore, method, failing_once)
+    monkeypatch.setattr(FileTopicStorage, method, failing_once)
 
 
 # ---- 接收一轮交互 ----
@@ -271,12 +283,12 @@ async def test_only_the_first_confirmation_visits_a_swapped_out_topic(
 
 
 @pytest.mark.asyncio
-async def test_after_reopening_the_timeline_answers_only_for_written_turns(start_topics):
+async def test_after_reopening_the_timeline_answers_only_for_written_turns(start_topics, libraries):
     runtime, familiar = await start_topics()
     a = await _prepare(familiar, "IA")
     await _receive(familiar, make_interaction("written"), a)
     b = await _prepare(familiar, "unwritten")
-    await runtime.close()
+    await stop_topic_runtime(runtime, libraries[runtime])
 
     _, reopened = await start_topics()
 
@@ -313,7 +325,7 @@ async def test_without_a_library_nothing_is_found_and_nothing_is_built(start_top
     assert await _known(familiar, "I") is None
     for selection, arguments in (
         ("pool", {}),
-        ("by_id", {"topic_id": "A"}),
+        ("by_ids", {"topic_ids": ("A",)}),
         ("all", {}),
         ("changed", {}),
     ):
@@ -361,6 +373,31 @@ async def test_a_missing_target_changes_nothing_and_the_turn_can_be_confirmed_ag
 
 
 @pytest.mark.asyncio
+async def test_a_turn_stays_unconfirmed_when_the_pool_cannot_be_read_back(
+    start_topics, libraries, monkeypatch
+):
+    """重启后的第一次访问要先读回话题池：话题库此时读不出，这一轮就没有确认，也没有访问，重试即可。"""
+    runtime, familiar = await start_topics()
+    a = await _prepare(familiar, "IA")
+    b = await _prepare(familiar, "IB")
+    await stop_topic_runtime(runtime, libraries[runtime])
+    _, familiar = await start_topics()
+
+    def unrecoverable(*_args):
+        raise StorageReadError(details={"stage": "recover"})
+
+    with monkeypatch.context() as broken:
+        broken.setattr(FileTopicStorage, "recent_topic_ids", unrecoverable)
+        with pytest.raises(StorageReadError):
+            await _prepare(familiar, "I", a)
+
+    assert await _known(familiar, "I") is None
+    assert await _pool(familiar) == [b, a]
+    assert await _prepare(familiar, "I", a) == a
+    assert await _pool(familiar) == [a, b]
+
+
+@pytest.mark.asyncio
 async def test_a_first_build_that_failed_after_its_record_was_written_is_used_on_the_next_try(
     start_topics, monkeypatch
 ):
@@ -390,7 +427,7 @@ async def test_retrying_an_unclear_creation_creates_one_topic(start_topics, monk
     sink = RecordingRuntimeEventSink()
     _, familiar = await start_topics(sink=sink)
     a, b, c = [await _prepare(familiar, f"other-{n}") for n in range(3)]
-    _write_fails_once(monkeypatch, "create_topic", written=written)
+    _write_fails_once(monkeypatch, "write_topic", written=written)
 
     with pytest.raises(StorageWriteError):
         await _prepare(familiar, "I", NEW_TOPIC, "重跑两组评测")
@@ -413,7 +450,7 @@ async def test_retrying_an_unclear_append_keeps_the_topic_and_appends_once(
     _, familiar = await start_topics()
     a = await _prepare(familiar, "IA")
     b = await _prepare(familiar, "IB")
-    _write_fails_once(monkeypatch, "append", written=written)
+    _write_fails_once(monkeypatch, "write_interaction", written=written)
 
     with pytest.raises(StorageWriteError):
         await _receive(familiar, make_interaction("I"), a)
@@ -460,23 +497,40 @@ async def test_the_pool_selection_lists_pooled_topics_recent_first_with_empty_on
 
 
 @pytest.mark.asyncio
-async def test_a_topic_outside_the_pool_is_read_without_changing_the_pool(start_topics):
+async def test_an_empty_pool_gives_no_topics_although_some_exist(start_topics, libraries, tmp_path):
+    runtime, familiar = await start_topics()
+    topic_id = (await _receive(familiar, make_interaction("I"))).topic_id
+    await stop_topic_runtime(runtime, libraries[runtime])
+    # 近期话题表随索引重建清空，话题仍在原始记录中。
+    [index] = (tmp_path / "topics").rglob(INDEX_FILE)
+    index.unlink()
+    _, reopened = await start_topics()
+
+    assert await reopened.list_topic_overviews("pool", belong_to=_WORKSPACE) == ((), None)
+    assert await _topics(reopened) == [(topic_id, 1)]
+
+
+@pytest.mark.asyncio
+async def test_topics_in_or_outside_the_pool_are_read_without_changing_the_pool(start_topics):
     runtime, familiar = await start_topics()
     swapped = (await _receive(familiar, make_interaction("I1"))).topic_id
     for n in range(3):
         await familiar.prepare_topic(f"other-{n}", NEW_TOPIC, "", _WORKSPACE)
     pool = await _pool(familiar)
+    empty = pool[-1]
 
-    found = await familiar.list_topic_overviews("by_id", belong_to=_WORKSPACE, topic_id=swapped)
-    missing = await familiar.list_topic_overviews("by_id", belong_to=_WORKSPACE, topic_id="gone")
+    found = await familiar.list_topic_overviews(
+        "by_ids", belong_to=_WORKSPACE, topic_ids=(empty, "gone", swapped, empty)
+    )
+    none_wanted = await familiar.list_topic_overviews("by_ids", belong_to=_WORKSPACE, topic_ids=())
     turns = await familiar.read_interactions(((swapped, 1, 1),), belong_to=_WORKSPACE)
     measures = await familiar.read_interactions(
         ((swapped, 1, 1),), belong_to=_WORKSPACE, view="measure"
     )
 
     assert swapped not in pool
-    assert (_ids(found[0]), found[1]) == ([(swapped, 1)], None)
-    assert missing == ((), None)
+    assert (_ids(found[0]), found[1]) == ([(empty, 0), (swapped, 1), (empty, 0)], None)
+    assert none_wanted == ((), None)
     assert [turn.interaction.interaction_id for turn in turns] == ["I1"]
     assert [measure.position for measure in measures] == [1]
     assert await _pool(familiar) == pool
@@ -507,11 +561,11 @@ async def test_all_topics_come_with_the_end_and_changes_continue_from_it(start_t
 @pytest.mark.parametrize(
     ("selection", "arguments"),
     [
-        ("by_id", {}),
-        ("pool", {"topic_id": "A"}),
+        ("by_ids", {}),
+        ("pool", {"topic_ids": ()}),
         ("all", {"after_interaction_id": "I1"}),
     ],
-    ids=["by-id-without-id", "id-with-pool", "start-with-all"],
+    ids=["by-ids-without-ids", "ids-with-pool", "start-with-all"],
 )
 @pytest.mark.asyncio
 async def test_arguments_that_do_not_belong_to_the_selection_are_rejected(

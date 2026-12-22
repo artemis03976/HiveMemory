@@ -55,7 +55,7 @@ last_reviewed: 2026-12-22
 
 访问登记不在 `HiveMemoryConfig` 中，见下文“访问登记文件”。System 只直接拥有顶层设施、接入登记和 Import Bus 配置；Gateway 的 workflow timeout、Patchouli 的 retrieval 和 Alice 的 MTP 权限仍由各自所有者解释。当前没有用于创建、切换或复制 Workspace 的配置项；默认 `main_workspace` 由入口按用户身份解析，Workspace 资源边界和 AssetStore 生命周期见 [Workspace](../workspace/README.md)。
 
-[开发线上的 Patchouli](../patchouli/README.md#43-开发线上装配的能力) 由书库提供 Profile，话题系统和按配置启用的短期记忆分别管理自己的库。下表列出实际参与运行的 `patchouli` 设置。
+[开发线上的 Patchouli](../patchouli/README.md#43-开发线上装配的能力) 由书库提供 Profile 与话题库，按配置启用的短期记忆自己管理短期库。下表列出实际参与运行的 `patchouli` 设置。
 
 | 用途 | 配置 |
 | :--- | :--- |
@@ -105,7 +105,7 @@ last_reviewed: 2026-12-22
 
 `patchouli.shutdown` 为生成队列保留了待执行工作文件 `pending_work_file`（默认 `.hivememory/pending_generation.json`）和任务历史文件 `task_history_file`（默认 `.hivememory/memory_tasks.json`）。任务历史保留期 `task_history_retention_days` 默认 7 天，至少 1 天，最多保留最近 100 条（[记忆生成](../patchouli/generation.md#6-后台任务与终态)）。开发线不启动生成队列，启停时不会读写这两个文件。
 
-话题时间线在 `patchouli.perception.topic_dir`（默认 `.hivememory/topics`）：每个 Workspace 一个子目录，原文只追加、随时落盘，索引可以重建（[MemoryLibrary](../patchouli/memory-library.md#16-话题时间线独立保存的交互原文)第 1.6 节）。话题运行时在自己的线程上按 Workspace 开库。
+话题时间线在 `patchouli.perception.topic_dir`（默认 `.hivememory/topics`）：每个 Workspace 一个子目录，原文只追加、随时落盘，索引可以重建（[MemoryLibrary](../patchouli/memory-library.md#16-话题时间线独立保存的交互原文)第 1.6 节）。运行时把这个目录交给[书库](../patchouli/memory-library.md#3-书库怎样装配与开闭)，各 Workspace 的子目录第一次用到时才打开。
 
 短期运行时根据 `patchouli.short_term` 独立开闭短期库。`enabled`（默认 `false`）决定是否装配短期运行时与短期库，`db_path`（默认 `.hivememory/short_term.db`，相对工作目录即数据根）是短期库的 SQLite 文件，随仓库发布的配置写出了这两项。停用时不创建、打开或清理库文件，写进展以 `short_term_disabled` 拒绝；两项都不在立即生效的字段中，保存后重启生效，改路径只选择下次打开的库，不搬迁数据。短期库连同 `-wal`、`-shm` 伴生文件保存写成时的进展判断，不能从原文重建，应单独备份；启动时打不开只让写进展以存储不可用拒绝，实例与话题照常运行（[短期记忆](../architecture/short-term-memory.md#7-保存与重启)第 7 节）。
 

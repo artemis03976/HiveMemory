@@ -1,10 +1,10 @@
-"""话题测试的装配与辅助：可控时钟，按生产的局部路由表装配话题运行时、话题使魔与短期记忆的
+"""话题测试的装配与辅助：可控时钟，按生产的次序启停话题运行时与书库的 ``start_topic_runtime`` 与
+``stop_topic_runtime``，按生产的局部路由表装配话题运行时、话题使魔与短期记忆的
 ``open_topic_services``（它交出经本地总线调用它们的应用服务），等短期记忆写成到某一轮的
 ``wait_for_progress``，构造一次话题读取结果的 ``make_topic_reading``，以及话题池列表一项的
 ``make_topic_list_item``。"""
 
 import asyncio
-import functools
 import time
 from collections.abc import AsyncIterator, Callable, Sequence
 from contextlib import asynccontextmanager
@@ -26,8 +26,9 @@ from hivememory.core.models import (
     TopicTurnExcerpt,
     WorkspaceIdentity,
 )
+from hivememory.memory_library import MemoryLibrary
 from hivememory.memory_library.short_term import ShortTermMemoryStore
-from hivememory.memory_library.topics import TopicStores
+from hivememory.memory_library.topics import FileTopicStorage, TopicStore
 from hivememory.patchouli.application import InteractionSubmissionService, TopicManagementService
 from hivememory.patchouli.runtime.bus import PatchouliBus
 from hivememory.patchouli.runtime.route_bindings import build_patchouli_route_bindings
@@ -50,10 +51,28 @@ class FakeClock:
         self.now += seconds
 
 
+async def start_topic_runtime(runtime: TopicRuntime, library: MemoryLibrary) -> None:
+    """开启话题线程，在线程上开馆，再开始接受操作。"""
+    runtime.start()
+    await library.open(on_topic_thread=runtime.execute_on_thread)
+    runtime.accept_operations()
+
+
+async def stop_topic_runtime(runtime: TopicRuntime, library: MemoryLibrary) -> None:
+    """收尾，在话题线程上闭馆，再退出线程；可以重复调用。"""
+    await runtime.drain()
+    await library.close(on_topic_thread=runtime.execute_on_thread)
+    runtime.close()
+
+
 @dataclass(frozen=True)
 class OpenTopicServices:
-    """经真实本地总线连到话题使魔的两个应用服务，及其背后的话题运行时与短期使魔。"""
+    """经真实本地总线连到话题使魔的两个应用服务，及其背后的话题库、话题运行时与短期使魔。
 
+    ``store`` 只能在话题线程上使用，经 ``runtime.run`` 访问。
+    """
+
+    store: TopicStore
     runtime: TopicRuntime
     familiar: TopicFamiliar
     bus: PatchouliBus
@@ -80,15 +99,15 @@ async def open_topic_services(
     都可以不给，缺少时由使魔按原因拒绝；像 Patchouli 系统一样在短期能加工时启动消费者。短期运行时的开库
     与关闭由调用方负责，挂载前应已开库，关闭时消费者随之结束。命名用 ``topic_writer``，与
     短期写作分开给出，只测写作的测试因此不必应付命名的模型调用。``clock`` 给出各轮的首次接收时间。退出时
-    同 Patchouli 停止，关闭话题运行时。
+    同 Patchouli 停止，收尾话题运行时并闭馆。
     """
+    store = TopicStore(FileTopicStorage(root), clock=clock)
+    library = MemoryLibrary(topics=store)
     runtime = TopicRuntime(
-        functools.partial(TopicStores, root, clock=clock),
-        pool_capacity=pool_capacity,
-        operation_limit=operation_limit,
+        store=store, pool_capacity=pool_capacity, operation_limit=operation_limit
     )
     familiar = TopicFamiliar(
-        runtime=runtime, topic_writer=topic_writer, runtime_events=runtime_events
+        store=store, runtime=runtime, topic_writer=topic_writer, runtime_events=runtime_events
     )
     bus = PatchouliBus()
     short_term = ShortTermFamiliar(
@@ -106,9 +125,10 @@ async def open_topic_services(
         short_term_runtime.serve(short_term.write_progress_entry)
     for route, handler in build_patchouli_route_bindings(assembled, Mock()):
         bus.register(route, handler)
-    await runtime.start()
+    await start_topic_runtime(runtime, library)
     try:
         yield OpenTopicServices(
+            store=store,
             runtime=runtime,
             familiar=familiar,
             bus=bus,
@@ -117,7 +137,7 @@ async def open_topic_services(
             short_term=short_term,
         )
     finally:
-        await runtime.close()
+        await stop_topic_runtime(runtime, library)
 
 
 async def wait_for_progress(
@@ -184,6 +204,8 @@ __all__ = [
     "OpenTopicServices",
     "make_topic_reading",
     "open_topic_services",
+    "start_topic_runtime",
+    "stop_topic_runtime",
     "wait_for_progress",
 ]
 

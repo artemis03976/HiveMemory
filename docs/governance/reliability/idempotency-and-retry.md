@@ -17,7 +17,7 @@ related_docs:
   - docs/workspace/README.md
   - docs/contracts/subsystem-contracts.md
   - docs/patchouli/artifacts.md
-last_reviewed: 2026-12-16
+last_reviewed: 2026-12-22
 ---
 
 # 跨子系统幂等性与重试治理
@@ -83,7 +83,7 @@ at-least-once delivery
 
 幂等 key 需要根据业务包含 user、team、workspace、topic、memory、ordering key 或 source scope。这里的作用域由业务操作定义：操作 scope 只到公开资源边界，后台 payload 独立保存归属与发起者；共享 Work Queue、registry 和 cache 不因携带这些字段就自动按 Workspace 分区。一个全局短字符串可能把两个用户的合法操作错误合并；把随机 task id 当作幂等 key 又无法识别重试。
 
-同一交互的幂等只由话题时间线负责：时间线以 `interaction_id` 定位，原样重交返回首次写成的归属、位置与首次接收时间，不再追加；任一字段不同时报告冲突，保留首次记录；话题路由建议与观测来源不是交互的一部分，不参与比较。写入结果不明时，调用方不能断定没有写入；下一次读写之前由 Store 按原文恢复索引再核对，所以以原标识重交不会写出第二份（[话题时间线](../../patchouli/memory-library.md#16-话题时间线独立保存的交互原文)）。提交方不另存提交进度，Patchouli 也不自动重试。代码与回归见[话题时间线](../../../src/hivememory/memory_library/topics/store.py)、[时间线测试](../../../tests/integration/memory_library/topics/test_store.py)与[并发重交测试](../../../tests/integration/patchouli/test_workspace_interaction_retry.py)。Memory Generation codec 的 `schema_version` 为字符串 `"1.1"`；旧 codec 不注册，旧版本解码显式拒绝。当前 Store 只有 `InMemoryWorkStore`，重启后无旧队列 payload，故此轮不提供旧载荷读升级；这不扩大跨重启恢复承诺。
+同一交互的幂等只由话题时间线负责：时间线以 `interaction_id` 定位，原样重交返回首次写成的归属、位置与首次接收时间，不再追加；任一字段不同时报告冲突，保留首次记录；话题路由建议与观测来源不是交互的一部分，不参与比较。写入结果不明时，调用方不能断定没有写入；话题库在下一次读写之前先按原文恢复索引再核对，所以以原标识重交不会写出第二份（[话题时间线](../../patchouli/memory-library.md#16-话题时间线独立保存的交互原文)）。提交方不另存提交进度，Patchouli 也不自动重试。代码与回归见[重交的核对](../../../src/hivememory/memory_library/topics/store.py)、[写入与恢复](../../../src/hivememory/memory_library/topics/directory.py)、[时间线测试](../../../tests/integration/memory_library/topics/test_store.py)与[并发重交测试](../../../tests/integration/patchouli/test_workspace_interaction_retry.py)。Memory Generation codec 的 `schema_version` 为字符串 `"1.1"`；旧 codec 不注册，旧版本解码显式拒绝。当前 Store 只有 `InMemoryWorkStore`，重启后无旧队列 payload，故此轮不提供旧载荷读升级；这不扩大跨重启恢复承诺。
 
 ## 3. 初步幂等键目录
 

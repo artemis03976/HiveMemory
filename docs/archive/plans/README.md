@@ -14,6 +14,7 @@ last_reviewed: 2026-12-22
 
 ## v0.8.2 之后（版本未定）
 
+- 话题库的统一装配与生命周期交接，2026-12-22。实施提交 `903bab37`、`2d831a09`、`584f88ed`，删除前最后一版在 `584f88ed`。见 [MemoryLibrary 与存储层](../../patchouli/memory-library.md#3-书库怎样装配与开闭)和 [Patchouli](../../patchouli/README.md#34-话题时间线上的交互归属与话题池)。
 - MemoryLibrary 的按需装配与 Profile 接入，2026-12-22。实施提交 `1c42c0d7`、`11d84e47`、`7d8d3501`，删除前最后一版在 `7ad2cd17`。见 [MemoryLibrary 与存储层](../../patchouli/memory-library.md#3-书库怎样装配与开闭)和 [Patchouli](../../patchouli/README.md#43-开发线上装配的能力)。
 - 话题系统的业务执行与运行状态分离：话题使魔定义确认、接收、查询与命名的完整操作，话题运行时保管待写回登记与话题池、在话题线程上依次执行并负责收尾与启停；Lab 的运行时回放与线上经过同一套使魔与运行时，只有打开话题库的方法不同：2026-12-22，PR #298（合入 `dev/memory-redesign`）；删除前最后一版在提交 `e453f189`；[Patchouli](../../patchouli/README.md#34-话题时间线上的交互归属与话题池)、[回查话题时间线](../../help/topic-timeline-replay.md#3-运行时回放)
 - TopicSnapshot 的解构与消费者适配：话题池列表改为按需组装的列表项，每个话题只读末轮与末条进展，带进展条数与末条正文；单个话题的详情按编号列出全部进展与还没有整理的轮次；Gateway、管理页与 Lab 历史导出一并迁移：2026-12-21，PR #297（合入 `dev/memory-redesign`）；删除前最后一版在提交 `fc551aec`；[Patchouli](../../patchouli/README.md#35-读取话题概况增量与按位置回读)、[管理页](../../frontend/management-views.md#12-短期话题池)。

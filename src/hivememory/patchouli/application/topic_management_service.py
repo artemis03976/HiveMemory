@@ -132,9 +132,9 @@ class TopicManagementService:
         workspace = require_identity_scope(identity_scope).workspace_identity
         found, _ = await self._bus.request(
             PatchouliLocalRoutes.TOPIC_LIST_OVERVIEWS,
-            "by_id",
+            "by_ids",
             belong_to=workspace,
-            topic_id=topic_id,
+            topic_ids=(topic_id,),
         )
         if not found or found[0].topic.workspace_identity != workspace:
             raise ResourceNotFoundError(details={"resource": "topic", "topic_id": topic_id})
@@ -173,9 +173,9 @@ class TopicManagementService:
         workspace = require_identity_scope(identity_scope).workspace_identity
         found, _ = await self._bus.request(
             PatchouliLocalRoutes.TOPIC_LIST_OVERVIEWS,
-            "by_id",
+            "by_ids",
             belong_to=workspace,
-            topic_id=topic_id,
+            topic_ids=(topic_id,),
         )
         if not found or found[0].topic.workspace_identity != workspace:
             # 控制面同样隐藏越域资源，不能把下游异常结果升级为可见性泄漏。
@@ -203,9 +203,9 @@ class TopicManagementService:
         workspace = require_identity_scope(identity_scope).workspace_identity
         found, _ = await self._bus.request(
             PatchouliLocalRoutes.TOPIC_LIST_OVERVIEWS,
-            "by_id",
+            "by_ids",
             belong_to=workspace,
-            topic_id=target.topic_id,
+            topic_ids=(target.topic_id,),
         )
         if not found or found[0].topic.workspace_identity != workspace:
             return None

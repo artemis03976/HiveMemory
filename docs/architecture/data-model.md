@@ -21,7 +21,7 @@ related_docs:
   - docs/architecture/boundaries.md
 related_inventories:
   - docs/governance/baselines/data-model-phase-i-inventory.md
-last_reviewed: 2026-12-21
+last_reviewed: 2026-12-22
 ---
 
 # 数据模型与可变性边界
@@ -89,7 +89,7 @@ Memory type 是系统对“这份资产应如何被使用”的结构化提示�
 
 ### 4.1 Workspace 坐标与资源键
 
-Topic 以全局唯一的 `topic_id` 标识；公共 route 通过 `IdentityScope + topic_id` 访问，Patchouli 内部（话题使魔、话题线程与时间线 Store）使用 `belong_to: WorkspaceIdentity + topic_id`。每个 Workspace 的话题时间线在自己的目录中，Store 打开时以首条建立记录核对完整的 Workspace 归属，只访问这个 Workspace 的话题。
+Topic 以全局唯一的 `topic_id` 标识；公共 route 通过 `IdentityScope + topic_id` 访问，Patchouli 内部（话题使魔、话题运行时与话题库）使用 `belong_to: WorkspaceIdentity + topic_id`。一份话题库服务全部 Workspace，每次操作都给出归属，只访问这个 Workspace 的话题；每个 Workspace 的时间线保存在自己的目录中，打开目录时以首条建立记录核对完整的归属。
 
 `IdentityScope` 只表达一次操作中的 actor 和 Workspace 事实，不把请求、任务或 trace 状态塞入公共身份模型。Topic、Memory、Artifact 和 WorkspaceAsset 的资源访问在相应领域边界组合 WorkspaceIdentity 与资源 ID；其中 `topic_id` 仍按全局唯一身份生成和校验，Workspace 归属由底层存储边界校验。物理复合键本身不复制实体，也不改变由 Patchouli 或 System Store 负责的生命周期。
 

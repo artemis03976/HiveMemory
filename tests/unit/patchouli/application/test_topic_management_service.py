@@ -100,9 +100,9 @@ class _TopicBus:
                 raise progress
             return progress if first_entry is None else progress[first_entry:]
         if route == PatchouliLocalRoutes.TOPIC_LIST_OVERVIEWS:
-            if args[0] == "by_id":
-                found = [o for o in self._overviews if o.topic.topic_id == kwargs["topic_id"]]
-                return tuple(found), None
+            if args[0] == "by_ids":
+                known = {o.topic.topic_id: o for o in self._overviews}
+                return tuple(known[i] for i in kwargs["topic_ids"] if i in known), None
             return self._overviews, None
         if route == PatchouliLocalRoutes.TOPIC_READ_INTERACTIONS:
             (ranges,) = args

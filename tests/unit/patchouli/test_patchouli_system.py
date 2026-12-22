@@ -17,11 +17,16 @@
 - 有模型时话题照常命名，与短期记忆是否启用、折叠摘要按规则还是用模型写都无关；
 - 短期库打不开时系统照常启动并记下启动错误，写作以存储不可用拒绝，库文件保持原样，话题照常接收与
   回读；恢复原库并重启后，重交的一轮核对为已收下，显式写作补齐缺口；短期能加工时中期存储仍不可用；
+- 启动在开馆途中被取消：等线程上的开馆结束才退出，传出的是取消，已经占用的话题目录释放、可以立即重新
+  打开，短期库没有创建；
+- 停止时话题线程上还有写到一半的一轮、名额已经用尽、它的调用方也已离开：停止等它写完再闭馆，重启后核对为
+  已收下；
 - 启动在短期库建立连接时被取消（取消一次、两次，或放行后开库失败）：启动等开库真正结束才退出，传出的
   是取消；已经建立的连接随收尾关闭，话题线程已关闭，没有挂载路由；
 - 挂载公共入口到一半失败：传出原来的错误，已挂载的局部路由、事件转发与公共路由都已撤销，其他组件的
   注册保留，短期库与话题线程都已关闭，再次停止可以安全返回；收尾中某一步失败时其余步骤照常执行，
-  传出的仍是最初的启动错误；正常停止时报告首个错误。卸载入口后才闭馆。
+  传出的仍是最初的启动错误；正常停止时报告首个错误，闭馆失败也照样退出话题线程。话题停止接受、卸载入口
+  之后才闭馆。
 """
 
 import asyncio
@@ -43,6 +48,7 @@ from hivememory.i18n import get_topic_naming_prompt_text
 from hivememory.patchouli.contracts import PatchouliRoutes
 from hivememory.patchouli.contracts.local_routes import PatchouliLocalRoutes
 from hivememory.patchouli.system import PatchouliSystem
+from hivememory.patchouli.topics.runtime import DEFAULT_OPERATION_LIMIT
 from tests.helpers.llm import DEFAULT_LLM_PARAMS, CallbackLLMService
 from tests.helpers.sessions import make_interaction
 from tests.helpers.topics import wait_for_progress
@@ -182,16 +188,18 @@ async def test_restart_preserves_edited_profile_and_does_not_append_the_same_tur
 def _observe_library_close(
     system: PatchouliSystem, bus: GlobalSystemBus, monkeypatch
 ) -> asyncio.Event:
-    """文件式 Profile 没有连接可供检查，在真实闭馆时核对两级入口都已撤下。"""
+    """在真实闭馆时核对：两级入口都已撤下，话题已经停止接受。"""
     other_routes = set(bus.list_routes())
     library = system.runtime.memory_library
     close = library.close
     closed = asyncio.Event()
 
-    async def close_after_unmount() -> None:
+    async def close_after_unmount(*, on_topic_thread) -> None:
         assert set(bus.list_routes()) == other_routes
         assert not system.runtime.local_routes_registered
-        await close()
+        with pytest.raises(ResourceUnavailableError):
+            await system.runtime.topics.list_workspaces()
+        await close(on_topic_thread=on_topic_thread)
         closed.set()
 
     monkeypatch.setattr(library, "close", close_after_unmount)
@@ -235,7 +243,7 @@ async def test_library_open_failure_stops_before_topics_and_still_closes(tmp_pat
     closed = _observe_library_close(system, bus, monkeypatch)
     failure = OSError("library open failed")
 
-    async def fail_open() -> None:
+    async def fail_open(*, on_topic_thread) -> None:
         with pytest.raises(ResourceUnavailableError):
             await system.runtime.topics.list_workspaces()
         raise failure
@@ -466,15 +474,108 @@ async def test_unopenable_short_term_store_leaves_topics_working_until_it_is_res
 
 
 async def _assert_shut_down(system: PatchouliSystem) -> None:
-    """话题线程已关闭，局部路由都已卸下，短期库（装配了的话）不再可读。"""
+    """话题停止接受、话题线程已退出，局部路由都已卸下，短期库（装配了的话）不再可读。"""
     with pytest.raises(ResourceUnavailableError) as topics:
         await system.runtime.topics.list_workspaces()
     assert topics.value.details["reason"] == "shutting_down"
+    assert not [t for t in threading.enumerate() if t.name.startswith("patchouli-topics")]
     assert not set(PatchouliLocalRoutes.ALL) & set(system.runtime.list_local_routes())
     if system.runtime.short_term_runtime is not None:
         with pytest.raises(RuntimeError, match="尚未打开或已经关闭"):
             await system.runtime.short_term_runtime.store.list_entries(_WORKSPACE, "A")
     await system.stop()
+
+
+@pytest.mark.asyncio
+async def test_a_start_cancelled_while_opening_the_library_releases_the_topic_directory(
+    tmp_path, monkeypatch
+):
+    database = tmp_path / "short_term.db"
+    bus = GlobalSystemBus()
+    system = _system(tmp_path, bus)
+    await system.start()
+    topic_id = (await _submit(bus, "I1")).topic_id
+    await system.stop()
+
+    system = _system(tmp_path, bus, short_term={"enabled": True, "db_path": str(database)})
+    store = system.runtime.memory_library.topics
+    assert store is not None
+    opening, release = threading.Event(), threading.Event()
+    open_store = store.open
+
+    def open_slowly() -> None:
+        opening.set()
+        assert release.wait(5)
+        open_store()
+        # 读一次，占住这个 Workspace 的目录。
+        assert store.get_topics(_WORKSPACE, (topic_id,)) != ()
+
+    monkeypatch.setattr(store, "open", open_slowly)
+    starting = asyncio.create_task(system.start())
+    assert await asyncio.to_thread(opening.wait, 5)
+    starting.cancel()
+    await asyncio.sleep(0)
+    assert not starting.done()
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await starting
+
+    assert not database.exists()
+    await _assert_shut_down(system)
+    system = _system(tmp_path, bus)
+    await system.start()
+    try:
+        assert (await _submit(bus, "I1", target=topic_id)).appended is False
+    finally:
+        await system.stop()
+
+
+@pytest.mark.asyncio
+async def test_stopping_at_full_capacity_writes_the_turn_whose_caller_has_left(
+    tmp_path, monkeypatch
+):
+    bus = GlobalSystemBus()
+    system = _system(tmp_path, bus)
+    await system.start()
+    store = system.runtime.memory_library.topics
+    assert store is not None
+    appending, release = threading.Event(), threading.Event()
+    append = store.append
+
+    def append_slowly(*args):
+        appending.set()
+        assert release.wait(5)
+        return append(*args)
+
+    monkeypatch.setattr(store, "append", append_slowly)
+    caller = asyncio.create_task(_submit(bus, "I1"))
+    assert await asyncio.to_thread(appending.wait, 5)
+    queries = [
+        asyncio.create_task(system.runtime.topics.list_workspaces())
+        for _ in range(DEFAULT_OPERATION_LIMIT - 1)
+    ]
+    await asyncio.sleep(0)
+    with pytest.raises(ResourceUnavailableError) as full:
+        await system.runtime.topics.list_workspaces()
+    caller.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await caller
+
+    stopping = asyncio.create_task(system.stop())
+    await asyncio.sleep(0)
+    release.set()
+    await stopping
+
+    assert full.value.details["reason"] == "capacity_rejected"
+    assert await asyncio.gather(*queries) == [(_WORKSPACE,)] * len(queries)
+    await _assert_shut_down(system)
+    system = _system(tmp_path, bus)
+    await system.start()
+    try:
+        resent = await _submit(bus, "I1")
+    finally:
+        await system.stop()
+    assert (resent.appended, resent.new_topic) == (False, False)
 
 
 class _GatedOpen:
@@ -611,24 +712,25 @@ async def test_stop_reports_the_first_failure_even_when_library_close_also_fails
     bus = GlobalSystemBus()
     system = _system(tmp_path, bus, llm=_model(), short_term={"enabled": True})
     await system.start()
-    short_term = system.runtime.short_term_runtime
-    close_short_term = short_term.close
+    short_term, store = system.runtime.short_term_runtime, system.runtime.memory_library.topics
+    close_short_term, close_store = short_term.close, store.close
 
     async def close_then_fail() -> None:
         await close_short_term()
         raise OSError("close failed")
 
-    async def fail_library_close() -> None:
+    def close_store_then_fail() -> None:
+        close_store()
         raise RuntimeError("library close failed")
 
     monkeypatch.setattr(short_term, "close", close_then_fail)
-    monkeypatch.setattr(system.runtime.memory_library, "close", fail_library_close)
+    monkeypatch.setattr(store, "close", close_store_then_fail)
 
     with pytest.raises(OSError, match="close failed"):
         await system.stop()
 
     assert "step=memory_library" in caplog.text
     assert not bus.list_routes()
-    with pytest.raises(ResourceUnavailableError):
-        await system.runtime.topics.list_workspaces()
-    assert not set(PatchouliLocalRoutes.ALL) & set(system.runtime.list_local_routes())
+    # 之后再次停止时不再注入关闭失败。
+    monkeypatch.setattr(short_term, "close", close_short_term)
+    await _assert_shut_down(system)

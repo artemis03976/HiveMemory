@@ -38,7 +38,9 @@ last_reviewed: 2026-12-22
 
 ### 近期工作
 
-**[书库](./patchouli/memory-library.md#3-书库怎样装配与开闭)已为 Profile 管理与解析提供同一份存储。** 话题与短期库仍由各自的运行时开闭，中期记忆保持隔离。若继续验证[最小架构](./ideas/patchouli-minimal-architecture.md#23-谁选择存储介质谁管理存储资源)（Candidate），可以先检验读写尚未完成时怎样协调业务收尾与关库，保证重启后重交同一轮不会重复追加原文。
+**话题库已由书库统一装配与开闭。** 话题使魔与话题运行时共用一份话题库，每次操作只给出 Workspace 归属，按目录存放的做法收进文件存储。话题运行时提供执行线程并收尾在途工作，书库在这条线程上打开与关闭话题库。调用方在追加途中离开，随后关停并重启，重交同一轮保留首次归属与位置，原文只有一份（[MemoryLibrary](./patchouli/memory-library.md#3-书库怎样装配与开闭)、[Patchouli](./patchouli/README.md#34-话题时间线上的交互归属与话题池)）。
+
+**下一步还没有选定。** 按[最小架构](./ideas/patchouli-minimal-architecture.md#23-谁选择存储介质谁管理存储资源)，后续候选（Candidate）先看短期库能否在写作消费者退出后交给书库关闭，再评估中期记录库独立装配需要哪些依赖。两项都还没有计划，短期仍按现有配置工作，中期保持隔离。
 
 [用 Lab 离线迁移旧中期记忆](./plans/lab-legacy-mid-term-migration.md)单独保留为草稿。需要恢复旧 Qdrant 和冷归档中的完整记忆时再推进，正常开馆与 Profile 接入无须等待迁移工具。
 

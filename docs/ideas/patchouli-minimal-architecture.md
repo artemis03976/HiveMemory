@@ -49,7 +49,7 @@ last_reviewed: 2026-12-22
 
 ### 2.1 空书库也能开馆
 
-[书库的装配与开闭](../patchouli/memory-library.md#3-书库怎样装配与开闭)说明空书库和文件式 Profile 怎样独立工作。话题和短期库各自有线程或队列需要收尾。下面的候选设计要检验，把存储交给书库之后，业务运行时能否只处理执行顺序与在途工作。
+[书库的装配与开闭](../patchouli/memory-library.md#3-书库怎样装配与开闭)说明空书库、文件式 Profile 和话题库怎样工作。话题库已由书库开闭，话题运行时只处理执行顺序与在途工作。短期库仍由短期运行时开闭，它的写作队列同样需要收尾。下面的候选设计要检验，其余存储能否沿用这样的分工。
 
 候选的最小系统只保留 `PatchouliSystem`、`PatchouliRuntime` 和一份 `MemoryLibrary`。即使没有业务组件、没有任何 Store，系统也能启动和停止，书库也能正常开馆和闭馆，无须创建目录、打开数据库或连接外部服务。
 
@@ -69,7 +69,7 @@ last_reviewed: 2026-12-22
 
 **装配时由书库的装配函数选择具体实现，运行时由 MemoryLibrary 管理 Store，由 Store 管理自己持有的 Storage。** Store 定义持久化的语义，Storage 实现具体介质上的读写。两者通过存储端口连接，Store 无须读取配置来选择后端。
 
-以短期库为例。[当前装配](../../src/hivememory/patchouli/runtime/core.py)把具体存储交给[短期运行时](../../src/hivememory/patchouli/short_term/runtime.py)构造 Store。按上述分工，这一步应收回书库的 [`build_memory_library()`](../../src/hivememory/memory_library/library.py)。它根据传入的路径构造 [`SQLiteShortTermStorage`](../../src/hivememory/memory_library/short_term/sqlite_storage.py)，经 [`ShortTermStoragePort`](../../src/hivememory/memory_library/short_term/store.py) 注入 `ShortTermMemoryStore`，再把这个 Store 交给书库。
+话题库已经这样装配，由 [`FileTopicStorage`](../../src/hivememory/memory_library/topics/file_storage.py) 实现话题库的存储端口。短期库还没有。[当前装配](../../src/hivememory/patchouli/runtime/core.py)把具体存储交给[短期运行时](../../src/hivememory/patchouli/short_term/runtime.py)构造 Store。按上述分工，这一步应收回书库的 [`build_memory_library()`](../../src/hivememory/memory_library/library.py)。它根据传入的路径构造 [`SQLiteShortTermStorage`](../../src/hivememory/memory_library/short_term/sqlite_storage.py)，经 [`ShortTermStoragePort`](../../src/hivememory/memory_library/short_term/store.py) 注入 `ShortTermMemoryStore`，再把这个 Store 交给书库。
 
 ```text
 MemoryLibrary
@@ -112,21 +112,21 @@ ShortTermFamiliar
 
 ### 4.1 使魔看到一份逻辑话题库
 
-建立话题时，[话题使魔](../../src/hivememory/patchouli/services/topics.py)还要区分两条路径。Workspace 没有物理库时经 [`TopicStores`](../../src/hivememory/memory_library/topics/stores.py) 建库并写下第一个话题，已有库时经 [`TopicStore`](../../src/hivememory/memory_library/topics/store.py) 建题。这样就连首次确认交互归属的代码也要理解目录组织。
+[话题使魔](../../src/hivememory/patchouli/services/topics.py)给出 Workspace 归属和话题信息，决定何时建题，并获知这次是否新建。它不必先判断这个 Workspace 有没有目录，也不必理解首次建库与之后建题的差别。
 
-在业务侧，一份逻辑话题库就能表达两种情况。使魔给出 Workspace 归属和话题信息，决定何时建题，并获知这次是否新建。书库装配时选定具体存储实现，由它负责定位文件、首次建库与复用已打开的连接。只读一个从未建题的 Workspace 不应留下新库。即使改变物理分库方式，也应保留交互唯一性、顺序与范围读取的含义。话题需要怎样的存储端口，留待梳理这些操作时确定。
+[现在的话题库](../patchouli/memory-library.md#16-话题时间线独立保存的交互原文)就是这样一份逻辑库。[`TopicStore`](../../src/hivememory/memory_library/topics/store.py) 保证交互唯一性、顺序与范围读取的含义，定位文件、首次建库与复用已打开的连接都留在装配时选定的存储实现中。只读一个从未建题的 Workspace 不留下新库。以后改变物理分库方式，这些含义也应保留。
 
 运行时也可以是库的使用方。话题使魔用这份库核对归属、追加交互，话题运行时用同一份库恢复和保存近期话题顺序。访问是否刷新话题池由使魔决定，哪些成员换出由运行时决定，两者都无需取得单个 Workspace 的物理库。
 
 ### 4.2 一次确认或接收在同一条线程上完成
 
-若把查归属、建题、刷新池和追加拆成多次异步请求，中途就可能有另一次确认进入。把整套业务都移入 Runtime，又会让使魔只剩转发。话题系统现在按下面的分工运行（[Patchouli](../patchouli/README.md#34-话题时间线上的交互归属与话题池)第 3.4 节），库的开闭仍在话题运行时手中。
+若把查归属、建题、刷新池和追加拆成多次异步请求，中途就可能有另一次确认进入。把整套业务都移入 Runtime，又会让使魔只剩转发。话题系统现在按下面的分工运行（[Patchouli](../patchouli/README.md#34-话题时间线上的交互归属与话题池)第 3.4 节）。
 
 1. 话题使魔定义一次同步的确认或接收操作。运行时负责接纳它，在话题线程上一次执行到底。只有在线程内才访问对应 Workspace 的运行状态和库。
 2. 使魔先查待写回登记，再查时间线。已有归属就沿用，否则按目标确认或建题，确认成功才登记并访问池。接收时由库核对并追加，确认写成后才清除登记。追加结果不明时保留已确认的归属。
 3. 调用方离开后，运行时仍等已接纳的操作及其结果处理完成。使魔根据实际建题和新增结果决定发布事件、启动命名。命名的选材和写回条件属于业务，任务去重与关闭属于运行时，模型调用留在话题线程之外。
 
-**谁负责开闭与在哪条线程上执行，是两个问题。** [话题运行时](../../src/hivememory/patchouli/topics/runtime.py)提供有序执行环境，书库在这个环境中完成话题存储的开闭。关停时需要先结束可能取用原文的工作，等已接纳的确认、接收和命名收尾，再释放话题存储，最后退出线程。怎样交接执行环境，仍要保证书库不依赖上层 Runtime 的具体实现。
+**谁负责开闭与在哪条线程上执行，是两个问题。** [话题运行时](../../src/hivememory/patchouli/topics/runtime.py)提供有序执行环境，书库在这个环境中完成话题存储的开闭。关停时先结束可能取用原文的工作，等已接纳的确认、接收和命名收尾，再释放话题存储，最后退出线程。书库只借用“在这条线程上执行一步”的能力，不依赖上层 Runtime 的具体实现（[书库怎样装配与开闭](../patchouli/memory-library.md#3-书库怎样装配与开闭)）。短期库改由书库开闭时要回答同样的问题：写作消费者退出之后，是否还有别的读取可能用到它。
 
 ## 5. 怎样判断复杂度真的减少了
 
@@ -144,4 +144,4 @@ ShortTermFamiliar
 
 ### 话题库归书库之后，离线回放仍走同一套入口
 
-[Lab 的话题回放](../../src/hivememory_lab/replay/topics.py)只打开给定目录下已有的一份库，线上则按 Workspace 定位存储。两者现在经过同一套使魔与运行时，差异只在装配时给出的打开方法。话题库的开闭收归书库之后，这一点应当保持。用开头的两种时序对照池顺序、首次位置和接收时间，回放退出后应能立即重开原目录，期间不产生额外分库。
+[Lab 的话题回放](../../src/hivememory_lab/replay/topics.py)只打开给定目录下已有的一份库，线上则按 Workspace 定位存储。两者经过同一套书库、使魔与运行时，差异只在装配时选定的存储。以后调整存储或启停，这一点应当保持。用开头的两种时序对照池顺序、首次位置和接收时间，回放退出后应能立即重开原目录，期间不产生额外分库。

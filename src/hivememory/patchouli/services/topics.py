@@ -1,19 +1,19 @@
 """TopicFamiliar：话题系统的领域用例，经 Patchouli 本地路由提供给应用服务。
 
 使魔定义每个用例做什么：为一轮交互确认话题、接收一轮交互、查询交互归属、按范围查话题概况、按位置读原文，
-以及给新话题命名。除了列出已经建过话题库的 Workspace，每次都只访问调用方给出的 Workspace 的话题。读取只
+以及给新话题命名。除了列出建立过话题的 Workspace，每次都只访问调用方给出的 Workspace 的话题。读取只
 交回话题系统的事实，取哪些话题、读哪几轮、怎样组织展示由调用方决定。
 
-一个用例要一起完成的读写写成一个同步操作，由话题运行时在话题线程上一次执行到底；操作所用的话题库、待写回
-登记与话题池都由运行时保管，只在操作之中访问。操作写成之后，使魔在事件循环上处理它的结果。
+一个用例要一起完成的读写写成一个同步操作，由话题运行时在话题线程上一次执行到底。操作直接读写话题库
+``TopicStore``，待写回登记与话题池由运行时保管；三者都只在操作之中访问。操作写成之后，使魔在事件循环上处理
+它的结果。
 
 **一轮交互归哪个话题。** 入口认出的交互标识就是这一轮的身份，使魔不签发轮次标识，也不靠会话、正文或时间
 猜测是否同一轮。
 
 - 先查待写回登记，再查时间线，有归属就沿用，即使这次给出的目标不同或要求新开，原话题已经换出也一样。
 - 还没有归属时按给出的目标首次确认。已有话题必须存在，不自动新开；``NEW_TOPIC`` 取由交互标识推出的话题，
-  不存在就建立，Workspace 还没有话题库时随它建库。上一次建立的结果不明时，重试得到的是同一个话题：已经
-  写成就沿用，没有写成就重新建立。
+  不存在就建立。上一次建立的结果不明时，重试得到的是同一个话题：已经写成就沿用，没有写成就重新建立。
 - 确认成功才登记归属，并算一次访问；失败时两样都不变，可以重试。查询归属、再次确认、写回与重交都不算访问。
 - 接收由时间线按交互标识追加，或核对重交。确认写成才移除登记；失败或结果不明时保留，以同一份交互重试即可。
 
@@ -75,16 +75,18 @@ _NAMING_FAILURE_REASON = "topic_naming_failed"
 class TopicFamiliar:
     """话题的确认、接收、只读查询与命名，读写全部经话题运行时执行；规则见模块说明。
 
-    ``topic_writer`` 为空时不命名。
+    ``store`` 是与运行时共用的话题库，打开与关闭都不由使魔负责。``topic_writer`` 为空时不命名。
     """
 
     def __init__(
         self,
         *,
+        store: TopicStore,
         runtime: TopicRuntime,
         topic_writer: TopicWriter | None = None,
         runtime_events: RuntimeEventPublisher | None = None,
     ) -> None:
+        self._store = store
         self._runtime = runtime
         self._writer = topic_writer
         events = runtime_events or RuntimeEventPublisher(NullRuntimeEventSink())
@@ -140,27 +142,27 @@ class TopicFamiliar:
         return await self._runtime.run(lambda: self._known_topic(belong_to, interaction_id))
 
     async def list_workspaces(self) -> tuple[WorkspaceIdentity, ...]:
-        """已经建过话题库的 Workspace；任一话题库核对不了归属时整次失败。"""
-        return await self._runtime.run(lambda: self._runtime.stores.list_workspaces())
+        """建立过话题的 Workspace；任何一个核对不了归属时整次失败。"""
+        return await self._runtime.run(self._store.list_workspaces)
 
     async def list_topic_overviews(
         self,
         selection: TopicOverviewSelection,
         *,
         belong_to: WorkspaceIdentity,
-        topic_id: str | None = None,
+        topic_ids: tuple[str, ...] | None = None,
         after_interaction_id: str | None = None,
     ) -> tuple[tuple[TopicOverview, ...], str | None]:
         """按范围查话题概况，交回概况与游标；各范围的含义见局部路由的声明。纯读，不改变话题池。
 
         参数与范围不符时在交给话题线程之前以 ``ValueError`` 拒绝。
         """
-        if (topic_id is not None) != (selection == "by_id"):
-            raise ValueError("topic_id is required by the by_id selection and only by it")
+        if (topic_ids is not None) != (selection == "by_ids"):
+            raise ValueError("topic_ids is required by the by_ids selection and only by it")
         if after_interaction_id is not None and selection != "changed":
             raise ValueError("after_interaction_id belongs only to the changed selection")
         return await self._runtime.run(
-            lambda: self._overviews(belong_to, selection, topic_id, after_interaction_id)
+            lambda: self._overviews(belong_to, selection, topic_ids, after_interaction_id)
         )
 
     async def read_interactions(
@@ -183,7 +185,7 @@ class TopicFamiliar:
                     lambda: tuple(
                         turn
                         for topic_id, first, last in ranges
-                        for turn in self._store_of(belong_to, topic_id).read(topic_id, first, last)
+                        for turn in self._store.read(belong_to, topic_id, first, last)
                     )
                 )
             case "measure":
@@ -191,9 +193,7 @@ class TopicFamiliar:
                     lambda: tuple(
                         measure
                         for topic_id, first, last in ranges
-                        for measure in self._store_of(belong_to, topic_id).read_measures(
-                            topic_id, first, last
-                        )
+                        for measure in self._store.read_measures(belong_to, topic_id, first, last)
                     )
                 )
             case _:
@@ -206,8 +206,7 @@ class TopicFamiliar:
         pending = self._runtime.pending_topic(workspace, interaction_id)
         if pending is not None:
             return pending
-        store = self._runtime.stores.open(workspace)
-        return None if store is None else store.topic_of_interaction(interaction_id)
+        return self._store.topic_of_interaction(workspace, interaction_id)
 
     def _determine(
         self,
@@ -224,27 +223,15 @@ class TopicFamiliar:
             raise ValueError("the first determination of an interaction needs a target")
         if target == NEW_TOPIC:
             topic_id = new_topic_id(interaction_id)
-            created = self._create_topic_if_missing(workspace, topic_id, initial_request)
+            created = self._store.create_topic_if_missing(workspace, topic_id, initial_request)
         else:
-            if self._store_of(workspace, target).get_topic(target) is None:
+            if not self._store.get_topics(workspace, (target,)):
                 raise ResourceNotFoundError(details={"resource": "topic", "topic_id": target})
             topic_id, created = target, False
-        self._runtime.add_pending(workspace, interaction_id, topic_id)
+        # 第一次访问要先读回话题池，可能失败：访问之后才登记，失败时两样都不变。
         self._runtime.visit_topic(workspace, topic_id)
+        self._runtime.add_pending(workspace, interaction_id, topic_id)
         return topic_id, created
-
-    def _create_topic_if_missing(
-        self, workspace: WorkspaceIdentity, topic_id: str, initial_request: str
-    ) -> bool:
-        """话题不存在时建立它，还没有话题库时以它建库；返回这次是否建立了话题。"""
-        store = self._runtime.stores.open(workspace)
-        if store is None:
-            self._runtime.stores.create(workspace, topic_id, initial_request)
-            return True
-        if store.get_topic(topic_id) is not None:
-            return False
-        store.create_topic(topic_id, initial_request)
-        return True
 
     def _receive(
         self, workspace: WorkspaceIdentity, interaction: Interaction, target: str | None
@@ -254,12 +241,12 @@ class TopicFamiliar:
         topic_id, created = self._determine(
             workspace, interaction_id, target, _first_user_message(interaction)
         )
-        _placed, appended = self._store_of(workspace, topic_id).append(topic_id, interaction)
+        placed, appended = self._store.append(workspace, topic_id, interaction)
         # 写成之后改由时间线回答这一轮的归属。
         self._runtime.remove_pending(workspace, interaction_id)
         return InteractionSubmitResult(
             interaction_id=interaction_id,
-            topic_id=topic_id,
+            topic_id=placed.topic_id,
             appended=appended,
             new_topic=created,
         )
@@ -268,51 +255,34 @@ class TopicFamiliar:
         self,
         workspace: WorkspaceIdentity,
         selection: TopicOverviewSelection,
-        topic_id: str | None,
+        topic_ids: tuple[str, ...] | None,
         after_interaction_id: str | None,
     ) -> tuple[tuple[TopicOverview, ...], str | None]:
-        """按范围取概况与游标；增量的起点不是本库已经收下的交互时 ``ResourceNotFoundError``。"""
-        store = self._runtime.stores.open(workspace)
-        if store is None:
-            if after_interaction_id is not None:
-                raise ResourceNotFoundError(
-                    details={"resource": "interaction", "interaction_id": after_interaction_id}
-                )
-            return (), None
+        """按范围取概况与游标；增量的起点不是已经收下的交互时 ``ResourceNotFoundError``。"""
         match selection:
             case "pool":
-                recent_first = reversed(self._runtime.recent_topic_ids(workspace))
-                overviews = [store.get_topic(pooled) for pooled in recent_first]
-                return tuple(overview for overview in overviews if overview is not None), None
-            case "by_id":
-                assert topic_id is not None
-                overview = store.get_topic(topic_id)
-                return (() if overview is None else (overview,)), None
+                recent_first = self._runtime.recent_topic_ids(workspace)[::-1]
+                return self._store.get_topics(workspace, recent_first), None
+            case "by_ids":
+                assert topic_ids is not None
+                return self._store.get_topics(workspace, topic_ids), None
             case "all":
-                return tuple(store.list_topics()), store.last_interaction_id()
+                return self._store.list_topics(workspace)
             case "changed":
-                changed = store.list_topics_changed_after(after_interaction_id)
-                return tuple(changed), store.last_interaction_id()
+                return self._store.list_topics_changed_after(workspace, after_interaction_id)
             case _:
                 assert_never(selection)
-
-    def _store_of(self, workspace: WorkspaceIdentity, topic_id: str) -> TopicStore:
-        """一个话题所在的库；Workspace 还没有话题库时这个话题就不存在，``ResourceNotFoundError``。"""
-        store = self._runtime.stores.open(workspace)
-        if store is None:
-            raise ResourceNotFoundError(details={"resource": "topic", "topic_id": topic_id})
-        return store
 
     def _naming_material(
         self, workspace: WorkspaceIdentity, topic_id: str
     ) -> tuple[str, str, list[tuple[TurnEvent, ...]]] | None:
         """命名的材料：当前标题、摘要与最初几轮的事件；话题不在、空或已命名时为空。"""
-        store = self._store_of(workspace, topic_id)
-        overview = store.get_topic(topic_id)
+        overview = next(iter(self._store.get_topics(workspace, (topic_id,))), None)
         if overview is None or overview.named or overview.interaction_count == 0:
             return None
         last = min(overview.interaction_count, NAMING_TURN_LIMIT)
-        turns = [placed.interaction.turn_events for placed in store.read(topic_id, 1, last)]
+        first_turns = self._store.read(workspace, topic_id, 1, last)
+        turns = [placed.interaction.turn_events for placed in first_turns]
         return overview.topic.topic_title, overview.topic.topic_summary, turns
 
     def _write_name(
@@ -327,7 +297,8 @@ class TopicFamiliar:
         if written == seen:
             return False
         try:
-            self._store_of(workspace, topic_id).update_metadata(
+            self._store.update_metadata(
+                workspace,
                 topic_id,
                 seen_title=seen[0],
                 seen_summary=seen[1],

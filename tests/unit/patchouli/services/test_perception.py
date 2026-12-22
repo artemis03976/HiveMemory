@@ -224,7 +224,7 @@ class _Library:
         return tuple(self.turns)
 
     async def overviews(
-        self, selection, *, belong_to, topic_id=None, after_interaction_id=None
+        self, selection, *, belong_to, topic_ids=None, after_interaction_id=None
     ) -> tuple[tuple[TopicOverview, ...], str | None]:
         self.queries.append((selection, after_interaction_id))
         if belong_to in self.unreachable:

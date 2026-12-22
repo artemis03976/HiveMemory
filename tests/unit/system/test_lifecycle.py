@@ -1,6 +1,5 @@
 """系统生命周期与 PatchouliSystem 子系统能力测试"""
 
-import functools
 import inspect
 from unittest.mock import AsyncMock, MagicMock
 
@@ -12,8 +11,8 @@ from hivememory.components.events.publisher import RuntimeEventPublisher
 from hivememory.components.scheduler.global_scheduler import GlobalMaintenanceScheduler
 from hivememory.config.workspace import WorkspaceSessionConfig
 from hivememory.core.constants import SYSTEM_AGENT_ID
-from hivememory.memory_library import build_memory_library
-from hivememory.memory_library.topics import TopicStores
+from hivememory.memory_library import MemoryLibrary, build_memory_library
+from hivememory.memory_library.topics import FileTopicStorage, TopicStore
 from hivememory.patchouli.application import InteractionSubmissionService
 from hivememory.patchouli.contracts.errors import InteractionAdmissionUnavailableError
 from hivememory.patchouli.contracts.local_routes import PatchouliLocalRoutes
@@ -42,8 +41,7 @@ def _build_runtime_with_local_bus(tmp_path):
     runtime._local_routes = []
     runtime.local_routes_registered = False
     runtime.local_bus = runtime._local_bus
-    runtime.topic_runtime.start = AsyncMock()
-    runtime.topic_runtime.close = AsyncMock()
+    runtime.topic_runtime.drain = AsyncMock()
     # 短期记忆按停用装配：没有短期运行时，写作路由照常挂载。
     runtime.short_term_runtime = None
     runtime.short_term.processing_unavailable_reason = "short_term_disabled"
@@ -77,8 +75,7 @@ def mock_patchouli(tmp_path):
     runtime = MagicMock()
     runtime.is_models_ready.return_value = True
     runtime.local_routes_registered = False
-    runtime.topic_runtime.start = AsyncMock()
-    runtime.topic_runtime.close = AsyncMock()
+    runtime.topic_runtime.drain = AsyncMock()
     runtime.short_term_runtime = None
     runtime.short_term.processing_unavailable_reason = "short_term_disabled"
     runtime.memory_library = build_memory_library(agent_profiles_dir=tmp_path / "agents")
@@ -209,13 +206,13 @@ class TestHiveMemorySystemLifecycle:
     async def test_stop_writes_process_submissions_before_closing_topic_thread(
         self, system_factory, mock_patchouli, tmp_path
     ):
-        """任务进程在关闭中提交的交互照常写成：话题线程在进程服务关闭之后才关闭。"""
-        topic_runtime = TopicRuntime(
-            functools.partial(TopicStores, tmp_path / "topics"), pool_capacity=4
-        )
-        familiar = TopicFamiliar(runtime=topic_runtime)
+        """任务进程在关闭中提交的交互照常写成：话题运行时在进程服务关闭之后才停止接受。"""
+        topic_store = TopicStore(FileTopicStorage(tmp_path / "topics"))
+        topic_runtime = TopicRuntime(store=topic_store, pool_capacity=4)
+        familiar = TopicFamiliar(store=topic_store, runtime=topic_runtime)
         runtime = mock_patchouli.runtime
         runtime.topic_runtime, runtime.topics = topic_runtime, familiar
+        runtime.memory_library = MemoryLibrary(topics=topic_store)
         local_bus = PatchouliBus()
         local_bus.register(
             PatchouliLocalRoutes.TOPIC_RECEIVE_INTERACTION, familiar.receive_interaction
@@ -255,7 +252,7 @@ class TestHiveMemorySystemLifecycle:
     async def test_stop_without_start_is_noop(self, system_factory, mock_patchouli):
         system = system_factory()
         await system.stop()
-        mock_patchouli.runtime.topic_runtime.close.assert_not_called()
+        mock_patchouli.runtime.topic_runtime.drain.assert_not_called()
 
 
 class TestPatchouliSystemLocalRoutes:
@@ -282,4 +279,5 @@ class TestPatchouliSystemLocalRoutes:
 
         routes = set(runtime.local_bus.list_routes())
         assert not set(PatchouliLocalRoutes.ALL).intersection(routes)
-        runtime.topic_runtime.close.assert_awaited_once()
+        runtime.topic_runtime.drain.assert_awaited_once()
+        runtime.topic_runtime.close.assert_called_once()
