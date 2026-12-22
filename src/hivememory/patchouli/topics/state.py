@@ -65,7 +65,7 @@ class ReceivedInteraction:
 
 
 class TopicState:
-    """一个 Workspace 的话题状态：确认与回答交互的归属，维护容量为 ``capacity`` 的话题池。
+    """一个 Workspace 的话题状态：确认与回答交互的归属，维护容量为 ``capacity``（正整数）的话题池。
 
     ``store`` 是已经打开的话题库。还没有库时为空，同时给出 ``create_store``：以话题标识与初始请求
     建库，写下这个话题的首条建立记录。库的打开与关闭由交给它库的一方负责，话题状态只使用它。
@@ -78,8 +78,6 @@ class TopicState:
         capacity: int,
         create_store: Callable[[str, str], TopicStore] | None = None,
     ) -> None:
-        if capacity < 1:
-            raise ValueError("topic pool capacity must be >= 1")
         self._store = store
         self._create_store = create_store
         self._capacity = capacity

@@ -36,6 +36,7 @@
 
 from __future__ import annotations
 
+import functools
 import logging
 from datetime import timedelta
 from pathlib import Path
@@ -53,6 +54,7 @@ from hivememory.config.shared import SharedConfig
 from hivememory.infrastructure.model_service import ModelLoadState
 from hivememory.memory_library.agent_profiles import AgentProfileStore
 from hivememory.memory_library.short_term import SQLiteShortTermStorage
+from hivememory.memory_library.topics import TopicStores
 from hivememory.patchouli.control.memory_change_publisher import MemoryChangePublisher
 from hivememory.patchouli.control.memory_generation.saved_work import (
     RestoredWorkReport,
@@ -163,10 +165,11 @@ class PatchouliRuntime:
         # 话题命名与短期记忆写进展共用一个无状态的话题写作者，没有配置模型时为 None。
         self.topic_writer: TopicWriter | None = self._build_topic_writer()
 
-        # 话题系统：话题运行时以一个话题线程执行全部 Workspace 的话题读写，并管理命名与启停；
-        # 话题使魔只持有运行时，经本地路由提供话题用例。
+        # 话题系统：话题运行时以一个话题线程执行全部 Workspace 的话题读写，并管理命名与启停；按 Workspace
+        # 分库的话题库管理由它启动时在话题线程上打开，这里不访问目录。话题使魔只持有运行时，经本地路由
+        # 提供话题用例。
         self.topic_runtime = TopicRuntime(
-            self.topic_dir,
+            functools.partial(TopicStores, self.topic_dir),
             pool_capacity=self._patchouli_config.perception.max_resident_topics,
             topic_writer=self.topic_writer,
             runtime_events=self._runtime_events,

@@ -1,6 +1,6 @@
 ---
 title: 话题系统的业务执行与运行状态分离
-status: planned
+status: active
 owner: patchouli
 scope: topic-execution-and-runtime-state
 depends_on: []
@@ -105,3 +105,16 @@ last_reviewed: 2026-12-21
 整份 PR 再跑第 1 节的回放与线上入口，核对各自重交前后的首次位置和时间，不比较两个独立库的绝对时刻。通过 [Import Bus 提交](../../tests/integration/system/test_import_bus_submission.py)、[话题历史阅读](../../tests/integration/workspace/test_topic_history_navigation.py)和[短期写作](../../tests/integration/patchouli/test_short_term_writing.py)验证现有消费者仍能提交和回读，跨层不重复下层用例矩阵。
 
 收尾时按 `updates` 修订职责、代码入口和回放说明，核对观测事件来源，清理 Idea 中已解决的候选与失效链接，按 [Plans 规则](./README.md#离开本目录)处理计划、索引和路线图。
+
+## 6. 实施与收尾记录
+
+从 `0dbf319f` 开始实施，代码与开发线 `5bbea3f2` 相同。PR 快速集在起点有 9 项已知失败，都依赖任务进程的预检索，开发线不装配预检索。
+
+### 第一阶段：回放与线上使用同一入口
+
+已实现并验证，等待 owner 验收。
+
+- **交付。** `TopicRuntime` 不再接收话题根目录与时钟，改为接收开库方法 `open_stores`，启动时在话题线程上调用一次。Patchouli 装配给出按 Workspace 分库的 `TopicStores`。运行时对话题库管理的要求写成 `TopicStoreManager` 协议（取库、首次建库、列出、关闭）。Lab 的 `runtime` 单独装配话题运行时与话题使魔，工具内的 `_GivenLibrary` 只打开 `--dir` 并核对归属。确认、查询与接收都调用使魔，接收写成后在话题线程上向同一份库按标识回查，话题池取自使魔的池概况。使魔、命名与 `TopicState` 的归属规则没有改动，其他子命令仍直接操作单库。
+- **验证。** ruff、black、全量 mypy（含总线路由检查）通过。PR 快速集 3974 项通过，9 项失败与起点是同一批。改动前后用同一份脚本跑第 1 节两组时序、原样重跑、三种出错行、空输入、容量为 0、归属不符、输入缺失与目录缺失，去掉时间后输出、错误与退出状态完全相同。新增测试核对启动在打开途中被取消时库照样关闭、开库失败时话题线程退出、写成后回查失败的一行不输出成功且重交得到首次位置与时间、`runtime` 不建库也不另分目录、只读没有话题的 Workspace 不留下话题库。变异检查 7 处，各会让相应测试失败。e2e 未运行。
+- **实施中确定的做法。** 启动失败或等待被取消时，关闭排在打开之后仍在话题线程上执行，因为开库方法现在可能已经占住目录。话题池容量的校验从 `TopicState` 移到运行时的构造，容量非法时 `runtime` 仍在读输入之前报告，不会误报成某一行出错。
+- **中间状态与回退。** 线上服务与回放均可用，磁盘格式不变。`TopicState` 仍持有库与归属规则，留给第二阶段。撤销本阶段的提交即可回退，已经写成的资料不受影响。回放帮助与 Patchouli 文档仍描述上一个基线，按 `updates` 在收尾时修订。

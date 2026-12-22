@@ -4,6 +4,7 @@
 ``make_topic_list_item``。"""
 
 import asyncio
+import functools
 import time
 from collections.abc import AsyncIterator, Callable, Sequence
 from contextlib import asynccontextmanager
@@ -26,6 +27,7 @@ from hivememory.core.models import (
     WorkspaceIdentity,
 )
 from hivememory.memory_library.short_term import ShortTermMemoryStore
+from hivememory.memory_library.topics import TopicStores
 from hivememory.patchouli.application import InteractionSubmissionService, TopicManagementService
 from hivememory.patchouli.runtime.bus import PatchouliBus
 from hivememory.patchouli.runtime.route_bindings import build_patchouli_route_bindings
@@ -81,12 +83,11 @@ async def open_topic_services(
     同 Patchouli 停止，关闭话题运行时。
     """
     runtime = TopicRuntime(
-        root,
+        functools.partial(TopicStores, root, clock=clock),
         pool_capacity=pool_capacity,
         operation_limit=operation_limit,
         topic_writer=topic_writer,
         runtime_events=runtime_events,
-        clock=clock,
     )
     familiar = TopicFamiliar(runtime=runtime, runtime_events=runtime_events)
     bus = PatchouliBus()

@@ -16,7 +16,7 @@
 - 只确认、还没写成的一轮可以查到归属，但不在时间线上：既不出现在增量中，也不能作为增量的起点；
 - 确认失败不登记、不改池：目标不存在时报告缺失；建立或追加结果不明之后以同一轮重试，不多建话题、
   不重复追加；同一标识的正文冲突原样报告；
-- 缺少首次确认所需的选择、交互标识为空或容量非法时，在任何变更之前拒绝。
+- 缺少首次确认所需的选择或交互标识为空时，在任何变更之前拒绝。
 """
 
 import pytest
@@ -334,8 +334,6 @@ class TestFailures:
         assert len(store.list_topics()) == 6
 
     def test_invalid_requests_are_rejected_before_any_change(self, store):
-        with pytest.raises(ValueError):
-            TopicState(store, capacity=0)
         state = TopicState(store, capacity=5)
 
         with pytest.raises(ValueError):

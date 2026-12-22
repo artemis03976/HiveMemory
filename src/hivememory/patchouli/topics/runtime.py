@@ -29,25 +29,24 @@
 3. 等剩余的存储操作结束，在线程上关闭全部话题库、释放目录锁，最后退出线程。关闭本身不占用名额，磁盘
    慢时也等它们写完。
 
-物理上怎样分库由存储层的 ``TopicStores`` 决定，运行时不知道目录在哪里。启动时在话题线程上建立它，根目录
-下留有旧版本的话题日志时启动失败；之后 Workspace 只是话题状态的分区键：一个 Workspace 的话题状态还没有
-库时，向 ``TopicStores`` 要这个 Workspace 的库，并把绑定了这个 Workspace 的建库入口交给话题状态，第一次
-真正新开时由确认本身随首条建立记录建库。列出建过的库与关闭全部的库也都交给它。
+物理上怎样分库由话题库管理决定，运行时不知道目录在哪里。装配方给出打开它的方法，运行时启动时在话题线程
+上调用：线上得到按 Workspace 分库的 ``TopicStores``，根目录下留有旧版本的话题日志时启动失败。之后
+Workspace 只是话题状态的分区键：一个 Workspace 的话题状态还没有库时，向话题库管理要这个 Workspace 的库，
+并把绑定了这个 Workspace 的建库入口交给话题状态，第一次真正新开时由确认本身随首条建立记录建库。列出建过
+的库与关闭全部的库也都交给它。
 """
 
 from __future__ import annotations
 
 import asyncio
 import functools
-import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
-from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Protocol
 
 from hivememory.core.errors import ResourceUnavailableError
 from hivememory.core.models import WorkspaceIdentity
-from hivememory.memory_library.topics import TopicStores
+from hivememory.memory_library.topics import TopicStore
 from hivememory.patchouli.topics.naming import TopicNaming
 from hivememory.patchouli.topics.state import TopicState
 
@@ -59,31 +58,50 @@ if TYPE_CHECKING:
 DEFAULT_OPERATION_LIMIT = 256
 
 
+class TopicStoreManager(Protocol):
+    """话题库管理：按完整的 Workspace 交出话题库，线上是 ``TopicStores``。只在话题线程上使用。"""
+
+    def open(self, workspace: WorkspaceIdentity) -> TopicStore | None:
+        """这个 Workspace 的话题库；还没有建立过话题时为空，什么也不建。"""
+
+    def create(
+        self, workspace: WorkspaceIdentity, topic_id: str, initial_request: str
+    ) -> TopicStore:
+        """为还没有库的 Workspace 建库，以这个话题为首条建立记录。"""
+
+    def list_workspaces(self) -> tuple[WorkspaceIdentity, ...]:
+        """建过话题库的 Workspace。"""
+
+    def close(self) -> None:
+        """关闭全部已经打开的话题库，释放目录。"""
+
+
 class TopicRuntime:
     """Patchouli 的话题运行时：一个话题线程执行全部话题读写，管理在途工作、命名与启停。
 
-    交接、等待、收尾与关闭的规则见模块说明。没有 ``topic_writer`` 时不命名。
+    ``open_stores`` 打开话题库管理，启动时在话题线程上调用一次；每个 Workspace 的话题池容量为
+    ``pool_capacity``。交接、等待、收尾与关闭的规则见模块说明。没有 ``topic_writer`` 时不命名。
     """
 
     def __init__(
         self,
-        root: Path,
+        open_stores: Callable[[], TopicStoreManager],
         *,
         pool_capacity: int,
         topic_writer: TopicWriter | None = None,
         runtime_events: RuntimeEventPublisher | None = None,
         operation_limit: int = DEFAULT_OPERATION_LIMIT,
-        clock: Callable[[], float] = time.time,
     ) -> None:
+        if pool_capacity < 1:
+            raise ValueError("topic pool capacity must be >= 1")
         if operation_limit < 1:
             raise ValueError("operation_limit must be >= 1")
-        self._root = root
+        self._open_stores = open_stores
         self._pool_capacity = pool_capacity
         self._operation_limit = operation_limit
-        self._clock = clock
         self._executor: ThreadPoolExecutor | None = None
         # 以下两项只在话题线程上读写。
-        self._stores: TopicStores | None = None
+        self._stores: TopicStoreManager | None = None
         self._states: dict[WorkspaceIdentity, TopicState] = {}
         # 以下只在事件循环上读写。
         self._outstanding = 0
@@ -96,11 +114,13 @@ class TopicRuntime:
         )
 
     async def start(self) -> None:
-        """开启话题线程，在线程上建立话题库的管理；根目录下留有旧版本的话题日志时失败，线程随之关闭。"""
+        """开启话题线程，在线程上打开话题库管理；打开失败或等待被取消时，关闭已经打开的库并退出线程。"""
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="patchouli-topics")
         try:
-            await asyncio.wrap_future(self._executor.submit(self._open_stores))
+            await asyncio.wrap_future(self._executor.submit(self._load_stores))
         except BaseException:
+            # 等待被取消时线程上的打开可能照常完成；关闭排在它后面，不留下没有人关的库。
+            self._executor.submit(self._close_all)
             self._executor.shutdown(wait=True)
             self._executor = None
             self._closing = True
@@ -197,15 +217,15 @@ class TopicRuntime:
             # 调用方已经离开时，异常不再有人取走；在这里取走，免得事件循环报告“从未取走的异常”。
             task.exception()
 
-    def _open_stores(self) -> None:
-        self._stores = TopicStores(self._root, clock=self._clock)
+    def _load_stores(self) -> None:
+        self._stores = self._open_stores()
 
     def _execute[T](self, workspace: WorkspaceIdentity, operation: Callable[[TopicState], T]) -> T:
         stores = self._stores
         assert stores is not None
         state = self._states.get(workspace)
-        # 还没有库的状态没有待交付登记，话题池也是空的，换掉它不丢东西；每次都向存储层要库，首次建库
-        # 失败留下的目录也由存储层按已有目录打开。打开失败时保留原来的状态，下一次访问再要。
+        # 还没有库的状态没有待交付登记，话题池也是空的，换掉它不丢东西；每次都向话题库管理要库，首次建库
+        # 失败留下的目录也由它按已有目录打开。打开失败时保留原来的状态，下一次访问再要。
         if state is None or state.store is None:
             state = TopicState(
                 stores.open(workspace),
@@ -232,4 +252,4 @@ async def _finish[R, T](stored: asyncio.Future[R], finish: Callable[[R], T]) -> 
     return finish(await asyncio.shield(stored))
 
 
-__all__ = ["DEFAULT_OPERATION_LIMIT", "TopicRuntime"]
+__all__ = ["DEFAULT_OPERATION_LIMIT", "TopicRuntime", "TopicStoreManager"]

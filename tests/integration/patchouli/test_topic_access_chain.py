@@ -5,8 +5,8 @@
     TopicFamiliar → TopicRuntime → 各 Workspace 的话题状态与话题库（临时目录）；读详情时另经
     ShortTermFamiliar → ShortTermRuntime → 临时目录中的 SQLite 短期库
 
-测试验证话题的全局身份、Workspace 归属校验、为一轮确认话题（确认已有话题、建立新话题）的
-可观察结果，读取选中话题不改变话题池，公开读取以取得概况时的事实为准（两次请求之间的追加、改名与
+测试验证话题的全局身份、Workspace 归属校验与只为建立过话题的 Workspace 留下话题库、为一轮确认话题
+（确认已有话题、建立新话题）的可观察结果，读取选中话题不改变话题池，公开读取以取得概况时的事实为准（两次请求之间的追加、改名与
 换出不改变结果），以及后台读者经局部路由在重启后发现池外话题的新轮次、按固定位置回读原文与计量，
 计量只在给出的 Workspace 中读取；按标识读池外话题的详情不改变话题池，进展取自短期库，读取期间
 收到的新一轮不混入结果；列表只带进展条数与末条，第 4 条写成前后列表、详情与话题路由读到的随之变化，
@@ -23,6 +23,7 @@ from hivememory.core.errors import ResourceNotFoundError
 from hivememory.core.models import ProgressEntry
 from hivememory.engines.gateway.topic_router import TopicRouterEngine
 from hivememory.memory_library.short_term import SQLiteShortTermStorage
+from hivememory.memory_library.topics.stores import workspace_directory_name
 from hivememory.patchouli.application import (
     InteractionSubmissionService,
     TopicManagementService,
@@ -88,7 +89,8 @@ async def test_get_topic_data_is_pure_read(tmp_path):
 
 @pytest.mark.asyncio
 async def test_topics_of_different_workspaces_are_distinct_and_hidden_from_each_other(tmp_path):
-    """捕获 Topic ID 被错误建模为 Workspace-local、进而允许跨域读写的缺陷。"""
+    """捕获 Topic ID 被错误建模为 Workspace-local、进而允许跨域读写，或只读一个没有话题的 Workspace 就为它
+    建库的缺陷。"""
     other_user = make_identity_scope(user_id="u2", agent_id="a1", workspace_id="main_workspace")
     async with _topic_boundary(tmp_path) as (topics, _):
         main_topic = await _new_topic(topics, MAIN, "i-main")
@@ -125,6 +127,9 @@ async def test_topics_of_different_workspaces_are_distinct_and_hidden_from_each_
     assert [read.topic.topic_id for read in own_reads] == [main_topic, isolated_topic]
     assert foreign_reads == [None, None, None]
     assert listed == {"main": [main_topic], "isolated": [isolated_topic], "other": []}
+    assert {library.name for library in (tmp_path / "topics").iterdir()} == {
+        workspace_directory_name(scope.workspace_identity) for scope in (MAIN, ISOLATED)
+    }
 
 
 @pytest.mark.asyncio

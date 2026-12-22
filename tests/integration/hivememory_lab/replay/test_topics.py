@@ -1,6 +1,7 @@
 """话题时间线回查工具的集成测试：从命令入口在隔离目录中建立话题、回放交互并按原范围读回。
 
-被测对象：``hivememory_lab.replay.topics`` 的命令与真实的 ``TopicStore``；每条命令各自打开、关闭目录。
+被测对象：``hivememory_lab.replay.topics`` 的命令与真实的 ``TopicStore``，运行时回放另经线上的话题使魔与
+话题运行时；每条命令各自打开、关闭目录。
 保护的契约：
 - 空话题跨次打开仍在，初始摘要保留请求；空事件序列的一轮在该行被拒绝，话题仍为空；
 - 回放逐轮输出实际话题、位置与接收时间；命名结果晚于后续交互到达，重复建立仍读到它；
@@ -9,7 +10,10 @@
 - 回放在出错的一行停止，报告行号与标识，不输出正文与附件令牌；修正后整批重交，已确认的轮次不变；
 - 运行时回放中，同样的交互因首次确认归属的时机不同而得到不同的话题池：轮内已确认的一轮在话题换出后
   交回原话题而不换回它，轮末才首次确认的一轮在写回时把话题换入；重交沿用首次的位置与接收时间；
-- 运行时回放在出错的一行停止，此前的结果仍可回读，诊断不含正文与初始请求，输入不能指定池顺序。
+- 运行时回放在出错的一行停止，此前的结果仍可回读，诊断不含正文与初始请求，输入不能指定池顺序；
+- 运行时回放只使用给定目录中已经建好、归属相符的话题库：不建库、不在目录下另分子目录，失败之后目录可以
+  立即重新打开；
+- 一轮写成之后回查失败时，这一行不输出成功，写入保留，从头重交得到首次的位置与接收时间。
 """
 
 from __future__ import annotations
@@ -20,7 +24,9 @@ from typing import Any
 
 import pytest
 
+from hivememory.core.errors import StorageReadError
 from hivememory.core.models import Interaction, TurnEvent, WorkspaceAssetRef
+from hivememory.memory_library.topics import TopicStore
 from hivememory_lab.replay.topics import main
 from tests.helpers.sessions import make_interaction
 
@@ -346,6 +352,7 @@ def test_runtime_stops_at_the_bad_operation(tmp_path, capsys, bad, reason):
         },
     ]
     path = _operations(tmp_path / "ops.jsonl", [*good, bad, good[0]])
+    files = sorted(directory.iterdir())
 
     confirmed, error = _fail(capsys, directory, "runtime", "--capacity", "5", str(path))
 
@@ -354,3 +361,51 @@ def test_runtime_stops_at_the_bad_operation(tmp_path, capsys, bad, reason):
     assert reason in error
     assert "机密" not in error
     assert _run(capsys, directory, "lookup", "I2")[0]["topic_id"] == "A"
+    assert sorted(directory.iterdir()) == files
+
+
+def test_runtime_only_uses_the_library_already_built_for_the_workspace(tmp_path, capsys):
+    """目录不存在时不隐式建库；归属不符时拒绝，随后仍可按原归属打开。"""
+    path = _operations(
+        tmp_path / "ops.jsonl",
+        [{"op": "determine", "interaction_id": "I", "target": "NEW_TOPIC"}],
+    )
+    run = ("runtime", "--capacity", "5", str(path))
+    missing, built = tmp_path / "missing", tmp_path / "timeline"
+    _run(capsys, built, "create", "A", "--init")
+
+    _, not_built = _fail(capsys, missing, *run)
+    with pytest.raises(SystemExit):
+        main(["--dir", str(built), "--owner", "u2", "--workspace", "w1", *run])
+    mismatched = capsys.readouterr().err
+
+    assert "records_missing" in not_built
+    assert not missing.exists()
+    assert "workspace.mismatch" in mismatched
+    assert [topic["topic_id"] for topic in _run(capsys, built, "list")] == ["A"]
+
+
+def test_runtime_does_not_report_a_receipt_it_cannot_look_up(tmp_path, capsys, monkeypatch):
+    directory = tmp_path / "timeline"
+    _run(capsys, directory, "create", "A", "--init")
+    receive = {
+        "op": "receive",
+        "target": "A",
+        "interaction": make_interaction("I", "机密正文").model_dump(mode="json"),
+    }
+    path = _operations(tmp_path / "ops.jsonl", [receive])
+
+    def unreadable(_store, _interaction_id):
+        raise StorageReadError(details={"stage": "read"})
+
+    with monkeypatch.context() as broken:
+        broken.setattr(TopicStore, "lookup", unreadable)
+        reported, error = _fail(capsys, directory, "runtime", "--capacity", "5", str(path))
+
+    [written] = _run(capsys, directory, "lookup", "I")
+    [resent] = _run(capsys, directory, "runtime", "--capacity", "5", str(path))
+    assert reported == []
+    assert error.startswith("line 1 op=receive interaction_id=I target=A: storage.read_failed")
+    assert "机密" not in error
+    assert (written["topic_id"], written["position"]) == ("A", 1)
+    assert (resent["position"], resent["received_at"]) == (1, written["received_at"])

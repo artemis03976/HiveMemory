@@ -11,12 +11,15 @@
 - 关闭先拒绝新的交接，等已接纳的确认与接收处理完结果（包括调用方已经离开的）、已交出的操作全部结束，
   再关闭各话题库、释放目录，之后重新打开能核对原样重交；
 - 列出话题库与其他操作共用名额；
-- 话题库管理拒绝根目录时启动失败，之后的交接一律拒绝。
+- 话题库管理打不开时启动失败，话题线程退出，之后的交接一律拒绝；启动在打开途中被取消时，已经打开的库
+  照样关闭，目录可以立即重新打开；
+- 话题池容量非法时不能建立运行时。
 """
 
 from __future__ import annotations
 
 import asyncio
+import functools
 import threading
 
 import pytest
@@ -27,6 +30,7 @@ from hivememory.core.errors import (
     StorageReadError,
     StorageWriteError,
 )
+from hivememory.memory_library.topics import TopicStores
 from hivememory.memory_library.topics.records import RecordFile
 from hivememory.patchouli.topics.runtime import TopicRuntime
 from hivememory.patchouli.topics.state import new_topic_id
@@ -49,9 +53,14 @@ def _hold(started: threading.Event, release: threading.Event):
     return operation
 
 
+def _build(root, **options) -> TopicRuntime:
+    """``root`` 上按 Workspace 分库的话题运行时，与线上的装配相同；尚未启动。"""
+    return TopicRuntime(functools.partial(TopicStores, root), pool_capacity=5, **options)
+
+
 @pytest_asyncio.fixture
 async def runtime(tmp_path):
-    topic_runtime = TopicRuntime(tmp_path / "topics", pool_capacity=5, operation_limit=2)
+    topic_runtime = _build(tmp_path / "topics", operation_limit=2)
     await topic_runtime.start()
     yield topic_runtime
     await topic_runtime.close()
@@ -143,7 +152,7 @@ async def test_a_caller_that_leaves_does_not_cancel_its_handed_off_operation(run
 @pytest.mark.asyncio
 async def test_closing_finishes_accepted_work_and_releases_the_libraries(tmp_path):
     root = tmp_path / "topics"
-    runtime = TopicRuntime(root, pool_capacity=5)
+    runtime = _build(root)
     await runtime.start()
     started, release = threading.Event(), threading.Event()
     held = asyncio.create_task(runtime.run(_WORKSPACE, _hold(started, release)))
@@ -173,7 +182,7 @@ async def test_closing_finishes_accepted_work_and_releases_the_libraries(tmp_pat
     assert await held == "held"
     [received] = finished
     assert received.appended
-    reopened = TopicRuntime(root, pool_capacity=5)
+    reopened = _build(root)
     await reopened.start()
     try:
         resent = await reopened.run(
@@ -189,11 +198,48 @@ async def test_a_refused_root_stops_the_start_and_every_handoff(tmp_path):
     root = tmp_path / "topics"
     root.mkdir()
     (root / "0f1e2d3c.jsonl").write_bytes(b'{"kind":"created"}\n')
-    runtime = TopicRuntime(root, pool_capacity=5)
+    runtime = _build(root)
+    threads = set(threading.enumerate())
 
     with pytest.raises(StorageReadError) as error:
         await runtime.start()
 
     assert error.value.details["reason"] == "legacy_topic_logs"
+    assert set(threading.enumerate()) <= threads
     with pytest.raises(ResourceUnavailableError):
         await runtime.run(_WORKSPACE, lambda state: "never")
+
+
+@pytest.mark.asyncio
+async def test_a_start_cancelled_while_opening_closes_what_it_opened(tmp_path):
+    root = tmp_path / "topics"
+    built = _build(root)
+    await built.start()
+    await _receive_new(built, "I")
+    await built.close()
+    opening, release = threading.Event(), threading.Event()
+
+    def open_slowly() -> TopicStores:
+        opening.set()
+        assert release.wait(_WAIT)
+        stores = TopicStores(root)
+        stores.open(_WORKSPACE)
+        return stores
+
+    starting = asyncio.create_task(TopicRuntime(open_slowly, pool_capacity=5).start())
+    await asyncio.to_thread(opening.wait, _WAIT)
+    starting.cancel()
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await starting
+
+    stores = TopicStores(root)
+    try:
+        assert stores.open(_WORKSPACE).topic_of_interaction("I") == new_topic_id("I")
+    finally:
+        stores.close()
+
+
+def test_a_pool_without_room_is_refused_at_construction(tmp_path):
+    with pytest.raises(ValueError, match="pool capacity"):
+        TopicRuntime(functools.partial(TopicStores, tmp_path / "topics"), pool_capacity=0)

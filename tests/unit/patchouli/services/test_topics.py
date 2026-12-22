@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import asyncio
+import functools
 import threading
 
 import pytest
@@ -26,6 +27,7 @@ import pytest_asyncio
 from hivememory.components.events.bus import RecordingRuntimeEventSink
 from hivememory.components.events.publisher import RuntimeEventPublisher
 from hivememory.core.errors import ResourceNotFoundError, TopicConflictError
+from hivememory.memory_library.topics import TopicStores
 from hivememory.patchouli.services.topics import TopicFamiliar
 from hivememory.patchouli.topics.runtime import TopicRuntime
 from hivememory.patchouli.topics.state import new_topic_id
@@ -49,7 +51,12 @@ class _CountingWriter:
 
 def _open(root, *, sink=None, writer=None) -> tuple[TopicRuntime, TopicFamiliar]:
     events = RuntimeEventPublisher(sink) if sink is not None else None
-    runtime = TopicRuntime(root, pool_capacity=3, topic_writer=writer, runtime_events=events)
+    runtime = TopicRuntime(
+        functools.partial(TopicStores, root),
+        pool_capacity=3,
+        topic_writer=writer,
+        runtime_events=events,
+    )
     return runtime, TopicFamiliar(runtime=runtime, runtime_events=events)
 
 

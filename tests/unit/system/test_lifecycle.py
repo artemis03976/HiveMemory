@@ -1,5 +1,6 @@
 """系统生命周期与 PatchouliSystem 子系统能力测试"""
 
+import functools
 import inspect
 from unittest.mock import AsyncMock, MagicMock
 
@@ -11,6 +12,7 @@ from hivememory.components.events.publisher import RuntimeEventPublisher
 from hivememory.components.scheduler.global_scheduler import GlobalMaintenanceScheduler
 from hivememory.config.workspace import WorkspaceSessionConfig
 from hivememory.core.constants import SYSTEM_AGENT_ID
+from hivememory.memory_library.topics import TopicStores
 from hivememory.patchouli.application import InteractionSubmissionService
 from hivememory.patchouli.contracts.errors import InteractionAdmissionUnavailableError
 from hivememory.patchouli.contracts.local_routes import PatchouliLocalRoutes
@@ -210,7 +212,9 @@ class TestHiveMemorySystemLifecycle:
         self, system_factory, mock_patchouli, tmp_path
     ):
         """任务进程在关闭中提交的交互照常写成：话题线程在进程服务关闭之后才关闭。"""
-        topic_runtime = TopicRuntime(tmp_path / "topics", pool_capacity=4)
+        topic_runtime = TopicRuntime(
+            functools.partial(TopicStores, tmp_path / "topics"), pool_capacity=4
+        )
         familiar = TopicFamiliar(runtime=topic_runtime)
         runtime = mock_patchouli.runtime
         runtime.topic_runtime, runtime.topics = topic_runtime, familiar

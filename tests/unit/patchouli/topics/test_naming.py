@@ -15,12 +15,14 @@
 from __future__ import annotations
 
 import asyncio
+import functools
 
 import pytest
 import pytest_asyncio
 
 from hivememory.components.events.bus import RecordingRuntimeEventSink
 from hivememory.components.events.publisher import RuntimeEventPublisher
+from hivememory.memory_library.topics import TopicStores
 from hivememory.patchouli.topics.runtime import TopicRuntime
 from tests.helpers.sessions import make_interaction
 from tests.helpers.workspace import make_identity_scope
@@ -56,7 +58,7 @@ async def start_runtime(tmp_path):
 
     async def start(*, writer=None, sink=None, operation_limit: int = 256) -> TopicRuntime:
         runtime = TopicRuntime(
-            tmp_path / "topics",
+            functools.partial(TopicStores, tmp_path / "topics"),
             pool_capacity=5,
             topic_writer=writer,
             runtime_events=RuntimeEventPublisher(sink) if sink is not None else None,
