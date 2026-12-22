@@ -1,16 +1,23 @@
-"""书库的装配、开闭与访问边界：空书库、文件式 Profile 与话题库。
+"""书库的装配、开闭与访问边界：空书库、文件式 Profile、话题库与短期库。
 
 被测对象：``MemoryLibrary`` 与 ``build_memory_library``，以临时目录中的真实存储为协作者；话题线程由测试
 给出的单线程执行器充当，SQLite 连接只能在建立它的线程上使用，换了线程打开或关闭就会失败。
 保护的契约：
-- 只装配给出目录的存储：空书库与只装 Profile 的书库开闭都不需要话题线程，没有装配的存储不被访问；
-- 构造、开馆与健康检查都不建立目录；只读一个还没有话题的 Workspace 也不留下目录；
+- 只装配给出路径的存储：空书库、只装 Profile 与只装短期库的书库开闭都不需要话题线程，没有装配的存储不被
+  访问；
+- 构造与健康检查都不访问磁盘，开馆不建立 Profile 与话题的目录；只读一个还没有话题的 Workspace 也不留下
+  目录；
 - 话题库在给出的线程上打开与关闭，闭馆后目录可以立即重新打开；没有开过馆或已经闭馆时闭馆直接返回；
 - 根目录留有旧版本的话题日志时开馆失败，日志保持原样；
-- 等待开馆时被取消，线程上的打开照常完成，闭馆排在它后面，释放它占用的目录。
+- 等待开馆时被取消，线程上的打开照常完成，闭馆排在它后面，释放它占用的目录；
+- 话题库打开失败时不打开短期库，不留下它的文件；短期库打不开时记下原因，文件保持原样，话题库照常可用；
+  短期库的其他错误照常传出；
+- 闭馆先关短期库再关话题库；短期库关闭出错时话题库照样关闭，传出短期库的错误，话题库也出错时另一个留在
+  日志里。
 """
 
 import asyncio
+import logging
 import sqlite3
 import threading
 from collections.abc import Callable, Iterator
@@ -21,8 +28,9 @@ from pathlib import Path
 import pytest
 
 from hivememory.core.errors import StorageReadError
-from hivememory.core.models import AgentProfile
+from hivememory.core.models import AgentProfile, ProgressEntry
 from hivememory.memory_library import AgentProfileStore, MemoryLibrary, build_memory_library
+from hivememory.memory_library.short_term import ShortTermMemoryStore, SQLiteShortTermStorage
 from hivememory.memory_library.topics import FileTopicStorage, TopicStore
 from tests.helpers.workspace import make_workspace_identity
 
@@ -62,6 +70,7 @@ async def test_empty_library_can_open_and_close_repeatedly(tmp_path, monkeypatch
         for _ in range(2):
             await library.open()
             assert library.agent_profiles is None and library.topics is None
+            assert library.short_term is None
             report = await library.check_storage_health()
             assert report.healthy and report.components == ()
             await library.close()
@@ -256,4 +265,128 @@ async def test_closing_after_a_cancelled_opening_releases_what_it_opened(
     release.set()
     await stopping
 
+    assert _recorded_topics(root) == ["A"]
+
+
+_ENTRY = ProgressEntry(
+    topic_id="A",
+    entry_number=1,
+    text="开始评测",
+    written_at=1.0,
+    first_position=1,
+    last_position=8,
+    from_interaction_id="A-1",
+    to_interaction_id="A-8",
+    to_event_seq=1,
+)
+
+
+@pytest.mark.asyncio
+async def test_short_term_alone_opens_without_the_topic_thread_and_can_be_reopened(tmp_path):
+    path = tmp_path / "short_term.db"
+    built = build_memory_library(short_term_path=path)
+    storage = SQLiteShortTermStorage(path)
+    injected = MemoryLibrary(short_term=ShortTermMemoryStore(storage))
+    assert not list(tmp_path.iterdir())
+
+    await injected.open()
+    await storage.append_entry(_WORKSPACE, _ENTRY)
+    await injected.close()
+    for _ in range(2):
+        await built.open()
+        assert built.short_term is not None and built.short_term.opened
+        assert await built.short_term.list_entries(_WORKSPACE, "A") == (_ENTRY,)
+        await built.close()
+        assert not built.short_term.opened
+    await built.close()
+
+    assert built.topics is None and built.agent_profiles is None
+
+
+@pytest.mark.asyncio
+async def test_topics_that_cannot_open_leave_no_short_term_file(tmp_path, topic_thread):
+    root, path = tmp_path / "topics", tmp_path / "short_term.db"
+    root.mkdir()
+    (root / "0f1e2d3c.jsonl").write_bytes(b'{"kind":"created"}\n')
+    library = build_memory_library(topic_dir=root, short_term_path=path)
+
+    with pytest.raises(StorageReadError):
+        await library.open(on_topic_thread=topic_thread)
+    await library.close(on_topic_thread=topic_thread)
+
+    assert not path.exists()
+
+
+@pytest.mark.asyncio
+async def test_a_short_term_store_that_cannot_open_leaves_topics_usable(
+    tmp_path, topic_thread, caplog
+):
+    root, path = tmp_path / "topics", tmp_path / "short_term.db"
+    damaged = b"not a database" * 64
+    path.write_bytes(damaged)
+    library = build_memory_library(topic_dir=root, short_term_path=path)
+    topics, short_term = library.topics, library.short_term
+    assert topics is not None and short_term is not None
+
+    with caplog.at_level(logging.ERROR):
+        await library.open(on_topic_thread=topic_thread)
+    try:
+        await topic_thread(lambda: topics.create_topic(_WORKSPACE, "A", ""))
+        opened = short_term.opened
+    finally:
+        await library.close(on_topic_thread=topic_thread)
+
+    assert not opened
+    assert "reason=short_term_storage_unavailable, error_class=DatabaseError" in caplog.text
+    assert path.read_bytes() == damaged
+    assert _recorded_topics(root) == ["A"]
+
+
+@pytest.mark.asyncio
+async def test_other_errors_of_opening_the_short_term_store_are_not_hidden(tmp_path, monkeypatch):
+    library = build_memory_library(short_term_path=tmp_path / "short_term.db")
+    assert library.short_term is not None
+
+    async def broken_open() -> None:
+        raise RuntimeError("程序错误")
+
+    monkeypatch.setattr(library.short_term, "open", broken_open)
+
+    with pytest.raises(RuntimeError, match="程序错误"):
+        await library.open()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("topics_fail", [False, True], ids=["topics-close", "both-fail"])
+async def test_topics_close_after_the_short_term_store_even_when_it_fails(
+    tmp_path, topic_thread, monkeypatch, caplog, topics_fail
+):
+    root = tmp_path / "topics"
+    library = build_memory_library(topic_dir=root, short_term_path=tmp_path / "short_term.db")
+    topics, short_term = library.topics, library.short_term
+    assert topics is not None and short_term is not None
+    await library.open(on_topic_thread=topic_thread)
+    await topic_thread(lambda: topics.create_topic(_WORKSPACE, "A", ""))
+    close_topics, close_short_term = topics.close, short_term.close
+    order: list[str] = []
+
+    async def failing_short_term_close() -> None:
+        await close_short_term()
+        order.append("short_term")
+        raise OSError("short term close failed")
+
+    def topics_close() -> None:
+        close_topics()
+        order.append("topics")
+        if topics_fail:
+            raise RuntimeError("topics close failed")
+
+    monkeypatch.setattr(short_term, "close", failing_short_term_close)
+    monkeypatch.setattr(topics, "close", topics_close)
+
+    with caplog.at_level(logging.ERROR), pytest.raises(OSError, match="short term close failed"):
+        await library.close(on_topic_thread=topic_thread)
+
+    assert order == ["short_term", "topics"]
+    assert ("topics close failed" in caplog.text) is topics_fail
     assert _recorded_topics(root) == ["A"]

@@ -20,6 +20,8 @@
   之后才写，之后再检查也不重复写；
 - 写作进行中收到新的一轮并随即重启：重启后的周期检查只从短期库末条之后接续；检查不把池外的话题换回池中，
   话题照常接收新的一轮；
+- 关停时第 9～13 轮还在等模型：不强制写完，重启后从第 9 轮补起；已经开始提交，或写下之后还在按编号核对：
+  关停等它结束才闭馆，重启后这一段只有一条、不再生成；
 - 经局部总线按编号读进展：负数从这次读取看到的末条向前数，下一条写成前后各得当时的末条，按编号读到的
   始终是原记录；话题换出池外、重启时不配置写作者也读回相同条目，读取只走读取路由、不改变话题池，提交
   任务按缺少写作者拒绝。
@@ -31,7 +33,7 @@ import asyncio
 import re
 import time
 from collections.abc import AsyncIterator, Callable
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -57,7 +59,7 @@ from hivememory.patchouli.contracts.local_routes import PatchouliLocalRoutes
 from hivememory.patchouli.services.perception import PerceptionFamiliar
 from hivememory.patchouli.services.short_term import ShortTermFamiliar
 from hivememory.patchouli.services.topics import NEW_TOPIC
-from hivememory.patchouli.short_term.runtime import ProgressAttemptError, ShortTermRuntime
+from hivememory.patchouli.short_term.runtime import ProgressAttemptError
 from hivememory.utils.json_parser import JSONParseError
 from tests.helpers.llm import DEFAULT_LLM_PARAMS, CallbackLLMService, ScriptedLLMService
 from tests.helpers.sessions import make_interaction
@@ -90,9 +92,9 @@ async def _instance(
     storage_type: type = SQLiteShortTermStorage,
     clock: Callable[[], float] = time.time,
 ) -> AsyncIterator[_Instance]:
-    """隔离实例：话题库在 ``root / "topics"``，短期库在 ``root / "short_term.db"``；短期运行时随
-    实例启停，短期使魔、消费者与短期路由按生产的分工装配，测试也可以直接以这个短期使魔写成一项。``llm``
-    为 ``None`` 时不配置写作者，同没有配置模型的实例。"""
+    """隔离实例：话题库在 ``root / "topics"``，短期库在 ``root / "short_term.db"``；短期使魔、消费者与
+    短期路由按生产的分工装配与启停，测试也可以直接以这个短期使魔写成一项。``llm`` 为 ``None`` 时不配置
+    写作者，同没有配置模型的实例。"""
     storage = storage_type(root / "short_term.db")
     writer = (
         None
@@ -104,21 +106,15 @@ async def _instance(
             transcript_config=GenerationTranscriptConfig(),
         )
     )
-    short_term = ShortTermRuntime(storage)
-    await short_term.start()
-    try:
-        async with open_topic_services(
-            root / "topics",
-            pool_capacity=pool_capacity,
-            short_term_runtime=short_term,
-            short_term_writer=writer,
-            clock=clock,
-        ) as topics:
-            yield _Instance(
-                topics=topics, store=short_term.store, storage=storage, familiar=topics.short_term
-            )
-    finally:
-        await short_term.close()
+    store = ShortTermMemoryStore(storage)
+    async with open_topic_services(
+        root / "topics",
+        pool_capacity=pool_capacity,
+        short_term_store=store,
+        short_term_writer=writer,
+        clock=clock,
+    ) as topics:
+        yield _Instance(topics=topics, store=store, storage=storage, familiar=topics.short_term)
 
 
 async def _submit(instance: _Instance, label: str, target: str, *positions: int) -> str:
@@ -524,6 +520,98 @@ async def test_a_restart_mid_writing_continues_from_the_actual_gap(tmp_path):
     assert [_prompt_turns(call.messages[1]["content"]) for call in llm.calls] == [[3, 4], [5]]
     assert topic not in pool
     assert received == topic
+
+
+class _HeldCommit(SQLiteShortTermStorage):
+    """第 9～13 轮的追加在 ``hold_at`` 处停到 ``release``：``append`` 停在写下之前；``confirm`` 写下之后
+    报告结果不明，停在按编号回读之前。停住时设 ``held``。"""
+
+    hold_at: str = ""
+
+    def __init__(self, path) -> None:
+        super().__init__(path)
+        self.held = asyncio.Event()
+        self.release = asyncio.Event()
+
+    async def _hold(self) -> None:
+        self.held.set()
+        await self.release.wait()
+
+    async def append_entry(self, belong_to, entry) -> None:
+        if entry.first_position == 9 and self.hold_at == "append":
+            await self._hold()
+        await super().append_entry(belong_to, entry)
+        if entry.first_position == 9 and self.hold_at == "confirm":
+            raise StorageWriteError("commit not confirmed")
+
+    async def get_entry(self, belong_to, topic_id, entry_number):
+        if self.hold_at == "confirm":
+            await self._hold()
+        return await super().get_entry(belong_to, topic_id, entry_number)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("moment", "written_at_stop"),
+    [("model", False), ("append", True), ("confirm", True)],
+    ids=["waiting-for-the-model", "committing", "confirming-the-commit"],
+)
+async def test_stopping_while_turns_9_to_13_are_written_leaves_exactly_one_entry_after_a_restart(
+    tmp_path, moment, written_at_stop
+):
+    """A 已写到第 8 轮；第 9～13 轮停够一小时，划成一批交给短期记忆，写到 ``moment`` 时关停，再重启检查。"""
+    clock = FakeClock()
+    asking = asyncio.Event()
+
+    async def complete(messages, params):
+        if _prompt_turns(messages[1]["content"])[0] == 9 and moment == "model":
+            asking.set()
+            await asyncio.Event().wait()
+        return '{"entry": "整理了这一段"}'
+
+    async with AsyncExitStack() as stack:
+        instance = await stack.enter_async_context(
+            _instance(
+                tmp_path,
+                CallbackLLMService(complete=complete),
+                storage_type=_HeldCommit,
+                clock=clock,
+            )
+        )
+        instance.storage.hold_at = moment
+        topic = await _submit(instance, "A", NEW_TOPIC, *range(1, 9))
+        first = await _write(instance, topic, 1, 8)
+        await _submit(instance, "A", topic, *range(9, 14))
+        clock.now += 3600
+        await _scanning(instance, clock).scan()
+        reached = asking if moment == "model" else instance.storage.held
+        await asyncio.wait_for(reached.wait(), timeout=5)
+
+        stopping = asyncio.create_task(stack.aclose())
+        if written_at_stop:
+            for _ in range(10):
+                await asyncio.sleep(0)
+            assert not stopping.done()
+            assert instance.store.opened
+            instance.storage.release.set()
+        await asyncio.wait_for(stopping, timeout=5)
+
+    reopened = SQLiteShortTermStorage(tmp_path / "short_term.db")
+    await reopened.initialize()
+    left = await reopened.list_entries(_WORKSPACE, topic)
+    await reopened.close()
+
+    # 已经写成时重启后没有可用的模型结果：再生成一次就会失败。
+    llm = ScriptedLLMService(*([] if written_at_stop else ['{"entry": "补上的一段"}']))
+    async with _instance(tmp_path, llm, clock=clock) as instance:
+        settled = await _scanning(instance, clock).scan()
+        entries = await wait_for_progress(instance.store, _WORKSPACE, topic, 13)
+
+    assert [entry.last_position for entry in left] == ([8, 13] if written_at_stop else [8])
+    assert settled == [topic]
+    assert [(e.first_position, e.last_position) for e in entries] == [(1, 8), (9, 13)]
+    assert entries[0] == left[0] == first
+    assert len(llm.calls) == (0 if written_at_stop else 1)
 
 
 @pytest.mark.asyncio

@@ -3,31 +3,34 @@
 驱动真实组件协作：
     TopicManagementService / InteractionSubmissionService → 本地总线（生产局部路由表）→
     TopicFamiliar → TopicRuntime → 各 Workspace 的话题库（临时目录）；读详情时另经
-    ShortTermFamiliar → ShortTermRuntime → 临时目录中的 SQLite 短期库
+    ShortTermFamiliar → 临时目录中的 SQLite 短期库
 
 测试验证话题的全局身份、Workspace 归属校验与只为建立过话题的 Workspace 留下话题库、为一轮确认话题
 （确认已有话题、建立新话题）的可观察结果，读取选中话题不改变话题池，公开读取以取得概况时的事实为准（两次请求之间的追加、改名与
 换出不改变结果），以及后台读者经局部路由在重启后发现池外话题的新轮次、按固定位置回读原文与计量，
 计量只在给出的 Workspace 中读取；按标识读池外话题的详情不改变话题池，进展取自短期库，读取期间
 收到的新一轮不混入结果；列表只带进展条数与末条，第 4 条写成前后列表、详情与话题路由读到的随之变化，
-已经取得的列表项不变，不配置写作者重启后照样读到，停用短期记忆时话题本身照常列出与查看；提交等待到期与
+已经取得的列表项不变，不配置写作者重启后照样读到，停用短期记忆时话题本身照常列出与查看；没有写作者时读
+进展读到一半关停：新的读取被拒，这次读取先于短期库关闭完成，停用一次再启用后进展原样还在；提交等待到期与
 交接被拒的区别：等待到期的一轮照常写成并处理结果，被拒的一轮没有交出。
 """
 
 import asyncio
+import sqlite3
 import threading
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
+from pathlib import Path
 
 import pytest
 
 from hivememory.components.events.bus import RecordingRuntimeEventSink
 from hivememory.components.events.publisher import RuntimeEventPublisher
 from hivememory.config.gateway import TopicRouterConfig
-from hivememory.core.errors import ResourceNotFoundError
+from hivememory.core.errors import ResourceNotFoundError, ResourceUnavailableError
 from hivememory.core.models import ProgressEntry
 from hivememory.engines.gateway.topic_router import TopicRouterEngine
-from hivememory.memory_library.short_term import SQLiteShortTermStorage
+from hivememory.memory_library.short_term import ShortTermMemoryStore, SQLiteShortTermStorage
 from hivememory.memory_library.topics.file_storage import workspace_directory_name
 from hivememory.patchouli.application import (
     InteractionSubmissionService,
@@ -42,7 +45,6 @@ from hivememory.patchouli.contracts.local_routes import (
     read_topic_interactions,
 )
 from hivememory.patchouli.services.topics import NEW_TOPIC
-from hivememory.patchouli.short_term.runtime import ShortTermRuntime
 from tests.helpers.llm import DEFAULT_LLM_PARAMS, ScriptedLLMService
 from tests.helpers.sessions import make_interaction
 from tests.helpers.topics import open_topic_services
@@ -250,49 +252,40 @@ async def test_a_topic_out_of_the_pool_is_read_by_id_with_its_written_progress(t
     第 3 轮，话题池与次序不变；再读一次时 A 在回读原文前收到第 4 轮，结果仍止于概况中的第 3 轮。"""
     workspace = MAIN.workspace_identity
     storage = SQLiteShortTermStorage(tmp_path / "short_term.db")
-    short_term = ShortTermRuntime(storage)
-    await short_term.start()
-    try:
-        async with open_topic_services(
-            tmp_path / "topics", pool_capacity=1, short_term_runtime=short_term
-        ) as services:
-            a = await _submit(services.submissions, "I1", NEW_TOPIC)
-            for interaction_id in ("I2", "I3"):
-                await _submit(services.submissions, interaction_id, a)
-            await storage.append_entry(
-                workspace,
-                ProgressEntry(
-                    topic_id=a,
-                    entry_number=1,
-                    text="确认了发布顺序",
-                    written_at=1.0,
-                    first_position=1,
-                    last_position=2,
-                    from_interaction_id="I1",
-                    to_interaction_id="I2",
-                    to_event_seq=1,
-                ),
-            )
-            other = await _submit(services.submissions, "J1", NEW_TOPIC)
-            pool_before = await _pool_ids(services.topics)
-            detail = await services.topics.get_topic_detail(identity_scope=MAIN, topic_id=a)
-            pool_after = await _pool_ids(services.topics)
+    async with open_topic_services(
+        tmp_path / "topics", pool_capacity=1, short_term_store=ShortTermMemoryStore(storage)
+    ) as services:
+        a = await _submit(services.submissions, "I1", NEW_TOPIC)
+        for interaction_id in ("I2", "I3"):
+            await _submit(services.submissions, interaction_id, a)
+        await storage.append_entry(
+            workspace,
+            ProgressEntry(
+                topic_id=a,
+                entry_number=1,
+                text="确认了发布顺序",
+                written_at=1.0,
+                first_position=1,
+                last_position=2,
+                from_interaction_id="I1",
+                to_interaction_id="I2",
+                to_event_seq=1,
+            ),
+        )
+        other = await _submit(services.submissions, "J1", NEW_TOPIC)
+        pool_before = await _pool_ids(services.topics)
+        detail = await services.topics.get_topic_detail(identity_scope=MAIN, topic_id=a)
+        pool_after = await _pool_ids(services.topics)
 
-            read_interactions = services.familiar.read_interactions
+        read_interactions = services.familiar.read_interactions
 
-            async def read_after_a_new_turn(ranges, *, belong_to, view="full"):
-                await _submit(services.submissions, "I4", a)
-                return await read_interactions(ranges, belong_to=belong_to, view=view)
+        async def read_after_a_new_turn(ranges, *, belong_to, view="full"):
+            await _submit(services.submissions, "I4", a)
+            return await read_interactions(ranges, belong_to=belong_to, view=view)
 
-            services.bus.unregister(PatchouliLocalRoutes.TOPIC_READ_INTERACTIONS)
-            services.bus.register(
-                PatchouliLocalRoutes.TOPIC_READ_INTERACTIONS, read_after_a_new_turn
-            )
-            during_a_new_turn = await services.topics.get_topic_detail(
-                identity_scope=MAIN, topic_id=a
-            )
-    finally:
-        await short_term.close()
+        services.bus.unregister(PatchouliLocalRoutes.TOPIC_READ_INTERACTIONS)
+        services.bus.register(PatchouliLocalRoutes.TOPIC_READ_INTERACTIONS, read_after_a_new_turn)
+        during_a_new_turn = await services.topics.get_topic_detail(identity_scope=MAIN, topic_id=a)
 
     assert pool_before == pool_after == [other]
     for read in (detail, during_a_new_turn):
@@ -324,24 +317,19 @@ async def test_list_detail_and_routing_follow_the_fourth_entry_across_a_restart(
     读到 4 条；停用短期记忆时话题本身照常列出与查看，进展为空值。"""
     workspace = MAIN.workspace_identity
     storage = SQLiteShortTermStorage(tmp_path / "short_term.db")
-    short_term = ShortTermRuntime(storage)
-    await short_term.start()
-    try:
-        async with open_topic_services(
-            tmp_path / "topics", short_term_runtime=short_term
-        ) as services:
-            a = await _submit(services.submissions, "I1", NEW_TOPIC)
-            for position in range(2, 15):
-                await _submit(services.submissions, f"I{position}", a)
-            for number, (first, last) in enumerate(((1, 3), (4, 8), (9, 13)), 1):
-                await storage.append_entry(workspace, _written(a, number, first, last))
-            [before] = await services.topics.list_active_topics(identity_scope=MAIN)
-            detail_before = await services.topics.get_topic_detail(identity_scope=MAIN, topic_id=a)
-            await storage.append_entry(workspace, _written(a, 4, 14, 14))
-            [after] = await services.topics.list_active_topics(identity_scope=MAIN)
-            detail_after = await services.topics.get_topic_detail(identity_scope=MAIN, topic_id=a)
-    finally:
-        await short_term.close()
+    async with open_topic_services(
+        tmp_path / "topics", short_term_store=ShortTermMemoryStore(storage)
+    ) as services:
+        a = await _submit(services.submissions, "I1", NEW_TOPIC)
+        for position in range(2, 15):
+            await _submit(services.submissions, f"I{position}", a)
+        for number, (first, last) in enumerate(((1, 3), (4, 8), (9, 13)), 1):
+            await storage.append_entry(workspace, _written(a, number, first, last))
+        [before] = await services.topics.list_active_topics(identity_scope=MAIN)
+        detail_before = await services.topics.get_topic_detail(identity_scope=MAIN, topic_id=a)
+        await storage.append_entry(workspace, _written(a, 4, 14, 14))
+        [after] = await services.topics.list_active_topics(identity_scope=MAIN)
+        detail_after = await services.topics.get_topic_detail(identity_scope=MAIN, topic_id=a)
 
     assert (before.progress_count, before.latest_progress) == (3, "第 3 条：第 9～13 轮的进展")
     assert (detail_before.unrecorded_turn_count, len(detail_before.progress_entries)) == (1, 3)
@@ -356,16 +344,10 @@ async def test_list_detail_and_routing_follow_the_fourth_entry_across_a_restart(
     await router.route("继续", topics=(after,))
     assert "第 4 条：第 14～14 轮的进展" in llm.calls[-1].messages[1]["content"]
 
-    restarted = ShortTermRuntime(SQLiteShortTermStorage(tmp_path / "short_term.db"))
-    await restarted.start()
-    try:
-        async with open_topic_services(
-            tmp_path / "topics", short_term_runtime=restarted
-        ) as services:
-            [listed] = await services.topics.list_active_topics(identity_scope=MAIN)
-            reread = await services.topics.get_topic_detail(identity_scope=MAIN, topic_id=a)
-    finally:
-        await restarted.close()
+    restarted = ShortTermMemoryStore(SQLiteShortTermStorage(tmp_path / "short_term.db"))
+    async with open_topic_services(tmp_path / "topics", short_term_store=restarted) as services:
+        [listed] = await services.topics.list_active_topics(identity_scope=MAIN)
+        reread = await services.topics.get_topic_detail(identity_scope=MAIN, topic_id=a)
     async with open_topic_services(tmp_path / "topics") as services:
         [disabled] = await services.topics.list_active_topics(identity_scope=MAIN)
         without_short_term = await services.topics.get_topic_detail(identity_scope=MAIN, topic_id=a)
@@ -378,6 +360,97 @@ async def test_list_detail_and_routing_follow_the_fourth_entry_across_a_restart(
         None,
     )
     assert without_short_term.last_turn.user == "I14 的请求"
+
+
+class _HeldRead(sqlite3.Connection):
+    """短期库的连接：``hold`` 为真时，读取条目的语句停到 ``release``；记下读完与关闭连接的先后。"""
+
+    def __init__(self, *args, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        self.hold = False
+        self.held = threading.Event()
+        self.release = threading.Event()
+        self.order: list[str] = []
+
+    def execute(self, sql, *args):
+        if self.hold and sql.startswith("SELECT topic_id"):
+            self.hold = False
+            self.held.set()
+            assert self.release.wait(timeout=5)
+            self.order.append("read")
+        return super().execute(sql, *args)
+
+    def close(self) -> None:
+        self.order.append("closed")
+        super().close()
+
+
+@pytest.mark.asyncio
+async def test_a_read_in_progress_finishes_before_a_stop_without_a_writer_closes_the_store(
+    tmp_path, monkeypatch
+):
+    """A 已写到第 8 轮，重启时没有配置写作者。读进展已经交给线程、还没读出时关停。"""
+    workspace, database = MAIN.workspace_identity, tmp_path / "short_term.db"
+    storage = SQLiteShortTermStorage(database)
+    async with open_topic_services(
+        tmp_path / "topics", short_term_store=ShortTermMemoryStore(storage)
+    ) as services:
+        a = await _submit(services.submissions, "I1", NEW_TOPIC)
+        for position in range(2, 9):
+            await _submit(services.submissions, f"I{position}", a)
+        await storage.append_entry(workspace, _written(a, 1, 1, 8))
+
+    connections: list[_HeldRead] = []
+    connect = sqlite3.connect
+
+    def holding_connect(target, *args, **kwargs):
+        if Path(target) != database:
+            return connect(target, *args, **kwargs)
+        connections.append(connect(target, *args, factory=_HeldRead, **kwargs))
+        return connections[-1]
+
+    def reader(services):
+        return services.bus.request(
+            PatchouliLocalRoutes.SHORT_TERM_READ_ENTRIES, a, belong_to=workspace
+        )
+
+    async with AsyncExitStack() as stack:
+        with monkeypatch.context() as patched:
+            patched.setattr(sqlite3, "connect", holding_connect)
+            services = await stack.enter_async_context(
+                open_topic_services(
+                    tmp_path / "topics",
+                    short_term_store=ShortTermMemoryStore(SQLiteShortTermStorage(database)),
+                )
+            )
+        (connection,) = connections
+        connection.hold = True
+        reading = asyncio.create_task(reader(services))
+        assert await asyncio.to_thread(connection.held.wait, 5)
+        stopping = asyncio.create_task(stack.aclose())
+        await asyncio.sleep(0)
+        with pytest.raises(ResourceUnavailableError) as refused:
+            await reader(services)
+        connection.release.set()
+        read = await reading
+        await stopping
+
+    assert refused.value.details == {"resource": "short_term", "reason": "shutting_down"}
+    assert read == (_written(a, 1, 1, 8),)
+    assert connection.order == ["read", "closed"]
+
+    before = database.read_bytes()
+    async with open_topic_services(tmp_path / "topics") as services:
+        with pytest.raises(ResourceUnavailableError) as disabled:
+            await reader(services)
+    assert disabled.value.details["reason"] == "short_term_disabled"
+    assert database.read_bytes() == before
+    async with open_topic_services(
+        tmp_path / "topics",
+        short_term_store=ShortTermMemoryStore(SQLiteShortTermStorage(database)),
+    ) as services:
+        detail = await services.topics.get_topic_detail(identity_scope=MAIN, topic_id=a)
+    assert detail.progress_entries == read
 
 
 async def _pool_ids(topics: TopicManagementService) -> list[str]:

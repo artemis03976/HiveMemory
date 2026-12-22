@@ -3,8 +3,8 @@
 
 定位：话题与记忆的子系统外壳，负责装配、公共路由与启停。
 职责：
-    - 持有 PatchouliRuntime：提供 Agent Profile 存储与话题库的书库、话题运行时与话题使魔、
-      感知使魔、启用时的短期运行时与短期使魔
+    - 持有 PatchouliRuntime：提供 Agent Profile 存储、话题库与启用时的短期库的书库，话题运行时与
+      话题使魔、感知使魔、启用时的短期运行时与短期使魔
     - 提供 Patchouli 的公开路由。中期记忆与记忆生成没有装配，对应的局部路由不挂载
     - 实现 SubsystemProtocol 契约
 
@@ -64,10 +64,10 @@ class PatchouliSystem(SubsystemProtocol):
         - PatchouliRuntime (帕秋莉运行时)
             - TopicRuntime / TopicFamiliar: 话题时间线的读写、话题命名与它们的启停
             - PerceptionFamiliar: 发现话题的新增交互，划出进展范围交给短期记忆；短期能加工时周期检查
-            - ShortTermRuntime / ShortTermFamiliar: 短期库、按编号读回进展、整批接纳进展任务并依次
-              写成；短期运行时启用时装配，短期使魔始终装配
+            - ShortTermRuntime / ShortTermFamiliar: 按编号读回进展、整批接纳进展任务并依次写成；短期
+              运行时启用时装配，短期使魔始终装配
             - MemoryLibrary: 为管理与解析提供同一份 AgentProfileStore，为话题运行时与话题使魔提供
-              同一份 TopicStore，统一开闭
+              同一份 TopicStore，启用短期记忆时为短期使魔提供短期库，统一开闭
     """
 
     def __init__(
@@ -214,13 +214,13 @@ class PatchouliSystem(SubsystemProtocol):
         return scheduler.unregister_owner(self._MAINTENANCE_OWNER)
 
     async def start(self) -> None:
-        """开启话题线程，在线程上开馆（话题根目录留有旧版本的话题日志时失败），开馆之后话题运行时才
-        接受操作；再打开短期库，短期能加工时启动短期的消费者，开库结果确定之后挂载局部路由与公共入口，
-        最后注册感知的周期检查。
+        """开启话题线程，开馆：书库先在线程上打开话题库（话题根目录留有旧版本的话题日志时失败），再打开启用
+        了的短期库。开馆之后话题运行时才接受操作，短期能加工时启动短期的消费者，然后挂载局部路由与公共
+        入口，最后注册感知的周期检查。
 
         只有一个失败出口：任一步传出异常或启动被取消时，等自身的 ``stop()`` 按实际取得的资源收尾完成，
-        再传出原异常或取消，调用方无须再调用 ``stop()``，已经启动的消费者随短期运行时关闭。短期运行时
-        已经隔离的开库故障不算失败，短期使魔按原因拒绝加工与读取。只有短期能加工、给了调度器并且开启了
+        再传出原异常或取消，调用方无须再调用 ``stop()``，已经启动的消费者随短期运行时关闭。短期库打不开
+        由书库隔离，不算失败，短期使魔按原因拒绝加工与读取。只有短期能加工、给了调度器并且开启了
         感知扫描时才注册周期检查。中期记忆没有装配，不注册其维护任务，也不对账向量索引。
         """
         try:
@@ -228,13 +228,10 @@ class PatchouliSystem(SubsystemProtocol):
             topic_runtime.start()
             await self.runtime.memory_library.open(on_topic_thread=topic_runtime.execute_on_thread)
             topic_runtime.accept_operations()
-            short_term = self.runtime.short_term_runtime
-            if short_term is not None:
-                await short_term.start()
             if self.runtime.short_term.processing_unavailable_reason is None:
-                # 能加工意味着短期运行时已经装配、库已经打开、写作者已经配置。
-                assert short_term is not None
-                short_term.serve(self.runtime.short_term.write_progress_entry)
+                # 能加工意味着短期库已经打开、写作者已经配置，短期运行时与短期库一同装配。
+                assert self.runtime.short_term_runtime is not None
+                self.runtime.short_term_runtime.serve(self.runtime.short_term.write_progress_entry)
             if not self.runtime.local_routes_registered:
                 self.runtime.mount_local_routes(self.service)
             self._bridge.mount()
@@ -246,16 +243,16 @@ class PatchouliSystem(SubsystemProtocol):
             raise
 
     async def stop(self) -> None:
-        """依次注销周期检查、关闭短期运行时、收尾话题运行时，卸下公共入口与局部路由，再在话题线程上闭馆，
-        最后退出话题线程。
+        """依次注销周期检查、关闭短期运行时、收尾话题运行时，卸下公共入口与局部路由，再闭馆，最后退出
+        话题线程。
 
         任务进程与外部导入的收尾由系统在此之前完成，全局维护调度器也已经停下：在途的周期检查已经结束
         或被取消，注销只移除登记。收尾在独立任务中进行，调用方反复取消也等它做完；
         组件只启动了一部分、或已经关闭时，各步都可以安全返回。某一步失败时记下并继续其余步骤，最后
-        抛出第一个错误。短期运行时先拒绝新的接纳，取消消费者并等它退出（已经开始的提交照常完成），丢弃
-        待办，再关闭短期库。话题运行时自己决定收尾的次序：先让已接纳的接收与确认处理完结果（包括调用方已经
-        离开的），再停止并取消命名，最后等已交出的存储操作结束。闭馆排在启动时可能还没结束的开馆之后，
-        闭馆失败时照样退出话题线程。
+        抛出第一个错误。短期运行时先拒绝新的请求，取消消费者并等它退出（已经开始的提交照常完成），丢弃
+        待办。话题运行时自己决定收尾的次序：先让已接纳的接收与确认处理完结果（包括调用方已经离开的），再
+        停止并取消命名，最后等已交出的存储操作结束。闭馆时书库先等短期库在途的读取结束并关闭它，再在话题
+        线程上关闭话题库，排在启动时可能还没结束的开馆之后；闭馆失败时照样退出话题线程。
         """
         await join_shielded(asyncio.create_task(self._shut_down()))
 

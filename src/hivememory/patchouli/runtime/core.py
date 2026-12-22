@@ -1,7 +1,7 @@
 """Patchouli 运行时负责装配内部组件，持有局部总线并绑定已装配的能力。
 
-书库提供 Agent Profile 存储与话题库，短期记忆自己管理短期库。话题命名与进展写作
-共用一个无状态的写作者。短期运行时按配置启用，短期使魔与感知使魔始终装配。
+书库提供 Agent Profile 存储、话题库与按配置启用的短期库。话题命名与进展写作共用一个无状态的写作者。
+短期运行时随短期库装配，短期使魔与感知使魔始终装配。
 
 中期记忆、Artifact 与记忆生成保留各自的构建函数，直接接收所需的 Store。
 运行时不调用这些函数，也不挂载对应的局部路由。
@@ -26,7 +26,6 @@ from hivememory.config.shared import SharedConfig
 from hivememory.infrastructure.model_service import ModelLoadState
 from hivememory.memory_library import build_memory_library
 from hivememory.memory_library.models import StorageHealthReport
-from hivememory.memory_library.short_term import SQLiteShortTermStorage
 from hivememory.patchouli.control.memory_generation.saved_work import (
     RestoredWorkReport,
     SavedWorkReport,
@@ -111,6 +110,7 @@ class PatchouliRuntime:
         self.memory_library = build_memory_library(
             agent_profiles_dir=Path(patchouli_config.agent_profiles.root_dir),
             topic_dir=self.topic_dir,
+            short_term_path=(self.short_term_path if patchouli_config.short_term.enabled else None),
         )
         profiles = self.memory_library.agent_profiles
         if profiles is None:
@@ -137,12 +137,16 @@ class PatchouliRuntime:
             runtime_events=self._runtime_events,
         )
 
-        # 短期记忆：启用时为整个实例装配一个短期运行时，停用时不构造短期存储与运行时。短期使魔始终装配，
-        # 短期运行时与写作者缺少时由它按原因拒绝；构造没有副作用，开库与启动消费者由 PatchouliSystem 按
-        # 启动顺序进行。
-        self.short_term_runtime = self._build_short_term_runtime()
+        # 短期记忆：书库装配了短期库时，为整个实例装配一个安排写作的短期运行时，停用时两者都没有。短期使魔
+        # 始终装配，缺少短期库或写作者时由它按原因拒绝；构造没有副作用，短期库随书库开闭，消费者由
+        # PatchouliSystem 按启动顺序启动。
+        short_term_store = self.memory_library.short_term
+        self.short_term_runtime = ShortTermRuntime() if short_term_store is not None else None
         self.short_term = ShortTermFamiliar(
-            runtime=self.short_term_runtime, topic_writer=self.topic_writer, bus=self._local_bus
+            store=short_term_store,
+            runtime=self.short_term_runtime,
+            topic_writer=self.topic_writer,
+            bus=self._local_bus,
         )
 
         # 感知：发现话题的新增交互，划出进展范围交给短期记忆；只经局部总线访问话题与短期记忆。感知段
@@ -466,13 +470,6 @@ class PatchouliRuntime:
             engine=MemoryPerceptionEngine(perception.engine),
             perception=perception,
         )
-
-    def _build_short_term_runtime(self) -> ShortTermRuntime | None:
-        """[私有构建器] 启用短期记忆时的短期运行时，库在 ``short_term_path``；停用时为 None，
-        不创建库文件。"""
-        if not self._patchouli_config.short_term.enabled:
-            return None
-        return ShortTermRuntime(SQLiteShortTermStorage(self.short_term_path))
 
     def _build_generation_engine(self, mid_term: MidTermMemoryStore):
         """[私有构建器] 组装 Generation 引擎"""

@@ -34,7 +34,7 @@ from hivememory.core.models import (
     WorkspaceIdentity,
 )
 from hivememory.engines.perception import MemoryPerceptionEngine
-from hivememory.memory_library.short_term import SQLiteShortTermStorage
+from hivememory.memory_library.short_term import ShortTermMemoryStore, SQLiteShortTermStorage
 from hivememory.patchouli.contracts.local_routes import PatchouliLocalRoutes
 from hivememory.patchouli.runtime.bus import PatchouliBus
 from hivememory.patchouli.services.perception import PerceptionFamiliar
@@ -396,10 +396,12 @@ async def test_a_scan_cancelled_mid_check_leaves_no_half_batch(tmp_path, store_g
     for at, tokens in ((0.0, 600), (60.0, 600), (120.0, 10), (180.0, 10)):
         library.append(_WORKSPACE, "A", at, tokens)
     storage = _GatedStore(tmp_path / "st.db", store_gate)
-    runtime = ShortTermRuntime(storage)
-    await runtime.start()
+    store, runtime = ShortTermMemoryStore(storage), ShortTermRuntime()
+    await store.open()
     # 写作者只为满足加工的前提：消费者没有启动，接纳的任务不会被写成。
-    short_term = ShortTermFamiliar(runtime=runtime, topic_writer=Mock(), bus=library.bus)
+    short_term = ShortTermFamiliar(
+        store=store, runtime=runtime, topic_writer=Mock(), bus=library.bus
+    )
     library.bus.register(
         PatchouliLocalRoutes.SHORT_TERM_GET_SCHEDULED_UNTIL, short_term.get_scheduled_until
     )
@@ -430,7 +432,7 @@ async def test_a_scan_cancelled_mid_check_leaves_no_half_batch(tmp_path, store_g
         settled = await familiar.scan()
         tail = runtime.scheduled_tail(_WORKSPACE, "A")
     finally:
-        await runtime.close()
+        await store.close()
 
     assert tail_after_cancel is None
     assert settled == ["A"]

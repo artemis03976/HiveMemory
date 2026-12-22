@@ -131,7 +131,7 @@ last_reviewed: 2026-12-22
 
 实施起点为 `fcef789b`。第 1 节描述的是起点的实现。
 
-### 第一阶段　已实现并验证，等待验收
+### 第一阶段　已验收（`4dc831d9`）
 
 `SQLiteShortTermStorage` 的开库、读写与关库在异步入口按请求的先后排队，轮到一项才交给工作线程，等它在线程中真正结束再让下一项进入。原来的线程锁随之移除。关库先取下连接再执行检查点，检查点出错也释放连接，传出检查点的错误，释放时的错误记入日志。`ShortTermMemoryStore` 增加 `open`、`close` 与 `opened`。短期运行时仍构造 Store 并隔离开库失败，自己的 `opened` 已移除，使魔改从 Store 读取。
 
@@ -150,4 +150,30 @@ last_reviewed: 2026-12-22
 
 无设计偏差，库文件格式没有变化。撤销本阶段提交即可回到起点的开闭实现，已写成的进展无需处理。
 
-[Patchouli](../patchouli/README.md) 的代码入口表仍列出短期运行时的 `opened`，留到最终收尾更新。
+### 第二阶段　已实现并验证，等待验收
+
+书库按 `short_term_path` 装配唯一一份 `ShortTermMemoryStore`，开馆时在话题库之后打开它，闭馆时在话题库之前关闭它，并隔离短期库打不开的 `StorageOfflineError`。Patchouli 只在短期启用时给出路径，停用时短期库与短期运行时都不装配。短期使魔由构造参数取得这份 Store。`ShortTermRuntime` 移除了存储参数、`store` 与 `start`，只剩待办、消费者与关闭标记，`_build_short_term_runtime` 随之删除。原来夹在开馆与启动消费者之间的开库步骤并入开馆，系统的关停步骤与次序不变。
+
+实施中定下的细节：
+
+- 短期库关闭出错时书库仍关闭话题库，再传出短期库的错误。话题库也出错时，它的错误以 `reason=topic_store_close_failed` 记入日志。
+- 书库闭馆时不看短期库是否记为打开，始终交给它关闭。初始化途中取消时取得的连接因此也能释放。
+- `serve` 只拒绝重复启动和关闭之后启动。库是否打开由启动的一方经 `processing_unavailable_reason` 判断，运行时不再重复核对。
+- 开库失败的日志随隔离一起移到书库，`reason=short_term_storage_unavailable` 不变，文字改为“本次运行没有短期记忆”。
+- 测试夹具 `open_topic_services` 改为接收短期 Store，按生产的次序开闭，各测试不再自行启停短期运行时。
+
+三种关停时机的场景已随测试迁移写好。没有写作者时读到一半关停的场景在话题访问链路，等待模型、提交已开始和提交后正在核对的场景在短期写作。
+
+验证结果：
+
+- 在副本中逐一改坏 16 处，包括颠倒两个库的开闭次序、短期库关闭失败后跳过话题库、只在记为打开时才关闭、隔离所有错误、停用时仍装配、不看能否加工就启动消费者，以及先闭馆再等消费者，每一处都有测试失败。
+- 离线快速集排除 real_infra、live_llm、e2e、slow，单元 3377 项通过、7 项失败、1 项跳过，集成 624 项通过、2 项失败。失败的 9 项与第一阶段逐项相同，仍期待预检索。mypy、Ruff、Black 与总线路由类型检查通过。
+
+无设计偏差，库文件格式没有变化。撤销本阶段提交即可恢复由短期运行时开闭的装配，第一阶段的两项修复保留。
+
+### 留到最终收尾的事实文档
+
+- [记忆书库](../patchouli/memory-library.md)仍说短期库由短期运行时开闭，装配函数只收 Profile 与话题的目录。
+- [Patchouli](../patchouli/README.md) 的装配、启停次序与代码入口表仍以短期运行时管理短期库，并列出已移除的 `start`、`opened` 与 `store`。
+- [短期记忆](../architecture/short-term-memory.md)的关闭说明、[系统配置](../system/configuration.md)的 `patchouli.short_term` 说明和[系统装配](../system/composition.md)需按新的归属核对。
+- [最小架构 Idea](../ideas/patchouli-minimal-architecture.md) 仍把短期库列为尚未由书库装配。

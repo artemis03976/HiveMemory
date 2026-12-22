@@ -12,8 +12,8 @@
   创建，再次停止可以安全返回；
 - 短期记忆停用时写作以停用拒绝、不创建库文件；启用而没有模型时库照常打开、写作以没有写作者拒绝；库
   打不开时即使没有模型也先报告存储不可用；
-- 只有短期能加工、给了调度器并且开启了感知扫描时才注册周期检查（不重入、按配置的周期），停止之后调度器上
-  不留下任务；注册之后调度器自己运行检查，不经任何显式请求就写成进展；
+- 只有短期能加工时才启动写进展的消费者；再加上给了调度器并且开启了感知扫描时才注册周期检查（不重入、按配置
+  的周期），停止之后调度器上不留下任务；注册之后调度器自己运行检查，不经任何显式请求就写成进展；
 - 有模型时话题照常命名，与短期记忆是否启用、折叠摘要按规则还是用模型写都无关；
 - 短期库打不开时系统照常启动并记下启动错误，写作以存储不可用拒绝，库文件保持原样，话题照常接收与
   回读；恢复原库并重启后，重交的一轮核对为已收下，显式写作补齐缺口；短期能加工时中期存储仍不可用；
@@ -25,8 +25,8 @@
   是取消；已经建立的连接随收尾关闭，话题线程已关闭，没有挂载路由；
 - 挂载公共入口到一半失败：传出原来的错误，已挂载的局部路由、事件转发与公共路由都已撤销，其他组件的
   注册保留，短期库与话题线程都已关闭，再次停止可以安全返回；收尾中某一步失败时其余步骤照常执行，
-  传出的仍是最初的启动错误；正常停止时报告首个错误，闭馆失败也照样退出话题线程。话题停止接受、卸载入口
-  之后才闭馆。
+  传出的仍是最初的启动错误；正常停止时报告首个错误，短期库关闭失败时话题库照样关闭、话题线程照样退出。
+  消费者退出、话题停止接受、卸载入口之后才闭馆。
 """
 
 import asyncio
@@ -45,6 +45,7 @@ from hivememory.core.constants import SYSTEM_AGENT_ID
 from hivememory.core.errors import ResourceUnavailableError, StorageReadError
 from hivememory.core.models import ProgressEntry, ProgressTask
 from hivememory.i18n import get_topic_naming_prompt_text
+from hivememory.memory_library.short_term import ShortTermMemoryStore
 from hivememory.patchouli.contracts import PatchouliRoutes
 from hivememory.patchouli.contracts.local_routes import PatchouliLocalRoutes
 from hivememory.patchouli.system import PatchouliSystem
@@ -112,6 +113,17 @@ async def _submit(bus: GlobalSystemBus, interaction_id: str, target: str = "NEW_
     )
 
 
+def _short_term_store(system: PatchouliSystem) -> ShortTermMemoryStore:
+    store = system.runtime.memory_library.short_term
+    assert store is not None
+    return store
+
+
+def _consumers() -> list[asyncio.Task]:
+    """正在运行的短期消费者。"""
+    return [task for task in asyncio.all_tasks() if task.get_name() == "short-term-consumer"]
+
+
 async def _write(system: PatchouliSystem, topic_id: str, first: int, last: int) -> ProgressEntry:
     """经局部路由提交一项任务，等短期的消费者写成，交回写成的这一条。"""
     task = ProgressTask(
@@ -120,10 +132,7 @@ async def _write(system: PatchouliSystem, topic_id: str, first: int, last: int) 
     await system.runtime.local_bus.request(
         PatchouliLocalRoutes.SHORT_TERM_SUBMIT_PROGRESS_TASKS, (task,)
     )
-    assert system.runtime.short_term_runtime is not None
-    entries = await wait_for_progress(
-        system.runtime.short_term_runtime.store, _WORKSPACE, topic_id, last
-    )
+    entries = await wait_for_progress(_short_term_store(system), _WORKSPACE, topic_id, last)
     return entries[-1]
 
 
@@ -188,7 +197,7 @@ async def test_restart_preserves_edited_profile_and_does_not_append_the_same_tur
 def _observe_library_close(
     system: PatchouliSystem, bus: GlobalSystemBus, monkeypatch
 ) -> asyncio.Event:
-    """在真实闭馆时核对：两级入口都已撤下，话题已经停止接受。"""
+    """在真实闭馆时核对：两级入口都已撤下，话题已经停止接受，短期的消费者已经退出。"""
     other_routes = set(bus.list_routes())
     library = system.runtime.memory_library
     close = library.close
@@ -197,6 +206,7 @@ def _observe_library_close(
     async def close_after_unmount(*, on_topic_thread) -> None:
         assert set(bus.list_routes()) == other_routes
         assert not system.runtime.local_routes_registered
+        assert not _consumers()
         with pytest.raises(ResourceUnavailableError):
             await system.runtime.topics.list_workspaces()
         await close(on_topic_thread=on_topic_thread)
@@ -313,14 +323,22 @@ async def test_short_term_writing_is_rejected_by_how_the_instance_assembled_it(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("short_term", "with_model", "damaged", "with_scheduler", "scan_enabled", "registered"),
+    (
+        "short_term",
+        "with_model",
+        "damaged",
+        "with_scheduler",
+        "scan_enabled",
+        "consuming",
+        "registered",
+    ),
     [
-        ({"enabled": False}, True, False, True, True, False),
-        ({"enabled": True}, False, False, True, True, False),
-        ({"enabled": True}, True, True, True, True, False),
-        ({"enabled": True}, True, False, False, True, False),
-        ({"enabled": True}, True, False, True, False, False),
-        ({"enabled": True}, True, False, True, True, True),
+        ({"enabled": False}, True, False, True, True, False, False),
+        ({"enabled": True}, False, False, True, True, False, False),
+        ({"enabled": True}, True, True, True, True, False, False),
+        ({"enabled": True}, True, False, False, True, True, False),
+        ({"enabled": True}, True, False, True, False, True, False),
+        ({"enabled": True}, True, False, True, True, True, True),
     ],
     ids=[
         "short-term-disabled",
@@ -331,8 +349,8 @@ async def test_short_term_writing_is_rejected_by_how_the_instance_assembled_it(
         "writable",
     ],
 )
-async def test_the_perception_scan_is_registered_only_when_short_term_can_write(
-    tmp_path, short_term, with_model, damaged, with_scheduler, scan_enabled, registered
+async def test_the_consumer_and_the_perception_scan_start_only_when_short_term_can_write(
+    tmp_path, short_term, with_model, damaged, with_scheduler, scan_enabled, consuming, registered
 ):
     database = tmp_path / "short_term.db"
     if damaged:
@@ -351,6 +369,7 @@ async def test_the_perception_scan_is_registered_only_when_short_term_can_write(
     )
     await system.start()
     try:
+        consumers = _consumers()
         tasks = [] if scheduler is None else scheduler.list_tasks()
         specs = [
             (spec.task_key, spec.interval_seconds, spec.non_reentrant, spec.skip_if_running)
@@ -359,6 +378,7 @@ async def test_the_perception_scan_is_registered_only_when_short_term_can_write(
     finally:
         await system.stop()
 
+    assert bool(consumers) is consuming
     assert specs == ([("patchouli.perception_scan", 7.0, True, True)] if registered else [])
     assert scheduler is None or scheduler.list_tasks() == []
 
@@ -383,10 +403,7 @@ async def test_a_started_system_writes_progress_on_its_own(tmp_path):
     scheduler.start()
     try:
         topic_id = (await _submit(bus, "I1")).topic_id
-        assert system.runtime.short_term_runtime is not None
-        entries = await wait_for_progress(
-            system.runtime.short_term_runtime.store, _WORKSPACE, topic_id, 1
-        )
+        entries = await wait_for_progress(_short_term_store(system), _WORKSPACE, topic_id, 1)
     finally:
         await scheduler.stop()
         await system.stop()
@@ -480,9 +497,9 @@ async def _assert_shut_down(system: PatchouliSystem) -> None:
     assert topics.value.details["reason"] == "shutting_down"
     assert not [t for t in threading.enumerate() if t.name.startswith("patchouli-topics")]
     assert not set(PatchouliLocalRoutes.ALL) & set(system.runtime.list_local_routes())
-    if system.runtime.short_term_runtime is not None:
+    if system.runtime.memory_library.short_term is not None:
         with pytest.raises(RuntimeError, match="尚未打开或已经关闭"):
-            await system.runtime.short_term_runtime.store.list_entries(_WORKSPACE, "A")
+            await _short_term_store(system).list_entries(_WORKSPACE, "A")
     await system.stop()
 
 
@@ -706,21 +723,22 @@ async def test_failed_cleanup_step_does_not_hide_the_start_error_or_skip_the_res
 
 
 @pytest.mark.asyncio
-async def test_stop_reports_the_first_failure_even_when_library_close_also_fails(
+async def test_stop_reports_the_first_failure_and_still_closes_topics_when_short_term_fails(
     tmp_path, monkeypatch, caplog
 ):
     bus = GlobalSystemBus()
     system = _system(tmp_path, bus, llm=_model(), short_term={"enabled": True})
     await system.start()
-    short_term, store = system.runtime.short_term_runtime, system.runtime.memory_library.topics
+    await _submit(bus, "I1")
+    short_term, store = system.runtime.short_term_runtime, _short_term_store(system)
     close_short_term, close_store = short_term.close, store.close
 
     async def close_then_fail() -> None:
         await close_short_term()
         raise OSError("close failed")
 
-    def close_store_then_fail() -> None:
-        close_store()
+    async def close_store_then_fail() -> None:
+        await close_store()
         raise RuntimeError("library close failed")
 
     monkeypatch.setattr(short_term, "close", close_then_fail)
@@ -733,4 +751,12 @@ async def test_stop_reports_the_first_failure_even_when_library_close_also_fails
     assert not bus.list_routes()
     # 之后再次停止时不再注入关闭失败。
     monkeypatch.setattr(short_term, "close", close_short_term)
+    monkeypatch.setattr(store, "close", close_store)
     await _assert_shut_down(system)
+    # 话题目录已经释放，同一轮重交核对为已收下。
+    system = _system(tmp_path, bus)
+    await system.start()
+    try:
+        assert (await _submit(bus, "I1")).appended is False
+    finally:
+        await system.stop()
