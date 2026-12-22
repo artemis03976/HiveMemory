@@ -421,7 +421,7 @@ plugin 模式下，HiveMemory 不在每一轮开头主动推送话题内容。�
 | 写成一项 | `ShortTermFamiliar.write_progress_entry(task)`，只由写作的执行者调用；失败以 `ProgressAttemptError`（`stage` 为 `material`、`generation`、`commit`，`retriable`）报告；取原文经 `topic.read_interactions` |
 | 待办、执行者、再试与关闭 | `ShortTermRuntime`（`patchouli/short_term/runtime.py`）：`accept`、`scheduled_tail`、`serve`（启动唯一的执行者）、`close`，再试的等待是 `RETRY_DELAYS`；开始关闭后由 `reject_if_closing` 先于其他原因拒绝；短期使魔在 `PatchouliRuntime` 中始终装配，能否加工由 `ShortTermFamiliar.processing_unavailable_reason` 给出，`PatchouliSystem.start` 据此启动执行者；三条局部路由在 `route_bindings.build_patchouli_route_bindings` 中直接绑定到短期使魔 |
 | 短期库 | 端口 `ShortTermStoragePort` 与 `ShortTermMemoryStore`（`memory_library/short_term/store.py`），SQLite 实现 `SQLiteShortTermStorage`（`sqlite_storage.py`），唯一的表 `progress_entries` |
-| 命名 | 话题运行时持有的 `TopicNaming`（`patchouli/topics/naming.py`），执行是 `TopicWriter.write_name` |
+| 命名 | 取材与写回由话题使魔 `TopicFamiliar`（`patchouli/services/topics.py`）定义，任务由话题运行时持有，模型调用是 `TopicWriter.write_name` |
 | 写进展、命名、写折叠摘要 | `TopicWriter`（`engines/perception/topic_writer.py`）写一条进展（`write_progress_entry`，输入是按编号排列的 `ProgressEntry` 与按位置排列的 `TopicInteraction`）与命名（`write_name`），两者都以 JSON 输出；`LLMFoldSummaryWriter`（模型以 JSON 写五栏：`decisions`、`rejected`、`facts`、`preferences`、`files`）与 `RuleFoldSummaryWriter`（只有标题与代码取出的部分）；写进展与折叠摘要共用 `material.render_numbered_turn`，一轮按 `render_turn_text` 的原顺序呈现 |
 | 命名之前的样子 | 标题是 `core/models/topic.py` 的 `UNNAMED_TOPIC_TITLE`（“新建话题”），摘要是 `topic_excerpt` 截过的这一轮用户消息；接收交互取交互中的用户消息，为写入预先确定话题时由公开路由 `PREPARE_TOPIC` 的 `user_message` 交来 |
 | 上一个基线中的话题读取值 | `TopicData`（交互记录是 `LogicalBlock`，进展记录是 `TopicProgressEntry`，折叠是 `TopicFold`，`topic_fold_summary` 按顺序拼接摘要）；保留不装配的中期生成、记忆编译器与服务端模型仍在使用 |

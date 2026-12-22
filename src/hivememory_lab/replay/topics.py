@@ -1,9 +1,9 @@
 """离线回查话题时间线：在隔离目录中建立话题，按给定归属回放已经封口的交互，重启或重建索引后按原范围读回。
 
 每次运行显式给出回放目录（``--dir``）、所有者（``--owner``）与 Workspace（``--workspace``），不读取日常实例
-的存储配置，不启动后端，也不调用模型。工具只把维护者提供的材料交给 ``TopicStore`` 并展示结果，不直接
-写原始记录或索引；交互中的参与者身份只是材料，不用来切换目标 Workspace 或授予权限。同一目录同一时间
-只能由一次运行打开，已被占用时报忙。
+的存储配置，不启动后端，也不调用模型。工具只把维护者提供的材料交给 ``TopicStore``（``runtime`` 交给线上的
+话题使魔）并展示结果，不直接写原始记录或索引；交互中的参与者身份只是材料，不用来切换目标 Workspace 或
+授予权限。同一目录同一时间只能由一次运行打开，已被占用时报忙。
 
 子命令：
 
@@ -17,12 +17,13 @@
 - ``lookup``：按交互标识输出它所在的话题、位置与首次接收时间，不输出正文；没有收下时报告未找到。
 - ``read``：输出话题中首末位置（``--first``、``--last``，可以省略）之间的完整记录，包括交互正文。
 - ``rebuild``：从原始记录重建索引，输出话题数、交互数与已索引的字节数。
-- ``runtime``：在一次运行中把输入文件逐行交给一份话题状态（``TopicState``，与线上用同一套确认、查询
-  与接收逻辑，池容量由 ``--capacity`` 给出），观察同一轮的归属与话题池。每行是一条操作：``determine`` 以 ``interaction_id``、
-  ``target``（已有话题标识或 ``NEW_TOPIC``）与可选的 ``initial_request`` 确认归属；``query`` 只查
-  ``interaction_id`` 的归属；``receive`` 交付一轮完整的 ``interaction``，首次确认时带 ``target``。
-  每条成功的操作输出一行：行号、操作、交互标识、话题标识（未知时为 ``null``）与操作之后的话题池，
-  ``receive`` 另带位置与首次接收时间。输入不能指定时间线位置、接收时间或池顺序。
+- ``runtime``：单独装配一份线上的话题运行时与话题使魔（不带写作者，因此不命名；池容量由 ``--capacity``
+  给出），在一次启停中把输入文件逐行交给使魔，每行等到结果再交下一行，观察同一轮的归属与话题池。只使用
+  ``--dir`` 中已经建好的话题库。每行是一条操作：``determine`` 以 ``interaction_id``、``target``（已有话题
+  标识或 ``NEW_TOPIC``）与可选的 ``initial_request`` 确认归属；``query`` 只查 ``interaction_id`` 的归属；
+  ``receive`` 交付一轮完整的 ``interaction``，首次确认时带 ``target``。每条成功的操作输出一行：行号、
+  操作、交互标识、话题标识（未知时为 ``null``）与操作之后的话题池，``receive`` 另带位置与首次接收时间。
+  输入不能指定时间线位置、接收时间或池顺序。
 
 输出每行一个 JSON 对象。失败时在 stderr 写明原因并以非零状态退出；回放在出错的一行停止，报告行号、
 能取得的标识与原因，此前已经确认的轮次保留。诊断信息不含交互正文、初始请求与附件令牌。修正输入后从头
@@ -33,9 +34,10 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 import json
 import sys
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any, NoReturn
 
@@ -50,7 +52,8 @@ from hivememory.core.models import (
     WorkspaceIdentity,
 )
 from hivememory.memory_library.topics import TopicStore
-from hivememory.patchouli.topics.state import TopicState
+from hivememory.patchouli.services.topics import TopicFamiliar
+from hivememory.patchouli.topics.runtime import TopicRuntime
 
 # 回放输入的一行恰好含这两个键：归属由维护者给定，位置与接收时间由时间线确定。
 REPLAY_LINE_KEYS = {"topic_id", "interaction"}
@@ -178,24 +181,86 @@ def read(store: TopicStore, args: argparse.Namespace) -> None:
         _emit(placed.model_dump(mode="json"))
 
 
-def runtime(store: TopicStore, args: argparse.Namespace) -> None:
-    """逐行交给同一份话题状态，每条操作输出一行；出错的一行停止，报告行号、能取得的标识与原因。"""
-    state = TopicState(store, capacity=args.capacity)
-    with args.input.open("rb") as file:
-        for number, raw in enumerate(file, start=1):
-            ids: dict[str, str] = {}
-            try:
-                body = json.loads(raw)
-                ids = _operation_ids(body)
-                row = _run_operation(state, body)
-            except (DomainError, ValueError) as exc:
-                labels = "".join(f" {key}={value}" for key, value in ids.items())
-                _fail(f"line {number}{labels}: {_reason(exc)}")
-            _emit({"line": number, **row, "pool": list(state.recent_topic_ids())})
+class _GivenLibrary:
+    """``--dir`` 中已经建好的一份话题库，以话题库管理的形式交给话题运行时。
+
+    只打开这一个目录、只服务命令给出的 Workspace，不另拼一层目录，也不建库。``load`` 由话题运行时在话题
+    线程上调用，库因此在同一个线程上打开、使用与关闭。
+    """
+
+    def __init__(self, directory: Path, workspace: WorkspaceIdentity) -> None:
+        self._directory = directory
+        self._workspace = workspace
+        self._store: TopicStore | None = None
+
+    def load(self) -> _GivenLibrary:
+        """打开目录并核对归属；目录缺失、残缺、已被占用或归属不符时失败。"""
+        self._store = TopicStore.open(self._directory, self._workspace)
+        return self
+
+    def open(self, workspace: WorkspaceIdentity) -> TopicStore:
+        # 一次运行的全部操作都用命令给出的 Workspace，打开时已经核对过归属。
+        assert self._store is not None and workspace == self._workspace
+        return self._store
+
+    def create(
+        self, workspace: WorkspaceIdentity, topic_id: str, initial_request: str
+    ) -> TopicStore:
+        # 只有要不到库时才会建库，而 ``open`` 总是交出已经打开的库。
+        raise NotImplementedError("the given library is already built")
+
+    def list_workspaces(self) -> tuple[WorkspaceIdentity, ...]:
+        return (self._workspace,)
+
+    def close(self) -> None:
+        if self._store is not None:
+            self._store.close()
 
 
-def _run_operation(state: TopicState, body: Any) -> dict[str, Any]:
-    """校验一条操作的键与取值类型，交给话题状态执行，返回这条操作的结果。"""
+async def runtime(workspace: WorkspaceIdentity, args: argparse.Namespace) -> None:
+    """装配话题运行时与话题使魔，逐行交给使魔，每条操作输出一行。
+
+    出错的一行停止，报告行号、能取得的标识与原因；无论怎样结束都关闭运行时，释放目录。
+    """
+    library = _GivenLibrary(args.directory, workspace)
+    topic_runtime = TopicRuntime(library.load, pool_capacity=args.capacity)
+    familiar = TopicFamiliar(runtime=topic_runtime)
+
+    async def look_up(interaction_id: str) -> TopicInteraction | None:
+        # 提交结果不带位置与接收时间：在话题线程上向同一份库按标识回查。
+        return await topic_runtime.run(lambda: library.open(workspace).lookup(interaction_id))
+
+    await topic_runtime.start()
+    try:
+        with args.input.open("rb") as file:
+            for number, raw in enumerate(file, start=1):
+                ids: dict[str, str] = {}
+                try:
+                    body = json.loads(raw)
+                    ids = _operation_ids(body)
+                    row = await _run_operation(familiar, workspace, look_up, body)
+                    pool = await _pool(familiar, workspace)
+                except (DomainError, ValueError) as exc:
+                    labels = "".join(f" {key}={value}" for key, value in ids.items())
+                    _fail(f"line {number}{labels}: {_reason(exc)}")
+                _emit({"line": number, **row, "pool": pool})
+    finally:
+        await topic_runtime.close()
+
+
+async def _pool(familiar: TopicFamiliar, workspace: WorkspaceIdentity) -> list[str]:
+    """话题池中的话题，从最久未访问到最近访问；使魔交回的概况最近访问的在前。"""
+    overviews, _ = await familiar.list_topic_overviews("pool", belong_to=workspace)
+    return [overview.topic.topic_id for overview in reversed(overviews)]
+
+
+async def _run_operation(
+    familiar: TopicFamiliar,
+    workspace: WorkspaceIdentity,
+    look_up: Callable[[str], Awaitable[TopicInteraction | None]],
+    body: Any,
+) -> dict[str, Any]:
+    """校验一条操作的键与取值类型，交给话题使魔执行，返回这条操作的结果。"""
     op = body.get("op") if isinstance(body, dict) else None
     if not isinstance(op, str) or op not in RUNTIME_OPERATION_KEYS:
         raise ValueError(f"op must be one of {sorted(RUNTIME_OPERATION_KEYS)}")
@@ -207,16 +272,20 @@ def _run_operation(state: TopicState, body: Any) -> dict[str, Any]:
             raise ValueError(f"{key} must be a string")
     if op == "determine":
         interaction_id = body["interaction_id"]
-        topic_id, _created = state.determine(
-            interaction_id, body["target"], body.get("initial_request", "")
+        topic_id = await familiar.prepare_topic(
+            interaction_id, body["target"], body.get("initial_request", ""), workspace
         )
         return {"op": op, "interaction_id": interaction_id, "topic_id": topic_id}
     if op == "query":
         interaction_id = body["interaction_id"]
-        known = state.topic_of_interaction(interaction_id)
+        known = await familiar.topic_of_interaction(interaction_id, belong_to=workspace)
         return {"op": op, "interaction_id": interaction_id, "topic_id": known}
     interaction = Interaction.model_validate(body["interaction"])
-    return {"op": op, **_placement_row(state.receive(interaction, body.get("target")).placed)}
+    await familiar.receive_interaction(interaction, body.get("target"), belong_to=workspace)
+    placed = await look_up(interaction.interaction_id)
+    # 接收已经确认写成，时间线上一定有这一轮。
+    assert placed is not None
+    return {"op": op, **_placement_row(placed)}
 
 
 def _operation_ids(body: Any) -> dict[str, str]:
@@ -256,7 +325,6 @@ COMMANDS: dict[str, Callable[[TopicStore, argparse.Namespace], None]] = {
     "lookup": lookup,
     "read": read,
     "rebuild": rebuild,
-    "runtime": runtime,
 }
 
 
@@ -311,6 +379,10 @@ def main(argv: list[str] | None = None) -> None:
         workspace = WorkspaceIdentity(
             owner_user_id=args.owner, workspace_key=args.workspace, workspace_id=args.workspace
         )
+        if args.command == "runtime":
+            # 话题运行时在自己的线程上打开与关闭目录：主线程先打开会占住目录，连接也不能换线程使用。
+            asyncio.run(runtime(workspace, args))
+            return
         if args.command == "create" and args.init:
             store = TopicStore.initialize(
                 args.directory, workspace, topic_id=args.topic_id, initial_request=args.request

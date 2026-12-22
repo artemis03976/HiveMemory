@@ -344,7 +344,7 @@ Gateway -> Patchouli -> Alice -> Scheduler
 - 包分层：`tests/unit/architecture/test_package_layers.py`；
 - 主动链路：`src/hivememory/workspace/process/`；
 - Import Bus：`src/hivememory/server/routers/import_bus.py`、`src/hivememory/system/application/import_bus_service.py`、`src/hivememory/system/services/import_bus/`，连接器插件 `integrations/hivememory/`；
-- 话题系统：`src/hivememory/patchouli/services/topics.py`（局部路由背后的话题用例），`src/hivememory/patchouli/topics/` 的 `runtime.py`（话题运行时：话题线程、交接与启停）、`state.py`（各 Workspace 的归属与话题池）、`naming.py`（命名），`src/hivememory/memory_library/topics/`（话题时间线）；
+- 话题系统：`src/hivememory/patchouli/services/topics.py`（局部路由背后的话题用例：归属的确认、接收、查询与命名），`src/hivememory/patchouli/topics/runtime.py`（话题运行时：话题线程、待写回登记与话题池、交接与启停），`src/hivememory/memory_library/topics/`（话题时间线）；
 - 短期记忆：`src/hivememory/patchouli/services/perception.py`（感知的周期检查与划批）、`src/hivememory/patchouli/services/short_term.py`（接纳与写成一项）、`src/hivememory/patchouli/short_term/runtime.py`（短期运行时：待办、写作的执行者与再试）、`src/hivememory/memory_library/short_term/`（短期库）、`src/hivememory/workspace/resolution/memory.py`（话题句柄的解析）、`src/hivememory/engines/memory_compiler/handlers/topic.py`（话题的渲染）、`integrations/hivememory/connector/claude_code/hooks.py`（压缩之后的注入）；
 - 子系统宿主：`src/hivememory/{gateway,patchouli,alice}/system.py`；
 - 主要测试：`tests/unit/system/`、`tests/unit/gateway/`、`tests/e2e/pipeline/`。

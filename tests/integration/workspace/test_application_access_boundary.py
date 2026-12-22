@@ -22,6 +22,7 @@ Alice/PendingAtomRuntime/MTP（headless）。
 
 from __future__ import annotations
 
+import functools
 from contextlib import AsyncExitStack
 from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
@@ -51,6 +52,7 @@ from hivememory.core.models import (
 from hivememory.engines.generation.models import GenerationAction
 from hivememory.memory_library.agent_profiles import AgentProfileStore
 from hivememory.memory_library.library import MemoryLibrary
+from hivememory.memory_library.topics import TopicStores
 from hivememory.patchouli.application import (
     AgentProfileManagementService,
     InteractionSubmissionService,
@@ -246,7 +248,9 @@ async def wired(tmp_path):
         PatchouliLocalRoutes.TOPIC_RECORD_GENERATED_MEMORIES, AsyncMock(return_value=None)
     )
 
-    topic_runtime = TopicRuntime(tmp_path / "topics", pool_capacity=4)
+    topic_runtime = TopicRuntime(
+        functools.partial(TopicStores, tmp_path / "topics"), pool_capacity=4
+    )
     topic_familiar = TopicFamiliar(runtime=topic_runtime)
     await topic_runtime.start()
     local_bus.register(

@@ -23,7 +23,7 @@ from hivememory.core.models import Interaction, TurnEvent
 from hivememory.engines.memory_compiler import MemoryCompiler, compile_read_results
 from hivememory.i18n import set_language
 from hivememory.patchouli.contracts import PatchouliRoutes
-from hivememory.patchouli.topics.state import NEW_TOPIC
+from hivememory.patchouli.services.topics import NEW_TOPIC
 from hivememory.workspace.capability.actor.agent_profiles import ActorAgentService
 from hivememory.workspace.capability.actor.memory import ActorMemoryService
 from hivememory.workspace.capability.operations import WorkspaceOperationEntry

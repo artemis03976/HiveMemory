@@ -3,7 +3,7 @@ title: Archived Plans
 status: current
 owner: project
 scope: completed-or-superseded-plans
-last_reviewed: 2026-12-21
+last_reviewed: 2026-12-22
 ---
 
 # Archived Plans
@@ -14,6 +14,7 @@ last_reviewed: 2026-12-21
 
 ## v0.8.2 之后（版本未定）
 
+- 话题系统的业务执行与运行状态分离：话题使魔定义确认、接收、查询与命名的完整操作，话题运行时保管待写回登记与话题池、在话题线程上依次执行并负责收尾与启停；Lab 的运行时回放与线上经过同一套使魔与运行时，只有打开话题库的方法不同：2026-12-22，PR #298（合入 `dev/memory-redesign`）；删除前最后一版在提交 `e453f189`；[Patchouli](../../patchouli/README.md#34-话题时间线上的交互归属与话题池)、[回查话题时间线](../../help/topic-timeline-replay.md#3-运行时回放)
 - TopicSnapshot 的解构与消费者适配：话题池列表改为按需组装的列表项，每个话题只读末轮与末条进展，带进展条数与末条正文；单个话题的详情按编号列出全部进展与还没有整理的轮次；Gateway、管理页与 Lab 历史导出一并迁移：2026-12-21，PR #297（合入 `dev/memory-redesign`）；删除前最后一版在提交 `fc551aec`；[Patchouli](../../patchouli/README.md#35-读取话题概况增量与按位置回读)、[管理页](../../frontend/management-views.md#12-短期话题池)。
 - 短期记忆的读取：短期库按编号或连续范围读回进展，负数从这次读取看到的末条向前数，追加之后编号仍指向原记录；短期使魔常驻，读取只要求库已打开，未配置写作者时照常可读，加工仍以缺少写作者拒绝：2026-12-21，PR #296（合入 `dev/memory-redesign`）；删除前最后一版在提交 `ae43608c`；[短期记忆](../../architecture/short-term-memory.md#43-写进展记录)、[MemoryLibrary](../../patchouli/memory-library.md#11-短期进展条目)。
 - 话题原始交互的阅读：读者只凭话题句柄打开话题、浏览各轮节选、展开一轮或几轮原文、单读一个事件，三层记忆与检索都不装配时也能核对工具结果；回查历史时记忆操作只保留请求与结局；同一次读取的话题结果共用 4 万字符，放不下时给出续读目标；RUN、UPDATE 与 CALL 不读话题：2026-12-20，PR #295（合入 `dev/memory-redesign`）；删除前最后一版在该 PR 的提交 `081f6c6a`；[Patchouli](../../patchouli/README.md#读者凭话题句柄阅读历史)、[MemoryCompiler](../../patchouli/memory-compiler.md#41-话题读取的结果)

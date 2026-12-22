@@ -2,37 +2,47 @@
 
 驱动真实组件协作：
     TopicManagementService / InteractionSubmissionService → 本地总线（生产局部路由表）→
-    TopicFamiliar → TopicRuntime → 各 Workspace 的话题状态与话题库（临时目录）；读详情时另经
+    TopicFamiliar → TopicRuntime → 各 Workspace 的话题库（临时目录）；读详情时另经
     ShortTermFamiliar → ShortTermRuntime → 临时目录中的 SQLite 短期库
 
-测试验证话题的全局身份、Workspace 归属校验、为一轮确认话题（确认已有话题、建立新话题）的
-可观察结果，读取选中话题不改变话题池，公开读取以取得概况时的事实为准（两次请求之间的追加、改名与
+测试验证话题的全局身份、Workspace 归属校验与只为建立过话题的 Workspace 留下话题库、为一轮确认话题
+（确认已有话题、建立新话题）的可观察结果，读取选中话题不改变话题池，公开读取以取得概况时的事实为准（两次请求之间的追加、改名与
 换出不改变结果），以及后台读者经局部路由在重启后发现池外话题的新轮次、按固定位置回读原文与计量，
 计量只在给出的 Workspace 中读取；按标识读池外话题的详情不改变话题池，进展取自短期库，读取期间
 收到的新一轮不混入结果；列表只带进展条数与末条，第 4 条写成前后列表、详情与话题路由读到的随之变化，
-已经取得的列表项不变，不配置写作者重启后照样读到，停用短期记忆时话题本身照常列出与查看。
+已经取得的列表项不变，不配置写作者重启后照样读到，停用短期记忆时话题本身照常列出与查看；提交等待到期与
+交接被拒的区别：等待到期的一轮照常写成并处理结果，被拒的一轮没有交出。
 """
 
+import asyncio
+import threading
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 import pytest
 
+from hivememory.components.events.bus import RecordingRuntimeEventSink
+from hivememory.components.events.publisher import RuntimeEventPublisher
 from hivememory.config.gateway import TopicRouterConfig
 from hivememory.core.errors import ResourceNotFoundError
 from hivememory.core.models import ProgressEntry
 from hivememory.engines.gateway.topic_router import TopicRouterEngine
 from hivememory.memory_library.short_term import SQLiteShortTermStorage
+from hivememory.memory_library.topics.stores import workspace_directory_name
 from hivememory.patchouli.application import (
     InteractionSubmissionService,
     TopicManagementService,
+)
+from hivememory.patchouli.contracts.errors import (
+    InteractionAdmissionUnavailableError,
+    InteractionApplyUnavailableError,
 )
 from hivememory.patchouli.contracts.local_routes import (
     PatchouliLocalRoutes,
     read_topic_interactions,
 )
+from hivememory.patchouli.services.topics import NEW_TOPIC
 from hivememory.patchouli.short_term.runtime import ShortTermRuntime
-from hivememory.patchouli.topics.state import NEW_TOPIC
 from tests.helpers.llm import DEFAULT_LLM_PARAMS, ScriptedLLMService
 from tests.helpers.sessions import make_interaction
 from tests.helpers.topics import open_topic_services
@@ -88,7 +98,8 @@ async def test_get_topic_data_is_pure_read(tmp_path):
 
 @pytest.mark.asyncio
 async def test_topics_of_different_workspaces_are_distinct_and_hidden_from_each_other(tmp_path):
-    """捕获 Topic ID 被错误建模为 Workspace-local、进而允许跨域读写的缺陷。"""
+    """捕获 Topic ID 被错误建模为 Workspace-local、进而允许跨域读写，或只读一个没有话题的 Workspace 就为它
+    建库的缺陷。"""
     other_user = make_identity_scope(user_id="u2", agent_id="a1", workspace_id="main_workspace")
     async with _topic_boundary(tmp_path) as (topics, _):
         main_topic = await _new_topic(topics, MAIN, "i-main")
@@ -125,6 +136,9 @@ async def test_topics_of_different_workspaces_are_distinct_and_hidden_from_each_
     assert [read.topic.topic_id for read in own_reads] == [main_topic, isolated_topic]
     assert foreign_reads == [None, None, None]
     assert listed == {"main": [main_topic], "isolated": [isolated_topic], "other": []}
+    assert {library.name for library in (tmp_path / "topics").iterdir()} == {
+        workspace_directory_name(scope.workspace_identity) for scope in (MAIN, ISOLATED)
+    }
 
 
 @pytest.mark.asyncio
@@ -205,8 +219,7 @@ async def test_the_pool_list_keeps_what_its_overview_said_when_the_topic_changes
         async def changing_read(ranges, *, belong_to, view="full"):
             await _submit(services.submissions, "I2", a)
             await services.runtime.run(
-                workspace,
-                lambda state: state.store.update_metadata(
+                lambda: services.runtime.stores.open(workspace).update_metadata(
                     a,
                     seen_title="新建话题",
                     seen_summary="I1 的请求",
@@ -433,3 +446,68 @@ async def test_measures_are_read_only_in_the_given_workspace(tmp_path):
             )
 
     assert [m.position for m in own] == [1]
+
+
+class _NamingWriter:
+    """数次数的命名写作者。"""
+
+    def __init__(self) -> None:
+        self.calls = 0
+        self.called = asyncio.Event()
+
+    async def write_name(self, _turns):
+        self.calls += 1
+        self.called.set()
+        return "标题", "摘要"
+
+
+@pytest.mark.asyncio
+async def test_a_submission_that_stops_waiting_is_written_and_a_refused_one_is_not(tmp_path):
+    """话题线程被占住、名额为二：第一轮交出后等待到期，第二轮没有名额被拒。放行之后第一轮照常写成、建题
+    与命名各一次，原样重交只核对；第二轮没有归属。关闭之后没有遗留任务，目录可以重新打开。"""
+    root, sink, writer = tmp_path / "topics", RecordingRuntimeEventSink(), _NamingWriter()
+    started, release = threading.Event(), threading.Event()
+
+    def hold():
+        started.set()
+        assert release.wait(5)
+
+    async def submit(interaction_id: str, *, timeout_seconds: float | None = None):
+        return await services.submissions.submit_interaction(
+            identity_scope=MAIN,
+            interaction=make_interaction(interaction_id, "比较两套方案", "回答"),
+            target_topic_id=NEW_TOPIC,
+            origin="workspace_port",
+            timeout_seconds=timeout_seconds,
+        )
+
+    async with open_topic_services(
+        root, operation_limit=2, topic_writer=writer, runtime_events=RuntimeEventPublisher(sink)
+    ) as services:
+        held = asyncio.create_task(services.runtime.run(hold))
+        await asyncio.to_thread(started.wait, 5)
+        with pytest.raises(InteractionApplyUnavailableError) as expired:
+            await submit("I1", timeout_seconds=0.01)
+        with pytest.raises(InteractionAdmissionUnavailableError) as refused:
+            await submit("I2")
+        release.set()
+        await held
+        await asyncio.wait_for(writer.called.wait(), 5)
+        resent = await submit("I1")
+        refused_topic = await services.topics.topic_of_interaction(
+            identity_scope=MAIN, interaction_id="I2"
+        )
+    left = [task for task in asyncio.all_tasks() if task is not asyncio.current_task()]
+    async with open_topic_services(root) as services:
+        [listed] = await services.topics.list_active_topics(identity_scope=MAIN)
+
+    assert expired.value.details["reason"] == "wait_timeout"
+    assert refused.value.details["reason"] == "capacity_rejected"
+    assert (resent.appended, resent.new_topic, refused_topic) == (False, False, None)
+    assert [e.topic_id for e in sink.events if e.event_type == "topic.created"] == [resent.topic_id]
+    assert writer.calls == 1
+    assert left == []
+    assert (listed.overview.topic.topic_id, listed.overview.interaction_count) == (
+        resent.topic_id,
+        1,
+    )

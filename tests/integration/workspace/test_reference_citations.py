@@ -24,7 +24,7 @@ from hivememory.core.models import (
 )
 from hivememory.core.protocol.models import RetrievalRequest
 from hivememory.patchouli.contracts import PatchouliRoutes
-from hivememory.patchouli.topics.state import NEW_TOPIC
+from hivememory.patchouli.services.topics import NEW_TOPIC
 from hivememory.workspace.capability.actor.agent_profiles import ActorAgentService
 from hivememory.workspace.capability.actor.memory import ActorMemoryService
 from hivememory.workspace.capability.operations import WorkspaceOperationEntry

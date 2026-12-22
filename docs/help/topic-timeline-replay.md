@@ -7,11 +7,12 @@ code_paths:
   - scripts/replay/topics.py
   - src/hivememory_lab/replay/topics.py
   - src/hivememory/memory_library/topics/
-  - src/hivememory/patchouli/topics/state.py
+  - src/hivememory/patchouli/services/topics.py
+  - src/hivememory/patchouli/topics/runtime.py
 related_docs:
   - docs/patchouli/memory-library.md
   - docs/patchouli/README.md
-last_reviewed: 2026-12-17
+last_reviewed: 2026-12-22
 ---
 
 # 回查话题时间线
@@ -111,7 +112,7 @@ python scripts/replay/topics.py --dir $timeline --owner u1 --workspace w1 rebuil
 
 ## 3. 运行时回放
 
-`replay` 由维护者给定每一轮的话题。`runtime` 换一种问法：只给出路由选择，由 Patchouli 话题系统的话题状态确认每一轮属于哪个话题（与线上用同一套确认、查询与接收），同时观察近期的话题池怎样变化（机制见 [Patchouli](../patchouli/README.md#34-话题时间线上的交互归属与话题池)第 3.4 节）。一次命令打开目录、为它构造一份话题状态，按文件顺序处理全部操作：
+`replay` 由维护者给定每一轮的话题。`runtime` 换一种问法：只给出路由选择，由线上的话题使魔确认每一轮属于哪个话题，同时观察近期的话题池怎样变化（机制见 [Patchouli](../patchouli/README.md#34-话题时间线上的交互归属与话题池)第 3.4 节）。一次命令单独装配一份话题运行时与话题使魔，打开目录中已经建好的话题库，按文件顺序逐行交出操作，等到一行的结果再交下一行，结束时关闭运行时、释放目录：
 
 ```powershell
 python scripts/replay/topics.py --dir $timeline --owner u1 --workspace w1 runtime --capacity 5 ops.jsonl
@@ -125,7 +126,7 @@ python scripts/replay/topics.py --dir $timeline --owner u1 --workspace w1 runtim
 | `query` | `interaction_id` | 已经确认的话题，未知时为 `null`；只查询，不算访问 |
 | `receive` | `interaction`（一轮封口交互，字段同第 2 节），这一轮还没有确认时带 `target` | 实际收下这一轮的话题 |
 
-`initial_request` 只在新建话题时作初始摘要；`receive` 首次确认并新建话题时，取这一轮第一条用户消息。每条成功的操作输出一行：行号、操作、交互标识、话题标识与操作之后的话题池（`pool`，从最久未访问到最近访问），`receive` 另带位置与首次接收时间。输入不能指定位置、接收时间或池的顺序，多出的键报告错误。
+`initial_request` 只在新建话题时作初始摘要；`receive` 首次确认并新建话题时，取这一轮第一条用户消息。每条成功的操作输出一行：行号、操作、交互标识、话题标识与操作之后的话题池（`pool`，从最久未访问到最近访问），`receive` 另带位置与首次接收时间，两者在写成之后按交互标识回查。输入不能指定位置、接收时间或池的顺序，多出的键报告错误。
 
 **同一轮，两种首次确认的时机**。准备两个目录，各建立 A～F 六个空话题：
 
@@ -183,16 +184,16 @@ foreach ($group in "group1", "group2") {
 - **同一交互标识、内容不同**：报告 `workspace.topic.conflict`，`reason` 为 `interaction_differs`，并带首次所在的话题。只补上原先未知的时间或模型也算内容不同，时间线不借重交修订已经收下的一轮。
 - **指定的话题不存在**：报告 `workspace.resource.not_found`。回放不会隐式建立话题，先用 `create` 建立。
 - **读取范围超出 1 到当前轮数，或首位置大于末位置**：报告这个范围与话题现有的位置，不缩短范围。
-- **运行时回放同样在出错的一行停止**，报告行号与这一行能取得的 `op`、`interaction_id` 与 `target`，例如 `line 3 op=determine interaction_id=I3 target=Z: workspace.resource.not_found ...`，不带初始请求。确认归属失败不改变话题池。修正之后再运行整个文件：已经收下的轮次按交互标识核对，确认从头开始，话题池从上次运行留下的样子接着变化，输出的池因此可能与一次跑通时不同；要从空池开始，先运行 `rebuild`。
+- **运行时回放同样在出错的一行停止**，报告行号与这一行能取得的 `op`、`interaction_id` 与 `target`，例如 `line 3 op=determine interaction_id=I3 target=Z: workspace.resource.not_found ...`，不带初始请求。确认归属失败不改变话题池。`receive` 已经写成、随后回查位置或读取话题池才失败时，这一行也按出错报告，写成的原文保留，再次运行时核对为重交。修正之后再运行整个文件：已经收下的轮次按交互标识核对，确认从头开始，话题池从上次运行留下的样子接着变化，输出的池因此可能与一次跑通时不同；要从空池开始，先运行 `rebuild`。
 - **打开时发现原始记录中有坏行**：报告 `storage.read_failed`，`reason` 为 `invalid_record`，`offset` 是坏行在原始记录文件中的字节位置。文件保持原样，需要人工检查这一行。只有文件末尾没有换行的半行会在打开时自动清除。
 
 ## 5. 与线上实例的关系
 
-回放目录与线上实例的话题互不可见：线上实例的话题系统用同样格式的时间线，保存在自己数据根的话题目录中，回放目录不在其中；回放写下的话题不会出现在线上的话题池中，也不会生成记忆。`runtime` 用的是与线上相同的话题状态，但在命令自己的线程上同步执行，不经过线上的话题运行时与话题线程，也不为新话题命名。工具不解析各个 harness 的原始会话记录，输入需要事先整理成上面的格式；把会话记录导入试验实例、经过真实话题路由的做法见[把历史会话记录导入试验实例的话题](./history-import.md)。
+回放目录与线上实例的话题互不可见：线上实例的话题系统用同样格式的时间线，保存在自己数据根的话题目录中，回放目录不在其中；回放写下的话题不会出现在线上的话题池中，也不会生成记忆。`runtime` 与线上用同一套话题使魔与话题运行时，操作同样在话题线程上执行，区别只在装配：它使用命令给出的这一份库，不按 Workspace 另分目录，也不装配写作者，因此不为新话题命名。工具不解析各个 harness 的原始会话记录，输入需要事先整理成上面的格式；把会话记录导入试验实例、经过真实话题路由的做法见[把历史会话记录导入试验实例的话题](./history-import.md)。
 
 ## 6. 参考
 
 - 入口：`scripts/replay/topics.py`；实现：`src/hivememory_lab/replay/topics.py`
 - 话题时间线存储：`src/hivememory/memory_library/topics/`
-- 话题状态：`TopicState`（`src/hivememory/patchouli/topics/state.py`）
+- 话题使魔与话题运行时：`TopicFamiliar`（`src/hivememory/patchouli/services/topics.py`）、`TopicRuntime`（`src/hivememory/patchouli/topics/runtime.py`）
 - 测试：[回放工具](../../tests/integration/hivememory_lab/replay/test_topics.py)

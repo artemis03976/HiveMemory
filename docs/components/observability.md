@@ -14,7 +14,6 @@ code_paths:
   - src/hivememory/system/services/import_bus/events.py
   - src/hivememory/workspace/capability/operation_events.py
   - src/hivememory/patchouli/services/topics.py
-  - src/hivememory/patchouli/topics/naming.py
   - src/hivememory/mcp_server/server.py
 related_contracts:
   - docs/contracts/routes-and-events.md
@@ -84,7 +83,7 @@ SystemAssembler 创建唯一 root `RuntimeEventPublisher`，为每个生产方�
 | Alice（`AgentRunEventEmitter`） | `agent.run.*`、`agent.context.*` |
 | chat 任务进程（`TaskProcessEventEmitter`，进程创建时绑定 process、trace、workspace 与 agent，确定话题后再绑定 topic） | `chat.run.*` |
 | 操作入口（`ActorOperationEventEmitter`） | `actor.operation` |
-| Patchouli 话题系统（话题使魔与命名） | `topic.created`、`topic.named` |
+| Patchouli 话题系统（话题使魔） | `topic.created`、`topic.named` |
 | 生成任务 controller（`MemoryTaskEventEmitter`） | `memory.task.*` |
 | Work Queue（`WorkQueueEventEmitter`） | `work.*` |
 | Import Bus（`ImportBusEventEmitter`） | `import.turn.*` |
