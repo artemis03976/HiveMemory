@@ -14,6 +14,7 @@ import gzip
 import json
 import logging
 from collections import defaultdict
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -30,11 +31,11 @@ from hivememory.engines.retrieval.memory_codec import MemoryDecodeError, decode_
 from hivememory.infrastructure.embedding.bge_m3 import BGE_M3_MODEL
 from hivememory.infrastructure.storage import QdrantMemoryStore
 from hivememory.memory_library.mid_term.ports import (
+    VECTOR_INDEX_MODEL_KEY,
     MemoryRecordStoragePort,
     MemoryState,
     VectorIndexPort,
 )
-from hivememory.memory_library.mid_term.store import VECTOR_INDEX_MODEL_KEY
 from hivememory.utils.time import utc_now
 
 logger = logging.getLogger(__name__)
@@ -43,6 +44,14 @@ LEGACY_MIGRATION_DONE_KEY = "legacy_migration_done"
 _SCROLL_PAGE_SIZE = 256
 
 _LegacyRecord = tuple[MemoryAtom, MemoryState, datetime | None]
+
+
+@dataclass(frozen=True)
+class LegacyMemorySource:
+    """旧版本的活跃与休眠记忆必须一起迁入，不能只给其中一个来源。"""
+
+    qdrant_store: QdrantMemoryStore
+    archive_dir: Path
 
 
 async def migrate_legacy_memories(
@@ -216,4 +225,4 @@ def _marker(source: str, active: int, dormant: int) -> str:
     )
 
 
-__all__ = ["LEGACY_MIGRATION_DONE_KEY", "migrate_legacy_memories"]
+__all__ = ["LEGACY_MIGRATION_DONE_KEY", "LegacyMemorySource", "migrate_legacy_memories"]

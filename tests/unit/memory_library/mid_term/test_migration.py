@@ -15,7 +15,7 @@ from typing import Any
 import pytest
 import pytest_asyncio
 
-from hivememory.core.errors import MemoryAliasConflictError, StorageReadError
+from hivememory.core.errors import MemoryAliasConflictError, StorageOfflineError, StorageReadError
 from hivememory.core.models import (
     IndexLayer,
     MemoryAtom,
@@ -23,11 +23,12 @@ from hivememory.core.models import (
     PayloadLayer,
     WorkspaceMemoryKey,
 )
-from hivememory.memory_library import SQLiteMemoryRecordStore
-from hivememory.memory_library.mid_term.migration import migrate_legacy_memories
+from hivememory.memory_library import IndexSignature, MidTermMemoryStore, SQLiteMemoryRecordStore
+from hivememory.memory_library.mid_term.migration import LegacyMemorySource, migrate_legacy_memories
 from hivememory.utils.time import utc_now
 from tests.helpers.memory import make_memory_metadata
 from tests.helpers.memory_store import InMemoryVectorIndex
+from tests.helpers.workspace import make_identity_scope
 
 
 class _LegacyQdrant:
@@ -35,6 +36,9 @@ class _LegacyQdrant:
 
     def __init__(self, payloads: list[dict[str, Any]]) -> None:
         self.payloads = payloads
+
+    async def ensure_ready(self) -> None:
+        return None
 
     async def scroll_payloads(self, *, fields, limit, offset=None):
         start = int(offset or 0)
@@ -98,6 +102,82 @@ async def records(tmp_path):
     await store.initialize()
     yield store
     await store.close()
+
+
+@pytest.mark.asyncio
+async def test_open_migrates_legacy_memories_before_checking_the_index_model(tmp_path):
+    """迁移先登记存量向量的模型，避免首次开库误删仍保存完整记忆的集合。"""
+    scope = make_identity_scope(user_id="u1", agent_id="reader")
+    legacy = _memory()
+    index = InMemoryVectorIndex(model_id="Xenova/bge-m3")
+    index.points[_key(legacy)] = (legacy, IndexSignature(vector_input_hash="", projection_hash=""))
+    store = MidTermMemoryStore(
+        SQLiteMemoryRecordStore(tmp_path / "memory.db"),
+        index,
+        legacy_source=LegacyMemorySource(
+            _LegacyQdrant([_legacy_point(legacy)]), tmp_path / "archived"
+        ),
+    )
+    await store.open()
+    try:
+        hits = await store.search(
+            scope.workspace_identity, "query", 5, from_actor=scope.actor_identity
+        )
+        assert index.recreated == 0
+        assert index.vector_writes == 0
+        assert [hit["memory"].id for hit in hits] == [legacy.id]
+    finally:
+        await store.close()
+
+    # 重开时即使发现索引已空，也只标记需要重建，全量对账留给后台。
+    index.points.clear()
+    await store.open()
+    try:
+        assert (await store.get_by_key(_key(legacy))).id == legacy.id
+        assert index.points == {}
+        with pytest.raises(StorageOfflineError) as error:
+            await store.search(
+                scope.workspace_identity, "query", 5, from_actor=scope.actor_identity
+            )
+        assert error.value.details["reason"] == "vector_index_rebuilding"
+    finally:
+        await store.close()
+
+
+@pytest.mark.asyncio
+async def test_failed_index_check_closes_records_and_preserves_error_on_cleanup_failure(
+    tmp_path, monkeypatch
+):
+    records = SQLiteMemoryRecordStore(tmp_path / "memory.db")
+    index = InMemoryVectorIndex()
+    failure = StorageOfflineError(details={"operation": "count"})
+    index.fail_with = failure
+    source = _LegacyQdrant([])
+    store = MidTermMemoryStore(
+        records, index, legacy_source=LegacyMemorySource(source, tmp_path / "archived")
+    )
+    close = records.close
+
+    async def failing_close():
+        await close()
+        raise OSError("close failed")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(records, "close", failing_close)
+        with pytest.raises(StorageOfflineError) as error:
+            await store.open()
+    assert error.value is failure
+    assert not (await records.check_health()).healthy
+
+    # 迁移已提交，重开不得再把投影当作完整的旧记忆解码。
+    source.payloads = [{"projection": True}]
+    index.fail_with = None
+    await store.open()
+    try:
+        assert (await records.check_health()).healthy
+        assert await store.list_all_for_maintenance() == []
+    finally:
+        await store.close()
 
 
 @pytest.mark.asyncio

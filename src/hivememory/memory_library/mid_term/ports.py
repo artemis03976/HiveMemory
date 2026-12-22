@@ -29,6 +29,9 @@ if TYPE_CHECKING:
 #: 中期记忆的状态：``active`` 在热检索中，``dormant`` 已退出热检索、只按 ID 精确可查。
 MemoryState = Literal["active", "dormant"]
 
+#: 存量迁移与索引对账共用的记录系统元数据键。
+VECTOR_INDEX_MODEL_KEY = "vector_index_model"
+
 
 @dataclass(frozen=True)
 class IndexSignature:
@@ -233,6 +236,7 @@ class VectorIndexPort(ABC):
 
 
 __all__ = [
+    "VECTOR_INDEX_MODEL_KEY",
     "IndexSignature",
     "MemoryChangePublisherPort",
     "MemoryRecordStoragePort",

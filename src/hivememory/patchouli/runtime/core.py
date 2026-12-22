@@ -450,33 +450,20 @@ class PatchouliRuntime:
         if reranker_config.enabled:
             self.reranker_service = get_fast_embed_reranker_service(config=reranker_config)
 
-        # MemoryLibrary：记忆存储协调层，在引擎构建前初始化以便注入
         self.memory_library = self._build_memory_library()
+        if self.memory_library.mid_term is None:
+            raise RuntimeError("中期记忆引擎需要已装配的中期存储")
+        self.mid_term = self.memory_library.mid_term
 
     def _build_memory_library(self) -> MemoryLibrary:
-        """装配书库：存储的组成与开馆顺序由书库自己负责，这里只给出路径与共享的 Qdrant 存储。"""
+        """为中期记忆提供配置、共享的 Qdrant 和变更通知端口。"""
         from hivememory.memory_library import build_memory_library
-
-        artifact_config = self._patchouli_config.artifacts
-        artifact_store = None
-        if artifact_config.enabled:
-            from hivememory.memory_library.artifacts.filesystem import (
-                FilesystemArtifactStorageAdapter,
-            )
-            from hivememory.memory_library.artifacts.store import ArtifactStore
-
-            artifact_store = ArtifactStore(
-                FilesystemArtifactStorageAdapter(
-                    root_dir=artifact_config.root_dir,
-                    max_inline_summary_chars=artifact_config.max_inline_summary_chars,
-                )
-            )
 
         return build_memory_library(
             record_store_path=self.record_store_path,
             legacy_archive_dir=self.legacy_archive_dir,
             agent_profiles_dir=Path(self._patchouli_config.agent_profiles.root_dir),
-            artifact_store=artifact_store,
+            artifact_config=self._patchouli_config.artifacts,
             qdrant_store=self.storage,
             change_publisher=MemoryChangePublisher(self._local_bus),
         )
@@ -508,7 +495,7 @@ class PatchouliRuntime:
         config = self._patchouli_config.retrieval
 
         retriever: BaseMemoryRetriever = create_retriever(
-            self.memory_library.mid_term,
+            self.mid_term,
             config.retriever,
         )
         # 重排序是引擎中召回之后的独立阶段；关闭时由 NoopReranker 顶替。
@@ -585,7 +572,7 @@ class PatchouliRuntime:
         # 生成。
         librarian = create_librarian(
             config,
-            mid_term=self.memory_library.mid_term,
+            mid_term=self.mid_term,
             llm_service=self._llm_service,
             llm_params=self._llm_params,
         )
@@ -597,11 +584,11 @@ class PatchouliRuntime:
         )
 
         return MemoryGenerationEngine(
-            mid_term=self.memory_library.mid_term,
+            mid_term=self.mid_term,
             extractor=extractor,
             deduplicator=deduplicator,
             # alias 唯一性第一层：生成侧以中期库为占用查询端口。
-            alias_generator=AliasGenerator(self.memory_library.mid_term),
+            alias_generator=AliasGenerator(self.mid_term),
             librarian=librarian,
         )
 
@@ -654,19 +641,18 @@ class PatchouliRuntime:
             self._patchouli_config.lifecycle.vitality_calculator
         )
 
-        mid_term = self.memory_library.mid_term
         reinforcement_engine = DynamicReinforcementEngine(
-            mid_term=mid_term,
+            mid_term=self.mid_term,
             config=self._patchouli_config.lifecycle.reinforcement,
             vitality_calculator=vitality_calculator,
         )
 
         garbage_collector: BaseGarbageCollector = create_garbage_collector(
-            mid_term, self._patchouli_config.lifecycle.garbage_collector
+            self.mid_term, self._patchouli_config.lifecycle.garbage_collector
         )
 
         return MemoryLifecycleEngine(
-            mid_term=mid_term,
+            mid_term=self.mid_term,
             vitality_calculator=vitality_calculator,
             reinforcement_engine=reinforcement_engine,
             garbage_collector=garbage_collector,
@@ -690,16 +676,15 @@ class PatchouliRuntime:
         from hivememory.patchouli.services.memory_generation import MemoryGenerationFamiliar
         from hivememory.patchouli.services.retrieval import RetrievalFamiliar
 
-        mid_term = self.memory_library.mid_term
         self._services["retrieval"] = RetrievalFamiliar(
             engine=self._engines["retrieval"],
-            mid_term=mid_term,
+            mid_term=self.mid_term,
             local_bus=self._local_bus,
         )
 
         self._services["generation"] = MemoryGenerationFamiliar(
             generation_engine=self._engines["generation"],
-            mid_term=mid_term,
+            mid_term=self.mid_term,
             artifact_engine=self._engines["artifact"],
             asset_reader=self._workspace_asset_reader,
         )
@@ -736,7 +721,7 @@ class PatchouliRuntime:
 
         self._services["lifecycle"] = LifecycleFamiliar(
             lifecycle_engine=self._engines["lifecycle"],
-            mid_term=mid_term,
+            mid_term=self.mid_term,
         )
 
     @property

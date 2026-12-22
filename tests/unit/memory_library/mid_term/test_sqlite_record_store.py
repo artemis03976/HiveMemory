@@ -67,6 +67,21 @@ def _deleted_rows(tmp_path) -> list[tuple[str, str]]:
 
 
 @pytest.mark.asyncio
+async def test_failed_initialization_closes_the_new_connection(tmp_path, monkeypatch):
+    """旧库表结构不兼容时，尚未交给记录系统的连接也必须释放。"""
+    path = tmp_path / "memory.db"
+    connection = sqlite3.connect(path, check_same_thread=False)
+    connection.execute("CREATE TABLE memories (id TEXT)")
+    monkeypatch.setattr(sqlite3, "connect", lambda *args, **kwargs: connection)
+
+    with pytest.raises(sqlite3.OperationalError, match="no such column"):
+        await SQLiteMemoryRecordStore(path).initialize()
+
+    with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+        connection.execute("SELECT 1")
+
+
+@pytest.mark.asyncio
 async def test_active_alias_is_unique_per_workspace(records):
     """同一 Workspace 的活跃记忆不能共用 alias；另一个 Workspace 可以。"""
     await records.upsert(_memory("fact_alias"))

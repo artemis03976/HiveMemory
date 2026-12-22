@@ -20,7 +20,7 @@ from hivememory.core.models import (
     PayloadLayer,
     WorkspaceMemoryKey,
 )
-from hivememory.memory_library import IndexSignature
+from hivememory.memory_library import IndexSignature, MidTermMemoryStore, SQLiteMemoryRecordStore
 from hivememory.patchouli.contracts import MemoryListPage
 from hivememory.patchouli.services.retrieval import RetrievalFamiliar
 from tests.helpers.memory import make_memory_metadata
@@ -56,6 +56,44 @@ def _memory(
 
 def _key(memory: MemoryAtom) -> WorkspaceMemoryKey:
     return WorkspaceMemoryKey(workspace_identity=memory.workspace_identity, memory_id=memory.id)
+
+
+@pytest.mark.asyncio
+async def test_cancelled_open_waits_for_records_and_releases_the_connection(tmp_path):
+    acquired = asyncio.Event()
+    release = asyncio.Event()
+    initialized = asyncio.Event()
+
+    class GatedRecords(SQLiteMemoryRecordStore):
+        async def initialize(self) -> None:
+            await super().initialize()
+            acquired.set()
+            await release.wait()
+            initialized.set()
+
+    records = GatedRecords(tmp_path / "memory.db")
+    store = MidTermMemoryStore(records, InMemoryVectorIndex())
+    async with asyncio.timeout(5):
+        opening = asyncio.create_task(store.open())
+        await acquired.wait()
+        opening.cancel()
+        await asyncio.sleep(0)
+        assert not opening.done()
+        opening.cancel()
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await opening
+
+    assert initialized.is_set()
+    assert not (await records.check_health()).healthy
+    await store.close()
+    await store.open()
+    try:
+        memory = _memory()
+        await store.upsert(memory)
+        assert await store.get_by_key(_key(memory)) == memory
+    finally:
+        await store.close()
 
 
 async def _until_committed(stack, memory: MemoryAtom, policy: MemoryAccessPolicy) -> None:
