@@ -18,10 +18,9 @@ from hivememory.patchouli.contracts.errors import InteractionAdmissionUnavailabl
 from hivememory.patchouli.contracts.local_routes import PatchouliLocalRoutes
 from hivememory.patchouli.runtime.bus import PatchouliBus
 from hivememory.patchouli.runtime.core import PatchouliRuntime
-from hivememory.patchouli.services.topics import TopicFamiliar
+from hivememory.patchouli.services.topics import NEW_TOPIC, TopicFamiliar
 from hivememory.patchouli.system import PatchouliSystem
 from hivememory.patchouli.topics.runtime import TopicRuntime
-from hivememory.patchouli.topics.state import NEW_TOPIC
 from hivememory.system.assembler import (
     _RegistriesBundle,
     _RuntimeBundle,

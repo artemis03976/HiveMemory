@@ -228,9 +228,7 @@ async def runtime(workspace: WorkspaceIdentity, args: argparse.Namespace) -> Non
 
     async def look_up(interaction_id: str) -> TopicInteraction | None:
         # 提交结果不带位置与接收时间：在话题线程上向同一份库按标识回查。
-        return await topic_runtime.run(
-            workspace, lambda _state: library.open(workspace).lookup(interaction_id)
-        )
+        return await topic_runtime.run(lambda: library.open(workspace).lookup(interaction_id))
 
     await topic_runtime.start()
     try:

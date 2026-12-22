@@ -13,9 +13,7 @@ updates:
 code_paths:
   - src/hivememory/patchouli/runtime/core.py
   - src/hivememory/patchouli/services/topics.py
-  - src/hivememory/patchouli/topics/state.py
   - src/hivememory/patchouli/topics/runtime.py
-  - src/hivememory/patchouli/topics/naming.py
   - src/hivememory/memory_library/topics/stores.py
   - src/hivememory_lab/replay/topics.py
 last_reviewed: 2026-12-21
@@ -33,7 +31,7 @@ last_reviewed: 2026-12-21
 | 写回 I，按最久到最近访问列池 | B、C、D、E、F | C、D、E、F、A |
 | 原样重交 I | A 仍只有第 1 轮，首次接收时间和池顺序不变 | 同左 |
 
-[Lab 回放](../../tests/integration/hivememory_lab/replay/test_topics.py)已经能观察到这个差别。困难在于，维护者想核对“什么时候算访问”，需要从[话题使魔](../../src/hivememory/patchouli/services/topics.py)跟到 [TopicState](../../src/hivememory/patchouli/topics/state.py)。后者同时持有库和建库入口、保存待写回归属与池成员、决定怎么确认和接收。连[命名写回](../../src/hivememory/patchouli/topics/naming.py)也要通过 `state.store` 取库。直接把这些方法搬进运行时，业务判断依然分散。
+[Lab 回放](../../tests/integration/hivememory_lab/replay/test_topics.py)已经能观察到这个差别。困难在于，维护者想核对“什么时候算访问”，需要从[话题使魔](../../src/hivememory/patchouli/services/topics.py)跟到 `TopicState`。后者同时持有库和建库入口、保存待写回归属与池成员、决定怎么确认和接收。连命名写回也要通过 `state.store` 取库。直接把这些方法搬进运行时，业务判断依然分散。
 
 ## 2. 谁决定行为，谁维护状态
 
@@ -97,7 +95,7 @@ last_reviewed: 2026-12-21
 
 按第 2、3 节一起调整使魔、运行时、命名、装配及其调用方。移除对旧状态接口的依赖，保留第 1 阶段的命令和输出。自审时沿确认、接收与命名各走一遍，能直接指出使魔在哪里判断、运行时在哪里保证顺序、库在哪里核对重交。
 
-- 将[原状态测试](../../tests/unit/patchouli/topics/test_state.py)按判断归属迁入[使魔](../../tests/unit/patchouli/services/test_topics.py)和运行时的现有测试。使魔验证两种确认时机、目标变化、首次建题与追加结果不明后的重试、查询与事件。运行时验证池恢复与淘汰、满额拒绝、取消和关闭。用真实库验证落点，不读私有字典。
+- 将原状态测试 `test_state.py` 按判断归属迁入[使魔](../../tests/unit/patchouli/services/test_topics.py)和运行时的现有测试。使魔验证两种确认时机、目标变化、首次建题与追加结果不明后的重试、查询与事件。运行时验证池恢复与淘汰、满额拒绝、取消和关闭。用真实库验证落点，不读私有字典。
 - [命名测试](../../tests/unit/patchouli/topics/test_naming.py)用可控写作者验证模型等待期间仍能读写、同一话题不会同时命名、过期结果不覆盖新值。[提交链路](../../src/hivememory/patchouli/application/interaction_submission_service.py)区分交接被拒与等待到期。已接纳的提交在调用方离开后仍写成并处理结果，原样重交不重复建题或命名，关闭后没有遗留任务或目录锁。
 
 两阶段均保持线上服务与回放可用，磁盘格式不变。各阶段独立验证、提交并等待验收，按逆序撤销对应阶段的代码提交即可回退，保留已经写成的资料。
@@ -118,3 +116,13 @@ last_reviewed: 2026-12-21
 - **验证。** ruff、black、全量 mypy（含总线路由检查）通过。PR 快速集 3974 项通过，9 项失败与起点是同一批。改动前后用同一份脚本跑第 1 节两组时序、原样重跑、三种出错行、空输入、容量为 0、归属不符、输入缺失与目录缺失，去掉时间后输出、错误与退出状态完全相同。新增测试核对启动在打开途中被取消时库照样关闭、开库失败时话题线程退出、写成后回查失败的一行不输出成功且重交得到首次位置与时间、`runtime` 不建库也不另分目录、只读没有话题的 Workspace 不留下话题库。变异检查 7 处，各会让相应测试失败。e2e 未运行。
 - **实施中确定的做法。** 启动失败或等待被取消时，关闭排在打开之后仍在话题线程上执行，因为开库方法现在可能已经占住目录。话题池容量的校验从 `TopicState` 移到运行时的构造，容量非法时 `runtime` 仍在读输入之前报告，不会误报成某一行出错。
 - **中间状态与回退。** 线上服务与回放均可用，磁盘格式不变。`TopicState` 仍持有库与归属规则，留给第二阶段。撤销本阶段的提交即可回退，已经写成的资料不受影响。回放帮助与 Patchouli 文档仍描述上一个基线，按 `updates` 在收尾时修订。
+
+### 第二阶段：收回业务判断，分离运行状态
+
+已实现并验证，等待 owner 验收。
+
+- **交付。** 删除 `TopicState`、`ReceivedInteraction` 与 `TopicNaming`。[话题使魔](../../src/hivememory/patchouli/services/topics.py)定义确认、接收、查询与命名的完整操作，写作者由 Patchouli 装配交给它。[话题运行时](../../src/hivememory/patchouli/topics/runtime.py)的 `run`、`run_detached` 与 `run_internal` 改为接收已经绑定 Workspace 与输入的同步操作，不再递交状态对象。待写回登记与话题池由运行时按 Workspace 维护，操作在话题线程上经 `stores`、`pending_topic`、`add_pending`、`remove_pending`、`recent_topic_ids`、`visit_topic` 使用它们。六条局部路由、公开请求与结果、事件、错误和磁盘格式没有改变，Lab 只随 `run` 的签名改了回查的一行。
+- **沿三条路径自审。** 确认：使魔的 `_determine` 判断沿用、目标是否存在与是否建题，运行时的 `visit_topic` 负责淘汰与落盘。接收：使魔的 `_receive` 在同一次交接内确认、追加、移除登记，话题库的 `append` 核对重交。命名：使魔的 `_received` 决定是否开始，`_name_topic` 定义取材、调用模型与写回，运行时的 `start_naming` 去重并持有任务，话题库按读到的标题与摘要核对写回。
+- **验证。** ruff、black、全量 mypy（含总线路由检查）通过。PR 快速集 3974 项通过，9 项失败与起点是同一批。第一阶段的回放对照用同一份脚本重跑，去掉时间与输出目录名后，输出、错误与退出状态和第一阶段之前完全相同。原状态测试按判断归属迁入使魔与运行时的测试。新增用例核对提交等待到期与交接被拒的区别、同一话题不同时命名、写出的名字与原值相同时不写、关闭还在等已接纳的接收时命名照常写回。变异检查 22 处，首轮 3 处没有测试失败，收紧断言后各会让相应测试失败。e2e 未运行，它的 `conftest.py` 仍导入 #292 已删除的 `jsonl_storage`，在起点就不能收集。
+- **实施中确定的做法。** 命名并入使魔，不另设类，`topic.named` 的 `component` 仍为 `topic_naming`。使魔的接收操作直接交回公开的 `InteractionSubmitResult`，不再另设带位置的中间结果。空的交互标识在交接之前拒绝。话题池改为第一次用到时才读回，归属查询与原文读取不再触发它。
+- **中间状态与回退。** 线上服务与回放均可用。撤销本阶段的提交即可回到第一阶段，已经写成的资料不受影响。`updates` 所列文档与 Idea 仍描述原来的分工，并引用已删除的文件，在收尾时修订。

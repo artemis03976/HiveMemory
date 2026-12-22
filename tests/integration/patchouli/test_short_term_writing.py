@@ -56,8 +56,8 @@ from hivememory.memory_library.topics.stores import workspace_directory_name
 from hivememory.patchouli.contracts.local_routes import PatchouliLocalRoutes
 from hivememory.patchouli.services.perception import PerceptionFamiliar
 from hivememory.patchouli.services.short_term import ShortTermFamiliar
+from hivememory.patchouli.services.topics import NEW_TOPIC
 from hivememory.patchouli.short_term.runtime import ProgressAttemptError, ShortTermRuntime
-from hivememory.patchouli.topics.state import NEW_TOPIC
 from hivememory.utils.json_parser import JSONParseError
 from tests.helpers.llm import DEFAULT_LLM_PARAMS, CallbackLLMService, ScriptedLLMService
 from tests.helpers.sessions import make_interaction

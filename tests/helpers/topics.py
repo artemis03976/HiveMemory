@@ -86,10 +86,10 @@ async def open_topic_services(
         functools.partial(TopicStores, root, clock=clock),
         pool_capacity=pool_capacity,
         operation_limit=operation_limit,
-        topic_writer=topic_writer,
-        runtime_events=runtime_events,
     )
-    familiar = TopicFamiliar(runtime=runtime, runtime_events=runtime_events)
+    familiar = TopicFamiliar(
+        runtime=runtime, topic_writer=topic_writer, runtime_events=runtime_events
+    )
     bus = PatchouliBus()
     short_term = ShortTermFamiliar(
         runtime=short_term_runtime, topic_writer=short_term_writer, bus=bus
