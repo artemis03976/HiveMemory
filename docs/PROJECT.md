@@ -226,7 +226,7 @@ Gateway 把原始入口消息投影为命令终态或稳定 `GatewayDecision`。
 
 ### 7.2 Patchouli
 
-Patchouli 拥有长期记忆、话题、Agent Profile、检索、感知、生成、生命周期和记忆任务。它为主动 chat 与 Import Bus 提供同一个交互提交入口（交给话题线程，等待这一轮写进话题时间线）与话题的确认、建立，MTP 所需的长期记忆能力也由它通过公开路由提供。在记忆系统重设计开发线上，Patchouli 的书库为管理与别名解析提供同一份 Agent Profile 存储。话题系统与按配置启用的短期记忆各自管理自己的库，中期记忆和记忆生成保持隔离。
+Patchouli 拥有长期记忆、话题、Agent Profile、检索、感知、生成、生命周期和记忆任务。它为主动 chat 与 Import Bus 提供同一个交互提交入口（交给话题线程，等待这一轮写进话题时间线）与话题的确认、建立，MTP 所需的长期记忆能力也由它通过公开路由提供。在记忆系统重设计开发线上，Patchouli 的书库为管理与别名解析提供同一份 Agent Profile 存储，也为话题系统提供并开闭话题库。按配置启用的短期记忆自己管理短期库，中期记忆和记忆生成保持隔离。
 
 代码入口：`src/hivememory/patchouli/system.py`、`runtime/`、`application/`、`services/`、`control/`、`memory_library/`，以及由它拥有的 `src/hivememory/engines/{perception,generation,retrieval,lifecycle,artifacts,memory_compiler}/`。
 

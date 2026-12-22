@@ -290,7 +290,7 @@ class PatchouliLocalRoutes:
 
     @route("topic.list_workspaces")
     async def TOPIC_LIST_WORKSPACES() -> tuple[WorkspaceIdentity, ...]:
-        """本实例已经建过话题库的 Workspace；任一话题库核对不了归属时整次失败，不交出残缺的清单。"""
+        """本实例中建立过话题的 Workspace；任何一个核对不了归属时整次失败，不交出残缺的清单。"""
         raise NotImplementedError  # 仅声明签名，不执行此函数。
 
     @route("topic.list_overviews")

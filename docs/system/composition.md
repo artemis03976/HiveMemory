@@ -19,7 +19,7 @@ related_contracts:
 related_docs:
   - docs/workspace/README.md
   - docs/system/import-bus.md
-last_reviewed: 2026-12-16
+last_reviewed: 2026-12-22
 ---
 
 # System 组合根与生命周期
@@ -121,7 +121,7 @@ System 只创建一个 `LiteLLMService`，它是 `infrastructure.llm.base.BaseLL
 | 子系统 | System 负责的部分 | 子系统自己负责的部分 |
 |:---|:---|:---|
 | Gateway | 注入 `gateway` 配置段、共享 LLM 服务与 Gateway 请求参数、全局总线和观测 sink | GatewayRuntime、命令、上下文、workflow 与公共 process route |
-| Patchouli | 注入 `patchouli` / `shared` / `scheduler` 配置段、共享 LLM 服务与 Librarian 请求参数、全局总线、维护调度器、观测 sink、AssetStore 只读 reader（供 Artifact promotion） | 话题系统（交互的接收、归属与话题池）、Agent Profile；开发线上的版本只装配这两项，中期记忆与记忆加工的装配代码保留、不调用（[Patchouli](../patchouli/README.md)） |
+| Patchouli | 注入 `patchouli` / `shared` / `scheduler` 配置段、共享 LLM 服务与 Librarian 请求参数、全局总线、维护调度器、观测 sink、AssetStore 只读 reader（供 Artifact promotion） | 话题系统（交互的接收、归属与话题池）、按配置启用的短期记忆、Agent Profile；开发线上的版本只装配这几项，中期记忆与记忆加工的装配代码保留、不调用（[Patchouli](../patchouli/README.md)） |
 | Alice | 注入 `alice` / `memory_compiler` 配置段、共享 LLM 服务、全局总线、模型解析端口（`ModelRegistry` 实现 `ModelResolver`）、操作入口（`WorkspaceOperationEntry` 实现 `OperationEntry`）和观测 sink | Agent run、frame、MTP 生成与执行、工具与 ACK alias 集合 |
 
 System 不通过这些宿主的具体 Runtime 互相串联；跨边界链路由服务（chat 编排、Import Bus、能力层）通过 `GlobalSystemBus` 发起。
@@ -138,7 +138,7 @@ Gateway.start
   -> SYSTEM_READY
 ```
 
-顺序背后的理由是：先挂载三个子系统的 route，使应用服务有可用的交接面；再启动调度器。Patchouli 启动时先开启话题线程（逐项执行全部 Workspace 话题读写的一条工作线程），再挂载路由；话题根目录下直接留有旧版本的话题日志时，话题线程拒绝开启，Patchouli 启动随之失败，不把这个目录当作空库打开。开发线上的 Patchouli 不注册维护任务，调度器照常启动。Import Bus 没有维护任务，也没有启动步骤，组合根构建完成后即可接收导入。`start()` 要求在运行中的 `asyncio` loop 内执行，因为维护调度器不创建隐藏 event loop。
+顺序背后的理由是：先挂载三个子系统的 route，使应用服务有可用的交接面；再启动调度器。Patchouli 启动时先开启话题线程（逐项执行全部 Workspace 话题读写的一条工作线程），在这个线程上打开书库中的话题库，再挂载路由；话题根目录下直接留有旧版本的话题日志时，话题库拒绝打开，Patchouli 启动随之失败，不把这个目录当作空库打开。开发线上的 Patchouli 只在短期记忆能加工时注册感知的周期检查，没有任务时调度器照常启动。Import Bus 没有维护任务，也没有启动步骤，组合根构建完成后即可接收导入。`start()` 要求在运行中的 `asyncio` loop 内执行，因为维护调度器不创建隐藏 event loop。
 
 重复 `start()` 不再重复挂载 route 或重启 scheduler，而是发布一次带 `already_started=true` 的生命周期观测并返回。启动失败会发布 `system.start_failed`，保留已完成步骤和第一个未完成步骤后继续抛出原异常。
 
@@ -162,7 +162,7 @@ ActorAuthenticationGateway.close
   -> SYSTEM_STOPPED
 ```
 
-认证网关最先关闭：此后拒绝新的认证，新的请求、注册与导入都取不到工作 actor；已有进程持有注册时认证的工作 actor，照常收尾，子线程的准入不受网关关闭影响。工作 actor 不登记、不撤销，在途请求由随后各组件的关闭拒绝。操作授权者无状态，不需要关闭。先停调度器是为了阻止新的维护 tick；随后 Import Bus 等待在途导入结束：认证网关已经关闭，新的导入以 503 拒绝，门外等待的导入以 `shutting_down` 拒绝，正在处理的导入继续到写成确认，因为 Patchouli 的话题线程要到 Patchouli 停止时才关闭（[Import Bus](./import-bus.md#61-关闭)）。全部任务进程关闭后清空会话，再停止 Alice；任务进程的交互提交由进程持有，进程 task 结束时提交已经结束。Alice 停止时卸载自己的 run route；此后 Patchouli 才停止：先等已交给话题线程的接收与确认结束（包括调用方已经超时或离开的操作，它们的建题事件与命名判断照常发出），再取消在途的话题命名，最后等话题线程上剩余的操作结束，在原线程上关闭各话题库并退出线程。原文随写随落盘，关闭时没有需要保存的交互。Gateway 撤销后，System 关闭 workspace 运行时（停止新读、取消结算与 canonical 变更订阅、清理派生缓存，不触碰 canonical 数据），最后调用 `WorkspaceAssetStore.close_and_clear()`；Store 不调用 Patchouli controller 的 `wait_all`，也不查询 Topic 或 binding。
+认证网关最先关闭：此后拒绝新的认证，新的请求、注册与导入都取不到工作 actor；已有进程持有注册时认证的工作 actor，照常收尾，子线程的准入不受网关关闭影响。工作 actor 不登记、不撤销，在途请求由随后各组件的关闭拒绝。操作授权者无状态，不需要关闭。先停调度器是为了阻止新的维护 tick；随后 Import Bus 等待在途导入结束：认证网关已经关闭，新的导入以 503 拒绝，门外等待的导入以 `shutting_down` 拒绝，正在处理的导入继续到写成确认，因为 Patchouli 的话题线程要到 Patchouli 停止时才关闭（[Import Bus](./import-bus.md#61-关闭)）。全部任务进程关闭后清空会话，再停止 Alice；任务进程的交互提交由进程持有，进程 task 结束时提交已经结束。Alice 停止时卸载自己的 run route；此后 Patchouli 才停止：先等已交给话题线程的接收与确认结束（包括调用方已经超时或离开的操作，它们的建题事件与命名判断照常发出），再取消在途的话题命名，再等话题线程上剩余的操作结束；卸下公共入口与局部路由之后，在同一个线程上关闭话题库，最后退出线程。原文随写随落盘，关闭时没有需要保存的交互。Gateway 撤销后，System 关闭 workspace 运行时（停止新读、取消结算与 canonical 变更订阅、清理派生缓存，不触碰 canonical 数据），最后调用 `WorkspaceAssetStore.close_and_clear()`；Store 不调用 Patchouli controller 的 `wait_all`，也不查询 Topic 或 binding。
 
 重复 `stop()` 会保持幂等：scheduler 已停止时不重复等待，未启动的系统仍会等待 Import Bus 的在途导入并发布 `already_stopped=true`。`system.stopped` 与 `system.stop_failed` 的 `import_bus_shutdown` 字段报告 Import Bus 开始关闭时的在途请求数（`waited_requests`）。任一步骤失败都会发布 `system.stop_failed`，记录已完成步骤、失败步骤、scheduler 状态和 Import Bus 的等待结果后抛出异常。
 
