@@ -9,8 +9,8 @@ from typing import TYPE_CHECKING, Literal, overload
 
 from hivememory.core.contracts.route import route
 
-# 查话题概况的范围：话题池中的话题、指定标识的一个话题、本库全部话题、某一轮之后收到交互的话题。
-type TopicOverviewSelection = Literal["pool", "by_id", "all", "changed"]
+# 查话题概况的范围：话题池中的话题、按标识指定的话题、本库全部话题、某一轮之后收到交互的话题。
+type TopicOverviewSelection = Literal["pool", "by_ids", "all", "changed"]
 
 # 按位置读取的视图：整轮原文，或只取各轮的计量（位置、首次接收时间与估算 token 数）。
 type TopicInteractionView = Literal["full", "measure"]
@@ -298,17 +298,18 @@ class PatchouliLocalRoutes:
         selection: TopicOverviewSelection,
         *,
         belong_to: WorkspaceIdentity,
-        topic_id: str | None = None,
+        topic_ids: tuple[str, ...] | None = None,
         after_interaction_id: str | None = None,
     ) -> tuple[tuple[TopicOverview, ...], str | None]:
         """按范围查目标 Workspace 的话题概况，交回概况与游标；纯读，不改变话题池。
 
-        ``pool`` 按最近访问在前给出池中的话题，含空话题；``by_id`` 给出 ``topic_id`` 指定的话题，
-        池外也可查，不存在时为空；``all`` 按建立顺序给出全部话题。这三种都是当前概况。``changed``
-        给出 ``after_interaction_id`` 之后收到交互的话题的当前概况，按各话题最后一次追加的先后，
-        起点为空时从第一轮算起，起点不是本库收下的交互时 ``ResourceNotFoundError``。游标是同一次
-        读取时本库最后追加的一轮的交互标识，只由 ``all`` 与 ``changed`` 给出。``topic_id`` 只属于
-        ``by_id`` 且必须给出，``after_interaction_id`` 只属于 ``changed``，不符时 ``ValueError``。
+        ``pool`` 按最近访问在前给出池中的话题，含空话题；``by_ids`` 按 ``topic_ids`` 的顺序给出
+        指定的话题，池外也可查，不存在的跳过，重复的各给一份，空元组得到空结果；``all`` 按建立顺序
+        给出全部话题。这三种都是当前概况。``changed`` 给出 ``after_interaction_id`` 之后收到交互的
+        话题的当前概况，按各话题最后一次追加的先后，起点为空时从第一轮算起，起点不是本库收下的交互时
+        ``ResourceNotFoundError``。游标是同一次读取时本库最后追加的一轮的交互标识，只由 ``all`` 与
+        ``changed`` 给出。``topic_ids`` 只属于 ``by_ids`` 且必须给出，``after_interaction_id`` 只属于
+        ``changed``，不符时 ``ValueError``。
         """
         raise NotImplementedError  # 仅声明签名，不执行此函数。
 

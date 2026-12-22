@@ -94,7 +94,7 @@ async def _receive(
 
 async def _overview(familiar: TopicFamiliar, topic_id: str):
     [overview], _ = await familiar.list_topic_overviews(
-        "by_id", belong_to=_WORKSPACE, topic_id=topic_id
+        "by_ids", belong_to=_WORKSPACE, topic_ids=(topic_id,)
     )
     return overview
 

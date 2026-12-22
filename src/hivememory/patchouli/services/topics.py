@@ -150,19 +150,19 @@ class TopicFamiliar:
         selection: TopicOverviewSelection,
         *,
         belong_to: WorkspaceIdentity,
-        topic_id: str | None = None,
+        topic_ids: tuple[str, ...] | None = None,
         after_interaction_id: str | None = None,
     ) -> tuple[tuple[TopicOverview, ...], str | None]:
         """按范围查话题概况，交回概况与游标；各范围的含义见局部路由的声明。纯读，不改变话题池。
 
         参数与范围不符时在交给话题线程之前以 ``ValueError`` 拒绝。
         """
-        if (topic_id is not None) != (selection == "by_id"):
-            raise ValueError("topic_id is required by the by_id selection and only by it")
+        if (topic_ids is not None) != (selection == "by_ids"):
+            raise ValueError("topic_ids is required by the by_ids selection and only by it")
         if after_interaction_id is not None and selection != "changed":
             raise ValueError("after_interaction_id belongs only to the changed selection")
         return await self._runtime.run(
-            lambda: self._overviews(belong_to, selection, topic_id, after_interaction_id)
+            lambda: self._overviews(belong_to, selection, topic_ids, after_interaction_id)
         )
 
     async def read_interactions(
@@ -255,7 +255,7 @@ class TopicFamiliar:
         self,
         workspace: WorkspaceIdentity,
         selection: TopicOverviewSelection,
-        topic_id: str | None,
+        topic_ids: tuple[str, ...] | None,
         after_interaction_id: str | None,
     ) -> tuple[tuple[TopicOverview, ...], str | None]:
         """按范围取概况与游标；增量的起点不是已经收下的交互时 ``ResourceNotFoundError``。"""
@@ -263,9 +263,9 @@ class TopicFamiliar:
             case "pool":
                 recent_first = self._runtime.recent_topic_ids(workspace)[::-1]
                 return self._store.get_topics(workspace, recent_first), None
-            case "by_id":
-                assert topic_id is not None
-                return self._store.get_topics(workspace, (topic_id,)), None
+            case "by_ids":
+                assert topic_ids is not None
+                return self._store.get_topics(workspace, topic_ids), None
             case "all":
                 return self._store.list_topics(workspace)
             case "changed":

@@ -14,9 +14,10 @@
 - 确认失败不登记、不改池：目标不存在时报告缺失，读不回话题池时照样失败；建库、建题或追加结果不明之后以同一轮
   重试，不多建话题、不重复追加；缺少首次确认的目标或交互标识为空时，在任何变更之前拒绝；
 - 调用方在操作写成之前离开，操作照常写完，建题事件与命名照常发出，重发核对为重交；
-- 池内概况只给话题池中的话题，最近访问的在前，含空话题；按标识查概况池外也可查，不存在时为空；
-  全部概况按建立顺序给出，增量从游标接续，两者都带同一次读取的末端；查询与回读都不改变话题池；
-- 范围的参数必须与范围相符：按标识查必须给出标识，标识与起点不能用在别的范围；
+- 池内概况只给话题池中的话题，最近访问的在前，含空话题，池为空时不改给全部话题；按标识查概况依次给出
+  要的话题，池外也可查，不存在的跳过，没有给出标识时为空；全部概况按建立顺序给出，增量从游标接续，两者
+  都带同一次读取的末端；查询与回读都不改变话题池；
+- 范围的参数必须与范围相符：按标识查必须给出标识，标识与起点不能用在别的范围，空的一组标识同样算给出；
 - 回读按段的顺序给出各段整轮原文，计量视图按同样的段给出各轮的位置与首次接收时间；没有段、一段越界
   或话题不存在时整批失败，两种视图相同。
 """
@@ -38,6 +39,7 @@ from hivememory.core.errors import (
     TopicConflictError,
 )
 from hivememory.memory_library.topics import FileTopicStorage, TopicStore
+from hivememory.memory_library.topics.directory import INDEX_FILE
 from hivememory.memory_library.topics.records import RecordFile
 from hivememory.patchouli.services.topics import NEW_TOPIC, TopicFamiliar, new_topic_id
 from hivememory.patchouli.topics.runtime import TopicRuntime
@@ -114,7 +116,7 @@ async def _topics(familiar: TopicFamiliar) -> list[tuple[str, int]]:
 
 async def _summary(familiar: TopicFamiliar, topic_id: str) -> str:
     [overview], _ = await familiar.list_topic_overviews(
-        "by_id", belong_to=_WORKSPACE, topic_id=topic_id
+        "by_ids", belong_to=_WORKSPACE, topic_ids=(topic_id,)
     )
     return overview.topic.topic_summary
 
@@ -321,7 +323,7 @@ async def test_without_a_library_nothing_is_found_and_nothing_is_built(start_top
     assert await _known(familiar, "I") is None
     for selection, arguments in (
         ("pool", {}),
-        ("by_id", {"topic_id": "A"}),
+        ("by_ids", {"topic_ids": ("A",)}),
         ("all", {}),
         ("changed", {}),
     ):
@@ -493,23 +495,40 @@ async def test_the_pool_selection_lists_pooled_topics_recent_first_with_empty_on
 
 
 @pytest.mark.asyncio
-async def test_a_topic_outside_the_pool_is_read_without_changing_the_pool(start_topics):
+async def test_an_empty_pool_gives_no_topics_although_some_exist(start_topics, tmp_path):
+    runtime, familiar = await start_topics()
+    topic_id = (await _receive(familiar, make_interaction("I"))).topic_id
+    await runtime.close()
+    # 近期话题表随索引重建清空，话题仍在原始记录中。
+    [index] = (tmp_path / "topics").rglob(INDEX_FILE)
+    index.unlink()
+    _, reopened = await start_topics()
+
+    assert await reopened.list_topic_overviews("pool", belong_to=_WORKSPACE) == ((), None)
+    assert await _topics(reopened) == [(topic_id, 1)]
+
+
+@pytest.mark.asyncio
+async def test_topics_in_or_outside_the_pool_are_read_without_changing_the_pool(start_topics):
     runtime, familiar = await start_topics()
     swapped = (await _receive(familiar, make_interaction("I1"))).topic_id
     for n in range(3):
         await familiar.prepare_topic(f"other-{n}", NEW_TOPIC, "", _WORKSPACE)
     pool = await _pool(familiar)
+    empty = pool[-1]
 
-    found = await familiar.list_topic_overviews("by_id", belong_to=_WORKSPACE, topic_id=swapped)
-    missing = await familiar.list_topic_overviews("by_id", belong_to=_WORKSPACE, topic_id="gone")
+    found = await familiar.list_topic_overviews(
+        "by_ids", belong_to=_WORKSPACE, topic_ids=(empty, "gone", swapped, empty)
+    )
+    none_wanted = await familiar.list_topic_overviews("by_ids", belong_to=_WORKSPACE, topic_ids=())
     turns = await familiar.read_interactions(((swapped, 1, 1),), belong_to=_WORKSPACE)
     measures = await familiar.read_interactions(
         ((swapped, 1, 1),), belong_to=_WORKSPACE, view="measure"
     )
 
     assert swapped not in pool
-    assert (_ids(found[0]), found[1]) == ([(swapped, 1)], None)
-    assert missing == ((), None)
+    assert (_ids(found[0]), found[1]) == ([(empty, 0), (swapped, 1), (empty, 0)], None)
+    assert none_wanted == ((), None)
     assert [turn.interaction.interaction_id for turn in turns] == ["I1"]
     assert [measure.position for measure in measures] == [1]
     assert await _pool(familiar) == pool
@@ -540,11 +559,11 @@ async def test_all_topics_come_with_the_end_and_changes_continue_from_it(start_t
 @pytest.mark.parametrize(
     ("selection", "arguments"),
     [
-        ("by_id", {}),
-        ("pool", {"topic_id": "A"}),
+        ("by_ids", {}),
+        ("pool", {"topic_ids": ()}),
         ("all", {"after_interaction_id": "I1"}),
     ],
-    ids=["by-id-without-id", "id-with-pool", "start-with-all"],
+    ids=["by-ids-without-ids", "ids-with-pool", "start-with-all"],
 )
 @pytest.mark.asyncio
 async def test_arguments_that_do_not_belong_to_the_selection_are_rejected(
