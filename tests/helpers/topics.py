@@ -4,7 +4,6 @@
 ``make_topic_list_item``。"""
 
 import asyncio
-import functools
 import time
 from collections.abc import AsyncIterator, Callable, Sequence
 from contextlib import asynccontextmanager
@@ -27,7 +26,7 @@ from hivememory.core.models import (
     WorkspaceIdentity,
 )
 from hivememory.memory_library.short_term import ShortTermMemoryStore
-from hivememory.memory_library.topics import TopicStores
+from hivememory.memory_library.topics import FileTopicStorage, TopicStore
 from hivememory.patchouli.application import InteractionSubmissionService, TopicManagementService
 from hivememory.patchouli.runtime.bus import PatchouliBus
 from hivememory.patchouli.runtime.route_bindings import build_patchouli_route_bindings
@@ -52,8 +51,12 @@ class FakeClock:
 
 @dataclass(frozen=True)
 class OpenTopicServices:
-    """经真实本地总线连到话题使魔的两个应用服务，及其背后的话题运行时与短期使魔。"""
+    """经真实本地总线连到话题使魔的两个应用服务，及其背后的话题库、话题运行时与短期使魔。
 
+    ``store`` 只能在话题线程上使用，经 ``runtime.run`` 访问。
+    """
+
+    store: TopicStore
     runtime: TopicRuntime
     familiar: TopicFamiliar
     bus: PatchouliBus
@@ -82,13 +85,12 @@ async def open_topic_services(
     短期写作分开给出，只测写作的测试因此不必应付命名的模型调用。``clock`` 给出各轮的首次接收时间。退出时
     同 Patchouli 停止，关闭话题运行时。
     """
+    store = TopicStore(FileTopicStorage(root), clock=clock)
     runtime = TopicRuntime(
-        functools.partial(TopicStores, root, clock=clock),
-        pool_capacity=pool_capacity,
-        operation_limit=operation_limit,
+        store=store, pool_capacity=pool_capacity, operation_limit=operation_limit
     )
     familiar = TopicFamiliar(
-        runtime=runtime, topic_writer=topic_writer, runtime_events=runtime_events
+        store=store, runtime=runtime, topic_writer=topic_writer, runtime_events=runtime_events
     )
     bus = PatchouliBus()
     short_term = ShortTermFamiliar(
@@ -109,6 +111,7 @@ async def open_topic_services(
     await runtime.start()
     try:
         yield OpenTopicServices(
+            store=store,
             runtime=runtime,
             familiar=familiar,
             bus=bus,

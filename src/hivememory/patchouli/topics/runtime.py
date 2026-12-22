@@ -1,20 +1,20 @@
 """话题运行时：Patchouli 话题系统的有序执行、运行状态与启停，全部 Workspace 的话题读写都在一个话题线程上。
 
-话题时间线的 Store 是同步的，并且只能在打开它的线程上使用（SQLite 连接属于这个线程）。运行时为全部
-Workspace 只开一个话题线程，使魔把一次确认、接收或查询写成一个绑定了 Workspace 与输入的同步操作交来，在
-这个线程上一次执行到底。同一轮的请求因此总是依次进入，查询归属、建题、访问话题池与追加之间不会插入另一次
-操作。
+话题库是同步的，并且只能在打开它的线程上使用（它的存储连接属于这个线程）。运行时为全部 Workspace 只开
+一个话题线程，使魔把一次确认、接收或查询写成一个绑定了 Workspace 与输入的同步操作交来，在这个线程上一次
+执行到底。同一轮的请求因此总是依次进入，查询归属、建题、访问话题池与追加之间不会插入另一次操作。
 
-运行时不解释操作做什么：什么算一次访问、是否发布建题事件、是否开始命名都由使魔决定。它保管操作需要的东西
-（``stores`` 到 ``visit_topic``），只在操作之中使用，操作只交回结果：
+运行时不解释操作做什么：什么算一次访问、是否发布建题事件、是否开始命名都由使魔决定。使魔的操作直接读写
+话题库，运行时与它共用装配方给出的同一份 ``TopicStore``，自己只用来恢复与保存话题池：启动时在话题线程上打开
+它，关闭时在同一线程上关闭它。运行时另外保管操作需要的状态（``pending_topic`` 到 ``visit_topic``），只在
+操作之中使用，操作只交回结果：
 
-- **话题库管理。** 物理上怎样分库由它决定，运行时不知道目录在哪里。装配方给出打开它的方法，启动时在话题
-  线程上调用：线上得到按 Workspace 分库的 ``TopicStores``，根目录下留有旧版本的话题日志时启动失败。
 - **待写回登记。** 已经确认归属、尚未写成的轮次，按 Workspace 与交互标识记着它的话题。不落盘，进程退出即
   丢失；话题换出池外不影响它。
 - **话题池。** 每个 Workspace 近期的注意范围，只有话题标识，按访问先后排列，最久未访问的在前，超出容量时
   移出最前的一个。换出只缩小近期候选的范围，不删除话题。每次访问之后写进话题库的近期话题表，第一次用到时
-  从那里读回，只留仍然存在的话题；读不到或写不进只告警，池从空开始或保持内存中的样子。
+  从那里读回，只留仍然存在的话题。这张表读不出或写不进只告警，池从空开始或保持内存中的样子；话题库本身打不开
+  或核对不了归属时照常失败，不当作空池。
 
 事件循环负责交接、等待与收尾：
 
@@ -36,7 +36,7 @@ Workspace 只开一个话题线程，使魔把一次确认、接收或查询写�
    离开的；这时仍会发布建题事件、作出命名判断。
 2. 取消并等候在途的命名，此后不会再有新的命名。还在等模型的命名就此放弃；已经交出的写回照常执行到底。
    这两步期间命名的读写照常接纳，满额时仍拒绝。
-3. 等剩余的存储操作结束，在线程上关闭全部话题库、释放目录锁，最后退出线程。关闭本身不占用名额，磁盘
+3. 等剩余的存储操作结束，在线程上关闭话题库、释放它占用的目录，最后退出线程。关闭本身不占用名额，磁盘
    慢时也等它们写完。
 """
 
@@ -47,11 +47,11 @@ import logging
 from collections import OrderedDict
 from collections.abc import Callable, Coroutine
 from concurrent.futures import ThreadPoolExecutor
-from typing import Any, Protocol
+from typing import Any
 
 from hivememory.core.errors import ResourceUnavailableError, StorageReadError, StorageWriteError
 from hivememory.core.models import WorkspaceIdentity
-from hivememory.memory_library.topics import TopicStore
+from hivememory.memory_library.topics import RECENT_TOPICS_STAGE, TopicStore
 
 logger = logging.getLogger(__name__)
 
@@ -59,35 +59,17 @@ logger = logging.getLogger(__name__)
 DEFAULT_OPERATION_LIMIT = 256
 
 
-class TopicStoreManager(Protocol):
-    """话题库管理：按完整的 Workspace 交出话题库，线上是 ``TopicStores``。只在话题线程上使用。"""
-
-    def open(self, workspace: WorkspaceIdentity) -> TopicStore | None:
-        """这个 Workspace 的话题库；还没有建立过话题时为空，什么也不建。"""
-
-    def create(
-        self, workspace: WorkspaceIdentity, topic_id: str, initial_request: str
-    ) -> TopicStore:
-        """为还没有库的 Workspace 建库，以这个话题为首条建立记录。"""
-
-    def list_workspaces(self) -> tuple[WorkspaceIdentity, ...]:
-        """建过话题库的 Workspace。"""
-
-    def close(self) -> None:
-        """关闭全部已经打开的话题库，释放目录。"""
-
-
 class TopicRuntime:
     """Patchouli 的话题运行时：一个话题线程执行全部话题读写，保管运行状态，管理在途工作、命名与启停。
 
-    ``open_stores`` 打开话题库管理，启动时在话题线程上调用一次；每个 Workspace 的话题池容量为
+    ``store`` 是与话题使魔共用的话题库，由运行时在话题线程上打开与关闭；每个 Workspace 的话题池容量为
     ``pool_capacity``。各部分的规则见模块说明。
     """
 
     def __init__(
         self,
-        open_stores: Callable[[], TopicStoreManager],
         *,
+        store: TopicStore,
         pool_capacity: int,
         operation_limit: int = DEFAULT_OPERATION_LIMIT,
     ) -> None:
@@ -95,12 +77,11 @@ class TopicRuntime:
             raise ValueError("topic pool capacity must be >= 1")
         if operation_limit < 1:
             raise ValueError("operation_limit must be >= 1")
-        self._open_stores = open_stores
+        self._store = store
         self._pool_capacity = pool_capacity
         self._operation_limit = operation_limit
         self._executor: ThreadPoolExecutor | None = None
-        # 以下三项只在话题线程上读写。
-        self._stores: TopicStoreManager | None = None
+        # 以下两项只在话题线程上读写。
         # 待写回登记：Workspace 与交互标识 -> 话题标识。
         self._pending: dict[tuple[WorkspaceIdentity, str], str] = {}
         # 话题池只用键表达成员与访问先后，队首最久未访问。
@@ -116,20 +97,20 @@ class TopicRuntime:
     # ========== 启停 ==========
 
     async def start(self) -> None:
-        """开启话题线程，在线程上打开话题库管理；打开失败或等待被取消时，关闭已经打开的库并退出线程。"""
+        """开启话题线程，在线程上打开话题库；打开失败或等待被取消时，关闭它已经取得的资源并退出线程。"""
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="patchouli-topics")
         try:
-            await asyncio.wrap_future(self._executor.submit(self._load_stores))
+            await asyncio.wrap_future(self._executor.submit(self._store.open))
         except BaseException:
             # 等待被取消时线程上的打开可能照常完成；关闭排在它后面，不留下没有人关的库。
-            self._executor.submit(self._close_stores)
+            self._executor.submit(self._store.close)
             self._executor.shutdown(wait=True)
             self._executor = None
             self._closing = True
             raise
 
     async def close(self) -> None:
-        """按模块说明的三步关闭：收尾已接纳的确认与接收，停止命名，再关闭各话题库并退出线程。"""
+        """按模块说明的三步关闭：收尾已接纳的确认与接收，停止命名，再关闭话题库并退出线程。"""
         self._closing = True
         await asyncio.gather(*self._finishing, return_exceptions=True)
         # 命名只由确认与接收的收尾发起，它们都已结束，这里取到的就是最后一批。
@@ -142,7 +123,7 @@ class TopicRuntime:
             return
         await self._idle.wait()
         try:
-            await asyncio.wrap_future(executor.submit(self._close_stores))
+            await asyncio.wrap_future(executor.submit(self._store.close))
         finally:
             executor.shutdown(wait=True)
 
@@ -187,12 +168,6 @@ class TopicRuntime:
 
     # ========== 操作在话题线程上使用的状态 ==========
 
-    @property
-    def stores(self) -> TopicStoreManager:
-        """话题库管理；打开与关闭由运行时负责。"""
-        assert self._stores is not None
-        return self._stores
-
     def pending_topic(self, workspace: WorkspaceIdentity, interaction_id: str) -> str | None:
         """一轮登记着的话题；没有登记时为空，它可能还没确认，也可能已经写成。"""
         return self._pending.get((workspace, interaction_id))
@@ -216,12 +191,9 @@ class TopicRuntime:
         pool.move_to_end(topic_id)
         if len(pool) > self._pool_capacity:
             pool.popitem(last=False)
-        store = self.stores.open(workspace)
-        # 话题已经存在，它的库就一定已经建立。
-        assert store is not None
         try:
-            store.save_recent_topic_ids(list(pool))
-        except (StorageReadError, StorageWriteError) as error:
+            self._store.save_recent_topic_ids(workspace, tuple(pool))
+        except StorageWriteError as error:
             # 近期话题表只帮重启后接着用，写不进不改变这次访问。
             logger.warning(
                 "话题池没有写进近期话题表: reason=topic_pool_save_failed, error_class=%s",
@@ -260,14 +232,6 @@ class TopicRuntime:
             # 调用方已经离开时，异常不再有人取走；在这里取走，免得事件循环报告“从未取走的异常”。
             task.exception()
 
-    def _load_stores(self) -> None:
-        self._stores = self._open_stores()
-
-    def _close_stores(self) -> None:
-        stores, self._stores = self._stores, None
-        if stores is not None:
-            stores.close()
-
     def _pool(self, workspace: WorkspaceIdentity) -> OrderedDict[str, None]:
         pool = self._pools.get(workspace)
         if pool is None:
@@ -276,24 +240,23 @@ class TopicRuntime:
         return pool
 
     def _restore_pool(self, workspace: WorkspaceIdentity) -> list[str]:
-        """读回近期话题表，只留仍然存在的话题，至多池容量个；读不到或还没有库时从空池开始。
+        """读回近期话题表，只留仍然存在的话题，至多池容量个；这张表读不出时从空池开始。
 
-        库本身打不开时照常失败，不当作空池：下一次用到时再读。
+        其余的读取失败来自话题库本身，照常传出，不当作空池：下一次用到时再读。
         """
-        store = self.stores.open(workspace)
-        if store is None:
-            return []
         try:
-            saved = store.recent_topic_ids()
-            existing = [topic_id for topic_id in saved if store.get_topic(topic_id)]
+            saved = self._store.recent_topic_ids(workspace)
         except StorageReadError as error:
+            if error.details.get("stage") != RECENT_TOPICS_STAGE:
+                raise
             logger.warning(
                 "近期话题表读不回，话题池从空开始: reason=topic_pool_restore_failed, "
                 "error_class=%s",
                 type(error).__name__,
             )
             return []
-        return list(dict.fromkeys(existing))[-self._pool_capacity :]
+        existing = self._store.get_topics(workspace, tuple(dict.fromkeys(saved)))
+        return [overview.topic.topic_id for overview in existing][-self._pool_capacity :]
 
 
 async def _finish[R, T](stored: asyncio.Future[R], finish: Callable[[R], T]) -> T:
@@ -301,4 +264,4 @@ async def _finish[R, T](stored: asyncio.Future[R], finish: Callable[[R], T]) -> 
     return finish(await asyncio.shield(stored))
 
 
-__all__ = ["DEFAULT_OPERATION_LIMIT", "TopicRuntime", "TopicStoreManager"]
+__all__ = ["DEFAULT_OPERATION_LIMIT", "TopicRuntime"]

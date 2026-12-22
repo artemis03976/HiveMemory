@@ -14,13 +14,13 @@
   随之清空，原文不受影响；它的读写不参与判断索引能否接着使用。
 
 索引格式的版本写在 ``PRAGMA user_version``，独立于原始记录的版本。记录与索引的协调属于
-``TopicStore``：本模块只保证加入的每条记录与已有的索引不矛盾。
+``TopicDirectory``：本模块只保证加入的每条记录与已有的索引不矛盾。
 """
 
 from __future__ import annotations
 
 import sqlite3
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -330,7 +330,7 @@ class TopicIndex:
         rows = self._connection.execute("SELECT topic_id FROM recent_topics ORDER BY rank")
         return [topic_id for (topic_id,) in rows]
 
-    def replace_recent_topic_ids(self, topic_ids: list[str]) -> None:
+    def replace_recent_topic_ids(self, topic_ids: Sequence[str]) -> None:
         """在一个事务中整体替换近期话题表，``topic_ids`` 从最久未访问到最近访问。"""
         with self.transaction():
             self._connection.execute("DELETE FROM recent_topics")

@@ -17,7 +17,6 @@
 from __future__ import annotations
 
 import asyncio
-import functools
 import threading
 
 import pytest
@@ -25,7 +24,7 @@ import pytest_asyncio
 
 from hivememory.components.events.bus import RecordingRuntimeEventSink
 from hivememory.components.events.publisher import RuntimeEventPublisher
-from hivememory.memory_library.topics import TopicStores
+from hivememory.memory_library.topics import FileTopicStorage, TopicStore
 from hivememory.patchouli.services.topics import NEW_TOPIC, TopicFamiliar
 from hivememory.patchouli.topics.runtime import TopicRuntime
 from tests.helpers.sessions import make_interaction
@@ -58,18 +57,19 @@ class _ScriptedWriter:
 
 @pytest_asyncio.fixture
 async def start_topics(tmp_path):
-    """开启 ``tmp_path / "topics"`` 上的话题运行时与话题使魔，命名用给出的写作者；测试结束时关闭。"""
+    """开启 ``tmp_path / "topics"`` 上的话题运行时与话题使魔，命名用给出的写作者；测试结束时关闭。
+
+    要在命名期间直接改动话题的测试给出自己的 ``store``，只经话题线程使用它。
+    """
     opened: list[TopicRuntime] = []
 
     async def start(
-        *, writer=None, sink=None, operation_limit: int = 256
+        *, writer=None, sink=None, operation_limit: int = 256, store: TopicStore | None = None
     ) -> tuple[TopicRuntime, TopicFamiliar]:
-        runtime = TopicRuntime(
-            functools.partial(TopicStores, tmp_path / "topics"),
-            pool_capacity=5,
-            operation_limit=operation_limit,
-        )
+        store = store or TopicStore(FileTopicStorage(tmp_path / "topics"))
+        runtime = TopicRuntime(store=store, pool_capacity=5, operation_limit=operation_limit)
         familiar = TopicFamiliar(
+            store=store,
             runtime=runtime,
             topic_writer=writer,
             runtime_events=RuntimeEventPublisher(sink) if sink is not None else None,
@@ -166,15 +166,17 @@ async def test_waiting_for_the_model_holds_neither_the_topic_thread_nor_a_slot(s
 
 
 @pytest.mark.asyncio
-async def test_a_stale_name_does_not_overwrite_metadata_changed_meanwhile(start_topics):
+async def test_a_stale_name_does_not_overwrite_metadata_changed_meanwhile(start_topics, tmp_path):
     sink, writer = RecordingRuntimeEventSink(), _ScriptedWriter()
     writer.gate = asyncio.Event()
-    runtime, familiar = await start_topics(writer=writer, sink=sink)
+    store = TopicStore(FileTopicStorage(tmp_path / "topics"))
+    runtime, familiar = await start_topics(writer=writer, sink=sink, store=store)
     topic_id = await _receive(familiar, "I1", "比较两套部署方案")
     await asyncio.wait_for(writer.started.wait(), 5)
 
     await runtime.run(
-        lambda: runtime.stores.open(_WORKSPACE).update_metadata(
+        lambda: store.update_metadata(
+            _WORKSPACE,
             topic_id,
             seen_title="新建话题",
             seen_summary="比较两套部署方案",

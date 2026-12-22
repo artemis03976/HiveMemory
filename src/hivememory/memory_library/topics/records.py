@@ -4,7 +4,7 @@
 每行是一个 UTF-8 JSON 对象，以一个 LF 结束，带 ``format_version`` 与 ``kind``，正文中的换行按 JSON
 规则转义。读取方式变化时调整索引与解析，不改写已有的行。
 
-本模块只负责编解码与文件读写；什么时候写、写成后怎样确认，由 ``TopicStore`` 协调。
+本模块只负责编解码与文件读写；什么时候写、写成后怎样确认，由 ``TopicDirectory`` 协调。
 """
 
 from __future__ import annotations

@@ -1,7 +1,7 @@
 """TopicFamiliar 的单元测试：为一轮确认话题、接收一轮交互、交互归属、按范围查概况与按位置读原文。
 
 被测对象：话题使魔，以真实的话题运行时与临时目录中的话题时间线为协作者；占住话题线程的操作以线程事件
-控制，命名模型以计数替身代替，结果不明的写入在话题库的方法边界注入。命名本身的规则另有测试。
+控制，命名模型以计数替身代替，结果不明的写入在存储端口的方法边界注入。命名本身的规则另有测试。
 保护的契约：
 - 一轮只确认一次归属：再次确认、另给目标、要求新开或省去目标，都沿用第一次的话题；提前确认与写回时才
   首次确认落到同一个话题，只有首次确认算一次访问，写回、重交与查询都不改变话题池；
@@ -11,8 +11,8 @@
   内容不同时报告冲突，保留首次的记录；一轮只写进、也只登记在给出的 Workspace；
 - 还没有话题库时查询按空回答、确认已有话题报告缺失，都不建库；第一次新开随首条建立记录建库，只报告一次
   建立了话题；
-- 确认失败不登记、不改池：目标不存在时报告缺失；建库、建题或追加结果不明之后以同一轮重试，不多建话题、
-  不重复追加；缺少首次确认的目标或交互标识为空时，在任何变更之前拒绝；
+- 确认失败不登记、不改池：目标不存在时报告缺失，读不回话题池时照样失败；建库、建题或追加结果不明之后以同一轮
+  重试，不多建话题、不重复追加；缺少首次确认的目标或交互标识为空时，在任何变更之前拒绝；
 - 调用方在操作写成之前离开，操作照常写完，建题事件与命名照常发出，重发核对为重交；
 - 池内概况只给话题池中的话题，最近访问的在前，含空话题；按标识查概况池外也可查，不存在时为空；
   全部概况按建立顺序给出，增量从游标接续，两者都带同一次读取的末端；查询与回读都不改变话题池；
@@ -24,7 +24,6 @@
 from __future__ import annotations
 
 import asyncio
-import functools
 import threading
 
 import pytest
@@ -32,8 +31,13 @@ import pytest_asyncio
 
 from hivememory.components.events.bus import RecordingRuntimeEventSink
 from hivememory.components.events.publisher import RuntimeEventPublisher
-from hivememory.core.errors import ResourceNotFoundError, StorageWriteError, TopicConflictError
-from hivememory.memory_library.topics import TopicStore, TopicStores
+from hivememory.core.errors import (
+    ResourceNotFoundError,
+    StorageReadError,
+    StorageWriteError,
+    TopicConflictError,
+)
+from hivememory.memory_library.topics import FileTopicStorage, TopicStore
 from hivememory.memory_library.topics.records import RecordFile
 from hivememory.patchouli.services.topics import NEW_TOPIC, TopicFamiliar, new_topic_id
 from hivememory.patchouli.topics.runtime import TopicRuntime
@@ -58,8 +62,12 @@ class _CountingWriter:
 
 def _open(root, *, sink=None, writer=None) -> tuple[TopicRuntime, TopicFamiliar]:
     events = RuntimeEventPublisher(sink) if sink is not None else None
-    runtime = TopicRuntime(functools.partial(TopicStores, root), pool_capacity=3)
-    return runtime, TopicFamiliar(runtime=runtime, topic_writer=writer, runtime_events=events)
+    store = TopicStore(FileTopicStorage(root))
+    runtime = TopicRuntime(store=store, pool_capacity=3)
+    familiar = TopicFamiliar(
+        store=store, runtime=runtime, topic_writer=writer, runtime_events=events
+    )
+    return runtime, familiar
 
 
 @pytest_asyncio.fixture
@@ -129,8 +137,8 @@ def _hold(started: threading.Event, release: threading.Event):
 
 
 def _write_fails_once(monkeypatch, method: str, *, written: bool) -> None:
-    """让话题库的方法第一次调用报告写入失败；``written`` 时记录在报告失败之前已经写成。"""
-    original = getattr(TopicStore, method)
+    """让存储的一个写入方法第一次调用报告写入失败；``written`` 时记录在报告失败之前已经写成。"""
+    original = getattr(FileTopicStorage, method)
     failed: list[bool] = []
 
     def failing_once(self, *args):
@@ -143,7 +151,7 @@ def _write_fails_once(monkeypatch, method: str, *, written: bool) -> None:
             details={"stage": "sync" if written else "append", "record_may_be_written": written}
         )
 
-    monkeypatch.setattr(TopicStore, method, failing_once)
+    monkeypatch.setattr(FileTopicStorage, method, failing_once)
 
 
 # ---- 接收一轮交互 ----
@@ -361,6 +369,31 @@ async def test_a_missing_target_changes_nothing_and_the_turn_can_be_confirmed_ag
 
 
 @pytest.mark.asyncio
+async def test_a_turn_stays_unconfirmed_when_the_pool_cannot_be_read_back(
+    start_topics, monkeypatch
+):
+    """重启后的第一次访问要先读回话题池：话题库此时读不出，这一轮就没有确认，也没有访问，重试即可。"""
+    runtime, familiar = await start_topics()
+    a = await _prepare(familiar, "IA")
+    b = await _prepare(familiar, "IB")
+    await runtime.close()
+    _, familiar = await start_topics()
+
+    def unrecoverable(*_args):
+        raise StorageReadError(details={"stage": "recover"})
+
+    with monkeypatch.context() as broken:
+        broken.setattr(FileTopicStorage, "recent_topic_ids", unrecoverable)
+        with pytest.raises(StorageReadError):
+            await _prepare(familiar, "I", a)
+
+    assert await _known(familiar, "I") is None
+    assert await _pool(familiar) == [b, a]
+    assert await _prepare(familiar, "I", a) == a
+    assert await _pool(familiar) == [a, b]
+
+
+@pytest.mark.asyncio
 async def test_a_first_build_that_failed_after_its_record_was_written_is_used_on_the_next_try(
     start_topics, monkeypatch
 ):
@@ -390,7 +423,7 @@ async def test_retrying_an_unclear_creation_creates_one_topic(start_topics, monk
     sink = RecordingRuntimeEventSink()
     _, familiar = await start_topics(sink=sink)
     a, b, c = [await _prepare(familiar, f"other-{n}") for n in range(3)]
-    _write_fails_once(monkeypatch, "create_topic", written=written)
+    _write_fails_once(monkeypatch, "write_topic", written=written)
 
     with pytest.raises(StorageWriteError):
         await _prepare(familiar, "I", NEW_TOPIC, "重跑两组评测")
@@ -413,7 +446,7 @@ async def test_retrying_an_unclear_append_keeps_the_topic_and_appends_once(
     _, familiar = await start_topics()
     a = await _prepare(familiar, "IA")
     b = await _prepare(familiar, "IB")
-    _write_fails_once(monkeypatch, "append", written=written)
+    _write_fails_once(monkeypatch, "write_interaction", written=written)
 
     with pytest.raises(StorageWriteError):
         await _receive(familiar, make_interaction("I"), a)

@@ -28,7 +28,7 @@ from hivememory.core.errors import ResourceNotFoundError
 from hivememory.core.models import ProgressEntry
 from hivememory.engines.gateway.topic_router import TopicRouterEngine
 from hivememory.memory_library.short_term import SQLiteShortTermStorage
-from hivememory.memory_library.topics.stores import workspace_directory_name
+from hivememory.memory_library.topics.file_storage import workspace_directory_name
 from hivememory.patchouli.application import (
     InteractionSubmissionService,
     TopicManagementService,
@@ -219,7 +219,8 @@ async def test_the_pool_list_keeps_what_its_overview_said_when_the_topic_changes
         async def changing_read(ranges, *, belong_to, view="full"):
             await _submit(services.submissions, "I2", a)
             await services.runtime.run(
-                lambda: services.runtime.stores.open(workspace).update_metadata(
+                lambda: services.store.update_metadata(
+                    workspace,
                     a,
                     seen_title="新建话题",
                     seen_summary="I1 的请求",

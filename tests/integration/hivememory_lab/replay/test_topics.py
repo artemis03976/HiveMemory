@@ -395,7 +395,7 @@ def test_runtime_does_not_report_a_receipt_it_cannot_look_up(tmp_path, capsys, m
     }
     path = _operations(tmp_path / "ops.jsonl", [receive])
 
-    def unreadable(_store, _interaction_id):
+    def unreadable(_store, _workspace, _interaction_id):
         raise StorageReadError(details={"stage": "read"})
 
     with monkeypatch.context() as broken:

@@ -1,6 +1,6 @@
 ---
 title: 话题库的统一装配与生命周期交接
-status: planned
+status: active
 owner: patchouli
 updates:
   - docs/patchouli/memory-library.md
@@ -24,7 +24,7 @@ last_reviewed: 2026-12-22
 [当前话题系统](../patchouli/README.md#34-话题时间线上的交互归属与话题池)已经能做到这件事。困难在于，存储如何组织、谁还在读写、谁可以关库分散在同一条调用链上。
 
 - [话题使魔](../../src/hivememory/patchouli/services/topics.py)确认新话题时先按 Workspace 要库，没库就连同第一个话题建库，有库才在其中建题。查归属、读概况与命名同样要先取得单库。
-- [话题运行时](../../src/hivememory/patchouli/topics/runtime.py)定义 `TopicStoreManager`，在专用线程上创建[分库管理对象](../../src/hivememory/memory_library/topics/stores.py)，把它交给使魔使用，停机时关库并退出线程。[单库实现](../../src/hivememory/memory_library/topics/store.py)同时决定重交是否冲突、分配位置、追加 JSONL 和恢复 SQLite 索引。
+- [话题运行时](../../src/hivememory/patchouli/topics/runtime.py)定义 `TopicStoreManager`，在专用线程上创建分库管理对象 `TopicStores`，把它交给使魔使用，停机时关库并退出线程。单库实现同时决定重交是否冲突、分配位置、追加 JSONL 和恢复 SQLite 索引。
 - [书库](../patchouli/memory-library.md#3-书库怎样装配与开闭)目前只装配 Profile。[PatchouliSystem](../../src/hivememory/patchouli/system.py)开馆时话题线程还没建立，闭馆时线程已经退出。直接把库移进书库会丢失 SQLite 连接所需的同线程保证。
 
 **交付目标**是让书库统一装配和开闭一份逻辑话题库，使魔与运行时共享它。改变物理分库方式时，归属确认、话题池和读取用例都无需改写。以开头的重交场景和 [Lab 回放](../help/topic-timeline-replay.md#3-运行时回放)验证交接，同时收束按 ID 查概况的局部契约。
@@ -170,3 +170,27 @@ self.topics = TopicFamiliar(
 在实际装配上跑通第 1 节的交互，重启后先核对已写成的归属，再原样重交和回读。确认只有一份原文、首次位置与接收时间未变、未再次命名或访问池。另核对只确认未交回的一轮，重启后空话题在，待写回登记不在。回归[并发重交](../../tests/integration/patchouli/test_workspace_interaction_retry.py)、短期自动加工与包分层，确认无需中期库、Qdrant 或真实模型。
 
 最终收尾按[文档晋升门禁](../DOCUMENTATION.md#27-开发分支设计稿晋升门禁)更新 `updates` 所列文档，复核最小架构 Idea 和相关 Todo 的代码入口，处理索引与入链。
+
+## 6. 实施与收尾记录
+
+实施起点为 `21d99b33`，代码与 `dev/memory-redesign` 的 `cc57f60f` 相同。第 1 节描述的是起点的实现。
+
+### 阶段一　已实现并验证，等待验收
+
+使魔与运行时使用装配时注入的同一份 `TopicStore`。它判断重交、位置、范围与元信息冲突，经 `TopicStoragePort` 读写。`FileTopicStorage` 按 Workspace 定位和复用目录，单个目录的原文、索引、锁与恢复由内部的 `TopicDirectory` 负责。`TopicStores`、`TopicStoreManager`、运行时的 `stores` 与使魔的 `_store_of` 已移除。话题库仍由话题运行时在话题线程上开闭，`by_id` 与六条局部路由不变。
+
+实施中定下的细节：
+
+- 近期话题表的故障以错误的 `stage` 取 `recent_topics` 标明。原先恢复不了索引时，池也会从空开始，随后的保存会覆盖原来的顺序。现在只有这张表读不出时才从空池开始，其余故障传出，恢复后仍读回原来的池。
+- 读回话题池因此可能失败，首次确认改为先访问话题、再登记待写回，失败时两样都不变。
+- Lab 的 `--dir` 只有一个目录，由 `FileTopicStorage` 的子类 `SingleTopicStorage` 限定。它也承担 `create --init` 与强制重建索引，替代 Lab 原来的 `_GivenLibrary`。
+- 目录定位、首次建库、目录锁与枚举的测试使用真实文件，从单元测试移到集成测试的 `test_file_storage.py`。
+
+验证结果：
+
+- 离线快速集 3970 项通过，覆盖率 95%。失败的 9 项 Workspace 测试仍期待预检索，与起点相同。Windows 跳过 1 项 POSIX 权限测试。包分层、路由类型、Ruff 和 Black 检查通过。系统 E2E 仍因缺少 `short_term.jsonl_storage` 无法收集。
+- 在副本中逐一改坏 12 处判断，包括重交核对、过期改名、未知起点、故障来源与登记顺序，每一处都有测试失败。
+- 用起点与本阶段的代码分别运行 Lab 文档中的命令，输出除时间外逐行一致。提前确认与写回时才确认的两组原文相同，池顺序随确认时机变化。
+- 两版代码互相打开对方写成的目录并原样重交，位置与接收时间不变，原始记录的字节不变。撤销本阶段提交即可回退，数据无需转换。
+
+事实文档、最小架构 Idea 与残缺目录 Todo 中对旧类名和 `stores.py` 的引用留到最终收尾更新。
