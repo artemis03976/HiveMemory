@@ -20,7 +20,7 @@
 - 正常重开、追加、重交与范围读取从原始文件取用的字节量不随无关的历史增长；只取归属的查询，无论
   命中与否，以及话题概况、增量、末端与按范围取计量都不读原始文件；恢复不了时只取归属的查询报告读取失败，
   不回答“没有收下”；
-- 近期话题表读不出时单独标明，与索引恢复不了区分开；它写不进时报告没有写成，时间线照常可读，两种故障
+- 近期话题表读不出时单独标明，与索引恢复不了区分开；它写不进时报告没有写成，时间线照常可读写，两种故障
   过去之后都仍是上一次写成的顺序。
 """
 
@@ -29,6 +29,7 @@ from __future__ import annotations
 import shutil
 import sqlite3
 from contextlib import closing
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -558,18 +559,24 @@ def test_an_unreadable_recent_table_is_told_apart_from_a_failed_recovery(
 def test_an_unsaved_recent_table_leaves_the_timeline_and_the_last_saved_order(
     directory, clock, monkeypatch
 ):
+    # 另一连接持有读锁，允许写事务开始，只在提交时产生 SQLITE_BUSY。立即报错，避免等待超时。
+    monkeypatch.setattr(sqlite3, "connect", partial(sqlite3.connect, timeout=0))
     with closing(_build(directory, clock)) as store:
         before = _snapshot(store)
         store.save_recent_topic_ids(_WORKSPACE, ("Y", "X"))
 
-        with monkeypatch.context() as broken:
-            broken.setattr(TopicIndex, "replace_recent_topic_ids", _failing)
+        with closing(sqlite3.connect(directory / INDEX_FILE)) as reader:
+            reader.execute("BEGIN")
+            assert TopicIndex(reader).recent_topic_ids() == ["Y", "X"]
             with pytest.raises(StorageWriteError) as error:
                 store.save_recent_topic_ids(_WORKSPACE, ("X", "Y"))
-            assert _snapshot(store) == before
 
         assert error.value.details == {"stage": "recent_topics", "record_may_be_written": False}
+        assert _snapshot(store) == before
         assert store.recent_topic_ids(_WORKSPACE) == ("Y", "X")
+        placed, appended = store.append(_WORKSPACE, "X", make_interaction("I5"))
+        assert appended
+        assert store.lookup(_WORKSPACE, "I5") == placed
 
 
 def test_bytes_read_do_not_grow_with_unrelated_history(tmp_path, monkeypatch):

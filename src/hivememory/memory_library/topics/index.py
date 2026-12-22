@@ -20,12 +20,13 @@
 from __future__ import annotations
 
 import sqlite3
-from collections.abc import Iterator, Sequence
-from contextlib import contextmanager
+from collections.abc import Sequence
+from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from pathlib import Path
 
 from hivememory.core.models import Topic, TopicInteraction, estimate_turn_tokens
+from hivememory.infrastructure.storage.sqlite import transaction
 from hivememory.memory_library.topics.records import TopicMetadataUpdate, TopicRecord
 
 INDEX_VERSION = 3
@@ -186,16 +187,9 @@ class TopicIndex:
     def close(self) -> None:
         self._connection.close()
 
-    @contextmanager
-    def transaction(self) -> Iterator[None]:
-        """一个写事务：正常结束时提交，抛出异常时回滚。"""
-        self._connection.execute("BEGIN IMMEDIATE")
-        try:
-            yield
-        except BaseException:
-            self._connection.execute("ROLLBACK")
-            raise
-        self._connection.execute("COMMIT")
+    def transaction(self) -> AbstractContextManager[None]:
+        """在索引连接上开启写事务，使索引项与进度一起提交。"""
+        return transaction(self._connection)
 
     @property
     def progress(self) -> IndexProgress | None:

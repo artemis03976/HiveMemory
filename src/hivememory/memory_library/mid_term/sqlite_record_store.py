@@ -13,8 +13,7 @@ from __future__ import annotations
 import asyncio
 import sqlite3
 import threading
-from collections.abc import Callable, Iterator, Sequence
-from contextlib import contextmanager
+from collections.abc import Callable, Sequence
 from datetime import datetime
 from pathlib import Path
 from typing import TypeVar
@@ -30,6 +29,7 @@ from hivememory.core.models import (
     WorkspaceMemoryKey,
 )
 from hivememory.core.models.query import QueryFilters
+from hivememory.infrastructure.storage.sqlite import transaction
 from hivememory.memory_library.mid_term.ports import MemoryRecordStoragePort, MemoryState
 from hivememory.memory_library.models import StorageHealthComponent
 from hivememory.utils.time import utc_now
@@ -136,7 +136,7 @@ class SQLiteMemoryRecordStore(MemoryRecordStoragePort):
             if self._conn is not None:
                 return
             self._db_path.parent.mkdir(parents=True, exist_ok=True)
-            # 自动提交模式：事务由 _transaction 显式开启与提交。
+            # 自动提交模式下由 transaction 显式开启写事务。
             conn = sqlite3.connect(self._db_path, check_same_thread=False, isolation_level=None)
             conn.execute("PRAGMA journal_mode=WAL")
             conn.execute("PRAGMA synchronous=NORMAL")
@@ -307,7 +307,7 @@ class SQLiteMemoryRecordStore(MemoryRecordStoragePort):
 
     async def upsert(self, memory: MemoryAtom) -> None:
         def write(conn: sqlite3.Connection) -> None:
-            with _transaction(conn):
+            with transaction(conn):
                 _upsert(conn, memory)
 
         await self._run(write)
@@ -316,7 +316,7 @@ class SQLiteMemoryRecordStore(MemoryRecordStoragePort):
         self, key: WorkspaceMemoryKey, apply: Callable[[MemoryAtom], MemoryAtom]
     ) -> MemoryAtom | None:
         def write(conn: sqlite3.Connection) -> MemoryAtom | None:
-            with _transaction(conn):
+            with transaction(conn):
                 current = _select_atom(conn, key, "active")
                 if current is None:
                     return None
@@ -328,7 +328,7 @@ class SQLiteMemoryRecordStore(MemoryRecordStoragePort):
 
     async def delete_active(self, key: WorkspaceMemoryKey) -> bool:
         def write(conn: sqlite3.Connection) -> bool:
-            with _transaction(conn):
+            with transaction(conn):
                 atom = _select_atom(conn, key, "active")
                 if atom is None:
                     return False
@@ -352,7 +352,7 @@ class SQLiteMemoryRecordStore(MemoryRecordStoragePort):
 
     async def archive(self, key: WorkspaceMemoryKey) -> MemoryAtom:
         def write(conn: sqlite3.Connection) -> MemoryAtom:
-            with _transaction(conn):
+            with transaction(conn):
                 atom = _select_atom(conn, key, "active")
                 if atom is None:
                     raise ValueError(f"Memory {key.memory_id} not found in mid-term storage")
@@ -366,7 +366,7 @@ class SQLiteMemoryRecordStore(MemoryRecordStoragePort):
 
     async def revive(self, key: WorkspaceMemoryKey) -> MemoryAtom:
         def write(conn: sqlite3.Connection) -> MemoryAtom:
-            with _transaction(conn):
+            with transaction(conn):
                 atom = _select_atom(conn, key, "dormant")
                 if atom is None:
                     raise ValueError(f"Memory {key.memory_id} not found among dormant memories")
@@ -383,7 +383,7 @@ class SQLiteMemoryRecordStore(MemoryRecordStoragePort):
             raise ValueError("合并的两条记忆必须属于同一 Workspace")
 
         def write(conn: sqlite3.Connection) -> None:
-            with _transaction(conn):
+            with transaction(conn):
                 # 先删被吸收的记忆再写回保留的记忆：保留记忆接过对方的 alias 时不触发唯一约束。
                 deleted = conn.execute(
                     f"DELETE FROM memories WHERE {_KEY_WHERE} AND state = 'active'",
@@ -405,18 +405,6 @@ class SQLiteMemoryRecordStore(MemoryRecordStoragePort):
             if self._conn is None:
                 raise RuntimeError("记录系统尚未初始化或已经关闭")
             return fn(self._conn)
-
-
-@contextmanager
-def _transaction(conn: sqlite3.Connection) -> Iterator[None]:
-    """立即取得写锁的事务；块内任何异常回滚后原样传播。"""
-    conn.execute("BEGIN IMMEDIATE")
-    try:
-        yield
-    except BaseException:
-        conn.execute("ROLLBACK")
-        raise
-    conn.execute("COMMIT")
 
 
 def _key_params(key: WorkspaceMemoryKey) -> tuple[str, str, str]:

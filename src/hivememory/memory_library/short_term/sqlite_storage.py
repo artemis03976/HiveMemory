@@ -14,8 +14,7 @@ from __future__ import annotations
 import asyncio
 import sqlite3
 import threading
-from collections.abc import Callable, Iterator, Sequence
-from contextlib import contextmanager
+from collections.abc import Callable, Sequence
 from pathlib import Path
 
 from hivememory.core.errors import (
@@ -26,6 +25,7 @@ from hivememory.core.errors import (
     TopicConflictError,
 )
 from hivememory.core.models import ProgressEntry, WorkspaceIdentity
+from hivememory.infrastructure.storage.sqlite import transaction
 from hivememory.memory_library.short_term.store import ShortTermStoragePort
 
 # 不存 workspace_key：WorkspaceIdentity 要求它与 workspace_id 相同。
@@ -92,7 +92,7 @@ class SQLiteShortTermStorage(ShortTermStoragePort):
             if self._conn is not None:
                 return
             self._db_path.parent.mkdir(parents=True, exist_ok=True)
-            # 自动提交模式：事务由 _transaction 显式开启与提交。
+            # 自动提交模式下由 transaction 显式开启写事务。
             conn = sqlite3.connect(self._db_path, check_same_thread=False, isolation_level=None)
             try:
                 conn.execute("PRAGMA journal_mode=WAL")
@@ -176,7 +176,7 @@ class SQLiteShortTermStorage(ShortTermStoragePort):
 
     async def append_entry(self, belong_to: WorkspaceIdentity, entry: ProgressEntry) -> None:
         def write(conn: sqlite3.Connection) -> None:
-            with _transaction(conn):
+            with transaction(conn):
                 last = conn.execute(
                     "SELECT entry_number, last_position FROM progress_entries "
                     f"WHERE {_TOPIC_WHERE} ORDER BY entry_number DESC LIMIT 1",
@@ -218,18 +218,6 @@ class SQLiteShortTermStorage(ShortTermStoragePort):
                 return fn(self._conn)
             except sqlite3.Error as exc:
                 raise failure(str(exc), details={"error_class": type(exc).__name__}) from exc
-
-
-@contextmanager
-def _transaction(conn: sqlite3.Connection) -> Iterator[None]:
-    """立即取得写锁的事务；块内任何异常回滚后原样传播。"""
-    conn.execute("BEGIN IMMEDIATE")
-    try:
-        yield
-    except BaseException:
-        conn.execute("ROLLBACK")
-        raise
-    conn.execute("COMMIT")
 
 
 def _topic_params(belong_to: WorkspaceIdentity, topic_id: str) -> tuple[str, str, str]:

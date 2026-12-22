@@ -234,6 +234,26 @@ def test_importing_core_layer_loads_no_higher_layer_package():
     assert {package for package in loaded if LAYERS[package] > 0} == set()
 
 
+def test_importing_sqlite_does_not_load_vector_storage():
+    """单独使用 SQLite 事务时不加载向量存储及其客户端。"""
+    script = (
+        "import sys\n"
+        "from hivememory.infrastructure.storage.sqlite import transaction\n"
+        "print(' '.join(sys.modules))"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=60,
+        env={**os.environ, "PYTHONPATH": str(SRC_ROOT.parent)},
+    )
+    loaded = set(result.stdout.split())
+    assert "hivememory.infrastructure.storage.vector_store" not in loaded
+    assert "qdrant_client" not in loaded
+
+
 def test_neutral_producers_do_not_depend_on_mtp_exceptions():
     """中立服务可以编译 MTP 模型，但不得抛出或捕获协议出口的异常。"""
     exception_module = "hivememory.core.mtp.exceptions"
