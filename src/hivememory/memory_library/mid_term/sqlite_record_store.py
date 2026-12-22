@@ -146,19 +146,15 @@ class SQLiteMemoryRecordStore(MemoryRecordStoragePort):
             self._db_path.parent.mkdir(parents=True, exist_ok=True)
             # 自动提交模式：事务由 _transaction 显式开启与提交。
             conn = sqlite3.connect(self._db_path, check_same_thread=False, isolation_level=None)
-            try:
-                conn.execute("PRAGMA journal_mode=WAL")
-                conn.execute("PRAGMA synchronous=NORMAL")
-                conn.execute("PRAGMA foreign_keys=ON")
-                conn.execute("PRAGMA busy_timeout=5000")
-                conn.executescript(_DDL)
-                conn.execute(
-                    "INSERT OR IGNORE INTO schema_meta (key, value) VALUES ('schema_version', ?)",
-                    (_SCHEMA_VERSION,),
-                )
-            except BaseException:
-                conn.close()
-                raise
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("PRAGMA synchronous=NORMAL")
+            conn.execute("PRAGMA foreign_keys=ON")
+            conn.execute("PRAGMA busy_timeout=5000")
+            conn.executescript(_DDL)
+            conn.execute(
+                "INSERT OR IGNORE INTO schema_meta (key, value) VALUES ('schema_version', ?)",
+                (_SCHEMA_VERSION,),
+            )
             self._conn = conn
 
     async def close(self) -> None:
@@ -168,11 +164,9 @@ class SQLiteMemoryRecordStore(MemoryRecordStoragePort):
         with self._lock:
             if self._conn is None:
                 return
-            try:
-                self._conn.execute("PRAGMA wal_checkpoint(PASSIVE)")
-            finally:
-                self._conn.close()
-                self._conn = None
+            self._conn.execute("PRAGMA wal_checkpoint(PASSIVE)")
+            self._conn.close()
+            self._conn = None
 
     async def check_health(self) -> StorageHealthComponent:
         try:

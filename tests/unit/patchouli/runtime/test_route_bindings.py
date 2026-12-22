@@ -47,7 +47,7 @@ async def test_memory_delete_removes_only_the_target_workspace_record(tmp_path):
     async with open_mid_term(tmp_path) as stack:
         await stack.store.upsert(memory)
         runtime = Mock()
-        runtime.mid_term = stack.store
+        runtime.memory_library.mid_term = stack.store
         delete = dict(build_memory_route_bindings(runtime))[PatchouliLocalRoutes.MEMORY_DELETE]
 
         assert await delete(other, memory.id) is False

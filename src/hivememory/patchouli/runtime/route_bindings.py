@@ -127,7 +127,7 @@ def build_memory_route_bindings(runtime: PatchouliRuntime) -> tuple[RouteBinding
             PatchouliLocalRoutes.MEMORY_UPDATE,
             runtime.memory_generation_familiar.update_external_memory,
         ),
-        RouteBinding.of(PatchouliLocalRoutes.MEMORY_DELETE, runtime.mid_term.delete),
+        RouteBinding.of(PatchouliLocalRoutes.MEMORY_DELETE, runtime.memory_library.mid_term.delete),
         RouteBinding.of(
             PatchouliLocalRoutes.REFRESH_MEMORY_VITALITY,
             runtime.lifecycle_familiar.refresh_memory_vitality,

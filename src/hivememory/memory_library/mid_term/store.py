@@ -10,7 +10,6 @@ from uuid import UUID
 
 from pydantic import ValidationError
 
-from hivememory.components.cancellation import join_shielded
 from hivememory.core.errors import MemoryAliasConflictError, StorageOfflineError
 from hivememory.core.memory_access import memory_is_readable
 from hivememory.core.models import (
@@ -22,9 +21,7 @@ from hivememory.core.models import (
 )
 from hivememory.core.models.memory_change import MemoryChangeEvent
 from hivememory.core.models.query import QueryFilters
-from hivememory.memory_library.mid_term.migration import LegacyMemorySource, migrate_legacy_memories
 from hivememory.memory_library.mid_term.ports import (
-    VECTOR_INDEX_MODEL_KEY,
     MemoryChangePublisherPort,
     MemoryRecordStoragePort,
     VectorIndexPort,
@@ -32,6 +29,9 @@ from hivememory.memory_library.mid_term.ports import (
 from hivememory.memory_library.models import StorageHealthComponent
 
 logger = logging.getLogger(__name__)
+
+#: 记录系统中登记建当前向量索引所用嵌入模型的键。
+VECTOR_INDEX_MODEL_KEY = "vector_index_model"
 
 
 class MidTermMemoryStore:
@@ -82,45 +82,16 @@ class MidTermMemoryStore:
         record_store: MemoryRecordStoragePort,
         vector_index: VectorIndexPort,
         *,
-        legacy_source: LegacyMemorySource | None = None,
         change_publisher: MemoryChangePublisherPort | None = None,
     ) -> None:
         self._records = record_store
         self._index = vector_index
-        self._legacy_source = legacy_source
         self._change_publisher = change_publisher
         self._index_lock = asyncio.Lock()
         # 有单条同步失败、尚未被对账补齐。
         self._index_may_lag = False
         # 索引被清空或按新模型重建、对账尚未填满；期间语义检索显式失败。
         self._rebuilding = False
-
-    # ========== 开闭 ==========
-
-    async def open(self) -> None:
-        """先确认旧集合可访问，再开记录系统。没有迁移来源时只打开记录系统。"""
-        source = self._legacy_source
-        if source is not None:
-            await source.qdrant_store.ensure_ready()
-        try:
-            # 取消等待不会停止 SQLite 的开库线程，须等它交出连接再清理。
-            await join_shielded(asyncio.create_task(self._records.initialize()))
-            if source is not None:
-                # 迁移才会登记存量向量的模型，提前检查会误删仍保存完整记忆的集合。
-                await migrate_legacy_memories(
-                    self._records, source.qdrant_store, self._index, source.archive_dir
-                )
-                await self.prepare_index()
-        except BaseException:
-            try:
-                await self.close()
-            except (Exception, asyncio.CancelledError):
-                logger.exception("中期记忆开库失败后关闭记录系统出错")
-            raise
-
-    async def close(self) -> None:
-        """释放自有记录连接，共享的 Qdrant 由调用方管理。"""
-        await join_shielded(asyncio.create_task(self._records.close()))
 
     # ========== 写入 ==========
 

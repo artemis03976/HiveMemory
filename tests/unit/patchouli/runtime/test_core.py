@@ -47,6 +47,8 @@ def _create_runtime():
         }
         runtime.storage = Mock()
         runtime.memory_library = Mock()
+        runtime.memory_library.mid_term.upsert = Mock()
+        runtime.memory_library.mid_term.delete = Mock()
         return runtime
 
 
@@ -140,6 +142,7 @@ class TestRuntimeRerankerAssembly:
                 "hivememory.infrastructure.rerank.get_fast_embed_reranker_service",
                 reranker_factory,
             ),
+            patch.object(PatchouliRuntime, "_build_memory_library"),
             patch.object(PatchouliRuntime, "_build_engines", return_value={}),
             patch.object(PatchouliRuntime, "_register_services"),
         ):
