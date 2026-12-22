@@ -13,20 +13,21 @@ code_paths:
   - src/hivememory/core/models/agent.py
   - src/hivememory/memory_library/agent_profiles.py
   - src/hivememory/patchouli/services/agent_profiles.py
+  - src/hivememory/patchouli/runtime/route_bindings.py
 related_contracts:
   - docs/contracts/subsystem-contracts.md
   - docs/contracts/mtp.md
   - docs/architecture/boundaries.md
 related_docs:
   - docs/workspace/README.md
-last_reviewed: 2026-12-16
+last_reviewed: 2026-12-22
 ---
 
 # 记忆检索
 
-Retrieval 的职责是从当前可检索书库中找出候选记忆，而不是把候选直接写进 prompt，也不是替 Agent 判断哪条事实最终正确。它返回 `MemoryAtom[]` 与搜索元信息；MemoryCompiler 再根据主动 chat、MTP READ、子 Agent 共享或 embedding 等用途编译文本视图。
+检索从中期库的活跃记忆中找出候选，返回记忆原子与搜索元信息。MemoryCompiler 根据主动对话、MTP READ、子 Agent 共享或嵌入等用途编译文本视图。候选中的哪些内容可以采信，由使用者判断。
 
-每个公共 `RetrievalRequest` 必须携带授权点组装的 `IdentityScope`。Patchouli 在公共应用服务边界把它转换为内部 `RetrievalQuery`，独立保存 `belong_to: WorkspaceIdentity` 与 `from_actor: ActorIdentity`；Familiar、Engine、Retriever 和 MemoryLibrary 不再传递 scope。读取先限定请求 Workspace 的资源归属，再应用记忆自身的 actor read policy；身份坐标与资源寻址以[Workspace](../workspace/README.md)为准。
+每个公共 `RetrievalRequest` 必须携带授权点组装的 `IdentityScope`。Patchouli 在公共应用服务边界把它转换为内部 `RetrievalQuery`，独立保存 `belong_to: WorkspaceIdentity` 与 `from_actor: ActorIdentity`；使魔、引擎、检索器和中期库只接收各自需要的归属与发起者。读取先限定请求 Workspace 的资源归属，再应用记忆自身的 actor read policy；身份坐标与资源寻址以[Workspace](../workspace/README.md)为准。
 
 这个分离修正了旧设计中的一个根本混淆：检索器应该优化“找什么、排多高”，编译器应该决定“给谁看、展示多少、用何种语言”。若 Retrieval 同时持有 renderer，任何 prompt 变化都会污染排序接口，其他消费者也只能重复实现一套记忆格式。
 
@@ -60,15 +61,25 @@ RetrievalRequest
 
 ### 2.2 中期记忆读取
 
-中期读取包括 UUID、alias、scroll/list 和相关性搜索，内部方法显式接收归属与发起者。按 UUID、alias 与列表的精确读取只读记录系统，不经向量索引，Qdrant 离线时照常工作；相关性搜索由向量索引给出候选记忆 ID 与分数，再从记录系统取回活跃的原子并复核，Qdrant 离线或索引重建中时显式失败（[MemoryLibrary](./memory-library.md#12-中期记录系统与派生索引)第 1.2 节）。
+检索使魔直接使用传入的中期库，按 UUID 或别名读取、列出记忆和搜索时都显式传入归属与发起者。按 UUID、alias 与列表的精确读取只读记录系统，不经向量索引，Qdrant 离线时照常工作；相关性搜索由向量索引给出候选记忆 ID 与分数，再从记录系统取回活跃的原子并复核，Qdrant 离线或索引重建中时显式失败（[MemoryLibrary](./memory-library.md#12-中期记录系统与派生索引)第 1.2 节）。
 
 ### 2.3 休眠记忆
 
-低活跃的记忆休眠后退出向量索引，检索与精确读取都只看活跃记忆；`MemoryLibrary.is_archived` 回答一条记忆是否已经休眠，供垃圾回收跳过它们。休眠记忆不会自动混入召回，也不会因搜索 miss 自动 revive。
+低活跃的记忆休眠后退出向量索引，检索与精确读取都只看活跃记忆。回收器按 Workspace 和记忆标识向中期库核对休眠状态。检索没有命中时不会自动复活记忆。
 
 ### 2.4 Agent Profile 解析
 
-`resolve_agent_profile` 是 Profile 解析的唯一实现，读取 AgentProfileStore 中的文件（[MemoryLibrary](./memory-library.md#15-agent-profile人偶图纸)第 1.5 节），任务进程加载执行者的图纸与 CALL 解析被调用方都经它（局部路由 `GET_AGENT_PROFILE`）。它只依赖 Profile 存储，不经检索使魔，中期记忆没有装配时照常工作。只有未指定 Profile 时才使用内置 `OMNI_DOLL_PROFILE`；`default` / `omni_doll` 是对该内置 Profile 的直接选择，每次交出独立副本。其余 `agent_id` 读取同名的 Profile 文件：没有文件时为 `ResourceNotFoundError`；文件不合格时为 `ProfileResolutionError(reason="invalid_config")`；`enabled` 为假时为 `ProfileResolutionError(reason="profile_disabled")`。三种失败都不降级为内置 Profile。每次解析都直接读文件，改动在下一次解析时生效。
+任务进程加载执行者的图纸与 CALL 解析被调用方时，都经同一条局部路由按别名解析 Profile。解析函数与管理服务共用[书库提供的文件存储](./memory-library.md#15-agent-profile人偶图纸)。这条路由独立于检索使魔，中期记忆未装配时也能工作。管理员保存或直接编辑文件，下一次解析就会读到修改。
+
+未指定 Profile、别名为空或明确选择 `default`、`omni_doll` 时，返回内置 Profile 的独立副本。其他别名按 Agent 标识读取同名文件。文件缺失、内容无效或已停用时分别报告对应的错误，不回退到内置 Profile。
+
+| 解析结果 | 代码与错误 |
+| :--- | :--- |
+| 解析入口 | [`GET_AGENT_PROFILE`](../../src/hivememory/patchouli/runtime/route_bindings.py) 调用 [`resolve_agent_profile`](../../src/hivememory/patchouli/services/agent_profiles.py) |
+| 内置 Profile | `OMNI_DOLL_PROFILE` |
+| 文件缺失 | `ResourceNotFoundError` |
+| 文件不合格 | `ProfileResolutionError(reason="invalid_config")` |
+| 已停用 | `ProfileResolutionError(reason="profile_disabled")` |
 
 Profile 是全局的，没有可见性，解析路由不接收 `IdentityScope`：调用方在解析之前已经完成授权（任务进程以 root 授权，CALL 以 `agent.call`）。以停用的 Agent 发起对话时，任务进程在 PREPARE 开始解析 Profile 时失败；CALL 到停用的子 Agent 时，调用方得到“目标不可用”（[错误模型](../contracts/error-model.md#45-memory-输入校验与存储错误)）。停用只决定图纸能否用于执行，不是操作权限，权限仍只由 Workspace 访问登记表达；Agent Profile 列表照常返回停用的 Profile，管理页据此显示与切换。拒绝放在唯一的解析实现中，任务进程与 CALL 两条加载路径因此得到同一个判定。
 
@@ -154,9 +165,9 @@ Retrieval 只返回 atoms。当前主要调用者分别编译：
 
 ## 8. 失败与降级
 
-普通检索传播中立的存储故障、未知程序异常与取消；dense/sparse/hybrid 的失败不伪装为空成功。重排阶段是唯一的保守降级：重排模型未加载或重排计算失败时返回召回结果（第 5 节），不影响召回本身的失败传播。Profile 缺失使用 `ResourceNotFoundError`，文件不合格或已停用使用 `ProfileResolutionError`，由 CALL 或 CPU 分配边界各自处理，不回退 Omni-Doll。这个边界让调用方区分书库离线、配置损坏与真正无命中；分类见[错误模型](../contracts/error-model.md)。
+普通检索传播存储故障、未知程序异常与取消。稠密、稀疏或混合召回失败时，不返回空结果。重排模型未加载或重排计算失败时可以直接交付召回结果（第 5 节）。[Profile 解析](#24-agent-profile-解析)的错误由 CALL 或 CPU 分配边界各自处理，调用方可以区分文件缺失、配置无效与停用，详见[错误模型](../contracts/error-model.md)。
 
-空 response 表示成功读取后没有命中，或调用策略显式跳过检索；健康判断使用独立的 health 契约，不能从一次空结果推断依赖状态。
+空结果表示成功读取后没有命中，或调用策略显式跳过检索。提示词使用[公开的记忆可用性](./memory-library.md#4-健康语义)，不能从一次空结果或一次成功的 Profile 读取推断中期存储是否可用。
 
 ## 9. 当前限制
 

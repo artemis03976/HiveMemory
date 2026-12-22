@@ -4,12 +4,12 @@
 定位：话题与记忆的子系统外壳，负责装配、公共路由与启停。
 职责：
     - 持有 PatchouliRuntime：话题运行时与话题使魔、感知使魔、启用时的短期运行时与短期使魔、
-      提供 Agent Profile 存储的书库。中期记忆的装配保留在运行时中，不调用
-    - 提供 Patchouli 的公开路由；中期记忆与记忆加工没有装配，它们的路由背后没有实现
+      提供 Agent Profile 存储的书库
+    - 提供 Patchouli 的公开路由。中期记忆与记忆生成没有装配，对应的局部路由不挂载
     - 实现 SubsystemProtocol 契约
 
 数据流:
-    Active: 任务进程 -> 预检索 (memory.retrieve) -> CPU 端口 (Alice)
+    Active: 任务进程 -> 读取 Profile、确认已有话题、查询记忆可用性 -> CPU 端口 (Alice)
             -> root API 提交交互 -> interaction.submit (公开路由) -> 话题线程写入时间线
     Import: ImportBusService -> root API 提交交互 -> interaction.submit (公开路由)
             -> 话题线程写入时间线

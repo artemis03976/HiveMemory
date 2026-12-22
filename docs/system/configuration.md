@@ -9,11 +9,13 @@ code_paths:
   - src/hivememory/system/model_registry.py
   - src/hivememory/system/running_config.py
   - src/hivememory/server/routers/config.py
+  - src/hivememory/server/__main__.py
+  - src/hivememory/patchouli/runtime/core.py
   - src/hivememory/server/logging_setup.py
   - configs/config.yaml
   - configs/models.example.yaml
-  - configs/system_principals.yaml
-  - configs/workspace_actors.yaml
+  - configs/system_principals.example.yaml
+  - configs/workspace_actors.example.yaml
   - configs/.env.example
   - src/hivememory/infrastructure/llm/litellm_service.py
 related_contracts:
@@ -22,7 +24,7 @@ related_contracts:
 related_docs:
   - docs/workspace/README.md
   - docs/system/import-bus.md
-last_reviewed: 2026-12-19
+last_reviewed: 2026-12-22
 ---
 
 # System 配置与注册表
@@ -53,7 +55,17 @@ last_reviewed: 2026-12-19
 
 访问登记不在 `HiveMemoryConfig` 中，见下文“访问登记文件”。System 只直接拥有顶层设施、接入登记和 Import Bus 配置；Gateway 的 workflow timeout、Patchouli 的 retrieval 和 Alice 的 MTP 权限仍由各自所有者解释。当前没有用于创建、切换或复制 Workspace 的配置项；默认 `main_workspace` 由入口按用户身份解析，Workspace 资源边界和 AssetStore 生命周期见 [Workspace](../workspace/README.md)。
 
-开发线上的 Patchouli 只装配话题系统、按配置启用的短期记忆与 Agent Profile 存储，中期记忆与记忆加工的装配代码保留、不调用（[Patchouli](../patchouli/README.md)）。`patchouli` 段中实际起作用的只有：`perception.topic_dir`（话题时间线的根目录）、`perception.max_resident_topics`（每个 Workspace 话题池的容量）、`short_term.enabled` 与 `short_term.db_path`（短期记忆的开关与短期库）、`perception.progress_record_after_seconds` 与 `perception.progress_record_after_tokens`（感知划分进展范围的停顿与积量阈值）、为话题命名与写进展的 `llm`（配置了模型才命名、写进展）与 `perception.engine.summary_writer.summary_timeout_seconds`（每次命名或写一条进展的时限，选 `simple` 时为 60 秒）、`generation.transcript.max_result_chars`（命名与写进展材料中单条工具结果的上限），以及 `agent_profiles.root_dir`。其余各项，包括 `storage`、`record_store`、`retrieval`、`generation` 的其他项、`lifecycle`、`artifacts`、`shutdown`、`perception` 中沉淀与折叠的各项，以及 `shared.embedding`，照常加载、校验与保存，但没有使用方。Patchouli 只向调度器注册感知的周期检查，`scheduler.tasks` 中只有 `enable_perception_scan` 与 `perception_scan_interval_seconds` 起作用，lifecycle GC 与模型空闲卸载的开关与周期都不起作用。下文对这些配置的说明是它们所属机制的语义。
+[开发线上的 Patchouli](../patchouli/README.md#43-开发线上装配的能力) 由书库提供 Profile，话题系统和按配置启用的短期记忆分别管理自己的库。下表列出实际参与运行的 `patchouli` 设置。
+
+| 用途 | 配置 |
+| :--- | :--- |
+| Agent Profile | `agent_profiles.root_dir` 指定全局文件目录 |
+| 话题 | `perception.topic_dir` 指定时间线根目录，`perception.max_resident_topics` 控制每个 Workspace 的话题池容量 |
+| 短期记忆 | `short_term.enabled` 与 `short_term.db_path` 决定是否装配和打开哪个库 |
+| 感知 | `perception.progress_record_after_seconds` 与 `perception.progress_record_after_tokens` 决定划分进展范围的停顿与积量阈值 |
+| 话题命名与进展写作 | 配置 `llm` 后才执行。每次调用的时限由 `perception.engine.summary_writer.summary_timeout_seconds` 指定，选 `simple` 时为 60 秒。`generation.transcript.max_result_chars` 限制材料中单条工具结果的长度 |
+
+其余设置仍会加载、校验与保存。正常启停不使用中期存储、检索、生命周期、Artifact 与生成队列的配置，也不加载 `shared.embedding` 指定的模型。即使 `patchouli.artifacts.enabled` 为真，也不会因此创建 Artifact 目录。Patchouli 只向调度器注册感知的周期检查，`scheduler.tasks` 中只有 `enable_perception_scan` 与 `perception_scan_interval_seconds` 起作用，lifecycle GC 与模型空闲卸载的开关与周期都不起作用。下文对这些配置的说明是它们所属机制的语义。
 
 主动写入的背景是话题的进展记录，加上交互记录中最近 N 轮的原文，不读折叠摘要；N 由 `patchouli.generation.active_recent_blocks` 控制，默认 5、最小 0，不含当前轮。该项与 `patchouli.perception.engine.fold_retain_recent_blocks` 的折叠保留轮数独立，见[Patchouli 生成](../patchouli/generation.md)。
 
@@ -75,7 +87,7 @@ last_reviewed: 2026-12-19
 
 推理模型的驻留方式按模型配置：`shared.embedding.default` 与 `patchouli.retrieval.reranker` 各有 `residency` 与 `idle_timeout_seconds`。`residency` 取 `resident`（加载后一直驻留到进程结束）或 `idle_unload`（空闲超过时限即卸载，下一次使用时重新加载），两处默认都是 `idle_unload`；`idle_timeout_seconds` 是空闲时限（大于 0），嵌入模型默认 1800 秒、重排模型默认 600 秒。检查周期与开关在 `scheduler.tasks.model_idle_unload_interval_seconds`（默认 60 秒）与 `enable_model_idle_unload`（默认开启）；关闭该任务时模型不卸载。内存充足的机器可以把两处 `residency` 设为 `resident`。语义见 [Patchouli](../patchouli/README.md#41-模型驻留与空闲卸载)。
 
-`patchouli.agent_profiles.root_dir`（默认 `.hivememory/agent_profiles`，相对工作目录即数据根）是 Agent Profile 文件的根目录，一个 Profile 一个文件，不按 Workspace 分目录（[MemoryLibrary](../patchouli/memory-library.md#15-agent-profile人偶图纸)第 1.5 节）。
+`patchouli.agent_profiles.root_dir` 默认为 `.hivememory/agent_profiles`，相对工作目录解析。运行时只把这个目录交给[书库](../patchouli/memory-library.md#3-书库怎样装配与开闭)。管理和别名解析共用同一份存储，每个 Agent 一个 `<agent_id>.md` 文件，所有 Workspace 共用。换目录在重启后生效，开馆不会搬迁文件。直接编辑当前目录中的文件，下次解析就能读到。
 
 升级注意（Agent Profile 移出记忆库）：Agent Profile 改为 `patchouli.agent_profiles.root_dir` 下的文件，`workspace.cache.profile_capacity` 随 Profile 缓存删除，个人覆盖或 `HIVEMEMORY__*` 环境变量中仍写着它时启动失败，需要删除。中期库里已有的 Profile 原子不会自动转成文件：新版本把它们当作普通记忆，这些 Agent 不能执行，也不在 Agent 页中。一次性迁移脚本在换装之前、旧版本运行时把它们写成文件，日常库迁移后已删除（提交 `677baa51`）。
 
@@ -89,7 +101,17 @@ last_reviewed: 2026-12-19
 
 会话配置为 `workspace.sessions.max_sessions_per_workspace=128` 与 `max_turns_per_session=512`，均要求至少 1。达到上限时显式拒绝创建或进程认领，不清理历史。`gateway.context_preparation.session_turn_limit=3` 控制 Gateway 的近期会话轮数（至少 1；任务进程从会话轮次截取，Import Bus 从请求的 `recent_turns` 截取）；Alice 始终接收全量原文，自行按 `alice.compaction` 构建预算受限的视图，不受该项与 Topic 的 `context_block_limit` 影响。`workspace.process.shutdown_wait_seconds=10`（至少 0）是 System 关闭时以 `system_shutdown` 停止在途任务进程后、等待进程 task 结束的上限，超时后硬取消进程 task 并等待它收尾。
 
-写入句柄登记由 `workspace.write_intents` 配置：`record_file`（默认 `.hivememory/write_intents.json`，相对工作目录）是正常关闭时写盘、启动时读回的文件，`retention_days`（默认 7，至少 1）是句柄自登记起保留的天数（[读取视图与写入意图](../workspace/read-view-and-write-intents.md#31-写盘读回与保留期)）。记忆生成任务的历史在 `patchouli.shutdown`：`task_history_file`（默认 `.hivememory/memory_tasks.json`）是正常关闭时写入已结束任务的文件，`task_history_retention_days`（默认 7，至少 1）是已结束任务自结束起保留的天数，条数另受最近 100 条限制（[Patchouli 生成](../patchouli/generation.md#6-后台任务与终态)第 6 节）。话题时间线在 `patchouli.perception.topic_dir`（默认 `.hivememory/topics`）：每个 Workspace 一个子目录，原文只追加、随时落盘，索引可以重建（[MemoryLibrary](../patchouli/memory-library.md#16-话题时间线独立保存的交互原文)第 1.6 节）。五项都有默认值，随仓库发布的 `configs/config.yaml` 不写它们。短期记忆由 `patchouli.short_term` 配置：`enabled`（默认 `false`）决定是否装配短期运行时与短期库，`db_path`（默认 `.hivememory/short_term.db`，相对工作目录即数据根）是短期库的 SQLite 文件，随仓库发布的配置写出了这两项。停用时不创建、打开或清理库文件，写进展以 `short_term_disabled` 拒绝；两项都不在立即生效的字段中，保存后重启生效，改路径只选择下次打开的库，不搬迁数据。短期库连同 `-wal`、`-shm` 伴生文件保存写成时的进展判断，不能从原文重建，应单独备份；启动时打不开只让写进展以存储不可用拒绝，实例与话题照常运行（[短期记忆](../architecture/short-term-memory.md#7-保存与重启)第 7 节）。中期记忆的记录系统在 `patchouli.record_store.db_path`（默认 `.hivememory/memory.db`，随仓库发布的配置写出了这一项）：一个 SQLite 文件，连同它的 `-wal`、`-shm` 伴生文件是记忆的唯一真相，Qdrant 中的向量索引从它派生、可以重建（[MemoryLibrary](../patchouli/memory-library.md#12-中期记录系统与派生索引)第 1.2 节）。`patchouli.lifecycle.archiver.archive_dir`（默认 `data/archived`）是旧版本冷归档的目录，只在第一次启动新版本时读取，把其中的休眠记忆迁入记录系统；`compression` 已没有读取方，为让既有配置继续合法而保留。
+写入句柄登记由 `workspace.write_intents` 配置：`record_file`（默认 `.hivememory/write_intents.json`，相对工作目录）是正常关闭时写盘、启动时读回的文件，`retention_days`（默认 7，至少 1）是句柄自登记起保留的天数（[读取视图与写入意图](../workspace/read-view-and-write-intents.md#31-写盘读回与保留期)）。
+
+`patchouli.shutdown` 为生成队列保留了待执行工作文件 `pending_work_file`（默认 `.hivememory/pending_generation.json`）和任务历史文件 `task_history_file`（默认 `.hivememory/memory_tasks.json`）。任务历史保留期 `task_history_retention_days` 默认 7 天，至少 1 天，最多保留最近 100 条（[记忆生成](../patchouli/generation.md#6-后台任务与终态)）。开发线不启动生成队列，启停时不会读写这两个文件。
+
+话题时间线在 `patchouli.perception.topic_dir`（默认 `.hivememory/topics`）：每个 Workspace 一个子目录，原文只追加、随时落盘，索引可以重建（[MemoryLibrary](../patchouli/memory-library.md#16-话题时间线独立保存的交互原文)第 1.6 节）。话题运行时在自己的线程上按 Workspace 开库。
+
+短期运行时根据 `patchouli.short_term` 独立开闭短期库。`enabled`（默认 `false`）决定是否装配短期运行时与短期库，`db_path`（默认 `.hivememory/short_term.db`，相对工作目录即数据根）是短期库的 SQLite 文件，随仓库发布的配置写出了这两项。停用时不创建、打开或清理库文件，写进展以 `short_term_disabled` 拒绝；两项都不在立即生效的字段中，保存后重启生效，改路径只选择下次打开的库，不搬迁数据。短期库连同 `-wal`、`-shm` 伴生文件保存写成时的进展判断，不能从原文重建，应单独备份；启动时打不开只让写进展以存储不可用拒绝，实例与话题照常运行（[短期记忆](../architecture/short-term-memory.md#7-保存与重启)第 7 节）。
+
+`patchouli.record_store.db_path`（默认 `.hivememory/memory.db`）指向[中期记录系统](../patchouli/memory-library.md#12-中期记录系统与派生索引)。SQLite 数据库和它的 `-wal`、`-shm` 伴生文件保存正式记录，Qdrant 索引可以从活跃记录重建。开发线正常启动不打开这份数据库，不连接 Qdrant，也不检查或重建集合。
+
+`patchouli.lifecycle.archiver.archive_dir`（默认 `data/archived`）保留旧版本冷归档的位置。**正常启动不会导入旧归档或 Qdrant 中的完整记忆**，已有迁移标记保持原样。随包配置中提到首次启动迁移的注释已失效。`compression` 仍可写在配置中，运行时不使用它。显式执行 `--delete-memory-data` 时仍会清理配置指向的旧归档目录。
 
 会话升级后 `session_id` 实际绑定资源；缺省仍自动新建。SSE 首个事件回传会话 ID，done 以 `topic_id` 标注本轮材料归属；`topic_info` 与 `pool_topics` 已删除。Interaction codec 5 增加 `outcome`，旧版本不重放；会话仅在内存中，后端重启后前端需重新新建。
 

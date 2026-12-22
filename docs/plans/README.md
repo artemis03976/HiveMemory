@@ -12,7 +12,7 @@ last_reviewed: 2026-12-22
 
 ## 实施中（`active`）
 
-- [MemoryLibrary 的按需装配与 Profile 接入](./memory-library-assembly.md) | 空书库可以正常开闭，开发线由书库提供 Profile，保持中期记忆隔离
+当前没有。
 
 ## 已成型（`planned`）
 
@@ -21,6 +21,7 @@ last_reviewed: 2026-12-22
 ## 未成型（`draft`）
 
 - [记忆层的开关与记忆加工的暂停](./memory-layer-switch-and-processing-pause.md) | 关闭中期记忆或跨层暂停加工时，交互照常接收，调用方可判断哪些能力可用
+- [用 Lab 离线迁移旧中期记忆](./lab-legacy-mid-term-migration.md) | 从旧 Qdrant 和冷归档的冻结副本生成独立的 SQLite 记录库，验证源数据不变
 - [旧话题日志迁入话题时间线](./topic-log-migration.md)：日常实例升级时转换旧话题日志，旧话题能接续，旧轮次重发能核对首次结果
 - [话题历史的持续保存](./topic-history-preservation.md)：退役或丢弃后保留已有资料，重启后仍能识别重发并查回首次话题
 - [记忆生成的来源引用](./memory-generation-source-references.md)：按版本定位生成时的交互范围，核对实际引用的原话

@@ -1,36 +1,10 @@
-"""
-帕秋莉运行时 (Patchouli Runtime) - v4.0
+"""Patchouli 运行时负责装配内部组件，持有局部总线并绑定已装配的能力。
 
-定位：记忆域 Runtime 宿主 与 State Manager (状态管理器)
-职责：
-    - 装配话题系统（话题运行时与话题使魔）、启用时的短期运行时与 Agent Profile 存储；话题命名与短期
-      记忆写进展共用一个话题写作者；短期使魔与感知使魔同样在这里装配
-    - 管理 Retrieval/Generation/Lifecycle 使魔与生成协调器
-    - 基础设施初始化（存储、Reranker），持有组合根注入的 Librarian LLM
-    - 引擎构建（Generation、Lifecycle、Retrieval）
-    - 持有 Patchouli local bus 与内部能力路由
-    - 提供模型预热与空闲卸载、health、shutdown drain 等运行时能力
+书库只提供 Agent Profile 存储。话题与短期记忆各自管理自己的库，话题命名与进展写作
+共用一个无状态的写作者。短期运行时按配置启用，短期使魔与感知使魔始终装配。
 
-书库只装入 Agent Profile 存储。话题系统与短期记忆各自装配。构造时不调用中期记忆与记忆生成的装配
-（``_init_infrastructure``、``_build_engines``、``_register_services``），相应的内部路由没有挂载。
-
-架构定位：
-    PatchouliRuntime 是记忆域的能力运行环境宿主，
-    负责与存储层 (Qdrant) 的直接交互。
-
-    GatewaySystem 已独立成决策子系统，由顶层系统装配，Patchouli 只消费其决策输出。
-    计算与智能编排职责已在 Phase C 迁移至 Alice 子系统。
-
-    ┌─────────────────────────────────────────┐
-    │  PatchouliSystem (The Facility)         │
-    │                                         │
-    │  PatchouliRuntime                       │
-    │      ├── TopicFamiliar                  │
-    │      ├── RetrievalFamiliar              │
-    │      ├── GenerationFamiliar             │
-    │      ├── GenerationCoordinator          │
-    │      └── LifecycleFamiliar              │
-    └─────────────────────────────────────────┘
+中期记忆、Artifact 与记忆生成保留各自的构建函数，直接接收所需的 Store。
+运行时不调用这些函数，也不挂载对应的局部路由。
 """
 
 from __future__ import annotations
@@ -105,29 +79,7 @@ class _PatchouliServices(TypedDict, total=False):
 
 
 class PatchouliRuntime:
-    """
-    帕秋莉运行时 (Patchouli Runtime) - v4.0
-
-    记忆域运行时装配根，管理话题、检索、生成、生命周期等内部服务。
-
-    职责:
-        - 基础设施初始化 (storage, embedding, reranker)；LLM 由组合根注入
-        - 引擎构建 (generation, lifecycle, retrieval)
-        - 服务注册与持有
-        - 持有 Patchouli local bus 与内部能力路由
-        - 承担 shutdown drain 运行时行为
-
-    使用示例:
-        >>> # 推荐：通过 PatchouliSystem 使用（由组合根按配置段装配）
-        >>> from hivememory.config.patchouli import PatchouliConfig
-        >>> from hivememory.patchouli.system import PatchouliSystem
-        >>> system = PatchouliSystem(config=PatchouliConfig())
-        >>> runtime = system.runtime
-        >>>
-        >>> # 高级：直接使用 Runtime（需自行管理 Gateway）
-        >>> from hivememory.patchouli.runtime import PatchouliRuntime
-        >>> runtime = PatchouliRuntime()
-    """
+    """根据配置装配话题、短期记忆、感知与 Profile，启停由 PatchouliSystem 协调。"""
 
     def __init__(
         self,

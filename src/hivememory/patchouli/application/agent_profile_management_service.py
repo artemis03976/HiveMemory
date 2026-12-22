@@ -18,11 +18,10 @@ from hivememory.patchouli.runtime.bus import PatchouliBus
 class AgentProfileManagementService:
     """Patchouli 面向 Agent Profile 管理与解析的应用服务。
 
-    新建、编辑、删除与列出直接读写 MemoryLibrary 的 AgentProfileStore，不经
-    ``MemoryGenerationFamiliar``：Profile 不是记忆。解析经本地路由交给检索使魔，
-    内置 Profile 与失败原因的规则只维护在那里。Profile 是全局的，不属于任何
-    Workspace，因此这里不接收 ``IdentityScope``：管理用例由 workspace root API、
-    CALL 的解析由 actor API 在调用之前授权，agent 能在哪个 Workspace 工作由访问登记决定。
+    新建、编辑、删除与列出直接读写书库提供的 AgentProfileStore。局部路由通过
+    ``resolve_agent_profile`` 在同一份存储上解析别名，统一处理内置 Profile 与失败原因。
+    Profile 全局共用，因此这里不接收 ``IdentityScope``。管理用例由 Workspace root API 授权，
+    CALL 的解析由 actor API 在调用之前授权，Agent 能在哪个 Workspace 工作由访问登记决定。
     """
 
     def __init__(self, *, store: AgentProfileStore, bus: PatchouliBus) -> None:

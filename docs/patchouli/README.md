@@ -5,6 +5,7 @@ owner: patchouli
 scope: memory-and-knowledge-subsystem
 code_paths:
   - src/hivememory/patchouli/
+  - src/hivememory/memory_library/library.py
   - src/hivememory/engines/perception/
   - src/hivememory/engines/generation/
   - src/hivememory/engines/retrieval/
@@ -48,7 +49,7 @@ Patchouli 当前拥有：
 - Interaction、Document、Memory Creation 与 Memory Version artifacts；
 - Perception、Generation、Retrieval、Lifecycle 和 MemoryCompiler 能力；
 - 后台记忆生成任务及其运行时终态；
-- Agent Profile 文件（AgentProfileStore 属于 MemoryLibrary，但 Profile 不是记忆，见[MemoryLibrary](./memory-library.md#15-agent-profile人偶图纸)第 1.5 节）；
+- [Agent Profile 文件](./memory-library.md#15-agent-profile人偶图纸)的管理与按别名解析。
 - Patchouli 内部 local routes，以及向 `GlobalSystemBus` 暴露的公开记忆能力。
 
 开发线上的版本只装配其中的话题系统、按配置启用的短期记忆与 Agent Profile，其余能力保留代码、不装配（第 4.3 节）。
@@ -62,7 +63,7 @@ Patchouli 不负责：
 - 解释原始入口消息、识别系统命令或形成 `GatewayDecision`；
 - 运行 Agent loop、控制模型生成、执行工具或编排子 Agent；
 - 拥有 workspace 的 chat 任务进程、System 的 Import Bus 用例、全局维护时钟或跨系统取消；
-- 解析执行所用的 Agent Profile、持有附件租借、编译附件或为执行者组装运行上下文（这些属于 workspace 任务进程的 CPU 分配）；
+- 决定执行者、为读取 Profile 授权、持有附件租借、编译附件或为执行者组装运行上下文。这些由 Workspace 负责。
 - 把检索结果无条件解释为正确事实；
 - 把 `WRITE` / `UPDATE` 的队列接纳 ACK 当作正式记忆已经持久化；
 - 为任意不受信任内容提供执行沙箱。
@@ -85,13 +86,14 @@ PatchouliSystem
        -> PatchouliBus + local route bindings
        -> Familiar / Coordinator / TaskController
        -> 内部系统：话题运行时、短期记忆运行时
-       -> Engine / MemoryLibrary / ArtifactStore
+       -> MemoryLibrary（Agent Profile）
+       -> 保留的中期引擎与服务直接使用 MidTermMemoryStore 或 ArtifactStore
 ```
 
 - `PatchouliSystem` 是子系统容器，负责装配、公开桥接、维护任务注册和启停；
 - application services 与 `PatchouliService` 表达公开用例，不直接持有 Runtime；
 - `PatchouliRuntime` 创建基础设施、引擎、内部服务和 local routes；
-- Familiar 承担领域用例，Coordinator 构造任务规范，TaskController 管理异步任务终态，Engine 专注计算，MemoryLibrary 管理存储；
+- Familiar 承担领域用例，Coordinator 构造任务规范，TaskController 管理异步任务终态，Engine 专注计算。各组件使用运行时交给它们的存储。
 - 内部系统集中管理一组必须一起维护、一起启停的运行状态。
 
 使魔（Familiar）按业务能力划分，内部系统按需要共同维护的状态划分。一次检索可以用到几层记忆，同一层记忆也同时服务检索、生成与维护。话题运行时管理全部 Workspace 的待写回登记与话题池、读写线程、在途命名和调用方离开后的收尾，短期记忆运行时管理短期库和进展写作队列。各自的使魔定义操作做什么、解释它的业务结果，其他使魔与应用服务经局部总线使用这些能力，不取得对方的运行时或存储。只有出现需要共同启停的状态时，才为其他记忆层考虑独立运行时。
@@ -111,6 +113,7 @@ PatchouliSystem
 ```text
 GatewayDecision（任务进程持有）
   -> workspace 任务进程 PREPARE
+       -> CPU 分配器授权后读取 Profile -> patchouli.public.get_agent_profile
        -> 预检索（开发线上的版本不调用，第 4.3 节）：主线程经操作入口 -> actor API（memory.search）-> patchouli.public.memory.retrieve
             -> actor API -> patchouli.public.memory.record_retrieval_hits（交付的记忆，尽力而为）
        -> Gateway 指向已有话题：root API 确定话题 -> patchouli.public.topic.prepare（为这一轮首次确认归属）
@@ -125,7 +128,7 @@ GatewayDecision（任务进程持有）
             -> TopicFamiliar.receive_interaction -> 话题运行时的话题线程 -> 话题时间线追加或核对重交
 ```
 
-Patchouli 不参与任务进程的编排：它分别提供检索、话题准备、存储健康、检索命中与交互提交几项公开能力，由任务进程经操作入口或 root API 按顺序调用（[任务进程](../workspace/task-process.md)）；不解析 Profile、不编译记忆、不接触附件，也不运行 Alice。话题按需建立：Gateway 指向已有话题时在 PREPARE 确认，指向新话题时在本轮第一次写入时以这一轮请求的消息建立，没有写入则提交 `NEW_TOPIC`、在话题收下这一轮时建立；新话题在首轮写成之后异步命名（第 3.4 节）。建立后没有收到交互的话题不补偿、不删除，只随话题池的换出离开近期候选。交互提交等待这一轮写进话题时间线，结果由 root API 交回任务进程；写成是 Chat 完成的硬成功边界。检索命中由 actor API 在每次检索时记录（含预检索），只做单批去重，不自动 retry，失败不影响检索结果，也不依赖本轮的结局（[记忆检索](./retrieval.md#7-访问与生命力副作用)）。
+[任务进程](../workspace/task-process.md)负责编排。Workspace 为执行者读取 Profile 授权，Patchouli 按别名解析并返回图纸。话题准备、记忆可用性查询与交互提交也经 Patchouli 的公开路由完成。附件处理与 CPU 输入编译仍由 Workspace 负责。话题按需建立：Gateway 指向已有话题时在 PREPARE 确认，指向新话题时在本轮第一次写入时以这一轮请求的消息建立，没有写入则提交 `NEW_TOPIC`、在话题收下这一轮时建立；新话题在首轮写成之后异步命名（第 3.4 节）。建立后没有收到交互的话题不补偿、不删除，只随话题池的换出离开近期候选。交互提交等待这一轮写进话题时间线，结果由 root API 交回任务进程；写成是 Chat 完成的硬成功边界。检索命中由 actor API 在每次检索时记录（含预检索），只做单批去重，不自动 retry，失败不影响检索结果，也不依赖本轮的结局（[记忆检索](./retrieval.md#7-访问与生命力副作用)）。
 
 Patchouli 的公开路由不保存跨调用的 scope 或身份。任务进程的每次 root 调用在 root API 的方法入口以系统的 root 工作 actor 授权；预检索由执行者经 actor API 以 `memory.search` 授权，没有该操作时不检索。本轮的执行 Agent 由 root API 写进交互，记为交互的发起者。交给话题线程之后，这一轮只携带归属与交互本身：调用方取消等待不会撤回已经交出的写入，也不会让它重新依赖调用方的授权。
 
@@ -328,7 +331,11 @@ RetrievalRequest
 
 ## 4. 运行、维护与关闭
 
-`PatchouliSystem.start()` 协调启动顺序：先开启话题运行时（根目录留有旧版本的话题日志时启动失败，第 3.4 节），再打开已装配的短期库，短期记忆能加工时启动它的写作执行者，开库结果确定之后挂载 local routes 与公开 bridge，最后注册感知的周期检查（第 3.6、4.2 节）。装配归运行时，局部路由的绑定只把路由绑定到已装配的处理函数，不构造使魔、不启动任务。启动只有一个失败出口：任一步出错或启动被取消，都先等自身的停止按实际取得的资源收尾，再传出原来的错误或取消，调用方不必再调用停止；短期库打不开不算失败。开发线上的版本不装配中期记忆：启动时不等 Qdrant、不开馆、不注册维护任务，也不在后台对账向量索引，本节其余关于推理模型的规则都不运行（第 4.3 节）。模型预热是独立能力：服务启动后在各模型的推理线程中依次加载一次，尽早暴露模型文件或配置错误；一个模型预热失败只记录日志，不跳过其他模型，也不阻止子系统启动，失败的模型在下一次使用时重新加载。
+Patchouli 先打开[书库](./memory-library.md#3-书库怎样装配与开闭)，再启动话题运行时，按配置打开独立的短期库。短期记忆能加工时启动写作执行者。开库结果确定后才挂载局部路由和公共入口，最后注册感知的周期检查。路由绑定只选择已装配的处理函数，不创建使魔或启动任务。
+
+启动中途出错或被取消时，Patchouli 先按第 4.2 节收尾，再传出最初的错误或取消。例如话题根目录留有旧版日志时，启动失败，已经打开的书库也会关闭。短期库打不开由短期运行时单独处理，话题与 Profile 仍可使用（第 3.6 节）。
+
+开发线启动不等待 Qdrant，也不对账向量索引。以下嵌入与重排模型的机制保留在代码中，开发线不运行它们（第 4.3 节）。模型预热是独立能力：服务启动后在各模型的推理线程中依次加载一次，尽早暴露模型文件或配置错误；一个模型预热失败只记录日志，不跳过其他模型，也不阻止子系统启动，失败的模型在下一次使用时重新加载。
 
 嵌入模型与重排模型各持有一个推理线程（`InferenceWorker`），模型的加载、推理与卸载都在其中执行：同一模型的调用按提交顺序逐个进行，并行推理不会叠加激活内存；推理期间事件循环继续调度其他请求与后台队列。调用方被取消时取消照常传播，尚未开始的推理不再执行，已经开始的推理在线程中跑完后结果被丢弃。onnxruntime 创建推理会话时持有 GIL，模型加载期间事件循环仍会停顿；空闲卸载之后的每次重新加载都会出现一次这样的停顿（实测见第 7 节）。
 
@@ -356,7 +363,7 @@ RetrievalRequest
 
 返回空列表的周期没有做事，调度器不为它发事件（[运行时机制](../components/runtime-and-bus.md#22-运行结果与事件)第 2.2 节）。调度器只拥有时钟、非重入与停止语义，感知、Lifecycle 与模型服务仍拥有各自的业务规则。沉淀与退役都不装配。
 
-关闭时，系统已经先让任务进程与外部导入收尾，并先停下全局维护调度器：它在关闭等待的时限内等在途的感知检查结束，到期就取消它，感知的检查在任何一步被取消都不留下需要收拾的状态，所以 Patchouli 注销周期检查时只移除登记。Patchouli 先关闭短期运行时：拒绝新的读取与接纳，取消写作的执行者（还在取原文或等模型的这一项放弃，已经开始的提交写完），丢弃排着的任务，不等再试到期，再关闭短期库。随后调用一次话题运行时的关闭：它先处理完已接纳的接收与确认，再取消在途的命名，最后等已交出的操作写完、关闭各话题库；最后 Patchouli 卸载 bridge 与 local routes，顺序与理由见第 3.4 节。停止在独立任务中进行，调用方反复取消也等它做完；组件只启动了一部分、挂载到一半或已经关闭时，各步都安全返回；某一步失败时记下日志、继续其余步骤，最后报告第一个错误。话题随时写进时间线，关闭时不需要保存什么：话题池在每次访问时已经写进近期话题表。
+关闭时，系统已经先让任务进程与外部导入收尾，并先停下全局维护调度器：它在关闭等待的时限内等在途的感知检查结束，到期就取消它，感知的检查在任何一步被取消都不留下需要收拾的状态，所以 Patchouli 注销周期检查时只移除登记。Patchouli 先关闭短期运行时：拒绝新的读取与接纳，取消写作的执行者（还在取原文或等模型的这一项放弃，已经开始的提交写完），丢弃排着的任务，不等再试到期，再关闭短期库。随后调用一次话题运行时的关闭：它先处理完已接纳的接收与确认，再取消在途的命名，最后等已交出的操作写完、关闭各话题库（第 3.4 节）。Patchouli 随后卸载公共入口与局部路由，最后闭馆。停止在独立任务中进行，调用方反复取消也等它做完；组件只启动了一部分、挂载到一半或已经关闭时，各步都安全返回；某一步失败时记下日志、继续其余步骤，最后报告第一个错误。话题随时写进时间线，关闭时不需要保存什么：话题池在每次访问时已经写进近期话题表。
 
 记忆生成在关闭时保存未执行的工作、在启动时读回继续（[记忆生成](./generation.md#62-提交阶段关闭时保存与启动时继续)），已结束任务的快照写进任务历史。开发线上的版本不装配生成队列，这些都不运行：上次保存的工作与任务历史文件不读回，也不改写，原样留在磁盘上。
 
@@ -368,13 +375,13 @@ RetrievalRequest
 
 - **话题系统**（第 3.4、3.5 节）：话题使魔、话题运行时（含话题线程）、存储层的话题库管理与话题命名，六条话题局部路由（接收一轮交互、为一轮确认话题、查询交互归属、列出建过话题库的 Workspace、按范围查话题概况、按位置回读原文），以及四项公开读取：列出话题池、读取单个话题的详情、读取选中话题与按读取目标读历史。读者凭话题句柄阅读历史因此照常可用。
 - **短期记忆与感知**（第 3.6 节，`patchouli.short_term.enabled`，默认关闭）：短期运行时、短期库、短期使魔与三条局部路由，感知使魔与它的周期检查；停用时短期使魔与三条路由仍然装配，以停用拒绝，周期检查不注册。
-- **Agent Profile**：Profile 存储由运行时直接持有，Profile 的管理照常；解析直接读 Profile 存储，不经检索使魔（[记忆检索](./retrieval.md#24-agent-profile-解析)）。
-- **存储可用性**：固定回答不可用。任务进程据此在提示词中加入离线提示，Agent 不再发出依赖记忆存储的操作；提示说明已知的话题仍可以读取。
+- **书库与 Agent Profile**。运行时从书库取得一份文件存储，交给管理服务和[别名解析](./retrieval.md#24-agent-profile-解析)共用。修改文件后下一次解析即可读到。
+- **记忆可用性**。中期记忆未装配，公开路由固定回答不可用，独立于[书库健康](./memory-library.md#4-健康语义)。任务进程据此加入离线提示，提醒 Agent 避免依赖中期存储的操作，已知话题仍可读取。
 
 保留代码、不装配的：
 
-- **中期记忆**：记录系统、Qdrant 向量索引、嵌入与重排模型，检索、生成与生命周期使魔；开馆与闭馆、向量索引的对账、两个维护任务，以及模型的预热、预取、驻留与卸载。
-- **记忆生成**：生成协调、任务控制，关闭时保存的工作与任务历史（第 4.2 节）。
+- **中期记忆与 Artifact**。不装配记录系统、向量索引、Artifact 存储、检索与生命周期使魔，不运行向量索引对账、两项中期维护任务或嵌入与重排模型。
+- **记忆生成**。生成使魔、生成协调与任务控制均不运行。已保存的工作与任务历史留在磁盘上（第 4.2 节）。
 - **话题的折叠、沉淀与退役**：感知引擎的折叠与折叠摘要的写作者保留在 `engines/perception`；上一个基线的话题扫描、沉淀与退役的编排已经删除，由后续工作重新设计。
 
 任务进程的 PREPARE 也不调用预检索，交给 Agent 的输入不带检索到的记忆（[任务进程](../workspace/task-process.md)）。
@@ -388,7 +395,7 @@ RetrievalRequest
 
 ## 5. 当前设计文档
 
-- [MemoryLibrary 与存储层](./memory-library.md)：中期存储、artifact store 与 Agent Profile 的所有权与状态转移，以及不由书库装配、独立保存交互原文的话题时间线；
+- [MemoryLibrary 与存储层](./memory-library.md)介绍书库怎样提供 Profile、话题与短期库怎样独立保存资料，以及中期库的状态转移。
 - [Artifacts 与来源追踪](./artifacts.md)：原始交互、外源文档、创建记录和版本快照；
 - [感知](./perception.md)：一轮交互的材料渲染、折叠与写作者等感知层算法，以及发现新增交互、划出进展范围的周期检查；话题的进展、生命周期、折叠与读出见[短期记忆](../architecture/short-term-memory.md)；
 - [记忆生成](./generation.md)：三种生成模式、控制面/数据面、去重、任务和 PendingAtom settlement；
@@ -433,7 +440,7 @@ RetrievalRequest
 
 - 记忆生成任务和终态 registry 都是进程内状态，只保留最近 100 个终态任务；正常关闭时未执行的工作保存到磁盘、下次启动后继续，已结束任务的快照写进任务历史、下次启动读回，崩溃或强制结束时都丢失，不是持久化 Job Queue；
 - Interaction/Document Artifact 是可选来源旁路，失败不阻断内容提交；Memory Creation/Version Artifact 是内容提交的强制前置条件，但与 canonical 写入仍非原子事务，后续写入失败可能留下孤立历史记录；
-- 中期与长期存储的 archive/revive 是顺序 I/O，不具备跨存储事务；
+- 归档与复活各在中期记录系统的一个事务内完成，提交后才同步向量索引。同步失败时索引可能滞后。
 - 一次性生成沉淀时材料超过折叠阈值，只把较早的轮次折叠成摘要再生成，被折叠的轮次在这次生成中只剩摘要；
 - Retrieval 与 MemoryCompiler 已经解耦，但若干过滤字段、预算口径和保留 target 仍存在实现缺口，详见各模块文档；
 - `engines/` 仍是代码上的算法目录，不再是独立子系统或并行文档真相源；
