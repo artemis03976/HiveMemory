@@ -70,12 +70,37 @@ async def _seed_presets(system: "HiveMemorySystem") -> None:
         logger.info("初次部署写入预设 Agent: agent_ids=%s", ",".join(created))
 
 
+async def _warm_up_models(system: "HiveMemorySystem") -> None:
+    """预热推理模型；失败只记录日志，不影响服务。"""
+    try:
+        await system.readiness_service.warmup_models()
+    except Exception:
+        logger.exception("推理模型预热失败: reason=model_warmup_failed")
+
+
 async def _update_copied_plugins(system: "HiveMemorySystem") -> None:
     """升级之后重新安装 Claude Code 与 Codex 中复制安装的插件；失败只记录日志。"""
     try:
         await system.plugin_service.update_copied_plugins()
     except Exception:
         logger.exception("升级后更新插件失败: reason=plugin_update_failed")
+
+
+async def _release_system(background: list[asyncio.Task[None]]) -> None:
+    """结束后台任务，停止系统，再关闭日志广播；一步出错或被取消，后面的照常执行。
+
+    后台任务先全部退出，系统停止时不再有任务使用它。
+    """
+    try:
+        for task in background:
+            task.cancel()
+        # 任务的失败由任务自己写入日志。等待中被取消时，gather 同样等任务都退出才传出取消。
+        await asyncio.gather(*background, return_exceptions=True)
+    finally:
+        try:
+            await shutdown_system()
+        finally:
+            await shutdown_websocket_log_broadcasting()
 
 
 @asynccontextmanager
@@ -108,31 +133,35 @@ async def lifespan(app: FastAPI):
     _mcp_endpoint.app = create_http_app(mcp_server)
     async with mcp_server.session_manager.run():
         logger.info("正在初始化 HiveMemorySystem...")
+        # 取得系统之后，无论在哪一步失败、取消还是正常退出，都由这里收尾。
         system = init_system(config)
-        await system.start()
-        # 插件 skill 按语言设置写入插件目录，先于下面复制安装插件的自动更新。
-        system.plugin_service.write_skill(config.i18n.language)
+        background: list[asyncio.Task[None]] = []
+        try:
+            await system.start()
+            # 插件 skill 按语言设置写入插件目录，先于下面复制安装插件的自动更新。
+            system.plugin_service.write_skill(config.i18n.language)
 
-        # 初始化 WebSocket 日志广播
-        ws_manager = init_websocket_log_broadcasting(system.config)
-        app.state.ws_manager = ws_manager  # 存储到 app state
+            init_websocket_log_broadcasting(system.config)
 
-        # 预设 Agent 是 Profile 文件，写入不需要模型，在接受请求之前完成；
-        # 推理模型在后台预热，不阻塞服务启动。
-        await _seed_presets(system)
-        asyncio.create_task(system.readiness_service.warmup_models())
-        # 安装版覆盖安装之后，插件目录随程序换成新版本；复制安装的插件要重新安装才能
-        # 读到。开发方式的 checkout 由开发者自己更新，不在启动时改动 harness。
-        if is_desktop_mode(app):
-            app.state.plugin_update_task = asyncio.create_task(_update_copied_plugins(system))
+            # 预设 Agent 是 Profile 文件，写入不需要模型，在接受请求之前完成；
+            # 推理模型在后台预热，不阻塞服务启动。
+            await _seed_presets(system)
+            background.append(asyncio.create_task(_warm_up_models(system)))
+            # 安装版覆盖安装之后，插件目录随程序换成新版本；复制安装的插件要重新安装才能
+            # 读到。开发方式的 checkout 由开发者自己更新，不在启动时改动 harness。
+            if is_desktop_mode(app):
+                background.append(asyncio.create_task(_update_copied_plugins(system)))
 
-        logger.info("HiveMemorySystem 就绪，服务启动完成")
-        yield
-
-        await shutdown_system()
-
-        # 清理 WebSocket 连接
-        await shutdown_websocket_log_broadcasting(ws_manager)
+            logger.info("HiveMemorySystem 就绪，服务启动完成")
+            yield
+        except BaseException:
+            try:
+                await _release_system(background)
+            except (Exception, asyncio.CancelledError):
+                # 向外传出的是原来的失败或取消，收尾的错误只留在日志里。
+                logger.exception("服务中断后的收尾出错: reason=release_failed")
+            raise
+        await _release_system(background)
         logger.info("HiveMemorySystem 已关闭")
 
 
