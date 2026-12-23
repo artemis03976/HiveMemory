@@ -25,7 +25,6 @@ from typing import TYPE_CHECKING, Any, ClassVar, Concatenate
 from hivememory.infrastructure.inference_worker import InferenceWorker
 
 if TYPE_CHECKING:
-    from hivememory.config.patchouli import RerankerConfig
     from hivememory.config.shared import EmbeddingConfig
 
 logger = logging.getLogger(__name__)
@@ -69,7 +68,7 @@ class SingletonModelService[M](ABC):
     def __init__(
         self,
         model_name: str,
-        config: "EmbeddingConfig | RerankerConfig",
+        config: "EmbeddingConfig",
         *,
         clock: Callable[[], float] | None = None,
     ) -> None:
@@ -78,7 +77,7 @@ class SingletonModelService[M](ABC):
 
         Args:
             model_name: 加载的模型名，同一服务类按它区分实例
-            config: 嵌入或重排模型配置，提供缓存目录、驻留方式与空闲时限
+            config: 模型配置，提供缓存目录、驻留方式与空闲时限
             clock: 判定空闲时长的时钟；默认单调时钟，不受系统墙钟回拨影响
         """
         if getattr(self, "_initialized", False):

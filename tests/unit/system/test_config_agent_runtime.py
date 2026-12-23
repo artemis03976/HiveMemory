@@ -13,8 +13,7 @@ from hivememory.config.app import (
     provider_credentials_from_env,
 )
 from hivememory.config.files import DATA_ROOT_ENV
-from hivememory.config.memory_compiler import CascadeContextStrategyConfig
-from hivememory.config.patchouli import MemoryRetrievalConfig
+from hivememory.config.memory_compiler import CascadeContextStrategyConfig, MemoryCompilerConfig
 from hivememory.config.shared import ProviderCredentials, SharedConfig
 
 
@@ -149,15 +148,14 @@ def test_config_differences_write_a_switched_strategy_whole():
 def test_config_differences_keep_the_type_of_a_changed_strategy():
     """类型不变的策略只写变化的叶子，但带上 type：下层配置缺少这一段时，覆盖仍能确定结构。"""
     base = HiveMemoryConfig().model_dump(mode="json")
-    target = HiveMemoryConfig(
-        patchouli={"retrieval": {"retriever": {"type": "hybrid", "top_k": 8}}}
-    ).model_dump(mode="json")
+    changed = {"retrieval_context": {"strategy": {"type": "compact", "max_memory_tokens": 999}}}
+    target = HiveMemoryConfig(memory_compiler=changed).model_dump(mode="json")
 
     overrides = config_differences(base, target)
 
-    assert overrides == {"patchouli": {"retrieval": {"retriever": {"type": "hybrid", "top_k": 8}}}}
-    retrieval = MemoryRetrievalConfig.model_validate(overrides["patchouli"]["retrieval"])
-    assert retrieval.retriever.top_k == 8
+    assert overrides == {"memory_compiler": changed}
+    compiler = MemoryCompilerConfig.model_validate(overrides["memory_compiler"])
+    assert compiler.retrieval_context.strategy.max_memory_tokens == 999
 
 
 def test_config_file_accepts_empty_secret_fields(tmp_path, monkeypatch):

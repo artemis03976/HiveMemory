@@ -1,7 +1,7 @@
 # HiveMemory 主配置文件
 #
 # 环境变量格式: HIVEMEMORY__<SECTION>__<FIELD> (双下划线分隔)
-# 示例: HIVEMEMORY__PATCHOULI__PERCEPTION__IDLE_TIMEOUT_SECONDS=900
+# 示例: HIVEMEMORY__PATCHOULI__STORAGE__PORT=6343
 # 各配置段拒绝未知键：键名写错或使用已删除的键时启动失败。
 
 # ========== 系统配置 ==========
@@ -85,11 +85,11 @@ gateway:
     enable_chat: true
 
 patchouli:
-  # Librarian 的模型（记忆提取、合并、一次性沉淀的折叠摘要与话题的进展记录、命名），写法同 gateway.llm。
+  # Patchouli 使用的模型，写法同 gateway.llm。
   llm:
     model_id: "deepseek-chat"
-    temperature: 0.3           # 记忆整理用低温，输出稳定
-    max_tokens: 32768          # 一次结算输出多条记忆，需要较大的输出上限
+    temperature: 0.3
+    max_tokens: 32768
 
   storage:
     host: "127.0.0.1"
@@ -102,128 +102,6 @@ patchouli:
     collection_name: "hivememory_main"
     distance_metric: "Cosine"
     on_disk_payload: false
-
-  # 中期记忆的记录系统：记忆的真相与活跃/休眠状态存在这个 SQLite 文件中，上面的 Qdrant 只是从它
-  # 派生、可以随时重建的检索索引
-  record_store:
-    db_path: ".hivememory/memory.db"
-
-  perception:
-    # 话题停下多久（秒，按访问时间计）后沉淀：把上次沉淀之后的新交互交给记忆生成，话题仍留在话题池
-    settle_after_seconds: 3600
-    # 话题停下多久后写一条进展记录：以旧进展记录与还没整理的交互原文写出一段总结，话题池里可以
-    # 看到；与沉淀看同一个访问时间，阈值更短，沉淀时通常已经写过一条
-    progress_record_after_seconds: 1800
-    # 还没整理的交互超过多少 token 时写一条进展记录，与停下的时长任一满足即可，话题不停下也会写；
-    # 写一条的输入就是这些交互的原文，阈值要小于 patchouli.llm 的上下文窗口
-    progress_record_after_tokens: 32768
-    # 还没沉淀的交互超过多少 token 时沉淀，与停下的时长任一满足即可
-    settle_after_tokens: 65536
-    # 每个 Workspace 同时驻留的话题数；建新话题时池满，最久没用的话题先沉淀再退役
-    max_resident_topics: 5
-    engine:
-      # 一次性生成（generation.settle_mode: one_shot）沉淀时材料的上限：最后一次折叠之后的原文超过它时，
-      # 在沉淀任务里先把除最近 fold_retain_recent_blocks 轮之外的轮次折叠成摘要，再一次调用
-      # patchouli.llm 生成，阈值要小于这个模型的上下文窗口；启动时不校验。馆长沉淀与记忆提取关闭时
-      # 不折叠
-      fold_token_threshold: 131072
-      fold_retain_recent_blocks: 2
-      # 折叠摘要与话题写作者（进展记录与命名）的写法：llm 用 patchouli.llm 的模型；simple 按规则写
-      # 折叠摘要，不写进展记录、不命名
-      summary_writer:
-        type: "llm"
-
-  generation:
-    # 主动生成（WRITE/UPDATE）的材料是话题的进展记录加最近几轮的原文
-    active_recent_blocks: 5
-    extractor:
-      enabled: true
-    # 话题结算的生成方式：one_shot 一次性生成（更快，写之前看不到本话题生成的记忆与库）；
-    # librarian 馆长先查看本话题生成的记忆与库中相关记忆再写（更慢，模型调用次数是数倍）。
-    # librarian 按进展记录组成的目录读原文，要求 perception.engine.summary_writer.type 为 llm，
-    # 启动时校验
-    settle_mode: "one_shot"
-    librarian:
-      # 一次沉淀最多调用几次工具，按目录读回原文也算一次
-      max_steps: 50
-      search_top_k: 5
-    deduplicator:
-      enabled: true
-      high_similarity_threshold: 0.95
-      low_similarity_threshold: 0.75
-      content_similarity_threshold: 0.9
-    # 生成材料中单条外部工具结果的字符上限，其余内容原样保留；感知的 token
-    # 统计使用同一个上限。
-    transcript:
-      max_result_chars: 800
-
-  retrieval:
-    retriever:
-      type: "hybrid"
-      # 每次检索返回的记忆条数上限：融合与重排之后截取，经相关度阈值过滤后可能更少
-      top_k: 5
-      enable_parallel: true
-      dense:
-        type: "dense"
-        enabled: true
-        top_k: 50
-        # 分数阈值只作用于 Dense 召回（原始 cosine 相似度）；Sparse 与融合不设阈值
-        score_threshold: 0.5
-        enable_time_decay: true
-        time_decay_days: 30
-        enable_confidence_boost: true
-      sparse:
-        type: "sparse"
-        enabled: true
-        top_k: 50
-      fusion:
-        type: "rrf"
-        rrf_k: 60
-        dense_weight: 1.0
-        sparse_weight: 1.0
-    # 重排序是召回之后的独立阶段，适用于任意 retriever 类型
-    reranker:
-      enabled: true
-      model_name: "BAAI/bge-reranker-base"
-      cache_dir: "data/model_cache"
-      batch_size: 32
-      top_k: 20
-      normalize_scores: true
-      residency: "idle_unload"     # resident 或 idle_unload，含义同 shared.embedding.default
-      idle_timeout_seconds: 600
-
-  lifecycle:
-    vitality_calculator:
-      fact_weight: 0.9
-      resource_weight: 0.8
-      reflection_weight: 0.7
-      user_profile_weight: 0.6
-      default_weight: 0.5
-      decay_lambda: 0.01
-    reinforcement:
-      enable_event_history: true
-      event_history_limit: 10000
-      citation_boost: 20.0
-      positive_feedback_boost: 50.0
-      negative_feedback_penalty: -50.0
-      negative_confidence_multiplier: 0.5
-    # 旧版本的冷归档目录：只在第一次启动新版本时读一次，把其中的记忆迁入记录系统；目录原样保留
-    archiver:
-      archive_dir: "data/archived"
-      compression: true
-    garbage_collector:
-      low_watermark: 20.0
-      batch_size: 10
-
-  artifacts:
-    enabled: true
-    root_dir: ".hivememory/artifacts"
-    max_inline_summary_chars: 500
-
-  # Agent Profile：<root_dir>/<agent_id>.md，一个 Profile 一个文件，全部 Workspace 共用；
-  # 直接改动文件不需要重启，下一次读取就生效。
-  agent_profiles:
-    root_dir: ".hivememory/agent_profiles"
 
 # ========== Workspace 运行时配置 ==========
 workspace:

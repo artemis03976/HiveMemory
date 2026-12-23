@@ -3,7 +3,6 @@
 import argparse
 import logging
 import os
-import shutil
 import sys
 import threading
 from pathlib import Path
@@ -79,44 +78,23 @@ def _shutdown_when_stdin_closes(server: uvicorn.Server) -> None:
 def _delete_memory_data(config: HiveMemoryConfig) -> list[Path]:
     """删除后端拥有的记忆数据，返回实际删除的路径。
 
-    包括中期记忆的记录系统（SQLite 数据库及其 WAL 伴生文件）、Artifact、旧版本的冷归档、
-    短期话题的日志目录（含读不回的 rejected 文件）、关闭时写盘的
-    三份文件（保存的生成工作、写入句柄登记、生成任务历史，各含读不回的 rejected 文件）与
-    预设 Agent 的写入标记：句柄与任务都指向记忆库中的内容，话题的日志保存着还会沉淀为记忆
-    的交互，记忆删除后都不能留下；删除标记后，下次启动补写缺少的预设 Agent。由
-    桌面端在关闭后端与 Qdrant 之后调用，记忆库的 Qdrant 存储由桌面端删除。Agent Profile
-    文件不是记忆，与配置、密钥、接入凭据、模型缓存和日志一样保留。相对路径按工作目录（数据根）解析；只删这些路径，不删
-    数据根本身，数据根指向仓库 checkout 时仓库文件不受影响。
+    包括写入句柄登记（含读不回的 rejected 文件）与预设 Agent 的写入标记：句柄指向记忆库中的
+    内容，记忆删除后不能留下；删除标记后，下次启动补写缺少的预设 Agent。由桌面端在关闭后端与
+    Qdrant 之后调用，记忆库的 Qdrant 存储由桌面端删除。Agent Profile 文件不是记忆，与配置、
+    密钥、接入凭据、模型缓存和日志一样保留。相对路径按工作目录（数据根）解析；只删这些路径，
+    不删数据根本身，数据根指向仓库 checkout 时仓库文件不受影响。
     """
-    patchouli = config.patchouli
-    shutdown_files = [
-        Path(patchouli.shutdown.pending_work_file),
-        Path(config.workspace.write_intents.record_file),
-        Path(patchouli.shutdown.task_history_file),
-    ]
-    record_store = Path(patchouli.record_store.db_path)
+    write_intents = Path(config.workspace.write_intents.record_file)
     targets = [
-        record_store,
-        # SQLite 的 WAL 伴生文件，正常关闭后通常已合并删除。
-        record_store.with_name(f"{record_store.name}-wal"),
-        record_store.with_name(f"{record_store.name}-shm"),
-        Path(patchouli.artifacts.root_dir),
-        Path(patchouli.lifecycle.archiver.archive_dir),
-        Path(patchouli.perception.topic_dir),
+        write_intents,
+        *write_intents.parent.glob(f"{write_intents.stem}.rejected-*{write_intents.suffix}"),
         Path(config.system.preset_agent_profiles_marker),
     ]
-    for path in shutdown_files:
-        targets.append(path)
-        targets.extend(path.parent.glob(f"{path.stem}.rejected-*{path.suffix}"))
     deleted: list[Path] = []
     for target in targets:
-        if target.is_dir():
-            shutil.rmtree(target)
-        elif target.exists():
+        if target.exists():
             target.unlink()
-        else:
-            continue
-        deleted.append(target)
+            deleted.append(target)
     return deleted
 
 
@@ -130,10 +108,7 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument(
         "--delete-memory-data",
         action="store_true",
-        help=(
-            "删除记忆数据后退出：Artifact、长期归档、短期话题、保存的生成工作、写入句柄、"
-            "生成任务历史与预设 Agent 标记"
-        ),
+        help=("删除记忆数据后退出：写入句柄与预设 Agent 标记"),
     )
     args = parser.parse_args(argv)
 

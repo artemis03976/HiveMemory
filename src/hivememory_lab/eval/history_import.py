@@ -451,11 +451,14 @@ def import_turn(
 def ensure_instance(run_dir: Path, args: argparse.Namespace) -> TrialSpec:
     """建立用于历史导入的试验实例，已经建立的沿用。
 
-    建立时，结算方式、生成模型与语言取参数，没有给出的取主配置；``--generate`` 决定是否开着生成。
+    建立时，结算方式必须由参数给出，生成模型与语言取参数、没有给出的取主配置；``--generate``
+    决定是否开着生成。
     沿用已有的实例时这几项以建立时为准，只是 ``--generate`` 必须与建立时一致：同一个运行目录不能
     一段开着生成、一段不开。
     """
     if not (run_dir / SPEC_FILE).exists():
+        if args.settle_mode is None:
+            raise SystemExit("建立实例时用 --settle-mode 指定结算方式")
         config = load_default_config()
         backend, qdrant_http, qdrant_grpc = args.ports
         create(
@@ -464,7 +467,7 @@ def ensure_instance(run_dir: Path, args: argparse.Namespace) -> TrialSpec:
                 users=(args.user,),
                 agent_ids=HISTORY_IMPORT_AGENT_IDS,
                 history_import=True,
-                settle_mode=args.settle_mode or config.patchouli.generation.settle_mode,
+                settle_mode=args.settle_mode,
                 generation_model=args.generation_model or default_generation_model(),
                 language=args.language or config.i18n.language.value,
                 backend_port=backend,
@@ -774,7 +777,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--settle-mode",
         choices=["one_shot", "librarian"],
-        help="建立实例时的结算方式，缺省取主配置",
+        help="建立实例时的结算方式，建立时必须给出",
     )
     p.add_argument("--generation-model", help="建立实例时的生成模型，缺省取主配置")
     p.add_argument("--language", choices=["zh", "en"], help="建立实例时的语言，缺省取主配置")

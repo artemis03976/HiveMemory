@@ -25,28 +25,6 @@ export const MOCK_CONFIG: HiveMemoryConfig = {
   patchouli: {
     llm: { model_id: 'deepseek-chat', temperature: 0.3, top_p: null, max_tokens: 32768 },
     storage: { host: '127.0.0.1', collection_name: 'hivememory_main' },
-    perception: {
-      settle_after_seconds: 3600,
-      max_resident_topics: 5,
-      engine: { fold_token_threshold: 131072, fold_retain_recent_blocks: 2 },
-    },
-    generation: {
-      extractor: { enabled: true },
-      settle_mode: 'one_shot',
-      deduplicator: { high_similarity_threshold: 0.95, low_similarity_threshold: 0.75 },
-      queue_max_concurrency: 2,
-    },
-    retrieval: {
-      retriever: {
-        top_k: 5,
-        dense: { score_threshold: 0.5, enable_time_decay: true, time_decay_days: 30 },
-      },
-      reranker: { enabled: true, residency: 'idle_unload', idle_timeout_seconds: 600 },
-    },
-    lifecycle: {
-      vitality_calculator: { decay_lambda: 0.01 },
-      garbage_collector: { low_watermark: 20 },
-    },
   },
   alice: {
     compaction: { enabled: true, trigger_ratio: 0.75 },

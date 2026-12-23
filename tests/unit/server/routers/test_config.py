@@ -113,7 +113,7 @@ def test_overrides_hold_exactly_the_differences_from_defaults(config_dir, client
 def test_saving_applies_immediate_fields_and_reports_the_rest_as_pending(system, client):
     """立即生效的字段写入运行配置；其余字段只进入覆盖文件，列为等待重启，运行中的进程默认语言不变。"""
     payload = client.get("/api/v1/config").json()["config"]
-    payload["patchouli"]["retrieval"]["retriever"]["top_k"] = 8
+    payload["alice"]["runtime"]["max_loop_iterations"] = 8
     payload["i18n"]["language"] = "en"
 
     response = client.post("/api/v1/config", json=payload)
@@ -121,9 +121,9 @@ def test_saving_applies_immediate_fields_and_reports_the_rest_as_pending(system,
     assert response.status_code == 200
     body = response.json()
     assert body["config"]["i18n"]["language"] == "en"
-    assert "patchouli.retrieval.retriever.top_k" in body["immediate_fields"]
+    assert "alice.runtime.max_loop_iterations" in body["immediate_fields"]
     assert body["pending_restart"] == ["i18n.language"]
-    assert system.config.patchouli.retrieval.retriever.top_k == 8
+    assert system.config.alice.runtime.max_loop_iterations == 8
     assert system.config.i18n.language == "zh"
     assert get_language() == "zh"
     assert client.get("/api/v1/config").json()["pending_restart"] == ["i18n.language"]
@@ -160,7 +160,7 @@ def test_update_config_write_failure_keeps_runtime_config(config_dir, system, cl
 
     monkeypatch.setattr(config_files.os, "replace", _raise_replace)
     payload = client.get("/api/v1/config").json()["config"]
-    payload["patchouli"]["retrieval"]["retriever"]["top_k"] = 8
+    payload["alice"]["runtime"]["max_loop_iterations"] = 8
 
     response = client.post("/api/v1/config", json=payload)
 
@@ -169,7 +169,7 @@ def test_update_config_write_failure_keeps_runtime_config(config_dir, system, cl
         "error": "server.internal_error",
         "detail": "服务器内部错误，请稍后再试",
     }
-    assert system.config.patchouli.retrieval.retriever.top_k == 5
+    assert system.config.alice.runtime.max_loop_iterations == 4
     assert _overrides(config_dir) is None
 
 

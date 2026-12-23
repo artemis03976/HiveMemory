@@ -25,15 +25,15 @@ def test_immediate_field_reaches_the_component_holding_the_running_segment():
     """立即生效的字段写入组件装配时取得的同一个配置段对象，组件下一次读取即得到新值；
     其余字段不改写运行配置，列为等待重启。"""
     running = HiveMemoryConfig()
-    held_segment = running.patchouli.retrieval
+    held_segment = running.alice.runtime
     desired = running.model_copy(deep=True)
-    desired.patchouli.retrieval.retriever.top_k = 8
+    desired.alice.runtime.max_loop_iterations = 3
     desired.logging.level = "DEBUG"
 
     applied = apply_immediate_fields(running, desired)
 
-    assert applied == ["patchouli.retrieval.retriever.top_k"]
-    assert held_segment.retriever.top_k == 8
+    assert applied == ["alice.runtime.max_loop_iterations"]
+    assert held_segment.max_loop_iterations == 3
     assert running.logging.level == "INFO"
     assert pending_restart(running, desired) == ["logging.level"]
 

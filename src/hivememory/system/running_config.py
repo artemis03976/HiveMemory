@@ -18,16 +18,6 @@ from hivememory.config.app import HiveMemoryConfig, config_differences
 
 # 每个路径都经核实：使用方持有运行配置中的同一个对象，并在用到时读取。
 IMMEDIATE_FIELDS: tuple[str, ...] = (
-    "patchouli.retrieval.retriever.top_k",
-    "patchouli.retrieval.retriever.dense.score_threshold",
-    "patchouli.retrieval.retriever.dense.enable_time_decay",
-    "patchouli.retrieval.retriever.dense.time_decay_days",
-    "patchouli.perception.settle_after_seconds",
-    "patchouli.perception.progress_record_after_tokens",
-    "patchouli.perception.settle_after_tokens",
-    "patchouli.generation.deduplicator.high_similarity_threshold",
-    "patchouli.generation.deduplicator.low_similarity_threshold",
-    "patchouli.lifecycle.garbage_collector.low_watermark",
     "memory_compiler.retrieval_context.strategy.max_memory_tokens",
     "alice.compaction.enabled",
     "alice.compaction.trigger_ratio",
