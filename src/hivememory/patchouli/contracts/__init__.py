@@ -5,8 +5,6 @@ from hivememory.patchouli.contracts.interaction_submission import (
     InteractionSubmissionResult,
     InteractionSubmitResult,
 )
-from hivememory.patchouli.contracts.local_events import PatchouliLocalEvents
-from hivememory.patchouli.contracts.local_routes import PatchouliLocalRoutes
 from hivememory.patchouli.contracts.memory_intent import MemoryIntent, MemoryIntentSubmissionResult
 from hivememory.patchouli.contracts.memory_management import (
     MemoryCreation,
@@ -42,8 +40,6 @@ __all__ = [
     "MemoryGenerationSource",
     "MemoryGenerationTask",
     "MemoryGenerationTaskStatus",
-    "PatchouliLocalEvents",
-    "PatchouliLocalRoutes",
     "PatchouliRoutes",
     "TopicDeleteResult",
     "TopicSettleResult",

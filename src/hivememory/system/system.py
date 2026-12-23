@@ -360,7 +360,7 @@ class HiveMemorySystem:
         return {
             "status": "ok" if self._started else "stopped",
             "subsystems": subsystem_health,
-            "models_ready": self._patchouli.runtime.is_models_ready(),
+            "models_ready": bool(subsystem_health[self._patchouli.name].get("models_ready")),
         }
 
     async def seed_preset_agent_profiles(self) -> list[str]:
