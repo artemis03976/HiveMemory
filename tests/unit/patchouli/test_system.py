@@ -1,4 +1,4 @@
-"""PatchouliSystem 作为独立入口：模型就绪的回答、启停的先后，以及启动中断后的收尾。"""
+"""PatchouliSystem 作为独立入口：空实例的启停、健康状态，以及开馆中断后的收尾。"""
 
 from __future__ import annotations
 
@@ -10,18 +10,7 @@ from hivememory.components.bus.global_bus import GlobalSystemBus
 from hivememory.config.patchouli import PatchouliConfig
 from hivememory.core.contracts.route import Route
 from hivememory.memory_library.library import MemoryLibrary
-from hivememory.patchouli.contracts import PatchouliRoutes
 from hivememory.patchouli.system import PatchouliSystem
-
-MODEL_ROUTES = sorted(
-    [
-        PatchouliRoutes.WARMUP_MODELS,
-        PatchouliRoutes.PREFETCH_MODELS,
-        PatchouliRoutes.MODELS_READY,
-        PatchouliRoutes.MODELS_FAILED,
-    ]
-)
-
 
 # 同一总线上其他使用方的路由。
 NEIGHBOUR_PING: Route[[], str] = Route("test.neighbour.ping")
@@ -32,112 +21,83 @@ async def _pong() -> str:
 
 
 @pytest.fixture
-def watch_library(monkeypatch):
-    """记下书库每次开闭的时刻，总线上还开放着哪些 Patchouli 路由。"""
-
-    def watch(bus: GlobalSystemBus) -> list[tuple[str, list[str]]]:
-        steps: list[tuple[str, list[str]]] = []
-
-        def record(name: str) -> None:
-            original = getattr(MemoryLibrary, name)
-
-            async def step(self):
-                steps.append((name, [r for r in bus.list_routes() if r in MODEL_ROUTES]))
-                await original(self)
-
-            monkeypatch.setattr(MemoryLibrary, name, step)
-
-        record("open")
-        record("close")
-        return steps
-
-    return watch
-
-
-@pytest.mark.asyncio
-async def test_running_instance_answers_only_the_model_routes():
-    """没有装配能力时，模型就绪照常可查，且与健康状态一致；其余契约没有处理者，不伪造空结果。"""
+def shared_bus() -> GlobalSystemBus:
+    """已有其他使用方的总线；Patchouli 只是借用它。"""
     bus = GlobalSystemBus()
-    patchouli = PatchouliSystem(config=PatchouliConfig(), global_bus=bus)
-    assert bus.list_routes() == []
+    bus.register(NEIGHBOUR_PING, _pong)
+    return bus
 
-    await patchouli.start()
 
-    assert bus.list_routes() == MODEL_ROUTES
-    assert await bus.request(PatchouliRoutes.WARMUP_MODELS) is None
-    assert await bus.request(PatchouliRoutes.PREFETCH_MODELS) is None
-    assert await bus.request(PatchouliRoutes.MODELS_READY) is True
-    assert await bus.request(PatchouliRoutes.MODELS_FAILED) == []
-    assert await patchouli.health() == {"status": "empty", "models_ready": True}
+@pytest.fixture
+def library_steps(monkeypatch) -> list[str]:
+    """按发生的先后记下书库的开闭。"""
+    steps: list[str] = []
 
-    await patchouli.stop()
+    def record(name: str) -> None:
+        original = getattr(MemoryLibrary, name)
 
-    assert bus.list_routes() == []
+        async def step(self):
+            steps.append(name)
+            await original(self)
+
+        monkeypatch.setattr(MemoryLibrary, name, step)
+
+    record("open")
+    record("close")
+    return steps
 
 
 @pytest.mark.asyncio
-async def test_routes_are_only_open_while_the_library_is(watch_library):
-    """开馆在开放路由之前，撤销路由在闭馆之前；重复启动不再开馆，停止之后可以重新启动。"""
-    bus = GlobalSystemBus()
-    steps = watch_library(bus)
-    patchouli = PatchouliSystem(config=PatchouliConfig(), global_bus=bus)
+async def test_empty_instance_opens_and_closes_the_library(shared_bus, library_steps):
+    """启动时开馆、停止时闭馆，运行中重复启动没有效果；公开契约没有处理者，不伪造回答。"""
+    patchouli = PatchouliSystem(config=PatchouliConfig(), global_bus=shared_bus)
 
     await patchouli.start()
     await patchouli.start()
-    assert steps == [("open", [])]
+
+    assert library_steps == ["open"]
+    assert await patchouli.health() == {"status": "empty"}
+    assert shared_bus.list_routes() == [NEIGHBOUR_PING]
 
     await patchouli.stop()
     await patchouli.stop()
-    assert steps == [("open", []), ("close", []), ("close", [])]
 
+    assert library_steps == ["open", "close", "close"]
+    assert await shared_bus.request(NEIGHBOUR_PING) == "pong"
+
+    # 停止之后可以重新启动。
     await patchouli.start()
-    assert bus.list_routes() == MODEL_ROUTES
     await patchouli.stop()
-    assert bus.list_routes() == []
+    assert library_steps == ["open", "close", "close", "open", "close"]
 
 
-@pytest.mark.parametrize("fault", ["mount_failed", "open_cancelled"])
+@pytest.mark.parametrize("fault", ["failed", "cancelled"])
 @pytest.mark.asyncio
-async def test_interrupted_start_leaves_only_other_users_routes(monkeypatch, watch_library, fault):
-    """挂载中途失败、开馆途中被取消，都撤销已挂载的路由并闭馆，借用的总线照常可用。"""
-    routes_when_interrupted: list[str] = []
+async def test_interrupted_opening_still_closes_the_library(
+    monkeypatch, shared_bus, library_steps, fault
+):
+    """开馆途中失败或被取消，传出原来的错误之前已经闭馆，借用的总线照常可用。"""
     opening = asyncio.Event()
 
-    class FailingBus(GlobalSystemBus):
-        def register(self, route, handler):
-            super().register(route, handler)
-            if route == PatchouliRoutes.MODELS_READY:
-                # 与真实总线一致：处理者已经登记，之后解析签名时出错。
-                routes_when_interrupted.extend(self.list_routes())
-                raise RuntimeError("mount failed")
-
-    async def block_opening(self):
+    async def interrupted_open(self):
         opening.set()
+        if fault == "failed":
+            raise RuntimeError("open failed")
         await asyncio.Event().wait()
 
-    if fault == "open_cancelled":
-        monkeypatch.setattr(MemoryLibrary, "open", block_opening)
-    bus = FailingBus()
-    steps = watch_library(bus)
-    bus.register(NEIGHBOUR_PING, _pong)
-    patchouli = PatchouliSystem(config=PatchouliConfig(), global_bus=bus)
+    monkeypatch.setattr(MemoryLibrary, "open", interrupted_open)
+    patchouli = PatchouliSystem(config=PatchouliConfig(), global_bus=shared_bus)
 
-    if fault == "mount_failed":
-        with pytest.raises(RuntimeError, match="mount failed"):
-            await patchouli.start()
-        assert PatchouliRoutes.WARMUP_MODELS in routes_when_interrupted
-        assert PatchouliRoutes.MODELS_READY in routes_when_interrupted
-    else:
-        starting = asyncio.create_task(patchouli.start())
-        await asyncio.wait_for(opening.wait(), timeout=5)
+    starting = asyncio.create_task(patchouli.start())
+    await asyncio.wait_for(opening.wait(), timeout=5)
+    if fault == "cancelled":
         starting.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await starting
+    with pytest.raises(asyncio.CancelledError if fault == "cancelled" else RuntimeError):
+        await starting
 
-    assert bus.list_routes() == [NEIGHBOUR_PING]
-    assert await bus.request(NEIGHBOUR_PING) == "pong"
-    assert steps == [("open", []), ("close", [])]
+    assert library_steps == ["close"]
+    assert await shared_bus.request(NEIGHBOUR_PING) == "pong"
 
     # 宿主收尾时还会再停止一次。
     await patchouli.stop()
-    assert bus.list_routes() == [NEIGHBOUR_PING]
+    assert shared_bus.list_routes() == [NEIGHBOUR_PING]

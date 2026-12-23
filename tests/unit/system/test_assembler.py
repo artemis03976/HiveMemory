@@ -5,6 +5,7 @@ from types import SimpleNamespace
 import pytest
 
 from hivememory.config.app import HiveMemoryConfig
+from hivememory.config.patchouli import PatchouliConfig, QdrantConfig
 from hivememory.core.errors import ModelNotFoundError
 from hivememory.core.models.model_definition import ModelSelection
 from hivememory.i18n import get_language, set_language
@@ -70,6 +71,28 @@ def test_gateway_without_model_gets_no_request_params():
     llm = assembler._build_llm(assembler._build_registries())
 
     assert llm.gateway_params is None
+
+
+@pytest.mark.asyncio
+async def test_host_starts_without_resolving_the_patchouli_configuration():
+    """配置里写着清单外的模型和连不上的存储，也不影响完整宿主启停：没有能力读取它们。"""
+    config = HiveMemoryConfig(
+        runtime_events={"enabled": False},
+        patchouli=PatchouliConfig(
+            llm=ModelSelection(model_id="not-in-the-registry"),
+            storage=QdrantConfig(host="storage.invalid", port=1),
+        ),
+    )
+    system = SystemAssembler(config).assemble()
+
+    await system.start()
+    try:
+        health = await system.health()
+    finally:
+        await system.stop()
+
+    assert health["status"] == "ok"
+    assert health["subsystems"]["patchouli"] == {"status": "empty"}
 
 
 @pytest.mark.parametrize("enabled", [True, False])

@@ -42,7 +42,7 @@ last_reviewed: 2026-12-23
 
 **这条分支现在的状态。** Patchouli 只保留公开契约和一个不装配任何能力的子系统，其余子系统的代码不变。记忆的检索与写入、话题确定和交互提交在这里都走不通，日常实例仍从主线打包。测试、静态检查与前端构建全部通过，CI 对 `dev/` 开头的分支运行。事实文档继续描述拆除之前的基线，重建收尾时按最终实现更新。
 
-**重建第一阶段先在零业务条件下检验[最小架构](./ideas/patchouli-minimal-architecture.md)。** [Patchouli 的独立装配与基础生命周期](./plans/patchouli-independent-assembly-and-lifecycle.md)正在实施，分三个阶段逐一验收。先验证宿主在装配或启停中断后能保全写入意图并释放资源，再让独立程序和完整宿主通过同一个 `PatchouliSystem` 入口开闭空书库，最后验证 Server 能结束模型等待并安全退出。模型就绪不保证记忆业务可用。
+**重建第一阶段先在零业务条件下检验[最小架构](./ideas/patchouli-minimal-architecture.md)。** [Patchouli 的独立装配与基础生命周期](./plans/patchouli-independent-assembly-and-lifecycle.md)正在实施，分三个阶段逐一验收。先验证宿主在装配或启停中断后能保全写入意图并释放资源，再让独立程序和完整宿主通过同一个 `PatchouliSystem` 入口开闭空书库，最后验证 Server 在交接后初始化中断或停机报错时也能安全退出。空实例不挂载任何公开路由，记忆业务在这一阶段仍未接通。
 
 **继续迁移原型阶段积累的设计。** [愿景](./VISION.md)、[Agent 规范](../AGENTS.md)、两份 Skill、[Plans 的规则](./plans/README.md#规则)和最小架构 Idea 已经迁入。话题与各层记忆的设计仍待按重建后的边界复核。
 
