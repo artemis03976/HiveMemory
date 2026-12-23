@@ -6,6 +6,8 @@ scope: patchouli-independent-assembly-and-lifecycle
 code_paths:
   - src/hivememory/patchouli/__init__.py
   - src/hivememory/patchouli/system.py
+  - src/hivememory/patchouli/runtime.py
+  - src/hivememory/memory_library/library.py
   - src/hivememory/patchouli/contracts/public_routes.py
   - src/hivememory/system/assembler.py
   - src/hivememory/system/system.py
@@ -183,7 +185,7 @@ System 启动成功后插件写入失败，属于 Server 初始化失败。Syste
 
 从 `e33b75d1` 开始，在 `refactor/patchouli-independent-assembly-and-lifecycle` 分支上实施。
 
-### 阶段一（已实现并验证，等待 owner 验收）
+### 阶段一（owner 于 2026-12-23 验收）
 
 写入意图的读回与订阅移到 `SystemAssembler.assemble()` 的最后。读回先算出要保留的全部句柄再一次放入，交接中断时由读取视图的关闭撤销订阅并写回。`HiveMemorySystem` 记下仍须执行的停止步骤，启动失败、取消与正常停止共用同一份有序步骤。导入、任务进程与 Patchouli 三步没有完成时停在原地，其余步骤出错后继续。
 
@@ -197,3 +199,19 @@ System 启动成功后插件写入失败，属于 Server 初始化失败。Syste
 验证：新增与改写的用例在 `e33b75d1` 的源码上失败，在本阶段实现上通过。生产组合根上核对了装配失败、订阅中途失败、Alice 启动失败与停止报错四种情况，下一次装配都能读回原句柄。Alice 启动失败、启动取消与调度器运行后抛错之后，总线上没有路由与订阅，没有遗留任务，共享资源均已关闭。
 
 [系统组合](../system/composition.md)与[事件契约](../contracts/routes-and-events.md)中的停止步骤、启动失败收尾和 `steps` 的含义，留到整份计划收尾时更新。
+
+### 阶段二（已实现并验证，等待 owner 验收）
+
+`PatchouliSystem` 只接收配置段和借用的全局总线，内部装配在 `PatchouliRuntime`，空书库位于 `memory_library` 层。组合根不再解析 `patchouli.llm`，也不再向 Patchouli 传入调度器、事件发布者、附件读取与模型服务。包的 `__init__` 不再导入门面。
+
+实施时确定的细节：
+
+- 门面在注册之前先记下路由。总线先登记处理者再解析它的签名，解析出错时路由已经留在总线上，先记下才能一并撤销。
+- 停止只撤销本次挂载的路由，启动中断后的收尾直接调用同一个 `stop()`。
+- 挂载路由是同步的，途中没有可以取消的位置，取消只会落在开馆这一步，验收也在这里取消。
+- 门面持有配置段但没有读取方，等第一项能力装配时使用。
+- `health()` 的 `models_ready` 在启动前和停止后也为 `True`，表示没有模型要等待。是否在运行由宿主的 `status` 表达，公开路由此时不存在。
+
+验证：独立实例经真实总线调用了四条路由。挂载中途失败与开馆途中取消之后，总线上只剩其他使用方的路由，仍可调用。完整宿主配置清单外的模型名和连不上的存储地址也能启动，健康结果与就绪服务一致。清单外的 Gateway 模型名仍使装配失败。阶段一的三种启动中断都在 Gateway 与 Patchouli 的真实路由挂载之后发生，收尾后总线为空。新增与改写的用例在阶段一的源码上失败，逐个植入的 11 处缺陷均被发现。
+
+`AGENTS.md` 与 `docs/patchouli/` 等文档对空壳、`memory_library` 和模型参数的描述，留到整份计划收尾时更新。

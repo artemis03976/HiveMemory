@@ -234,6 +234,27 @@ def test_importing_core_layer_loads_no_higher_layer_package():
     assert {package for package in loaded if LAYERS[package] > 0} == set()
 
 
+def test_importing_patchouli_contracts_does_not_load_its_implementation():
+    """其他子系统只依赖 Patchouli 的契约；导入契约时不加载门面、内部装配与存储层。"""
+    script = (
+        "import sys, hivememory.patchouli.contracts\n"
+        "print(' '.join(sorted(m for m in sys.modules "
+        "if m.startswith(('hivememory.patchouli.', 'hivememory.memory_library')))))"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=60,
+        env={**os.environ, "PYTHONPATH": str(SRC_ROOT.parent)},
+    )
+    contracts = "hivememory.patchouli.contracts"
+    loaded = result.stdout.split()
+    assert contracts in loaded
+    assert [m for m in loaded if m != contracts and not m.startswith(contracts + ".")] == []
+
+
 def test_neutral_producers_do_not_depend_on_mtp_exceptions():
     """中立服务可以编译 MTP 模型，但不得抛出或捕获协议出口的异常。"""
     exception_module = "hivememory.core.mtp.exceptions"

@@ -1,5 +1,4 @@
-"""帕秋莉体系 (The Patchouli System)：只保留公开契约与一个空壳子系统。"""
+"""帕秋莉体系 (The Patchouli System)：公开契约在 ``contracts``，门面在 ``system``。
 
-from hivememory.patchouli.system import PatchouliSystem
-
-__all__ = ["PatchouliSystem"]
+其他子系统只使用契约。这里不导入门面，导入契约时才不会加载 Patchouli 的内部实现。
+"""

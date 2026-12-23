@@ -4,7 +4,7 @@ HiveMemory 系统装配器
 将 HiveMemorySystem.build() 的关注层次拆分为独立方法：
   - _build_runtime     : 总线 / 事件 / 调度器 / WorkspaceAsset working set / workspace 读取运行时
   - _build_registries  : Provider & Model 注册表 + LLM 配置预解析
-  - _build_llm         : 共享 LLM 服务 + 组件请求参数
+  - _build_llm         : 共享 LLM 服务 + Gateway 请求参数
   - _build_access_control: 访问登记装载 + 认证一侧 / 操作授权者 / 认证网关
   - _build_process_facilities: 任务进程表 + 进程线程管理
   - _build_capabilities: workspace 能力服务 / 操作入口
@@ -114,15 +114,14 @@ class _RegistriesBundle:
 
 @dataclass
 class _LLMBundle:
-    """进程内唯一的 LLM 服务与组件的请求参数。
+    """进程内唯一的 LLM 服务与 Gateway 的请求参数。
 
-    服务由 Gateway、Patchouli 与 Alice 共享；Gateway 与 Librarian 的请求参数来自
-    各自的组件配置，未配置模型时为 None；Alice 的请求参数逐帧由模型解析得到。
+    服务由 Gateway 与 Alice 共享；Gateway 的请求参数来自它的组件配置，未配置模型时为
+    None；Alice 的请求参数逐帧由模型解析得到。
     """
 
     service: BaseLLMService
     gateway_params: LLMRequestParams | None
-    librarian_params: LLMRequestParams | None
 
 
 @dataclass
@@ -307,7 +306,7 @@ class SystemAssembler:
         )
 
     # ------------------------------------------------------------------
-    # 层二：注册表 + LLM 服务与组件请求参数
+    # 层二：注册表 + LLM 服务与 Gateway 请求参数
     # ------------------------------------------------------------------
 
     def _build_registries(self) -> _RegistriesBundle:
@@ -322,20 +321,19 @@ class SystemAssembler:
         )
 
     def _build_llm(self, registries: _RegistriesBundle) -> _LLMBundle:
-        """创建唯一的 LLM 服务，并把两个组件的模型选择经注册表解析为各自的请求参数。
+        """创建唯一的 LLM 服务，并把 Gateway 的模型选择经注册表解析为请求参数。
 
-        服务无状态、可被全部使用方共享；两个组件的模型、凭证与采样参数只由
-        各自的配置段（``gateway.llm`` 与 ``patchouli.llm``）决定，互不影响。配置为
-        None 的组件没有请求参数，按无 LLM 运行。请求参数带有提供商密钥，只交给组件，
-        不写回配置对象：主配置接口读写的是配置文件的内容，写回会让密钥进入 config.yaml。
+        服务无状态、可被全部使用方共享；``gateway.llm`` 为 None 时没有请求参数，Gateway
+        按无 LLM 运行。``patchouli.llm`` 不在这里解析：Patchouli 目前没有使用模型的能力，
+        其中的模型名不在清单里也不影响装配。请求参数带有提供商密钥，只交给组件，不写回
+        配置对象：主配置接口读写的是配置文件的内容，写回会让密钥进入 config.yaml。
         """
-        resolve = registries.model_registry.resolve
         gateway = self._config.gateway.llm
-        librarian = self._config.patchouli.llm
         return _LLMBundle(
             service=LiteLLMService(),
-            gateway_params=None if gateway is None else resolve(gateway),
-            librarian_params=None if librarian is None else resolve(librarian),
+            gateway_params=(
+                None if gateway is None else registries.model_registry.resolve(gateway)
+            ),
         )
 
     # ------------------------------------------------------------------
@@ -461,20 +459,11 @@ class SystemAssembler:
             llm_params=llm.gateway_params,
         )
 
+        # Patchouli 是授权点以下的资源 owner：不注入共享操作授权，
+        # 公开路由只接收授权点组装的 IdentityScope。
         patchouli = PatchouliSystem(
             config=self._config.patchouli,
             global_bus=runtime.global_bus,
-            scheduler=runtime.scheduler,
-            runtime_events=runtime.event_publisher.scoped(subsystem="patchouli"),
-            # 进程级唯一 WorkspaceAssetStore 以只读 reader 形态交给
-            # Patchouli runtime：供 Artifact promotion 在生成时按任务的归属取得内容。
-            workspace_asset_reader=runtime.workspace_asset_store,
-            # Patchouli 是授权点以下的资源 owner：不注入共享操作授权，
-            # 公开路由只接收授权点组装的 IdentityScope。
-            shared_config=self._config.shared,
-            scheduler_config=self._config.scheduler,
-            llm_service=llm.service,
-            llm_params=llm.librarian_params,
         )
 
         alice = AliceSystem(

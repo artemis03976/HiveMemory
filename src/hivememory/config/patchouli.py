@@ -19,7 +19,7 @@ class QdrantConfig(BaseModel):
 
 
 class PatchouliConfig(BaseModel):
-    # Patchouli 使用的模型，由组合根解析为请求参数后注入；None 表示不使用 LLM。
+    # Patchouli 选用的模型；None 表示不使用 LLM。目前没有使用模型的能力，装配时不解析它。
     llm: ModelSelection | None = Field(
         default_factory=lambda: ModelSelection(temperature=0.3, max_tokens=32768)
     )
