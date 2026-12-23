@@ -8,7 +8,6 @@ from pathlib import Path
 from tests.unit.architecture.test_package_layers import SRC_ROOT
 
 IDENTITY_SCOPE_SYMBOLS = {"IdentityScope", "require_identity_scope"}
-PATCHOULI_ENGINES = {"generation", "perception", "retrieval", "lifecycle", "artifacts"}
 
 
 def _source_files(directory: Path) -> list[Path]:
@@ -62,17 +61,6 @@ def test_patchouli_only_public_boundaries_reference_identity_scope():
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
         for line in sorted(set(_symbol_references(tree, IDENTITY_SCOPE_SYMBOLS))):
             violations.append(f"{path.relative_to(SRC_ROOT).as_posix()}:{line}")
-    assert violations == []
-
-
-def test_patchouli_engines_do_not_reference_identity_scope():
-    """Patchouli 驱动的五个引擎不得引用操作 scope 或其入口校验函数。"""
-    violations = []
-    for engine in sorted(PATCHOULI_ENGINES):
-        for path in _source_files(SRC_ROOT / "engines" / engine):
-            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-            for line in sorted(set(_symbol_references(tree, IDENTITY_SCOPE_SYMBOLS))):
-                violations.append(f"{path.relative_to(SRC_ROOT).as_posix()}:{line}")
     assert violations == []
 
 

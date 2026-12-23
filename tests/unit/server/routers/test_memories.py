@@ -2,6 +2,8 @@
 Memories 路由单元测试
 """
 
+from enum import Enum
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
 
@@ -25,7 +27,6 @@ from hivememory.core.models import (
     MemoryType,
     PayloadLayer,
 )
-from hivememory.engines.lifecycle.models import EventType, ReinforcementResult
 from hivememory.patchouli.contracts import MemoryListPage, PatchouliRoutes
 from hivememory.server import deps
 from hivememory.server.error_handlers import install_error_handlers
@@ -33,6 +34,13 @@ from hivememory.server.routers.memories import router
 from hivememory.workspace.capability.root.memory import RootMemoryService
 from tests.helpers.memory import make_memory_metadata
 from tests.helpers.workspace import make_server_access_overrides
+
+
+class _FeedbackEvent(Enum):
+    """反馈结果中的事件类型；路由交回它的值。"""
+
+    POSITIVE = "feedback_positive"
+    NEGATIVE = "feedback_negative"
 
 
 def _create_test_app(storage, lifecycle_engine=None):
@@ -547,13 +555,13 @@ class TestMemoriesRouter:
     def test_record_memory_feedback_positive(self):
         mid = uuid4()
         lifecycle = MagicMock()
-        lifecycle.record_feedback.return_value = ReinforcementResult(
+        lifecycle.record_feedback.return_value = SimpleNamespace(
             memory_id=mid,
             previous_vitality=40.0,
             new_vitality=90.0,
             previous_confidence=0.8,
             new_confidence=0.8,
-            event_type=EventType.FEEDBACK_POSITIVE,
+            event_type=_FeedbackEvent.POSITIVE,
         )
         storage = MagicMock()
 
@@ -580,13 +588,13 @@ class TestMemoriesRouter:
     def test_record_memory_feedback_negative_custom_source(self):
         mid = uuid4()
         lifecycle = MagicMock()
-        lifecycle.record_feedback.return_value = ReinforcementResult(
+        lifecycle.record_feedback.return_value = SimpleNamespace(
             memory_id=mid,
             previous_vitality=70.0,
             new_vitality=20.0,
             previous_confidence=0.8,
             new_confidence=0.4,
-            event_type=EventType.FEEDBACK_NEGATIVE,
+            event_type=_FeedbackEvent.NEGATIVE,
         )
         storage = MagicMock()
 

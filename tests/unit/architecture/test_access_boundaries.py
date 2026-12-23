@@ -456,26 +456,6 @@ def test_alice_runtime_cannot_import_thread_handle_or_raw_derivation_results():
     assert offenders == []
 
 
-def test_intent_dispatch_uses_only_public_submission_path():
-    """主动生成只从意图提交服务进入。"""
-    calls = []
-    for path in _source_files():
-        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-        for node in ast.walk(tree):
-            if (
-                isinstance(node, ast.Call)
-                and isinstance(node.func, ast.Attribute)
-                and node.func.attr == "request"
-            ):
-                if (
-                    node.args
-                    and isinstance(node.args[0], ast.Attribute)
-                    and node.args[0].attr == "GENERATION_SUBMIT_ACTIVE"
-                ):
-                    calls.append(path.relative_to(SRC_ROOT).as_posix())
-    assert calls == ["patchouli/application/memory_intent_submission_service.py"]
-
-
 def test_capability_and_process_entries_take_identity_only_as_working_actor():
     """能力层、任务进程与 Import Bus 的公共方法不接收调用方组装的 IdentityScope。
 

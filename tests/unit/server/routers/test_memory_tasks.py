@@ -16,7 +16,7 @@ from hivememory.core.constants import SYSTEM_AGENT_ID
 from hivememory.core.errors import ResourceNotFoundError
 from hivememory.core.models import ActorIdentity
 from hivememory.patchouli.contracts import PatchouliRoutes
-from hivememory.patchouli.control.memory_generation.models import (
+from hivememory.patchouli.contracts.memory_tasks import (
     MemoryGenerationSource,
     MemoryGenerationTask,
     MemoryGenerationTaskStatus,
