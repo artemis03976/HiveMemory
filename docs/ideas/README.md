@@ -3,7 +3,7 @@ title: Ideas
 status: current
 owner: project
 scope: unimplemented-design-rules-and-index
-last_reviewed: 2026-12-15
+last_reviewed: 2026-12-23
 ---
 
 # Ideas
@@ -18,6 +18,7 @@ last_reviewed: 2026-12-15
 
 | Idea | 简述 |
 |:---|:---|
+| [Patchouli 的最小架构与组件职责](./patchouli-minimal-architecture.md) | 从空装配推演门面、运行时与书库的职责，检验增减业务能力时其他组件能否独立工作 |
 | [原始资料保存：交互、话题归属与生成来源](./PatchouliPageFoldingRawEvidenceDesign.md) | 接收交互时保全原文，生成时固定来源范围，区分历史保留和读取授权 |
 | [身份与访问体系](./identity-and-access-model.md) | 身份、认证与授权的单独主线 |
 | [长时间运行 Agent 的 Turn 内上下文折叠](./long-running-agent-intra-turn-context-folding.md) | 长 turn 内的原子事件流、分段、封口与恢复 |
