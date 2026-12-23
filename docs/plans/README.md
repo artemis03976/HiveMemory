@@ -12,7 +12,7 @@ last_reviewed: 2026-12-23
 
 ## 实施中（`active`）
 
-- [Patchouli 的独立装配与基础生命周期](./patchouli-independent-assembly-and-lifecycle.md) | 空实例独立运行和接入宿主共用生产装配，构造或启停中断时保全登记、释放资源
+当前没有。
 
 ## 已成型（`planned`）
 

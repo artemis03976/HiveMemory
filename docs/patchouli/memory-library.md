@@ -12,7 +12,7 @@ related_contracts:
   - docs/contracts/subsystem-contracts.md
 related_docs:
   - docs/workspace/README.md
-last_reviewed: 2026-12-11
+last_reviewed: 2026-12-23
 ---
 
 # MemoryLibrary 与存储层
@@ -22,6 +22,8 @@ MemoryLibrary（书库）是 Patchouli 对记忆存储所有权的工程表达�
 早期实现让感知层直接创建短期 store，让 archiver 同时知道向量库与文件系统，让 generation 又直接决定落库。这样的组件各自都能完成局部任务，却没有任何一个位置能够回答“这条记忆此刻究竟在哪一层”。MemoryLibrary 的首要价值不是减少代码，而是建立存储事实的单一所有者。
 
 代码位于 L2 的 `hivememory.memory_library`，与 engines 同层（2026-11-09 从 Patchouli 包内下移）：存储层只依赖 core、engines 的模型与编解码和 infrastructure，engines 的查重检索、生命周期与 Artifact 构建又直接使用存储类型，放在 Patchouli 包内时这些用法都成了向上导入。所有权不随代码位置改变：只有 Patchouli runtime 构造并持有它，分层测试只允许 Patchouli 与 engines 导入它，其他子系统经 Patchouli 的公开 route 访问记忆与 Artifact。
+
+**当前实现是一座空书库。** Patchouli 正在从零重建，[`MemoryLibrary`](../../src/hivememory/memory_library/library.py) 目前没有任何存储，也没有声明存储的类型或端口。它只有开馆与闭馆两个动作，两者都不接触目录、文件或外部服务。书库仍在这一层，由 Patchouli 的内部装配构造并持有；启动时开馆，停止时闭馆，启动中断时同样闭馆（[Patchouli](./README.md#当前实现空装配)）。下文描述拆除之前的存储实现，供重建时核对，不能当作当前实现。
 
 ## 1. 存储角色
 
