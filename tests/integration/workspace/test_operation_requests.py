@@ -20,7 +20,6 @@ from hivememory.core.models import (
     MemoryType,
     PayloadLayer,
     PendingAtomStatus,
-    TopicData,
     UpdateFocus,
     WriteFocus,
 )
@@ -43,13 +42,11 @@ from hivememory.workspace.contracts import (
 from hivememory.workspace.read_view import WorkspaceReadView
 from tests.helpers.intent_dispatch import install_intent_admission
 from tests.helpers.memory import make_memory_metadata
-from tests.helpers.sessions import make_topic_data
 from tests.helpers.workspace import (
     INTENT_RECORD_FILE,
     INTENT_RETENTION,
     make_access_composition,
     make_actor_access_record,
-    make_workspace_identity,
 )
 
 
@@ -61,7 +58,6 @@ class _OperationHarness:
         self.bus = GlobalSystemBus()
         self.admission = install_intent_admission(self.bus)
         self.memories: dict[str, MemoryAtom] = {}
-        self.topics: dict[str, TopicData] = {}
         self.call_target = AgentProfile(
             agent_id="call_target", title="CALL 目标", persona="CALL 目标人设", model="call-model"
         )
@@ -81,7 +77,6 @@ class _OperationHarness:
             (PatchouliRoutes.MEMORY_RETRIEVE_BY_ALIASES, self._retrieve_by_aliases),
             (PatchouliRoutes.MEMORY_RETRIEVE, self._retrieve),
             (PatchouliRoutes.GET_AGENT_PROFILE, self._get_profile),
-            (PatchouliRoutes.TOPIC_GET_DATA, self._get_topic),
             (PatchouliRoutes.RECORD_MEMORY_CITATION, self._record_citation),
         ):
             self.bus.register(route, handler)
@@ -111,10 +106,6 @@ class _OperationHarness:
     async def _retrieve(self, request):
         self.owner_calls.append(PatchouliRoutes.MEMORY_RETRIEVE)
         return list(self.memories.values())
-
-    async def _get_topic(self, *, identity_scope, topic_id):
-        self.owner_calls.append(PatchouliRoutes.TOPIC_GET_DATA)
-        return self.topics.get(topic_id)
 
     async def _get_profile(self, agent_alias):
         self.owner_calls.append(PatchouliRoutes.GET_AGENT_PROFILE)
@@ -169,9 +160,6 @@ def _seed_base(harness) -> None:
             alias="base", title="基础", summary="基础内容", memory_type=MemoryType.FACT
         ),
         payload=PayloadLayer(content="正式基础内容"),
-    )
-    harness.topics["t1"] = make_topic_data(
-        workspace_identity=make_workspace_identity(), topic_id="t1"
     )
 
 
@@ -721,42 +709,6 @@ async def test_request_level_submission_rejects_mismatched_requests_without_side
 
 
 @pytest.mark.asyncio
-async def test_request_level_read_of_current_topic_reads_the_topic_the_callback_determines(
-    operation_setup,
-):
-    """请求级读取 ``topic:current``：授权之后、读取之前确定话题，读出的是回调确定的那个话题。"""
-    harness, access = operation_setup
-    actor = await access.authenticate()
-    dispatch_topic = _DispatchTopic(harness, topic_id="t1")
-
-    results = await harness.entry.execute_request(
-        ResolveReferencesRequest(("topic:current", "base")),
-        actor=actor,
-        dispatch_topic=dispatch_topic,
-    )
-
-    assert dispatch_topic.calls == [{"cold_reads": 0, "registered": 0}]
-    assert [item.kind for item in results] == ["topic", "atom"]
-    assert results[0].topic.topic_id == "t1"
-
-
-@pytest.mark.asyncio
-async def test_thread_read_of_current_topic_is_not_found_without_reading_any_topic(
-    operation_setup,
-):
-    """线程提交的读取没有确定话题的回调：``topic:current`` 按 not_found 交付，不读任何话题。"""
-    harness, access = operation_setup
-    thread = await _derive_thread(access)
-
-    (result,) = await harness.entry.execute(
-        ResolveReferencesRequest(("topic:current",)), thread=thread
-    )
-
-    assert result.kind == "not_found"
-    assert harness.owner_calls == []
-
-
-@pytest.mark.asyncio
 async def test_request_level_update_determines_topic_after_base_read_and_before_registration(
     operation_setup,
 ):
@@ -792,19 +744,13 @@ async def test_request_level_update_determines_topic_after_base_read_and_before_
             set(WorkspaceOperation),
             ResourceNotFoundError,
         ),
-        (
-            ResolveReferencesRequest(("topic:current",)),
-            set(WorkspaceOperation) - {WorkspaceOperation.MEMORY_READ},
-            OperationDeniedError,
-        ),
     ],
-    ids=["write-denied", "update-denied", "update-base-missing", "current-topic-read-denied"],
+    ids=["write-denied", "update-denied", "update-base-missing"],
 )
 async def test_rejected_request_level_submission_never_determines_a_topic(
     request_, allowed_operations, error_type
 ):
-    """授权拒绝或基础原子不可读的写入与更新、未获准读取的 ``topic:current`` 都不调用确定话题的
-    回调：不路由、不建立话题。"""
+    """授权拒绝或基础原子不可读的写入与更新都不调用确定话题的回调：不路由、不建立话题。"""
     access = make_access_composition(
         [make_actor_access_record(allowed_operations=allowed_operations)]
     )
@@ -1040,8 +986,8 @@ async def test_every_actor_request_is_rejected_after_stop_without_side_effects(
     [
         pytest.param(RetrieveRequest("查询基础内容"), {"result_count": 1}, id="search"),
         pytest.param(
-            ResolveReferencesRequest(("base", "missing", "topic:t1")),
-            {"requested_count": 3, "delivered_count": 2},
+            ResolveReferencesRequest(("base", "missing")),
+            {"requested_count": 2, "delivered_count": 1},
             id="read",
         ),
         pytest.param(ResolveRunTargetRequest("base"), {"resolution": "atom"}, id="run"),

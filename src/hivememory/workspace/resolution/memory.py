@@ -25,12 +25,10 @@ from uuid import UUID
 
 from hivememory.core.memory_access import memory_belongs_to_workspace, memory_is_readable
 from hivememory.core.models import (
-    TOPIC_HANDLE_PREFIX,
     IdentityScope,
     MemoryAtom,
     ReferenceResolution,
     WorkspaceIdentity,
-    parse_topic_handle,
 )
 from hivememory.core.models.pending import (
     PendingAtom,
@@ -81,16 +79,12 @@ class MemoryReader:
         """逐项解析全部引用，保留请求顺序、重复项与 not_found 结果。
 
         正式记忆的 alias 也可能以写入句柄的前缀开头（手动创建时可以任取），因此先查
-        正式记忆，都查不到时才按已过期交付。记忆 alias 不能以 ``topic:`` 开头，这样的
-        引用一律按话题句柄解析。
+        正式记忆，都查不到时才按已过期交付。
         """
         self._guard.ensure_open()
         results: list[ReferenceResolution] = []
         for requested in aliases:
             alias = requested.strip()
-            if alias.startswith(TOPIC_HANDLE_PREFIX):
-                results.append(await self._resolve_topic(alias, requested, scope))
-                continue
             pending = self._intents.get(alias, scope.workspace_identity)
             if pending is not None:
                 results.append(await self._resolve_pending(pending, requested, scope))
@@ -109,28 +103,6 @@ class MemoryReader:
                 )
             )
         return results
-
-    async def _resolve_topic(
-        self, handle: str, requested: str, scope: IdentityScope
-    ) -> ReferenceResolution:
-        """话题句柄：话题读不到（已退役、已删除或不属于这个 Workspace）时按已过期交付。
-
-        不合语法的句柄与超出进展记录的条目序号是 not_found：句柄只由系统签发，
-        这两种只会来自抄错的句柄。``topic:current`` 到这里时没有换成真实句柄（这次
-        读取没有确定话题的回调），同样是 not_found。
-        """
-        parsed = parse_topic_handle(handle)
-        if parsed is None:
-            return ReferenceResolution(kind="not_found", requested_alias=requested)
-        topic_id, entry_number = parsed
-        topic = await self._backing.get_topic(topic_id, scope=scope)
-        if topic is None:
-            return ReferenceResolution(kind="expired", requested_alias=requested)
-        if entry_number is not None and entry_number > len(topic.progress_record):
-            return ReferenceResolution(kind="not_found", requested_alias=requested)
-        return ReferenceResolution(
-            kind="topic", requested_alias=requested, topic=topic, topic_entry=entry_number
-        )
 
     async def _resolve_pending(
         self,

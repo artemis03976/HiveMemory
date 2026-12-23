@@ -4,9 +4,9 @@
 接入凭据、用户与具体 Agent）经统一认证网关认证一次，得到的工作 actor 只是
 本次调用内的局部值，经门面取得的操作入口的请求级提交进入 actor API；不建
 进程，不派生线程。写入与更新经门面取得的 Import Bus 服务为这一轮确定话题，再以
-该话题提交；读取 ``topic:current`` 时同样为这一轮确定话题，再读出它。确定话题在
-actor API 授权之后才进行，与提交共用同一个工作 actor。工具参数由模型生成，永远
-不作为身份来源；连接器补上的轮次信息只用于确定话题。本入口也不组装 ``IdentityScope``。
+该话题提交；检索与读取不确定话题。确定话题在 actor API 授权之后才进行，与提交
+共用同一个工作 actor。工具参数由模型生成，永远不作为身份来源；连接器补上的轮次
+信息只用于确定话题。本入口也不组装 ``IdentityScope``。
 """
 
 import logging
@@ -28,7 +28,6 @@ from hivememory.components.trace_context import (
 from hivememory.core.access import WorkingActor
 from hivememory.core.errors import ResourceNotFoundError
 from hivememory.core.models import (
-    CURRENT_TOPIC_HANDLE,
     MemoryAtom,
     PendingAtom,
     ReferenceResolution,
@@ -65,7 +64,6 @@ if TYPE_CHECKING:
     from starlette.applications import Starlette
 
     from hivememory.config.memory_compiler import RetrievalContextStrategyConfig
-    from hivememory.config.patchouli import GenerationTranscriptConfig
     from hivememory.system import HiveMemorySystem
 
 logger = logging.getLogger(__name__)
@@ -118,8 +116,8 @@ def create_mcp_server(
             _log_call("memory_search", headers, started, f"results={len(memories)}")
             return _text_result(result)
 
-    # Claude Code 连接器按参数名把 aliases 归一化为 READ 的作用对象，读 topic:current 时按参数名
-    # 填写 turn；改名时同步修改它的识别表。
+    # Claude Code 连接器按参数名把 aliases 归一化为 READ 的作用对象；改名时同步修改它的识别表。
+    # 连接器的工具参数表里读取仍可带 turn，这里照旧接收；读取不确定话题，不使用它。
     @server.tool(
         name="memory_read",
         description=text("read_description"),
@@ -136,16 +134,10 @@ def create_mcp_server(
         with _call_trace("memory_read"):
             try:
                 system = get_system()
-                results = await _submit_read(
-                    system, headers, turn, ResolveReferencesRequest(aliases=tuple(aliases))
+                results = await _submit(
+                    system, headers, ResolveReferencesRequest(aliases=tuple(aliases))
                 )
-                result, unresolved = _read_text(
-                    compiler,
-                    aliases,
-                    results,
-                    system.config.patchouli.generation.transcript,
-                    language,
-                )
+                result, unresolved = _read_text(compiler, aliases, results, language)
             except Exception as error:
                 return _failed("memory_read", headers, started, error)
             _log_call("memory_read", headers, started, f"unresolved={len(unresolved)}")
@@ -284,27 +276,9 @@ async def _authenticate(system: "HiveMemorySystem", headers: Mapping[str, str]) 
 async def _submit[R](
     system: "HiveMemorySystem", headers: Mapping[str, str], request: OperationRequest[R]
 ) -> R:
-    """检索：认证后经请求级提交分派。"""
+    """检索与读取：认证后经请求级提交分派。"""
     actor = await _authenticate(system, headers)
     return await system.operation_entry.execute_request(request, actor=actor)
-
-
-async def _submit_read(
-    system: "HiveMemorySystem",
-    headers: Mapping[str, str],
-    turn: InFlightTurn | None,
-    request: ResolveReferencesRequest,
-) -> list[ReferenceResolution]:
-    """读取：认证后经请求级提交；带轮次信息时交出确定话题的回调，供读 ``topic:current``。
-
-    actor API 只在引用含 ``topic:current`` 时、授权之后调用回调。没有轮次信息时
-    不带回调，``topic:current`` 按未解析交付，其余引用照常读取。
-    """
-    actor = await _authenticate(system, headers)
-    dispatch_topic = _determine_topic_callback(system, turn, actor) if turn is not None else None
-    return await system.operation_entry.execute_request(
-        request, actor=actor, dispatch_topic=dispatch_topic
-    )
 
 
 async def _submit_intent(
@@ -331,11 +305,11 @@ async def _submit_intent(
 def _determine_topic_callback(
     system: "HiveMemorySystem", turn: InFlightTurn, actor: WorkingActor
 ) -> Callable[[], Awaitable[str]]:
-    """经 Import Bus 为这一轮确定话题的回调，与读取和写入共用。
+    """经 Import Bus 为这一轮确定话题的回调，写入与更新共用。
 
     确定话题由系统执行，与 Agent 的许可无关；回调与提交共用同一个工作 actor。
-    目标 Workspace 取工作 actor 驻留的 Workspace，与导入相同。同一轮先到的读取
-    或写入确定话题，之后的沿用它。
+    目标 Workspace 取工作 actor 驻留的 Workspace，与导入相同。同一轮先到的写入
+    确定话题，之后的沿用它。
     """
 
     async def determine_topic() -> str:
@@ -369,16 +343,11 @@ def _read_text(
     compiler: MemoryCompiler,
     aliases: list[str],
     results: list[ReferenceResolution],
-    transcript: "GenerationTranscriptConfig",
     language: Language,
 ) -> tuple[str, list[str]]:
     """按请求顺序逐项编译，未解析的 alias 列在末尾；全部未解析时以资源不存在拒绝。
 
-    哪些解析结果可以交付与 MTP READ 共用 ``readable_source``。话题条目的原文与记忆生成的
-    材料使用同一份截断配置。
-
-    ``topic:current`` 只在调用没有带轮次信息时未解析，重试不会改变结果：未解析的 alias
-    之后再说明它需要插件补上这一轮的信息，全部未解析时以缺少轮次信息拒绝。
+    哪些解析结果可以交付与 MTP READ 共用 ``readable_source``。
     """
     blocks: list[str] = []
     unresolved: list[str] = []
@@ -389,19 +358,12 @@ def _read_text(
             continue
         # pending 句柄自带 alias；其余结果按请求的 alias 呈现，redirect 才能标出原名。
         requested_alias = None if isinstance(source, PendingAtom) else alias
-        options = MemoryCompileOptions(
-            requested_alias=requested_alias, transcript_config=transcript
-        )
+        options = MemoryCompileOptions(requested_alias=requested_alias)
         blocks.append(compiler.compile(source, MemoryCompileTarget.READ_RESULT, options).text)
-    current_unresolved = CURRENT_TOPIC_HANDLE in unresolved
     if not blocks:
-        if current_unresolved:
-            raise APIError("request.turn_required")
         raise ResourceNotFoundError(details={"aliases": unresolved})
     if unresolved:
         blocks.append(get_mcp_text("unresolved", language).format(aliases=", ".join(unresolved)))
-    if current_unresolved:
-        blocks.append(get_mcp_text("current_topic_unresolved", language))
     return "\n".join(blocks), unresolved
 
 

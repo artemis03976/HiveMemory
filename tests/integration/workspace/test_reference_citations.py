@@ -35,12 +35,10 @@ from hivememory.workspace.contracts import (
 from hivememory.workspace.read_view import WorkspaceReadView
 from tests.helpers.intent_dispatch import install_intent_admission
 from tests.helpers.memory import make_memory_metadata
-from tests.helpers.sessions import make_topic_data
 from tests.helpers.workspace import (
     AccessTestComposition,
     make_access_composition,
     make_actor_access_record,
-    make_workspace_identity,
     make_workspace_read_view,
 )
 
@@ -236,35 +234,6 @@ async def test_settled_redirect_and_canonical_alias_share_one_citation(chain):
     assert [result.kind for result in results] == ["redirect", "atom", "redirect"]
     assert [result.atom.id for result in results] == [atom.id, atom.id, atom.id]
     assert atom.meta.lifecycle.access_count == 1
-    assert [(memory_id, source) for memory_id, source, _ in chain.backing.citations] == [
-        (atom.id, "workspace.reference_read")
-    ]
-
-
-@pytest.mark.asyncio
-async def test_topic_handles_read_the_actors_workspace_topics_without_citation(chain):
-    """话题句柄经公开话题读取路由以本次授权的 scope 读出：本 Workspace 的话题交付、不记引用，
-    别的 Workspace 的话题按已过期交付。"""
-    atom = _add_atom(chain)
-    own = make_topic_data(
-        workspace_identity=chain.composition.default_workspace,
-        topic_id="own",
-        turns=[("q1", "a1")],
-        progress=[("进展", 1)],
-    )
-    foreign = make_topic_data(
-        workspace_identity=make_workspace_identity(workspace_id="other_workspace"),
-        topic_id="foreign",
-    )
-    chain.backing.topics.update({"own": own, "foreign": foreign})
-
-    results = await _resolve(chain, "topic:own#1", "canonical", "topic:foreign")
-
-    assert [(result.kind, result.topic) for result in results] == [
-        ("topic", own),
-        ("atom", None),
-        ("expired", None),
-    ]
     assert [(memory_id, source) for memory_id, source, _ in chain.backing.citations] == [
         (atom.id, "workspace.reference_read")
     ]

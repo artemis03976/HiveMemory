@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import re
 from collections.abc import Sequence
 from datetime import datetime
 from uuid import uuid4
@@ -329,39 +328,7 @@ def _turn_excerpt(turn_number: int, block: LogicalBlock) -> TopicTurnExcerpt:
     )
 
 
-# 话题句柄，与记忆 alias 共用读取入口：``topic:<话题 id>`` 读进展记录的索引，``#<n>`` 读第 n 条
-# （从 1 数起）的全文与它覆盖的原文。句柄只由系统签发，记忆 alias 不得以这个前缀开头。
-TOPIC_HANDLE_PREFIX = "topic:"
-
-# 这个会话这一轮所在的话题：读取时先为这一轮确定话题，再换成真实句柄。它由 agent 写出，不是
-# 话题 id 句柄（话题 id 是 uuid4 字符串，不会是 ``current``）。
-CURRENT_TOPIC_HANDLE = "topic:current"
-
-_TOPIC_HANDLE = re.compile(r"topic:([^#\s]+)(?:#([1-9][0-9]*))?")
-_CURRENT_TOPIC_ID = CURRENT_TOPIC_HANDLE.removeprefix(TOPIC_HANDLE_PREFIX)
-
-
-def format_topic_handle(topic_id: str, entry_number: int | None = None) -> str:
-    """话题的句柄；给出条目序号时是进展记录这一条的句柄。"""
-    handle = f"{TOPIC_HANDLE_PREFIX}{topic_id}"
-    return handle if entry_number is None else f"{handle}#{entry_number}"
-
-
-def parse_topic_handle(handle: str) -> tuple[str, int | None] | None:
-    """解析话题句柄，返回话题 id 与条目序号（读索引时为空）；不合语法时返回 ``None``。
-
-    ``topic:current`` 不是话题 id 句柄，同样返回 ``None``；它没有带条目序号的写法。
-    """
-    match = _TOPIC_HANDLE.fullmatch(handle)
-    if match is None or match.group(1) == _CURRENT_TOPIC_ID:
-        return None
-    topic_id, entry = match.groups()
-    return topic_id, int(entry) if entry is not None else None
-
-
 __all__ = [
-    "CURRENT_TOPIC_HANDLE",
-    "TOPIC_HANDLE_PREFIX",
     "LogicalBlock",
     "TopicData",
     "TopicFold",
@@ -369,8 +336,6 @@ __all__ = [
     "TopicProgressEntry",
     "TopicSnapshot",
     "TopicTurnExcerpt",
-    "format_topic_handle",
-    "parse_topic_handle",
     "topic_excerpt",
     "topic_fold_summary",
     "topic_folded_until",

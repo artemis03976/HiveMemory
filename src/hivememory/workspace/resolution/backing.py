@@ -19,7 +19,6 @@ from hivememory.core.models import (
     IdentityScope,
     MemoryAtom,
     StoredAgentProfile,
-    TopicData,
 )
 from hivememory.core.protocol.models import RetrievalRequest
 
@@ -54,10 +53,6 @@ class CanonicalReadBackend(Protocol):
         request: RetrievalRequest,
     ) -> list[MemoryAtom]:
         """语义检索，按领域排序返回完整原子列表。"""
-        ...
-
-    async def get_topic(self, topic_id: str, *, scope: IdentityScope) -> TopicData | None:
-        """读取话题池中属于 scope 的 Workspace 的话题；已退役、已删除或越域时为 ``None``。"""
         ...
 
     async def get_agent_profile(self, agent_alias: str | None) -> AgentProfile:

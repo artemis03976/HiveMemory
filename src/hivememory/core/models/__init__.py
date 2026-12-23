@@ -73,8 +73,6 @@ from .provenance import (
 )
 from .reference import ReferenceResolution
 from .topic import (
-    CURRENT_TOPIC_HANDLE,
-    TOPIC_HANDLE_PREFIX,
     LogicalBlock,
     TopicData,
     TopicFold,
@@ -82,8 +80,6 @@ from .topic import (
     TopicProgressEntry,
     TopicSnapshot,
     TopicTurnExcerpt,
-    format_topic_handle,
-    parse_topic_handle,
     topic_excerpt,
     topic_fold_summary,
 )
@@ -162,10 +158,6 @@ __all__ = [
     "TopicProgressEntry",
     "TopicTurnExcerpt",
     "LogicalBlock",
-    "CURRENT_TOPIC_HANDLE",
-    "TOPIC_HANDLE_PREFIX",
-    "format_topic_handle",
-    "parse_topic_handle",
     "topic_excerpt",
     "topic_fold_summary",
     "FrozenDict",

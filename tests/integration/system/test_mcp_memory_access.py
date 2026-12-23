@@ -31,7 +31,6 @@ from hivememory.core.models import (
     PayloadLayer,
     PendingAtomResolution,
     PendingAtomSettlement,
-    TopicData,
 )
 from hivememory.core.models.workspace import resolve_default_workspace_identity
 from hivememory.core.protocol.gateway import (
@@ -72,7 +71,6 @@ from hivememory.workspace.read_view import WorkspaceReadView
 from tests.helpers.intent_dispatch import install_intent_admission
 from tests.helpers.mcp import serve_mcp, tool_error, tool_text
 from tests.helpers.memory import make_memory_metadata
-from tests.helpers.sessions import make_topic_data
 from tests.helpers.workspace import INTENT_RECORD_FILE, INTENT_RETENTION, make_actor_access_record
 
 _TOKEN = "token-1"
@@ -93,9 +91,7 @@ def _memory(alias: str, title: str, content: str) -> MemoryAtom:
 
 
 class _Patchouli:
-    """在公共 RPC 边界替换 Patchouli：保存记忆、话题与交互，记录读取、引用、话题准备与接纳的意图。
-
-    话题池中只有 ``topic-1``（属于 u1 的默认 Workspace，进展记录有一条）。
+    """在公共 RPC 边界替换 Patchouli：保存记忆与交互，记录读取、引用、话题准备与接纳的意图。
 
     话题准备把新话题建立为 ``topic-prepared``；提交的交互立即以请求的话题应用。
     """
@@ -104,15 +100,6 @@ class _Patchouli:
         self.bus = bus
         self.memory = _memory("deploy_flow", "部署流程", "合并到 master 后由 CI 自动部署。")
         self.memories = {self.memory.id: self.memory}
-        self.topics: dict[str, TopicData] = {
-            "topic-1": make_topic_data(
-                workspace_identity=resolve_default_workspace_identity("u1"),
-                topic_id="topic-1",
-                title="部署",
-                turns=[("部署要不要手动", "改为手动执行"), ("回滚呢", "回滚也手动")],
-                progress=[("决定部署改为手动执行", 1)],
-            )
-        }
         self.reads = 0
         self.citations: list[object] = []
         self.applied_topics: dict[str, str] = {}
@@ -122,7 +109,6 @@ class _Patchouli:
         bus.register(PatchouliRoutes.MEMORY_RETRIEVE_BY_ALIASES, self._retrieve_by_aliases)
         bus.register(PatchouliRoutes.MEMORY_READ, self._read)
         bus.register(PatchouliRoutes.RECORD_MEMORY_CITATION, self._record_citation)
-        bus.register(PatchouliRoutes.TOPIC_GET_DATA, self._get_topic)
         bus.register(PatchouliRoutes.PREPARE_TOPIC, self._prepare_topic)
         bus.register(PatchouliRoutes.INTERACTION_SUBMIT, self._submit_interaction)
         bus.register(PatchouliRoutes.INTERACTION_STATUS, self._interaction_status)
@@ -155,12 +141,6 @@ class _Patchouli:
 
     async def _record_citation(self, *, memory_id, source, identity_scope):
         self.citations.append(memory_id)
-
-    async def _get_topic(self, *, identity_scope, topic_id):
-        topic = self.topics.get(topic_id)
-        if topic is None or topic.workspace_identity != identity_scope.workspace_identity:
-            return None
-        return topic
 
     async def _prepare_topic(self, *, target_topic_id, **kwargs):
         topic_id = "topic-prepared" if target_topic_id == "NEW_TOPIC" else target_topic_id
@@ -314,26 +294,6 @@ async def test_search_then_read_delivers_committed_memory_and_records_one_citati
 
 
 @pytest.mark.asyncio
-async def test_read_delivers_topic_index_and_entry_beside_memory_without_citing_topics():
-    """memory_read 一次读话题的索引、进展记录的一条与一条记忆：按请求顺序给出，只有记忆记录引用。"""
-    system, patchouli, _ = _compose(_READ_AND_SEARCH)
-
-    async with serve_mcp(create_mcp_server(lambda: system, Language.ZH), _HEADERS) as session:
-        read = await session.call_tool(
-            "memory_read", {"aliases": ["topic:topic-1", "topic:topic-1#1", "deploy_flow"]}
-        )
-
-    text = tool_text(read)
-    index = text.index("[topic:topic-1] HiveMemory 话题「部署」的进展记录索引")
-    entry = text.index("[topic:topic-1#1] HiveMemory 话题「部署」进展记录的第 1 条")
-    memory = text.index("合并到 master 后由 CI 自动部署。")
-    assert index < entry < memory
-    assert "- topic:topic-1#1 决定部署改为手动执行" in text
-    assert "[User]: 部署要不要手动" in text
-    assert patchouli.citations == [patchouli.memory.id]
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("headers", "allowed_operations", "close_gateway", "reason"),
     [
@@ -456,53 +416,17 @@ async def test_written_memory_reads_back_redirects_after_settlement_and_turn_lan
 
 
 @pytest.mark.asyncio
-async def test_current_topic_read_gets_the_index_of_the_turns_topic_and_import_keeps_it():
-    """带轮次信息读 topic:current：为这一轮确定话题（被路由回已有的话题），读出它的索引；
-    这一轮回流时落在同一个话题，不再路由。"""
-    system, patchouli, gateway = _compose(_READ_AND_SEARCH)
-    gateway.target_topic_id = "topic-1"
-
-    async with serve_mcp(create_mcp_server(lambda: system, Language.ZH), _HEADERS) as session:
-        read = await session.call_tool("memory_read", {"aliases": ["topic:current"], "turn": _TURN})
-
-    result = await _import_turn(
-        system,
-        ImportedTurn.model_validate(
-            {
-                **_TURN,
-                "outcome": "completed",
-                "events": [{"kind": "assistant_message", "sequence": 1, "content": "接着做"}],
-            }
-        ),
-    )
-
-    assert tool_text(read).startswith("[topic:topic-1] HiveMemory 话题「部署」的进展记录索引")
-    assert patchouli.applied_topics[result.interaction_id] == "topic-1"
-    assert gateway.calls == 1
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("tool", "arguments", "allowed_operations"),
-    [
-        ("memory_write", {"content": "部署改为手动执行。"}, _READ_AND_SEARCH),
-        (
-            "memory_read",
-            {"aliases": ["topic:current"]},
-            frozenset({WorkspaceOperation.MEMORY_SEARCH}),
-        ),
-    ],
-    ids=["write", "current-topic-read"],
-)
-async def test_denied_call_never_determines_a_topic(tool, arguments, allowed_operations):
-    """没有 memory.write 的写入、没有 memory.read 的 topic:current 读取：actor API 拒绝在先，
-    Import Bus 不认证 system、不路由、不建立话题，也不登记或派发意图。
+async def test_denied_write_never_determines_a_topic():
+    """没有 memory.write 的写入：actor API 拒绝在先，Import Bus 不认证 system、不路由、
+    不建立话题，也不登记或派发意图。
     """
-    system, patchouli, gateway = _compose(allowed_operations)
+    system, patchouli, gateway = _compose(_READ_AND_SEARCH)
     authentications = _record_authentications(system.access_gateway)
 
     async with serve_mcp(create_mcp_server(lambda: system, Language.ZH), _HEADERS) as session:
-        result = await session.call_tool(tool, {**arguments, "turn": _TURN})
+        result = await session.call_tool(
+            "memory_write", {"content": "部署改为手动执行。", "turn": _TURN}
+        )
 
     assert tool_error(result)["reason"] == "operation_not_allowed"
     assert authentications == [("mcp", "harness:claude-code")]

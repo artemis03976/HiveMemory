@@ -60,11 +60,6 @@ async def handle_run(
     # 没有 memory.run 的执行者在这里被拒绝。
     # StorageOfflineError / BusRouteUnavailableError 会直接传播到 _route_and_execute
     resolved = await context.submit_operation(ResolveRunTargetRequest(alias=alias))
-    if resolved.kind == "topic":
-        raise InvalidArgumentError(
-            message_key="mtp.run.topic_not_runnable",
-            params={"alias": alias},
-        )
     if resolved.kind == "pending":
         raise InvalidArgumentError(
             message_key="mtp.run.pending_not_runnable",
