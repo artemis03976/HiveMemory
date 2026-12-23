@@ -32,10 +32,6 @@ def append_jsonl(path: Path, row: dict[str, Any]) -> None:
         file.write(json.dumps(row, ensure_ascii=False) + "\n")
 
 
-def sha256_hex(data: bytes) -> str:
-    return hashlib.sha256(data).hexdigest()
-
-
 def code_version() -> dict[str, Any]:
     """检出的提交，以及 ``src`` 与 ``scripts`` 中还没有提交的改动的哈希（没有改动时为 None）。
 

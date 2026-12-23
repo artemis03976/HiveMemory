@@ -10,7 +10,7 @@ updates:
   - docs/ideas/
   - docs/todo/
   - docs/archive/plans/
-last_reviewed: 2026-12-15
+last_reviewed: 2026-12-22
 ---
 
 # HiveMemory 开发路线图
@@ -70,6 +70,8 @@ last_reviewed: 2026-12-15
 | 5. 馆长修订前核对旧依据 | 改写记忆前识别仍有效的旧条件，减少误改 | 先找到因遗漏旧条件而误改的样本，再看改善是否值得额外的读取成本。可以独立验证 |
 
 [主动写入的背景](./plans/memory-flow-write-path.md#7-阻塞问题)和[没有明确请求时的话题归属](./plans/topic-opened-by-explicit-request.md#5-阻塞问题)各有独立的设计问题，不阻塞话题历史保存和被动沉淀的设计。近期目标不包含长期记忆生成、Gateway 主动提示或通用索引。
+
+**[Lab 工具的重建](./plans/lab-tools-on-production-implementation.md)为草稿。** 短期进展的回放、中期生成的回放、提示词小评测集与提示词工作台已随 Patchouli 的拆除删除，需求保留。被观察的能力重新建立、实验能只装配一部分能力之后再推进。
 
 ## 2. 发布历史
 
