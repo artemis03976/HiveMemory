@@ -24,7 +24,7 @@ related_docs:
   - docs/contracts/mcp.md
   - docs/patchouli/generation.md
   - docs/architecture/decisions/0006-memory-library-custody-criteria-and-independence-contract.md
-last_reviewed: 2026-12-01
+last_reviewed: 2026-12-23
 ---
 
 # 读取视图与写入意图
@@ -50,7 +50,7 @@ Profile 不缓存：它是 Patchouli 每次都直接读取的文件（[MemoryLib
 
 ### 1.2 canonical 变更与失效
 
-canonical 变更经 Patchouli local bus 与 bridge 内联转发（只改 `meta.lifecycle` 动态状态的 patch 不发布，缓存原子的统计值可能较旧）；workspace 依次失效原子及 alias、推进 Workspace 代次。记忆读取器的冷读受 `ColdReadGuard` 守护，Profile 读取器只共用它的关闭状态：冷读前记录代次，读取返回后比对，代次变化说明读取期间发生过 canonical 变更，旧值既不回填也不作为成功结果返回，有限次重试后显式失败，避免旧值在变更后重新进入缓存；读取视图关闭后拒绝新读，关闭前发出的冷读结果仍交还调用方但不再回填。通知只携带资源引用，不回放值，不做未送达补齐或重试。发布在提交调用内联完成，订阅者只做纯内存的失效与代次推进，不回填也不调用外部：提交返回时缓存已不可能命中旧值，订阅者也没有会失败而留下过期条目的步骤。组合根装配时即订阅，System 停止时先解除订阅再关闭读取视图（[Workspace](./README.md#52-停止)）。
+canonical 变更经 Patchouli local bus 与 bridge 内联转发（只改 `meta.lifecycle` 动态状态的 patch 不发布，缓存原子的统计值可能较旧）；workspace 依次失效原子及 alias、推进 Workspace 代次。记忆读取器的冷读受 `ColdReadGuard` 守护，Profile 读取器只共用它的关闭状态：冷读前记录代次，读取返回后比对，代次变化说明读取期间发生过 canonical 变更，旧值既不回填也不作为成功结果返回，有限次重试后显式失败，避免旧值在变更后重新进入缓存；读取视图关闭后拒绝新读，关闭前发出的冷读结果仍交还调用方但不再回填。通知只携带资源引用，不回放值，不做未送达补齐或重试。发布在提交调用内联完成，订阅者只做纯内存的失效与代次推进，不回填也不调用外部：提交返回时缓存已不可能命中旧值，订阅者也没有会失败而留下过期条目的步骤。组合根在装配的最后订阅，早于任何子系统启动，System 停止时先解除订阅再关闭读取视图（[Workspace](./README.md#52-停止)）。
 
 ## 2. 写入意图为什么由 workspace 持有
 
@@ -83,8 +83,14 @@ WRITE 经 `memory.write`、UPDATE 经 `memory.update` 分别授权后登记为 M
 
 登记在正常关闭时写盘、下次启动时读回，文件是 `workspace.write_intents.record_file`（默认 `.hivememory/write_intents.json`，相对路径按工作目录解析）。关闭时保存的生成工作在下次启动后继续执行并结算（[Patchouli 生成](../patchouli/generation.md#62-提交阶段关闭时保存与启动时继续)第 6.2 节），句柄因此必须跨重启，结算事件才有落点。顺序保证事件不落空：
 
-- **启动**：组合根在装配运行时设施时读回登记，随后才订阅结算事件，更早于 Patchouli 启动时恢复保存的工作；恢复的写入结算时，句柄已在登记中。
+- **启动**：组合根构造完全部组件之后，在装配的最后读回登记，随后订阅结算事件。这两步仍早于 Patchouli 启动时恢复保存的工作，恢复的写入结算时，句柄已在登记中。
 - **关闭**：System 先停止 Patchouli，再关闭读取视图；关闭过程中结算的写入先经事件落到登记上，读取视图解除订阅之后才写盘。
+
+**装配或启停中断时，登记要回到文件里**。读回会删除文件，此后内存里的登记是唯一的副本，所以每一种受控的中断都有人负责把它写回去：
+
+- 装配在读回之前失败，文件原样留着；
+- 读回之后、订阅完成之前失败，装配方关闭读取视图，撤销已建立的订阅并把登记写回。读回时先算出要保留的全部句柄，再一次放入登记，写回的因此总是完整的一份，不会用只恢复了一部分的登记盖掉原来的内容；
+- 启动中途失败或被取消、停止时某一步报错，System 的收尾仍会关闭读取视图并写回（[System 组合根](../system/composition.md#31-一步没有完成时继续还是停下)）。例外是在途工作没有结束或 Patchouli 没有停下：它们仍可能结算，读取视图保持打开，登记要等再次停止、这一步完成之后才写回。
 
 读回后文件即删除：进程崩溃时这段时间的句柄与保存的生成工作、生成任务历史一同丢失，下次启动不会读回一份过时的登记。文件无法解析或格式版本不认识时改名为同目录的 `write_intents.rejected-<UTC 时间>.json` 保留，登记以空表开始。写盘失败只记录 `write_intents_write_failed`，关闭照常继续。
 
@@ -124,4 +130,4 @@ agent 经同一个 READ 读话题：话题是 READ 的另一种对象，不新�
 ## 7. 代码与测试入口
 
 - [`WorkspaceReadView`](../../src/hivememory/workspace/read_view.py)（[`cache/`](../../src/hivememory/workspace/cache/)、[`resolution/`](../../src/hivememory/workspace/resolution/)）、[`MemoryReader`](../../src/hivememory/workspace/resolution/memory.py)、[`ProfileResolver`](../../src/hivememory/workspace/resolution/profile.py)、[`WriteIntentRegistry`](../../src/hivememory/workspace/intents/registry.py)；
-- 测试：[`test_operation_requests.py`](../../tests/integration/workspace/test_operation_requests.py)（线程与请求级提交的登记与派发；请求级的更新在基础冷读之后、登记之前确定话题，请求级读取 `topic:current` 在读取之前确定话题并读出它，线程读取的 `topic:current` 为 not_found 且不读话题，被拒的请求不确定话题）、[`tests/unit/workspace/capability/actor/test_memory.py`](../../tests/unit/workspace/capability/actor/test_memory.py)（`topic:current` 一次读取只确定一次话题并换成真实句柄，引用中没有它时不调用回调，确定话题失败时整次读取失败）、[`test_process_intents.py`](../../tests/integration/workspace/test_process_intents.py)（线程提交只有写入确定话题、被拒的写入不确定话题、确定话题期间停止时不登记）、[`tests/unit/workspace/intents/test_registry.py`](../../tests/unit/workspace/intents/test_registry.py)（含写盘读回、保留期与读不回的文件）、[`test_lifecycle.py`](../../tests/unit/system/test_lifecycle.py)（关闭时 Patchouli 停止期间结算的写入先落到登记再写盘）、[`test_intent_registry_and_read_cache.py`](../../tests/integration/workspace/test_intent_registry_and_read_cache.py)（含进程加载 PRIVATE 图纸而 CALL 仍按调用方可见性拒绝）、[`test_memory_reader.py`](../../tests/unit/workspace/resolution/test_memory_reader.py)（含登记中没有的句柄按已过期交付；话题句柄按形态分派、与记忆混在一次请求里保持顺序，读不到为已过期，条目越界与不合语法为 not_found，`topic:` 开头的引用不查正式记忆）、[`test_reference_citations.py`](../../tests/integration/workspace/test_reference_citations.py)（话题句柄经公开话题读取路由以授权的 scope 读出、不记引用，别的 Workspace 的话题按已过期交付）、[`test_profile_resolver.py`](../../tests/unit/workspace/resolution/test_profile_resolver.py)（缓存串扰与授权重验，管理读取在命中与冷读两条路径交付 PRIVATE 图纸）、[`test_workspace_intent_subscription.py`](../../tests/integration/system/test_workspace_intent_subscription.py)（组合根装配即读回登记并订阅、关闭即取消订阅）、[`test_inflight_dispatch.py`](../../tests/integration/workspace/test_inflight_dispatch.py)（含结局不明时以同一意图重试、命中原任务）。
+- 测试：[`test_operation_requests.py`](../../tests/integration/workspace/test_operation_requests.py)（线程与请求级提交的登记与派发；请求级的更新在基础冷读之后、登记之前确定话题，请求级读取 `topic:current` 在读取之前确定话题并读出它，线程读取的 `topic:current` 为 not_found 且不读话题，被拒的请求不确定话题）、[`tests/unit/workspace/capability/actor/test_memory.py`](../../tests/unit/workspace/capability/actor/test_memory.py)（`topic:current` 一次读取只确定一次话题并换成真实句柄，引用中没有它时不调用回调，确定话题失败时整次读取失败）、[`test_process_intents.py`](../../tests/integration/workspace/test_process_intents.py)（线程提交只有写入确定话题、被拒的写入不确定话题、确定话题期间停止时不登记）、[`tests/unit/workspace/intents/test_registry.py`](../../tests/unit/workspace/intents/test_registry.py)（含写盘读回、保留期与读不回的文件）、[`test_lifecycle.py`](../../tests/unit/system/test_lifecycle.py)（关闭时 Patchouli 停止期间结算的写入先落到登记再写盘）、[`test_memory_reader.py`](../../tests/unit/workspace/resolution/test_memory_reader.py)（含登记中没有的句柄按已过期交付；话题句柄按形态分派、与记忆混在一次请求里保持顺序，读不到为已过期，条目越界与不合语法为 not_found，`topic:` 开头的引用不查正式记忆）、[`test_reference_citations.py`](../../tests/integration/workspace/test_reference_citations.py)（话题句柄经公开话题读取路由以授权的 scope 读出、不记引用，别的 Workspace 的话题按已过期交付）、[`test_profile_resolver.py`](../../tests/unit/workspace/resolution/test_profile_resolver.py)（缓存串扰与授权重验，管理读取在命中与冷读两条路径交付 PRIVATE 图纸）、[`test_workspace_intent_subscription.py`](../../tests/integration/system/test_workspace_intent_subscription.py)（装配的最后读回登记并订阅、关闭即取消订阅；装配、订阅、启停与 Server 退出中断之后，下一次装配都能读回）。

@@ -18,7 +18,7 @@ related_contracts:
 related_docs:
   - docs/workspace/README.md
   - docs/system/import-bus.md
-last_reviewed: 2026-12-06
+last_reviewed: 2026-12-23
 ---
 
 # 子系统公共契约
@@ -42,7 +42,9 @@ async stop() -> None
 async health() -> dict[str, Any]
 ```
 
-当前 Gateway、Patchouli、Alice 均满足此契约。`start()` 挂载 local/public route，`stop()` 撤销 route 并释放自己拥有的运行时资源；重复启停的具体幂等能力由宿主实现保证，调用方不应绕过 `HiveMemorySystem` 随意改变单个子系统状态。
+当前 Gateway、Patchouli、Alice 均满足此契约。`start()` 取得运行所需的资源，有公开 route 的子系统在这里挂载；`stop()` 撤销自己挂载的 route，释放自己取得的资源。由 System 装配时，调用方不应绕过 `HiveMemorySystem` 随意改变单个子系统状态；单独使用一个子系统时，启停由它的调用方负责。
+
+`stop()` 必须在三种情况下都能安全调用：正常启动之后，`start()` 中途失败或被取消之后，以及已经停止之后。System 在进入一个子系统的 `start()` 之前就承担它的停止责任，启动中断时会对失败的那一个同样调用 `stop()`，即使它已经自行收尾（[System 组合根](../system/composition.md#2-启动顺序)）。全局总线、调度器这类共享设施是借来的，子系统只撤销自己登记的部分，不关闭它们。
 
 统一生命周期的目的，是让路由是否可用与资源是否已准备好保持同一顺序。如果调用方分别启动 Runtime、注册 route 或释放存储资源，就可能出现“路由仍在但所有者已停止”或“依赖尚未就绪却已接受请求”的半启动状态。因此启停属于 System 的组合职责，领域对象不自行组织全局生命周期。
 
@@ -101,6 +103,8 @@ Gateway 只解析命令，不执行命令：`CommandParseResult` 与 `CommandPar
 ## 3. Patchouli 契约
 
 Patchouli 的公开面分为交互提交、记忆、任务、Agent Profile、话题与就绪状态。调用方不能直接调用 Patchouli local route。
+
+本节描述这些公开能力约定的行为。Patchouli 目前没有装配记忆能力，对应的路由都没有处理者，请求以路由未注册失败（[Patchouli](../patchouli/README.md#当前实现空装配)）。
 
 这些能力虽然服务于不同用例，却共享一个核心约束：Patchouli 对长期状态和身份可见性拥有最终解释权。公开契约允许外部请求“创建、检索或提交”，但不会把 MemoryLibrary、Familiar 或生成 Controller 交给调用方直接操作。
 

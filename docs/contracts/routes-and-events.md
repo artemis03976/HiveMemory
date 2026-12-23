@@ -30,7 +30,7 @@ related_contracts:
 related_docs:
   - docs/workspace/README.md
   - docs/system/import-bus.md
-last_reviewed: 2026-12-11
+last_reviewed: 2026-12-23
 ---
 
 # 公开路由与事件
@@ -74,6 +74,8 @@ Pub/Sub 是通知语义，不能用于要求调用方获得确定返回值的工
 公开 route 的名称与签名由提供方 `contracts/public_routes.py` 中的 `PatchouliRoutes`、`GatewayPublicRoutes` 声明。调用方直接导入这些类型化 route；core 的 `Route` / `route` 只提供依赖中立的泛型原语。静态注册、调用与绑定表检查，以及运行时参数检查的分工见[运行时机制](../components/runtime-and-bus.md#1-globalsystembus)。
 
 一个公开调用的契约由三部分共同构成：route 字符串确定能力身份，handler 参数名和调用形式确定交接方式，公共模型确定输入输出语义。只同步其中一项仍可能让注册方与调用方在运行时分叉，因此参数重命名、模型字段变化和 route 重命名都属于契约变更。
+
+声明一条路由不等于它有处理者。Patchouli 目前没有装配记忆能力，第 2.2 至 2.4 节的 `patchouli.public.*` 路由都没有处理者，请求按第 1.1 节以路由未注册失败（`KeyError`），不返回空结果或默认值；各表描述的是这些路由约定的输入输出（[Patchouli](../patchouli/README.md#当前实现空装配)）。
 
 ### 2.1 Gateway
 
@@ -200,7 +202,7 @@ RuntimeEvent 不通过 `GlobalSystemBus` 发布，而通过独立 `RuntimeEventS
 | Subsystem operation | `subsystem.operation.started`、`completed`、`failed` | 操作观测（Patchouli 关闭时的 drain） | 单条 | `completed`、`failed` |
 | Stream continuity | `event.stream.gap` | 事件总线，只发给请求回放的订阅者 | — | — |
 
-`system.stopped` 与 `system.stop_failed` 的 `data` 包含 `steps`、`completed_steps`、`scheduler_stopped` 与 `import_bus_shutdown`；后者是 Import Bus 关闭时等待的结果（`{"waited_requests": 关闭开始时的在途导入数}`），停止在它之前失败时为 None。
+`system.stopped` 与 `system.stop_failed` 的 `data` 包含 `steps`、`completed_steps`、`scheduler_stopped` 与 `import_bus_shutdown`。`steps` 只列这一次要执行的停止步骤：从未启动时没有调度器与三个子系统，再次停止时只有上次没有完成的步骤，全部完成之后为空。一步出错后其余步骤可能继续执行，`completed_steps` 因此不一定是 `steps` 开头连续的一段（[System 组合根](../system/composition.md#31-一步没有完成时继续还是停下)）。`import_bus_shutdown` 是 Import Bus 关闭时等待的结果（`{"waited_requests": 关闭开始时的在途导入数}`），这一步没有完成、或这一次不需要执行时为 None。
 
 `gateway.workflow.completed` 与 `failed` 的 `data` 带各步耗时 `step_durations_ms` 与降级 `fallbacks`（第 4.4 节）。话题路由由模型选出话题时另带 `topic_routing_usage`：`prompt_tokens`（输入 token 数）、`cached_prompt_tokens`（其中命中提供商上下文缓存、按缓存价计费的部分，提供商没有报告时为 0）与 `total_tokens`；没有调用模型（规则续接、指定话题、路由禁用、命令）或路由降级（包括模型的回复没有通过校验）时没有这一项。事件不带提示词与模型输出。
 
@@ -247,7 +249,7 @@ Alice CPU 端口的交互输出与 `/runtime-events/stream` 是两条独立通�
 | Work Queue 接纳观测的 `reason` | `unknown_lane`、`runtime_stopped`、`unknown_payload_codec`、`capacity_rejected`、`duplicate_work_item`；未确认接纳为 `admission_unknown` |
 | 生成 lane 的 `work.failed.reason` 与 `memory.task.failed.reason` | `merge_aborted.<memory_missing、not_mergeable、version_changed 或 model_output_invalid>`、`model_context_window_exceeded`、`model_provider_failed`、`memory_generation_timed_out`、其他领域错误的 `code`，其余为 `memory_generation_failed`（[Patchouli 生成](../patchouli/generation.md#61-失败原因码)第 6.1 节）；`memory.task.failed` 的 `data.error_class` 为异常类名，取消终态的 `reason` 为取消原因 |
 | `maintenance.task.failed.reason` | `maintenance_task_failed`；`data.error_class` 为维护回调抛出的异常类名，堆栈由调度器写入日志 |
-| `system.start_failed.reason` / `system.stop_failed.reason` | `start_step_failed` / `stop_step_failed`；`data.failed_step` 为第一个未完成的步骤，`data.error_class` 为异常类名 |
+| `system.start_failed.reason` / `system.stop_failed.reason` | `start_step_failed` / `stop_step_failed`；`data.failed_step` 为第一个失败的步骤，`data.error_class` 为它的异常类名。启动被取消同样发布 `system.start_failed`，类名为 `CancelledError` |
 | `subsystem.operation.failed.reason` | `operation_failed`；`data.error_class` 为异常类名，异常由操作观测重新抛出 |
 | `actor.operation` 的 `reason` | `status=rejected`（`severity=warning`）时为领域错误码，如 `workspace.operation_denied`，错误带原因时 `data.error_reason` 为它；`status=failed`（`severity=error`）时为 `actor_operation_failed`，`data.error_class` 为异常类名，异常原样抛给提交方 |
 | `agent.run.failed.reason` | CPU 失败原因码（[错误模型](./error-model.md#22-agent-run)的四类预算原因），没有时为 `agent_run_failed`；帧执行失败或 run 抛出异常时 `data.error_class` 为异常类名 |

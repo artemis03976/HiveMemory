@@ -1,9 +1,9 @@
 """SubsystemProtocol 协议检查测试"""
 
-from unittest.mock import MagicMock
-
 import pytest
 
+from hivememory.components.bus.global_bus import GlobalSystemBus
+from hivememory.config.patchouli import PatchouliConfig
 from hivememory.core.contracts.events import (
     SystemEvent,
     SystemEventType,
@@ -37,9 +37,7 @@ class TestSubsystemProtocol:
         assert isinstance(sub, SubsystemProtocol)
 
     def test_patchouli_system_passes_isinstance(self):
-        sub = PatchouliSystem.__new__(PatchouliSystem)
-        sub.runtime = MagicMock()
-        sub.runtime.is_models_ready.return_value = True
+        sub = PatchouliSystem(config=PatchouliConfig(), global_bus=GlobalSystemBus())
         assert isinstance(sub, SubsystemProtocol)
 
     def test_invalid_subsystem_fails_isinstance(self):

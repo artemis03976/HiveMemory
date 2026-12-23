@@ -1,10 +1,12 @@
-"""组合根的装配：进程默认语言，共享 LLM 服务与各组件独立的请求参数，以及插件代为安装的开关。"""
+"""组合根的装配：进程默认语言，共享 LLM 服务与 Gateway 的请求参数，以及插件代为安装的开关。"""
 
 from types import SimpleNamespace
 
 import pytest
 
 from hivememory.config.app import HiveMemoryConfig
+from hivememory.config.patchouli import PatchouliConfig, QdrantConfig
+from hivememory.core.errors import ModelNotFoundError
 from hivememory.core.models.model_definition import ModelSelection
 from hivememory.i18n import get_language, set_language
 from hivememory.system.assembler import SystemAssembler
@@ -19,8 +21,8 @@ def test_assemble_sets_process_language_from_runtime_config():
     assert get_language() == "en"
 
 
-def test_gateway_and_librarian_get_request_params_from_their_own_config():
-    """两个组件的生成参数分别来自 ``gateway.llm`` 与 ``patchouli.llm``，覆盖模型默认值。"""
+def test_gateway_gets_request_params_from_its_own_config():
+    """Gateway 的生成参数来自 ``gateway.llm``，覆盖模型默认值，不受 ``patchouli.llm`` 影响。"""
     config = HiveMemoryConfig(runtime_events={"enabled": False})
     config.gateway.llm = ModelSelection(model_id="deepseek-chat", temperature=0.0, max_tokens=512)
     config.patchouli.llm = ModelSelection(
@@ -31,9 +33,16 @@ def test_gateway_and_librarian_get_request_params_from_their_own_config():
     llm = assembler._build_llm(assembler._build_registries())
 
     assert llm.gateway_params is not None
-    assert llm.librarian_params is not None
     assert (llm.gateway_params.temperature, llm.gateway_params.max_tokens) == (0.0, 512)
-    assert (llm.librarian_params.temperature, llm.librarian_params.max_tokens) == (0.3, 8192)
+
+
+def test_unknown_gateway_model_fails_the_assembly():
+    """Gateway 在装配时就要用到模型，清单外的模型名直接报错，不当成没有配置模型。"""
+    config = HiveMemoryConfig(runtime_events={"enabled": False})
+    config.gateway.llm = ModelSelection(model_id="not-in-the-registry")
+
+    with pytest.raises(ModelNotFoundError, match="not-in-the-registry"):
+        SystemAssembler(config).assemble()
 
 
 def test_registry_credentials_reach_request_params_without_changing_the_config(monkeypatch):
@@ -53,8 +62,8 @@ def test_registry_credentials_reach_request_params_without_changing_the_config(m
     assert config.gateway.llm == ModelSelection(model_id="deepseek-chat", max_tokens=512)
 
 
-def test_component_without_model_gets_no_request_params():
-    """llm 配置为 None 的组件不取得请求参数，由组件按无 LLM 降级而不是装配失败。"""
+def test_gateway_without_model_gets_no_request_params():
+    """``gateway.llm`` 为 None 时不取得请求参数，由 Gateway 按无 LLM 降级而不是装配失败。"""
     config = HiveMemoryConfig(runtime_events={"enabled": False})
     config.gateway.llm = None
     assembler = SystemAssembler(config)
@@ -62,7 +71,28 @@ def test_component_without_model_gets_no_request_params():
     llm = assembler._build_llm(assembler._build_registries())
 
     assert llm.gateway_params is None
-    assert llm.librarian_params is not None
+
+
+@pytest.mark.asyncio
+async def test_host_starts_without_resolving_the_patchouli_configuration():
+    """配置里写着清单外的模型和连不上的存储，也不影响完整宿主启停：没有能力读取它们。"""
+    config = HiveMemoryConfig(
+        runtime_events={"enabled": False},
+        patchouli=PatchouliConfig(
+            llm=ModelSelection(model_id="not-in-the-registry"),
+            storage=QdrantConfig(host="storage.invalid", port=1),
+        ),
+    )
+    system = SystemAssembler(config).assemble()
+
+    await system.start()
+    try:
+        health = await system.health()
+    finally:
+        await system.stop()
+
+    assert health["status"] == "ok"
+    assert health["subsystems"]["patchouli"] == {"status": "empty"}
 
 
 @pytest.mark.parametrize("enabled", [True, False])

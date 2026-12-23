@@ -44,12 +44,18 @@ def init_system(config: HiveMemoryConfig | None = None) -> HiveMemorySystem:
 
 
 async def shutdown_system() -> None:
-    """lifespan shutdown 时调用"""
+    """停止系统并解除单例引用；停止出错或被取消时同样解除。
+
+    停止期间仍能取得系统：在途请求由已关闭的认证网关与各组件拒绝。
+    """
     global _system
-    if _system:
+    if _system is None:
+        return
+    try:
         await _system.stop()
         logger.info("HiveMemorySystem closed")
-    _system = None
+    finally:
+        _system = None
 
 
 def get_system() -> HiveMemorySystem:
@@ -396,27 +402,21 @@ def init_websocket_log_broadcasting(
     return _ws_manager
 
 
-async def shutdown_websocket_log_broadcasting(
-    manager: WebSocketConnectionManager | None,
-) -> None:
+async def shutdown_websocket_log_broadcasting() -> None:
+    """关闭日志广播：移除 root logger 上的处理器、解除引用，再断开所有客户端；没有启用时不做任何事。
+
+    以本模块持有的引用为准，初始化到一半失败时同样能收尾。
     """
-    关闭 WebSocket 日志广播系统
-
-    清理所有客户端连接并从 root logger 移除 handler
-
-    Args:
-        manager: WebSocketConnectionManager 实例
-    """
-    if manager:
-        # 断开所有客户端
-        await manager.disconnect_all()
-
-        # 从 root logger 移除 handler
-        root_logger = logging.getLogger()
-        for handler in root_logger.handlers[:]:
-            if isinstance(handler, WebSocketLogHandler):
-                root_logger.removeHandler(handler)
-                logger.info("WebSocket log handler removed")
+    global _ws_manager
+    if _ws_manager is None:
+        return
+    manager, _ws_manager = _ws_manager, None
+    root_logger = logging.getLogger()
+    for handler in root_logger.handlers[:]:
+        if isinstance(handler, WebSocketLogHandler):
+            root_logger.removeHandler(handler)
+            logger.info("WebSocket log handler removed")
+    await manager.disconnect_all()
 
 
 def get_ws_manager() -> WebSocketConnectionManager:

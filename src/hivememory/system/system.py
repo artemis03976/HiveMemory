@@ -1,5 +1,10 @@
 from __future__ import annotations
 
+import asyncio
+import inspect
+import logging
+from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 from time import monotonic
 from typing import TYPE_CHECKING, Any
@@ -37,6 +42,21 @@ if TYPE_CHECKING:
     from hivememory.workspace.capability.root.topic import RootTopicService
     from hivememory.workspace.process.service import TaskProcessService
     from hivememory.workspace.read_view import WorkspaceReadView
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class _StopStep:
+    """停止流程的一步。
+
+    ``guards_rest`` 的步骤没有完成时，仍在进行的工作可能还要用到后面各步的资源，
+    停止流程到此为止。
+    """
+
+    name: str
+    run: Callable[[], Any]
+    guards_rest: bool = False
 
 
 class HiveMemorySystem:
@@ -101,7 +121,18 @@ class HiveMemorySystem:
         self._principal_registry = principal_registry
 
         self._started = False
-        self._scheduler_stopped = False
+        # 开始停止之后不能再启动，重启必须重新装配。
+        self._closed = False
+        # 宿主仍须执行的停止步骤：装配时取得的资源从一开始就在其中，子系统与调度器在
+        # 进入启动之前加入，步骤完成后移除。
+        self._pending_stops = {
+            "access_gateway.close",
+            "import_bus.shutdown",
+            "process_service.shutdown",
+            "sessions.close_and_clear",
+            "workspace_read_view.close",
+            "workspace_asset_store.close_and_clear",
+        }
 
     @classmethod
     def build(
@@ -116,9 +147,13 @@ class HiveMemorySystem:
     # ========== 生命周期 ==========
 
     async def start(self) -> None:
-        if self._workspace_asset_store.is_closed:
-            # stop 后的 Store 不提供 reopen；重启必须重新装配新的 System。
-            raise RuntimeError("HiveMemorySystem 已停止，不能重新启动已关闭的 AssetStore")
+        """依次启动 Gateway、Patchouli、Alice 与调度器，全部完成后发布就绪。
+
+        途中失败或被取消时，传出原来的异常或取消之前，先按停止顺序收尾：停下已进入启动
+        的组件，包括失败的那一个，再释放装配时取得的资源；调用方不需要再停止一次。
+        """
+        if self._closed:
+            raise RuntimeError("HiveMemorySystem 已经停止，重启必须重新装配")
         start_time = monotonic()
         completed_steps: list[str] = []
         if self._started:
@@ -159,17 +194,20 @@ class HiveMemorySystem:
             },
         )
         try:
+            # 进入一步之前先承担它的停止责任：启动到一半失败的组件也可能已经取得资源。
+            self._pending_stops.add("gateway.stop")
             await self._gateway.start()
             completed_steps.append("gateway.start")
+            self._pending_stops.add("patchouli.stop")
             await self._patchouli.start()
             completed_steps.append("patchouli.start")
+            self._pending_stops.add("alice.stop")
             await self._alice.start()
             completed_steps.append("alice.start")
+            self._pending_stops.add("scheduler.stop")
             self._scheduler.start()
             completed_steps.append("scheduler.start")
-            self._started = True
-            self._scheduler_stopped = False
-        except Exception as exc:
+        except (Exception, asyncio.CancelledError) as exc:
             self._emit_lifecycle_event(
                 RuntimeEventType.SYSTEM_START_FAILED,
                 status="failed",
@@ -180,15 +218,15 @@ class HiveMemorySystem:
                     "already_started": False,
                     "steps": steps,
                     "completed_steps": completed_steps,
-                    "failed_step": self._first_unfinished_step(
-                        steps,
-                        completed_steps,
-                    ),
+                    "failed_step": steps[len(completed_steps)],
                     "error_class": type(exc).__name__,
                 },
             )
+            # 收尾中的错误只进日志，不替换启动失败的原因。
+            await self._run_stop_steps(self._outstanding_stop_steps())
             raise
 
+        self._started = True
         self._emit_lifecycle_event(
             RuntimeEventType.SYSTEM_READY,
             status="ready",
@@ -201,125 +239,120 @@ class HiveMemorySystem:
         )
 
     async def stop(self) -> None:
+        """停止系统；从未启动时归还装配取得的资源。
+
+        一步失败后继续其余可以安全完成的步骤，最后抛出第一个错误。在途工作没有结束或
+        Patchouli 没有停下时到此为止，保留其后的资源。再次调用只执行还没有完成的步骤。
+        """
         start_time = monotonic()
         was_started = self._started
-        completed_steps: list[str] = []
-        steps = [
-            "access_gateway.close",
-            "scheduler.stop",
-            "import_bus.shutdown",
-            "process_service.shutdown",
-            "sessions.close_and_clear",
-            "alice.stop",
-            "patchouli.stop",
-            "gateway.stop",
-            "workspace_read_view.close",
-            "workspace_asset_store.close_and_clear",
-        ]
+        stop_steps = self._outstanding_stop_steps()
+        steps = [step.name for step in stop_steps]
         self._emit_lifecycle_event(
             RuntimeEventType.SYSTEM_SHUTTING_DOWN,
             status="shutting_down",
             data={
                 "already_stopped": not was_started,
                 "steps": steps,
-                "completed_steps": completed_steps,
+                "completed_steps": [],
             },
         )
 
-        import_bus_shutdown: Any = None
-        scheduler_stopped = self._scheduler_stopped
-        try:
+        completed, failures = await self._run_stop_steps(stop_steps)
+
+        duration_ms = (monotonic() - start_time) * 1000
+        summary = {
+            "already_stopped": not was_started,
+            "steps": steps,
+            "completed_steps": list(completed),
+            "scheduler_stopped": "scheduler.stop" in completed,
+            "import_bus_shutdown": completed.get("import_bus.shutdown"),
+        }
+        if not failures:
+            self._emit_lifecycle_event(
+                RuntimeEventType.SYSTEM_STOPPED,
+                status="stopped",
+                duration_ms=duration_ms,
+                data=summary,
+            )
+            return
+
+        failed_step, error = failures[0]
+        self._emit_lifecycle_event(
+            RuntimeEventType.SYSTEM_STOP_FAILED,
+            status="failed",
+            severity="error",
+            reason="stop_step_failed",
+            duration_ms=duration_ms,
+            data={
+                **summary,
+                "failed_step": failed_step,
+                "error_class": type(error).__name__,
+            },
+        )
+        # 调用方取消停止时，取消优先于更早的步骤错误传出，不能被当作普通失败吞掉。
+        raise next(
+            (failure for _, failure in failures if isinstance(failure, asyncio.CancelledError)),
+            error,
+        )
+
+    def _outstanding_stop_steps(self) -> list[_StopStep]:
+        """按依赖顺序列出还没有完成的停止步骤，没有进入启动的组件不在其中。"""
+        ordered = [
             # 先关闭统一认证网关、拒绝新认证：新的请求与导入不再取得工作 actor，
             # 已有进程照常收尾；在途请求由随后各组件的关闭拒绝。
-            self._access_gateway.close()
-            completed_steps.append("access_gateway.close")
-            await self._stop_scheduler()
-            scheduler_stopped = self._scheduler_stopped
-            completed_steps.append("scheduler.stop")
+            _StopStep("access_gateway.close", self._access_gateway.close),
+            _StopStep("scheduler.stop", self._scheduler.stop),
             # 认证网关已关闭，新的导入请求以 503 拒绝；这里只等待在途导入，
             # 已接纳的交互由 Patchouli 停止时排空提交队列。
-            import_bus_shutdown = await self._import_bus_service.shutdown()
-            completed_steps.append("import_bus.shutdown")
-            await self._process_service.shutdown()
-            completed_steps.append("process_service.shutdown")
-            self._sessions.close_and_clear()
-            completed_steps.append("sessions.close_and_clear")
-            if not was_started:
-                self._workspace_read_view.close()
-                completed_steps.append("workspace_read_view.close")
-                self._workspace_asset_store.close_and_clear()
-                completed_steps.append("workspace_asset_store.close_and_clear")
-                self._emit_lifecycle_event(
-                    RuntimeEventType.SYSTEM_STOPPED,
-                    status="stopped",
-                    duration_ms=(monotonic() - start_time) * 1000,
-                    data={
-                        "already_stopped": True,
-                        "steps": steps,
-                        "completed_steps": completed_steps,
-                        "scheduler_stopped": scheduler_stopped,
-                        "import_bus_shutdown": import_bus_shutdown,
-                    },
-                )
-                return
+            _StopStep("import_bus.shutdown", self._import_bus_service.shutdown, guards_rest=True),
+            _StopStep("process_service.shutdown", self._process_service.shutdown, guards_rest=True),
+            _StopStep("sessions.close_and_clear", self._sessions.close_and_clear),
+            _StopStep("alice.stop", self._alice.stop),
+            # Patchouli 停下之前仍可能结算写入意图、读取附件。
+            _StopStep("patchouli.stop", self._patchouli.stop, guards_rest=True),
+            _StopStep("gateway.stop", self._gateway.stop),
+            # 读取视图在 Patchouli 停止期间仍接收结算与失效，随后退订、保存登记并清理派生
+            # 缓存（不触碰 canonical）；附件工作集在全部消费者之后清理。
+            _StopStep("workspace_read_view.close", self._workspace_read_view.close),
+            _StopStep(
+                "workspace_asset_store.close_and_clear",
+                self._workspace_asset_store.close_and_clear,
+            ),
+        ]
+        return [step for step in ordered if step.name in self._pending_stops]
 
-            await self._alice.stop()
-            completed_steps.append("alice.stop")
-            await self._patchouli.stop()
-            completed_steps.append("patchouli.stop")
-            await self._gateway.stop()
-            completed_steps.append("gateway.stop")
-            # 最终清理必须晚于 Patchouli Topic settlement/generation drain 与剩余消费者；
-            # Alice 已卸载运行入口；workspace 继续保持
-            # 结算/失效订阅直到 Patchouli drain 完成，随后停止新读、取消订阅
-            # 并清理派生缓存（不触碰 canonical），最后收尾 AssetStore。
-            self._workspace_read_view.close()
-            completed_steps.append("workspace_read_view.close")
-            self._workspace_asset_store.close_and_clear()
-            completed_steps.append("workspace_asset_store.close_and_clear")
-            self._started = False
-        except Exception as exc:
-            self._emit_lifecycle_event(
-                RuntimeEventType.SYSTEM_STOP_FAILED,
-                status="failed",
-                severity="error",
-                reason="stop_step_failed",
-                duration_ms=(monotonic() - start_time) * 1000,
-                data={
-                    "already_stopped": not was_started,
-                    "steps": steps,
-                    "completed_steps": completed_steps,
-                    "failed_step": self._first_unfinished_step(
-                        steps,
-                        completed_steps,
-                    ),
-                    "scheduler_stopped": scheduler_stopped,
-                    "import_bus_shutdown": import_bus_shutdown,
-                    "error_class": type(exc).__name__,
-                },
+    async def _run_stop_steps(
+        self, steps: list[_StopStep]
+    ) -> tuple[dict[str, Any], list[tuple[str, BaseException]]]:
+        """执行停止步骤，返回完成的步骤及其结果，与失败的步骤及其错误。
+
+        启动中断的收尾与正常停止共用。步骤中的取消与其他错误一样记为这一步失败，向外传出
+        哪一个错误由调用处决定。
+        """
+        self._closed = True
+        self._started = False
+        completed: dict[str, Any] = {}
+        failures: list[tuple[str, BaseException]] = []
+        for step in steps:
+            try:
+                result = step.run()
+                if inspect.isawaitable(result):
+                    result = await result
+            except (Exception, asyncio.CancelledError) as error:
+                logger.error("系统停止步骤失败: step=%s", step.name, exc_info=True)
+                failures.append((step.name, error))
+                if step.guards_rest:
+                    break
+                continue
+            completed[step.name] = result
+            self._pending_stops.discard(step.name)
+        if failures:
+            logger.error(
+                "系统停止后仍有未完成的清理: steps=%s",
+                [step.name for step in steps if step.name not in completed],
             )
-            raise
-
-        self._scheduler_stopped = False
-        self._emit_lifecycle_event(
-            RuntimeEventType.SYSTEM_STOPPED,
-            status="stopped",
-            duration_ms=(monotonic() - start_time) * 1000,
-            data={
-                "already_stopped": False,
-                "steps": steps,
-                "completed_steps": completed_steps,
-                "scheduler_stopped": scheduler_stopped,
-                "import_bus_shutdown": import_bus_shutdown,
-            },
-        )
-
-    async def _stop_scheduler(self) -> None:
-        scheduler_running = getattr(self._scheduler, "is_running", False)
-        if self._scheduler_stopped or (not self._started and not scheduler_running):
-            return
-        await self._scheduler.stop()
-        self._scheduler_stopped = True
+        return completed, failures
 
     def _emit_lifecycle_event(
         self,
@@ -339,17 +372,6 @@ class HiveMemorySystem:
         self._lifecycle_events.emit(
             event_type, status=status, severity=severity, reason=reason, data=payload
         )
-
-    @staticmethod
-    def _first_unfinished_step(
-        steps: list[str],
-        completed_steps: list[str],
-    ) -> str | None:
-        completed = set(completed_steps)
-        for step in steps:
-            if step not in completed:
-                return step
-        return None
 
     async def health(self) -> dict[str, Any]:
         subsystem_health = {

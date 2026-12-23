@@ -5,6 +5,7 @@ owner: patchouli
 scope: memory-and-knowledge-subsystem
 code_paths:
   - src/hivememory/patchouli/
+  - src/hivememory/memory_library/
   - src/hivememory/engines/perception/
   - src/hivememory/engines/generation/
   - src/hivememory/engines/retrieval/
@@ -22,7 +23,7 @@ related_contracts:
   - docs/architecture/boundaries.md
 related_docs:
   - docs/workspace/README.md
-last_reviewed: 2026-12-11
+last_reviewed: 2026-12-23
 ---
 
 # Patchouli
@@ -34,6 +35,54 @@ Patchouli 在公共边界接收授权点组装的 `IdentityScope`，随即拆为
 Patchouli 不拥有 `WorkspaceAssetStore`；它只在成功 Interaction 后接收 `TopicAssetBinding` 这类真实使用事实，并在需要时把不透明的 asset ref 作为领域输入继续交接。Workspace 身份、资源复合键和 AssetStore 生命周期见[Workspace](../workspace/README.md)，Store 的归属接口见 [WorkspaceAsset](../workspace/assets.md#3-身份与归属)，本文只描述 Patchouli 自己的领域责任。
 
 项目借用“帕秋莉大图书馆”的形象，不是为了把所有记忆逻辑集中进一个万能馆长，而是为了强调知识所有权必须稳定。检索使魔可以找书，感知层可以整理尚未成册的交互，生成链可以提出新书或修订稿，生命周期能力可以决定何时让记忆休眠；但所有会改变长期记忆事实的路径，最终都必须回到 Patchouli 自己的存储、任务和版本边界内完成。
+
+## 当前实现：空装配
+
+**Patchouli 正在从零重建，目前没有装配任何记忆能力。** 检索与写入记忆、确定话题、提交交互、读写 Profile 都还没有实现。已经有的是它的外壳：一个可以启动、查看健康状态、停止的子系统，以及一座没有存储的书库。
+
+本节之后的内容，以及本目录的其他文档，描述的是拆除之前的实现。它们保留下来供重建时核对行为与取舍，其中的代码入口与配置项大多已经不存在，不能当作当前实现。
+
+### 独立运行与接入宿主是同一个入口
+
+Patchouli 应当离开 HiveMemory 的其余部分也能运行：实验和测试只想观察它的某一项能力时，不必先启动 Gateway、Alice 和 Workspace。所以两种用法都构造同一个 `PatchouliSystem`，它只要两样东西：自己的配置段，以及一条借用的全局总线。
+
+```python
+from hivememory.components.bus.global_bus import GlobalSystemBus
+from hivememory.config.patchouli import PatchouliConfig
+from hivememory.patchouli.system import PatchouliSystem
+
+
+async def inspect_patchouli() -> None:
+    bus = GlobalSystemBus()
+    patchouli = PatchouliSystem(config=PatchouliConfig(), global_bus=bus)
+    await patchouli.start()
+    try:
+        print(await patchouli.health())  # {'status': 'empty'}
+    finally:
+        await patchouli.stop()
+```
+
+这段代码不创建目录或文件，不下载模型，也不需要 Qdrant。在完整的宿主里，组合根传入同样的两项，启停交给 `HiveMemorySystem`（[System 组合根](../system/composition.md)）。
+
+其他子系统只导入公开契约 `patchouli/contracts`。导入契约不会连带加载 Patchouli 的实现，包的 `__init__` 因此不导入门面。
+
+### 三个部分各做什么
+
+| 部分 | 职责 |
+|:---|:---|
+| 门面 `PatchouliSystem` | 决定启停的先后，处理启动中断，报告健康状态 |
+| 内部装配 `PatchouliRuntime` | 构造并持有局部总线与书库；局部总线目前没有处理者 |
+| 书库 `MemoryLibrary` | 统一管理存储的开闭；目前没有存储，开馆与闭馆不接触目录、文件或外部服务（[MemoryLibrary](./memory-library.md)） |
+
+启动时开馆，停止时闭馆，运行中重复启动没有效果。开馆途中失败或被取消，门面先闭馆，再传出原来的错误或取消；没有启动过或已经停止时，再停止一次也是安全的。总线是借来的，启停都不影响总线上其他使用方的路由。
+
+### 没有能力时，请求会怎样
+
+空的 Patchouli 不在全局总线上挂载任何路由。请求任何一条 `patchouli.public.*` 路由，都以路由未注册失败，包括模型的预热、预取与就绪查询。不为缺少的能力返回空列表、默认值或“已就绪”，是因为调用方分不清那是查过之后没有结果，还是根本没有人查。
+
+健康状态的 `empty` 只表达没有装配能力，不报告模型状态。配置里的 `patchouli.llm` 与 `patchouli.storage` 照常校验字段，但没有读取方，填写它们不会启用任何能力。
+
+代码入口：[`system.py`](../../src/hivememory/patchouli/system.py)、[`runtime.py`](../../src/hivememory/patchouli/runtime.py)、[`library.py`](../../src/hivememory/memory_library/library.py)；测试：[`test_system.py`](../../tests/unit/patchouli/test_system.py)，导入契约不加载实现由[包分层测试](../../tests/unit/architecture/test_package_layers.py)守护。
 
 ## 1. 设计定位
 

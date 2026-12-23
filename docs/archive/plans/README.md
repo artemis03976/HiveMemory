@@ -3,7 +3,7 @@ title: Archived Plans
 status: current
 owner: project
 scope: completed-or-superseded-plans
-last_reviewed: 2026-12-12
+last_reviewed: 2026-12-23
 ---
 
 # Archived Plans
@@ -14,6 +14,7 @@ last_reviewed: 2026-12-12
 
 ## v0.8.2 之后（版本未定）
 
+- Patchouli 的独立装配与基础生命周期：空 Patchouli 经同一个入口独立运行与接入宿主，宿主与 Server 在装配、启停中断时释放资源、保全写入意图：2026-12-23，PR #302；计划与实施在同一个 PR 中，计划正文在该 PR 的提交 `61adb3fd`；[Patchouli](../../patchouli/README.md#当前实现空装配)、[System 组合根](../../system/composition.md#2-启动顺序)
 - 记忆核心：中期库的形状、索引与维护（拆分），2026-12-12。存储见 PR #280，候选设计分入[读取链路](../../ideas/memory-read-side.md)、写入链路和[记忆的维护与演化](../../ideas/memory-maintenance.md)。删除前最后一版 `827ff6d4`，主线拆分前版本 `341c9269`。
 - 记忆核心：SQLite 记录系统底座与派生热索引：SQLite 成为中期记忆的唯一记录系统，Qdrant 退为按当前状态对账、可随时重建的派生索引，归档与复活改为状态切换，合并单事务提交，显式删除留下记录：2026-12-11，PR #280；计划与实施在同一个 PR 中，计划正文在该 PR 的提交 `e2da62ba`；[MemoryLibrary 与存储层](../../patchouli/memory-library.md#12-中期记录系统与派生索引)、[记忆生命周期](../../patchouli/lifecycle.md#5-archive-与-revive)
 - 记忆生成：共享的原则提示词与提示词小评测集：五种生成模式共享一份原则提示词，写入三条“不要写”；几组代码各跑几次、成本低的提示词对照评测：2026-12-10，PR #278；计划与实施在同一个 PR 中，计划正文在该 PR 的提交 `c6b0dd73`；[记忆生成](../../patchouli/generation.md#3-三种生成模式)、[提示词小评测集](../../help/prompt-evaluation.md)
