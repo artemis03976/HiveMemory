@@ -11,16 +11,18 @@ from hivememory.core.contracts.route import route
 from hivememory.core.models import IdentityScope, MemoryAtom, WorkspaceIdentity
 from hivememory.core.protocol.gateway import GatewayIngressMode, GatewayProcessResult
 from hivememory.gateway.contracts import GatewayPublicRoutes
-from hivememory.patchouli.contracts import (
-    PatchouliLocalRoutes,
-    PatchouliRoutes,
-    TopicDeleteResult,
-)
+from hivememory.patchouli.contracts import PatchouliRoutes
 
 
 @route("typecheck.prepare")
 async def prepare_route(*, selected_attachments: list[str]) -> int:
     """复现附件关键字重命名后调用方与提供方漂移的接缝。"""
+    raise NotImplementedError
+
+
+@route("typecheck.delete")
+async def delete_route(belong_to: WorkspaceIdentity, resource_id: str) -> bool:
+    """复现按位置传入资源归属的接缝：操作 scope 不能代替 Workspace 归属。"""
     raise NotImplementedError
 
 
@@ -58,11 +60,8 @@ async def check_routes(
     await bus.request(prepare_route, [])  # type: ignore[call-arg]
 
     # 身份整体不能冒充资源归属，按位置传参同样需要静态约束。
-    assert_type(
-        await bus.request(PatchouliLocalRoutes.TOPIC_DELETE, workspace, "topic"),
-        TopicDeleteResult,
-    )
-    await bus.request(PatchouliLocalRoutes.TOPIC_DELETE, scope, "topic")  # type: ignore[arg-type]
+    assert_type(await bus.request(delete_route, workspace, "topic"), bool)
+    await bus.request(delete_route, scope, "topic")  # type: ignore[arg-type]
 
     # 普通字符串只保留运行时兼容性，不能进入生产代码的静态 API。
     bus.register("typecheck.prepare", prepare_handler)  # type: ignore[arg-type]
