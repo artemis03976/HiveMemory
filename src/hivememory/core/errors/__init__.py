@@ -28,7 +28,6 @@ from .resources import (
     ResourceNotVisibleError,
     ResourceUnavailableError,
     StaleAssetResultError,
-    TopicConflictError,
 )
 from .storage import StorageOfflineError, StorageReadError, StorageWriteError
 
@@ -58,7 +57,6 @@ __all__ = [
     "MemoryAliasConflictError",
     "MemoryMergeAbortedError",
     "MemoryUpdateBaseChangedError",
-    "TopicConflictError",
     "ModelNotFoundError",
     "ModelProviderError",
     "ModelContextWindowExceededError",

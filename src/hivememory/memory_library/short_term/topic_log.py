@@ -22,7 +22,6 @@ from pydantic import (
 )
 
 from hivememory.core.models import (
-    UNNAMED_TOPIC_TITLE,
     LogicalBlock,
     TopicAssetBinding,
     TopicData,
@@ -32,6 +31,9 @@ from hivememory.core.models import (
     WorkspaceIdentity,
 )
 from hivememory.engines.perception.models import TriggerReason
+
+# 话题建立时的标题：话题被命名之前都叫这个名字。
+UNNAMED_TOPIC_TITLE = "新建话题"
 
 
 class TopicCreatedRecord(BaseModel):

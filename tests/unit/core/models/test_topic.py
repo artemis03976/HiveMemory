@@ -9,15 +9,13 @@
 - 判空看是否接收过交互：全部折叠之后仍不为空；
 - 快照带进展记录还没有覆盖到的交互中最近至多 3 轮的节选，取自交互记录（被折叠的轮次也算），
   用户消息与回复各截到固定长度，回复从最后一条助手正文开始往前取；
-- 话题句柄的格式化与解析互逆，不合语法的句柄解析不出话题；
-- 时间线上的话题建立时标题为“新建话题”，摘要是初始请求合并空白后的节选，没有请求时为空。
+- 话题句柄的格式化与解析互逆，不合语法的句柄解析不出话题。
 """
 
 import pytest
 from pydantic import ValidationError
 
 from hivememory.core.models import (
-    Topic,
     TopicData,
     TopicFold,
     TopicProgressEntry,
@@ -27,8 +25,6 @@ from hivememory.core.models import (
     parse_topic_handle,
     topic_fold_summary,
 )
-from hivememory.core.models.topic import TURN_EXCERPT_MAX_CHARS
-from hivememory.i18n import get_truncation_marker
 from tests.helpers.sessions import make_logical_block
 from tests.helpers.workspace import make_identity_scope
 
@@ -219,36 +215,3 @@ class TestTopicHandle:
         """没有话题 id、条目序号不是正整数、带空白、不是话题句柄，或是当前话题的句柄（不论带不带
         条目序号）时解析不出话题。"""
         assert parse_topic_handle(handle) is None
-
-
-class TestTopicCreate:
-    def test_initial_summary_is_the_request_on_one_line_cut_to_the_excerpt_length(self):
-        """建立时标题为“新建话题”；摘要把初始请求的空白合并为一行，超长时从开头截并带截断提示。"""
-        workspace = make_identity_scope(user_id="u1").workspace_identity
-
-        topic = Topic.create(
-            "t1",
-            workspace,
-            created_at=5.0,
-            initial_request="帮我比较\n两套   部署方案" + "长" * TURN_EXCERPT_MAX_CHARS,
-        )
-
-        assert (topic.topic_id, topic.workspace_identity, topic.created_at) == (
-            "t1",
-            workspace,
-            5.0,
-        )
-        assert topic.topic_title == "新建话题"
-        assert topic.topic_summary.startswith("帮我比较 两套 部署方案长")
-        assert topic.topic_summary.endswith(get_truncation_marker())
-        assert len(topic.topic_summary) == TURN_EXCERPT_MAX_CHARS + len(get_truncation_marker())
-
-    def test_topic_without_request_has_an_empty_summary(self):
-        topic = Topic.create(
-            "t1",
-            make_identity_scope(user_id="u1").workspace_identity,
-            created_at=5.0,
-            initial_request="",
-        )
-
-        assert (topic.topic_title, topic.topic_summary) == ("新建话题", "")

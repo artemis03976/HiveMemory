@@ -10,7 +10,6 @@ from uuid import uuid4
 from pydantic import BaseModel, ConfigDict, Field, field_serializer, model_validator
 
 from hivememory.core.models.interaction import (
-    Interaction,
     TurnRecord,
     final_assistant_message,
     truncate_text,
@@ -19,9 +18,6 @@ from hivememory.core.models.interaction import (
 )
 from hivememory.core.models.workspace import WorkspaceIdentity
 from hivememory.core.models.workspace_asset import TopicAssetBinding
-
-# 话题建立时的标题：正式命名之前都叫这个名字。
-UNNAMED_TOPIC_TITLE = "新建话题"
 
 
 class TopicLastTurn(BaseModel):
@@ -69,60 +65,6 @@ class TopicTurnExcerpt(BaseModel):
 def topic_excerpt(text: str) -> str:
     """话题池节选的长度：超过 ``TURN_EXCERPT_MAX_CHARS`` 时从开头截，结尾写上截断提示。"""
     return truncate_text(text, TURN_EXCERPT_MAX_CHARS)
-
-
-class Topic(BaseModel):
-    """话题时间线中的话题：身份、Workspace 归属、建立时间，以及可以更新的标题与摘要。
-
-    话题不持有交互集合、驻留状态或记忆加工进度；轮数与最近一次接收时间由时间线的末轮取得。
-    建立成功即是合法的话题，没有收到过交互的空话题也一样。
-    """
-
-    topic_id: str = Field(min_length=1)
-    workspace_identity: WorkspaceIdentity
-    created_at: float = Field(description="建立话题的 Unix 时间戳（秒）")
-    topic_title: str
-    topic_summary: str
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    @classmethod
-    def create(
-        cls,
-        topic_id: str,
-        workspace_identity: WorkspaceIdentity,
-        *,
-        created_at: float,
-        initial_request: str,
-    ) -> Topic:
-        """以初始元信息建立话题。
-
-        标题是“新建话题”，摘要是发起讨论的用户原始请求合并空白后截到话题池节选的长度，没有请求
-        时为空。这段文字让读者在首轮交回之前也能辨认话题，它不占交互位置，也不代替首轮原文。
-        """
-        return cls(
-            topic_id=topic_id,
-            workspace_identity=workspace_identity,
-            created_at=created_at,
-            topic_title=UNNAMED_TOPIC_TITLE,
-            topic_summary=topic_excerpt(" ".join(initial_request.split())),
-        )
-
-
-class TopicInteraction(BaseModel):
-    """时间线上的一轮：话题收下的交互，以及时间线在首次追加时为它确定的三项信息。
-
-    ``topic_id`` 是实际收下这一轮的唯一话题；``position`` 是它在该话题内的位置，从 1 起按成功
-    追加的顺序确定，各话题分别计数；``received_at`` 是首次收下的时间，重交不刷新，来源时间也
-    不改变位置。三项都不属于交互本身。
-    """
-
-    topic_id: str = Field(min_length=1)
-    position: int = Field(ge=1)
-    received_at: float = Field(description="首次收下这一轮的 Unix 时间戳（秒）")
-    interaction: Interaction
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
 
 
 class TopicSnapshot(BaseModel):
@@ -420,12 +362,9 @@ def parse_topic_handle(handle: str) -> tuple[str, int | None] | None:
 __all__ = [
     "CURRENT_TOPIC_HANDLE",
     "TOPIC_HANDLE_PREFIX",
-    "UNNAMED_TOPIC_TITLE",
     "LogicalBlock",
-    "Topic",
     "TopicData",
     "TopicFold",
-    "TopicInteraction",
     "TopicLastTurn",
     "TopicProgressEntry",
     "TopicSnapshot",

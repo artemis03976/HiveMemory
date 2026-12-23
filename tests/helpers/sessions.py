@@ -6,7 +6,6 @@ from typing import Any
 
 from hivememory.core.models import (
     ActorIdentity,
-    Interaction,
     LogicalBlock,
     TopicData,
     TopicProgressEntry,
@@ -36,17 +35,6 @@ def make_interaction_payload(
     """用真实交互模型构建一份载荷；没有给出事件时由问答正文写成事件。"""
     fields.setdefault("turn_events", text_turn_events(user_message, reply))
     return InteractionPayload(**fields)
-
-
-def make_interaction(
-    interaction_id: str, user_message: str = "问题", reply: str = "", **fields: Any
-) -> Interaction:
-    """一轮封口交互；没有给出事件时由问答正文写成事件，来源会话、参与者与结局取固定的缺省值。"""
-    fields.setdefault("session_id", "session-a")
-    fields.setdefault("identity", ActorIdentity(user_id="u1", agent_id="claude-code"))
-    fields.setdefault("outcome", "completed")
-    fields.setdefault("turn_events", text_turn_events(user_message, reply))
-    return Interaction(interaction_id=interaction_id, **fields)
 
 
 def make_logical_block(

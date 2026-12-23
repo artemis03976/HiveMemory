@@ -32,7 +32,6 @@ from .immutable import FrozenDict, freeze_mapping, freeze_value
 from .interaction import (
     TURN_TEXT_MAX_CHARS,
     ActorIdentity,
-    Interaction,
     StreamMessage,
     StreamMessageType,
     TurnEvent,
@@ -41,7 +40,6 @@ from .interaction import (
     truncate_text,
     turn_reply_text,
     turn_user_message,
-    validate_event_order,
     validate_turn_events,
 )
 from .memory import (
@@ -77,12 +75,9 @@ from .reference import ReferenceResolution
 from .topic import (
     CURRENT_TOPIC_HANDLE,
     TOPIC_HANDLE_PREFIX,
-    UNNAMED_TOPIC_TITLE,
     LogicalBlock,
-    Topic,
     TopicData,
     TopicFold,
-    TopicInteraction,
     TopicLastTurn,
     TopicProgressEntry,
     TopicSnapshot,
@@ -158,13 +153,8 @@ __all__ = [
     "truncate_text",
     "turn_reply_text",
     "turn_user_message",
-    "validate_event_order",
     "validate_turn_events",
     "TurnRecord",
-    "Interaction",
-    "Topic",
-    "TopicInteraction",
-    "UNNAMED_TOPIC_TITLE",
     "TopicSnapshot",
     "TopicLastTurn",
     "TopicData",

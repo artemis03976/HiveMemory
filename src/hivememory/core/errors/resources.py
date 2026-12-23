@@ -118,19 +118,6 @@ class MemoryUpdateBaseChangedError(WorkspaceDomainError):
     code = "workspace.memory.update_base_changed"
 
 
-class TopicConflictError(WorkspaceDomainError):
-    """话题或交互已经以不同的内容保存过，这次写入不改变已有的记录。
-
-    ``details["reason"]``：
-
-    - ``initial_metadata_differs``：重复建立话题时，初始请求得出的标题与摘要和建立记录不同；
-    - ``metadata_changed``：更新元信息时，调用方上次读到的标题与摘要已经不是当前值；
-    - ``interaction_differs``：同一交互标识下的内容与首次交付的不同，首次交付的记录保留。
-    """
-
-    code = "workspace.topic.conflict"
-
-
 class MemoryAliasConflictError(WorkspaceDomainError):
     """同一 Workspace 中期库内的 Memory alias 唯一性不变量被破坏。
 
@@ -164,7 +151,6 @@ __all__ = [
     "ResourceNotVisibleError",
     "ResourceUnavailableError",
     "MemoryAliasConflictError",
-    "TopicConflictError",
     "MemoryMergeAbortedError",
     "MemoryUpdateBaseChangedError",
 ]

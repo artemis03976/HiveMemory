@@ -195,7 +195,7 @@ Patchouli 向全局调度器注册三个维护任务：
 
 ## 5. 当前设计文档
 
-- [MemoryLibrary 与存储层](./memory-library.md)：短期、中期、长期和 artifact store 的所有权与状态转移，以及不由书库装配、独立保存交互原文的话题时间线；
+- [MemoryLibrary 与存储层](./memory-library.md)：短期、中期、长期和 artifact store 的所有权与状态转移；
 - [Artifacts 与来源追踪](./artifacts.md)：原始交互、外源文档、创建记录和版本快照；
 - [感知](./perception.md)：交互的结构化摄入、提交队列的幂等与切段；话题的进展、生命周期、折叠与读出见[短期记忆](../architecture/short-term-memory.md)；
 - [记忆生成](./generation.md)：三种生成模式、控制面/数据面、去重、任务和 PendingAtom settlement；
