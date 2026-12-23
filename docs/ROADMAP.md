@@ -42,11 +42,11 @@ last_reviewed: 2026-12-23
 
 **这条分支现在的状态。** Patchouli 只有公开契约和一份[空装配](./patchouli/README.md#当前实现空装配)，公开路由都没有处理者，其余子系统照常装配与启停。记忆的检索与写入、话题确定和交互提交在这里都走不通，日常实例仍从主线打包。测试、静态检查与前端构建全部通过，CI 对 `dev/` 开头的分支运行。描述 Patchouli 记忆能力的事实文档仍是拆除之前的基线，重建收尾时按最终实现更新。
 
-**重建第一阶段已经完成（2026-12-23），在零业务条件下检验了[最小架构](./ideas/patchouli-minimal-architecture.md)。** 独立程序和完整宿主通过同一个 `PatchouliSystem` 入口开闭空书库。宿主在装配或启停中断后保全写入意图并释放资源，Server 在初始化中断或停机报错时也不遗留实例与任务（[System 组合根](./system/composition.md#2-启动顺序)）。Store 的端口与开闭约定，以及公开路由与书库的启停先后，留到第一项用到它们的业务重建时确定。宿主对模型预热、就绪与预设写入的调用目前没有处理者，等拥有相应能力的部分重建时，再与调用方一起核对。
+**重建第一阶段已经完成（2026-12-23），在零业务条件下检验了[最小架构](./ideas/patchouli-minimal-architecture.md)。** 独立程序和完整宿主通过同一个 `PatchouliSystem` 入口开闭空书库。宿主在装配或启停中断后保全写入意图并释放资源，Server 在初始化中断或停机报错时也不遗留实例与任务（[System 组合根](./system/composition.md#2-启动顺序)）。宿主对模型预热、就绪与预设写入的调用目前仍没有处理者。
 
-**继续迁移原型阶段积累的设计。** [愿景](./VISION.md)、[Agent 规范](../AGENTS.md)、两份 Skill、[Plans 的规则](./plans/README.md#规则)和最小架构 Idea 已经迁入。话题与各层记忆的设计仍待按重建后的边界复核。
+**下一步是 [Agent Profile 的独立装配与管理](./plans/agent-profile-independent-assembly-and-management.md)（已成型，待实施）。** 用按次读写文件的 Profile 检验第一项业务能否独立加入和退出。先让独立实例创建图纸，重启后按别名读回，并解除 Server 启动时的预设写入。再补齐管理，经宿主验证停用的图纸仍可编辑、执行端拒绝使用。[关闭整项能力并重新装配](./plans/agent-profile-independent-assembly-and-management.md#3-配置怎样决定装配)后，已有文件保持原样，Patchouli 回到空书库。两步都不依赖话题、三级记忆或模型服务。
 
-**首项业务仍为 Candidate。** [Profile 和话题](./ideas/patchouli-minimal-architecture.md#6-怎样验证独立性与复杂度)可以检验不同的协作关系。若要先验证公开入口、使魔与存储能否独立协作，Profile 无须领域运行时就可读写。若要先验证交互归属与原文保存，为其他层提供材料，则优先考虑话题。按[计划的准入](#41-计划的准入)逐项选定。
+**继续迁移原型阶段积累的设计。** [愿景](./VISION.md)、[Agent 规范](../AGENTS.md)、两份 Skill、[Plans 的规则](./plans/README.md#规则)和最小架构 Idea 已经迁入。话题与各层记忆的设计仍待按重建后的边界复核。若 Profile 能独立增减，再优先考虑用[话题归属与原文保存](./ideas/patchouli-minimal-architecture.md#6-怎样验证独立性与复杂度)检验有运行状态的业务（Candidate）。
 
 **另有两项需要做的工作。**
 
