@@ -1,6 +1,6 @@
 ---
 title: Agent Profile 的独立装配与管理
-status: planned
+status: active
 owner: patchouli
 scope: agent-profile-independent-assembly-and-management
 code_paths:
@@ -222,3 +222,25 @@ class AgentProfileStoragePort(ABC):
 独立程序和完整宿主使用同一套生产装配完成第 1 节的场景。关闭 Profile 后恢复空装配，启用时恰好开放五条路由。两级处理者的参数标注可解析，宿主启动中断后没有残留路由。核对[包分层](../../tests/unit/architecture/test_package_layers.py)、授权边界与[宿主中断收尾](../../tests/integration/system/test_startup_interruption.py)。全程无需为 Patchouli 提供模型、Qdrant、话题或三级记忆。
 
 保留现有模型字段，[统一模型选择](../todo/agent-profile-model-selection.md)另行处理。不接入模型预热、话题、记忆生成与检索，不以真实对话、桌面端可用或 Lab 恢复为验收条件。其他能力的开关与依赖、正式发布时的默认启用策略另行确定。
+
+## 7. 实施与收尾记录
+
+从 `c0de8f79` 开始，在 `feat/agent-profile-independent-assembly-and-management` 分支上实施。
+
+### 阶段一（已实现并验证，等待 owner 验收）
+
+启用 Profile 后，独立实例与完整宿主都能经公开路由创建图纸，并按别名解析。默认关闭，此时仍是空装配。Server 启动时不再写入预设，已有的预设文件与标记保持原样。列举、修改与删除的路由尚未挂载，请求它们以路由未注册失败。
+
+实施时确定的细节：
+
+- 使魔在 `patchouli/services`，公开 API 在 `patchouli/application`，局部路由声明在 `patchouli/contracts/local_routes.py`。运行时不保留使魔的字段，它由局部总线上的处理者持有。
+- 门面用总线已有的 `list_routes()` 检查占用，用 `RouteBinding` 携带待挂载的路由，总线没有改动。每条路由先记下再注册，注册途中出错也会撤下。
+- 装配了业务的实例未运行时，健康状态为 `stopped`，运行中为 `ok`。
+- `InvalidAgentProfileError` 的 `unreadable` 只表示文件不是 UTF-8 文本。打不开或读不出文件属于存储故障。
+- YAML 中写法像日期却不成立的值（如 `2001-99-99`）按 `invalid_frontmatter` 处理。正文含无法编码为 UTF-8 的字符时拒绝保存。图纸目录的位置是普通文件时报告存储故障，Windows 只报告找不到路径，因此单独核对。
+- 正文的 CRLF 保存为 LF。`create` 返回按保存内容读回的图纸，与随后解析的结果一致。
+- 移除预设写入后，Server 从系统启动完成到开始接单之间没有等待点，`test_app_lifespan.py` 中在该处取消的用例随之删除，其余中断用例保留。
+
+验证：离线快速集单元 2156 项、集成 447 项通过，1 项跳过，ruff、black、mypy 与版本检查通过。在源码副本中逐个植入的 30 处缺陷均被发现。在临时数据根以桌面模式运行真实进程，启用时创建返回 201，重名 409，保留名 422，目录中只有新建的文件。关闭时已有图纸与标记不变，两次都以退出码 0 结束。宿主启动中断时启用 Profile 的情形留到阶段二与整份 PR 的验收。
+
+各事实文档对空装配、预设写入与配置键的描述，留到整份计划收尾时更新。

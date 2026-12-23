@@ -5,16 +5,13 @@ import inspect
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass
-from pathlib import Path
 from time import monotonic
 from typing import TYPE_CHECKING, Any
 
 from hivememory.components.events.bus import RuntimeEventBus
 from hivememory.components.events.publisher import Severity
 from hivememory.config.app import HiveMemoryConfig
-from hivememory.config.files import write_atomically
 from hivememory.core.contracts.runtime_events import RuntimeEventType
-from hivememory.patchouli.contracts import PatchouliRoutes
 from hivememory.system.assembler import (
     SystemAssembler,
     _RegistriesBundle,
@@ -80,7 +77,6 @@ class HiveMemorySystem:
         self._config = config
 
         # 运行时基础设施
-        self._global_bus = runtime.global_bus
         self._scheduler = runtime.scheduler
         self._workspace_asset_store = runtime.workspace_asset_store
         self._workspace_read_view = runtime.workspace_read_view
@@ -384,22 +380,6 @@ class HiveMemorySystem:
             "subsystems": subsystem_health,
             "models_ready": bool(subsystem_health[self._patchouli.name].get("models_ready")),
         }
-
-    async def seed_preset_agent_profiles(self) -> list[str]:
-        """初次部署时写入预设 Agent，只做一次，返回写入的 agent_id。
-
-        数据根中有标记文件时什么也不做；写入成功后留下标记，用户之后删掉预设 Agent
-        也不会在重启时写回。预设写成 Profile 文件，已有同名文件的跳过；写入不需要
-        模型，启动后即可调用。
-        """
-        marker = Path(self._config.system.preset_agent_profiles_marker)
-        if marker.exists():
-            return []
-        created: list[str] = await self._global_bus.request(
-            PatchouliRoutes.AGENT_PROFILE_SEED_PRESETS
-        )
-        write_atomically(marker, b"")
-        return created
 
     # ========== 应用服务入口 ==========
 

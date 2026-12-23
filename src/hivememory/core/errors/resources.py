@@ -77,7 +77,8 @@ class InvalidAgentProfileError(WorkspaceDomainError):
     保存时据此拒绝写入；读取时列出会跳过这个文件，按 agent_id 读取则显式失败。
     ``details["reason"]``：``invalid_agent_id``（标识不能做文件名或是保留名）、
     ``missing_frontmatter``、``invalid_frontmatter``（不是 YAML 映射）、
-    ``unknown_field``、``invalid_value``、``unreadable``（文件读不出）。
+    ``unknown_field``、``invalid_value``、``unreadable``（不是 UTF-8 文本）。
+    目录或介质的读写故障不在其中，以存储错误报告。
     """
 
     code = "workspace.agent_profile.invalid"

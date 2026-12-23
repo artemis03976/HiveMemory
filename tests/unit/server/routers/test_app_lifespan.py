@@ -4,7 +4,7 @@ import asyncio
 import contextlib
 import logging
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock, call, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from fastapi import FastAPI
@@ -25,12 +25,8 @@ async def test_lifespan_starts_and_shuts_down_hivememory_system():
     mock_system.start = AsyncMock()
     mock_system.config = MagicMock()
     mock_system.readiness_service = MagicMock()
-    steps = MagicMock()
     mock_system.readiness_service.warmup_models = AsyncMock()
     mock_system.readiness_service.is_models_ready = AsyncMock(return_value=True)
-    mock_system.seed_preset_agent_profiles = AsyncMock(return_value=[])
-    steps.attach_mock(mock_system.readiness_service.warmup_models, "warmup")
-    steps.attach_mock(mock_system.seed_preset_agent_profiles, "seed")
     config = MagicMock()
 
     with (
@@ -60,12 +56,7 @@ async def test_lifespan_starts_and_shuts_down_hivememory_system():
         configure_logging.assert_called_once_with(config.logging)
         init_system.assert_called_once_with(config)
         mock_system.start.assert_awaited_once()
-        # 预设 Agent 是 Profile 文件，不等模型预热，在接受请求之前写进不带身份声明的
-        # 请求所在的 Workspace；预热随后在后台进行。
-        assert steps.mock_calls == [
-            call.seed(),
-            call.warmup(),
-        ]
+        mock_system.readiness_service.warmup_models.assert_awaited_once()
         shutdown_system.assert_awaited_once()
         shutdown_ws.assert_awaited_once_with()
 
@@ -89,7 +80,6 @@ async def test_lifespan_in_desktop_mode_keeps_desktop_credential_and_writes_no_f
     mock_system.start = AsyncMock()
     mock_system.readiness_service.warmup_models = AsyncMock()
     mock_system.readiness_service.is_models_ready = AsyncMock(return_value=True)
-    mock_system.seed_preset_agent_profiles = AsyncMock(return_value=[])
     idle_mcp = SimpleNamespace(session_manager=SimpleNamespace(run=contextlib.nullcontext))
 
     with (
@@ -144,10 +134,6 @@ class _HostedSystem:
     def _write_skill(self, _language) -> None:
         if self.skill_error is not None:
             raise self.skill_error
-
-    async def seed_preset_agent_profiles(self) -> list[str]:
-        await self._reach("seed_presets")
-        return []
 
     async def _work(self) -> None:
         """不会自己结束的后台任务；``lingers`` 时收到取消后还要一段时间才退出。"""
@@ -229,7 +215,6 @@ async def test_exit_ends_background_work_before_stopping_the_system(hosted, stop
         ("start_cancelled", None),
         ("skill_write_failed", None),
         ("skill_write_failed", RuntimeError("stop failed")),
-        ("seed_presets_cancelled", None),
         ("serving_cancelled", None),
     ],
 )

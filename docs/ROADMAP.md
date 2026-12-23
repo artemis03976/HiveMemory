@@ -44,7 +44,7 @@ last_reviewed: 2026-12-23
 
 **重建第一阶段已经完成（2026-12-23），在零业务条件下检验了[最小架构](./ideas/patchouli-minimal-architecture.md)。** 独立程序和完整宿主通过同一个 `PatchouliSystem` 入口开闭空书库。宿主在装配或启停中断后保全写入意图并释放资源，Server 在初始化中断或停机报错时也不遗留实例与任务（[System 组合根](./system/composition.md#2-启动顺序)）。宿主对模型预热、就绪与预设写入的调用目前仍没有处理者。
 
-**下一步是 [Agent Profile 的独立装配与管理](./plans/agent-profile-independent-assembly-and-management.md)（已成型，待实施）。** 用按次读写文件的 Profile 检验第一项业务能否独立加入和退出。先让独立实例创建图纸，重启后按别名读回，并解除 Server 启动时的预设写入。再补齐管理，经宿主验证停用的图纸仍可编辑、执行端拒绝使用。[关闭整项能力并重新装配](./plans/agent-profile-independent-assembly-and-management.md#3-配置怎样决定装配)后，已有文件保持原样，Patchouli 回到空书库。两步都不依赖话题、三级记忆或模型服务。
+**正在实施 [Agent Profile 的独立装配与管理](./plans/agent-profile-independent-assembly-and-management.md)，分两个阶段逐一验收。** 用按次读写文件的 Profile 检验第一项业务能否独立加入和退出。先让独立实例创建图纸，重启后按别名读回，并解除 Server 启动时的预设写入。再补齐管理，经宿主验证停用的图纸仍可编辑、执行端拒绝使用。[关闭整项能力并重新装配](./plans/agent-profile-independent-assembly-and-management.md#3-配置怎样决定装配)后，已有文件保持原样，Patchouli 回到空书库。两步都不依赖话题、三级记忆或模型服务。
 
 **继续迁移原型阶段积累的设计。** [愿景](./VISION.md)、[Agent 规范](../AGENTS.md)、两份 Skill、[Plans 的规则](./plans/README.md#规则)和最小架构 Idea 已经迁入。话题与各层记忆的设计仍待按重建后的边界复核。若 Profile 能独立增减，再优先考虑用[话题归属与原文保存](./ideas/patchouli-minimal-architecture.md#6-怎样验证独立性与复杂度)检验有运行状态的业务（Candidate）。
 
