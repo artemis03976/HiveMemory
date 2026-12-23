@@ -321,16 +321,6 @@ class TopicStore:
         """按交互标识反查它所在的话题、位置与首次接收时间；没有收下时返回 ``None``。"""
         return self._read(lambda index: self._stored_interaction(index, interaction_id))
 
-    def topic_of_interaction(self, interaction_id: str) -> str | None:
-        """按交互标识只取它所在的话题，不读原始记录；没有收下时返回 ``None``。
-
-        回答只来自通过打开核对的索引，与写入判断“是否已经写过”依据同一份索引；它不核对原文，
-        不能证明重交的内容与收下的一轮相同，那由 ``append`` 完整比较。需要位置、接收时间或正文时
-        用 ``lookup``。
-        """
-        row = self._read(lambda index: index.interaction(interaction_id))
-        return None if row is None else row.topic_id
-
     def read(
         self, topic_id: str, first: int | None = None, last: int | None = None
     ) -> list[TopicInteraction]:

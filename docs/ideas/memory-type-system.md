@@ -18,7 +18,7 @@ code_paths:
   - src/hivememory/mcp_server/server.py
   - integrations/hivememory/
 related_docs:
-  - docs/ideas/memory-write-side.md
+  - docs/plans/memory-flow-write-path.md
   - docs/ideas/memory-maintenance.md
   - docs/patchouli/memory-library.md
   - docs/ideas/memory-three-tier-architecture.md
@@ -27,7 +27,7 @@ related_docs:
   - docs/archive/ideas/memory-as-tool-skill-plugin-boundary.md
   - docs/ideas/external-actor-registration-and-runtime-access.md
   - docs/applications/MealAssistantProductSpec.md
-last_reviewed: 2026-12-15
+last_reviewed: 2026-12-12
 ---
 
 # 记忆核心：类型体系
@@ -78,11 +78,11 @@ last_reviewed: 2026-12-15
 | 原始层按会话与消息指回原文 | 记忆的版本记录引用到段（[记忆生成](../patchouli/generation.md#22-段标签与记忆引用)） | 已经找回 |
 | 生成补丁、不覆盖；历史摘要对 agent 可见 | 修订以编辑集只改变化的部分（[记忆生成](../patchouli/generation.md#34-编辑集修订已有记忆的共同形式)），版本快照保留了，agent 看不到变迁 | 读者可以怎样找到改动依据，见[读取链路](./memory-read-side.md#41-两条读法共用一份证据) |
 | 来源分级与动态验证循环 | 置信度生成后基本固定，验证状态没有写入方；负反馈只由前端对话页对本轮预检索命中的记忆发出，plugin 模式下没有发出方 | 设计了没有实现；对应“缺少结果信号”（[注入渲染](../../src/hivememory/engines/memory_compiler/handlers/prompt.py)、[强化](../../src/hivememory/engines/lifecycle/reinforcement.py)） |
-| EVOLVE：同一实体的状态变更就地演化 | 馆长修订读过的记忆；一次性生成先新建，再由合并补进命中的记忆 | 馆长一侧已经找回，一次性生成仍先新建（[写入链路](./memory-write-side.md#61-对照已有记忆)） |
+| EVOLVE：同一实体的状态变更就地演化 | 馆长修订读过的记忆；一次性生成先新建，再由合并补进命中的记忆 | 馆长一侧已经找回，一次性生成仍先新建（[写入链路](../plans/memory-flow-write-path.md)第 2.1 节） |
 | DISCARD：低置信的草稿不得覆盖高置信的旧记忆 | 没有 | 丢失；与主动写入的优先权、防止推断冒充事实同类 |
 | 私有记忆经验证后晋升为全局 | 只有 PUBLIC 与 PRIVATE，没有晋升 | 未实现 |
 | 闲置时生成 WIP 快照，用户回来时主动提示续接 | 类型已去掉（第 6.1 节） | “做到哪了”留在时间轴上 |
-| 短期即上下文窗口（第一方视角） | 短期是话题工作台 | 外部入口可用的背景受 harness 交付范围限制（[写入链路](./memory-write-side.md#5-主动写入的背景)） |
+| 短期即上下文窗口（第一方视角） | 短期是话题工作台 | 外部者拿不到上下文，解释了偏离（[写入链路](../plans/memory-flow-write-path.md)第 2.2 节） |
 | 评估指标包含人工干预频率 | — | 与长程标准一致（[记忆评测](../evaluation/memory-evaluation.md)第 2 节） |
 | System 2 是在对话间隙阅读、打标、去重、入库的图书管理员 | 馆长 agent（[记忆生成](../patchouli/generation.md#馆长)第 3.1 节） | 最初设想的回归 |
 
@@ -156,7 +156,7 @@ last_reviewed: 2026-12-15
 
 **设计**：
 
-1. 可运行是一条独立的轴，不绑在类型上；只适用于有可执行主体的记忆，不延伸到 AGENT_PROFILE。AGENT_PROFILE 的“可运行”只是能被 CALL 调用：CALL 是委派给有准入的 agent，RUN 是执行记忆的内容，两者性质不同（[写入链路](./memory-write-side.md#72-知识与工具)）。
+1. 可运行是一条独立的轴，不绑在类型上；只适用于有可执行主体的记忆，不延伸到 AGENT_PROFILE。AGENT_PROFILE 的“可运行”只是能被 CALL 调用：CALL 是委派给有准入的 agent，RUN 是执行记忆的内容，两者性质不同（[写入链路](../plans/memory-flow-write-path.md)第 3.3 节）。
 2. 这条轴分两层：环境声明属于知识，宿主执行属于 MaaT。
 
    | | 环境声明 | 宿主执行 |
@@ -192,7 +192,7 @@ last_reviewed: 2026-12-15
 
 **现状**：已实现，见 [MemoryLibrary 与存储层](../patchouli/memory-library.md#15-agent-profile人偶图纸)第 1.5 节与[任务进程](../workspace/task-process.md#6-cpu-分配)第 6 节。
 
-候选设计：关于一个 agent 的知识（擅长什么、做砸过什么）是否作为普通记忆生成，见[写入链路](./memory-write-side.md#72-知识与工具)。
+候选设计：关于一个 agent 的知识（擅长什么、做砸过什么）是否作为普通记忆生成，见[写入链路](../plans/memory-flow-write-path.md)第 3.3 节。
 
 ## 7. 剩下的类型
 
@@ -213,7 +213,7 @@ last_reviewed: 2026-12-15
 - 资源记忆的形态对应单条原子的冰山三层：索引层用来被找到；正文是引向源头的说明，“在哪里”写到路径、符号名、条款号一级，并带版本锚；Artifact 层是指向源头的链接，需要时还有当时的快照。
 - “必须原样保住”收窄为锚点与起决定作用的细节（函数名、报错原文、关键的条件），它们既是检索的锚点，也不能被转述；其余部分可以概括。
 - “直接去读源头”不成立的三种情况：
-  1. 源头会变或会消失，而需要的是当时那一份（网页搜索结果、不跨重启的附件、一次性的命令输出与 API 返回、harness 网页工具按提问处理过的内容）：资源记忆照写，当时那一份作为证据存成带定位符的 Artifact 快照（[写入链路](./memory-write-side.md#71-版本与来源)），快照是证据，不是正文。
+  1. 源头会变或会消失，而需要的是当时那一份（网页搜索结果、不跨重启的附件、一次性的命令输出与 API 返回、harness 网页工具按提问处理过的内容）：资源记忆照写，当时那一份作为证据存成带定位符的 Artifact 快照（[写入链路](../plans/memory-flow-write-path.md)第 3.2 节），快照是证据，不是正文。
   2. 读者够不到源头（跨机器共享、chat 形态的 agent 没有文件工具、需要认证的来源）：正文带上足以判断的信息，例如来源在哪台机器、哪个仓库、哪个版本。
   3. 记忆本身就是唯一的副本：它不是资源记忆，而是资产本身（第 7.5 节）。
 - 用判据检验：读者最容易把资源记忆中的转述当作源头本身来引用或执行，类型要提示行动之前先顺着指引去读源头；馆长最容易在合并时丢掉锚点，或者照对话内容而不是照源头去更新资源记忆。
@@ -320,7 +320,7 @@ last_reviewed: 2026-12-15
 
 ## 8. 写法与修订（候选）
 
-- 一份材料含有几种回答时，不拆成几条原子（“选不出唯一类型就拆开”会加重碎片），而是让每一段可以被单独定位与修订，与[写入时保留未受影响的内容](./memory-write-side.md#61-对照已有记忆)一致。
+- 一份材料含有几种回答时，不拆成几条原子（“选不出唯一类型就拆开”会加重碎片），而是让每一段可以被单独定位与修订，与[写入链路](../plans/memory-flow-write-path.md)第 2.1 节“只修改变化的部分”一致。
 - 第 4 节例子中三个答案的修订触发，正好对应三种来源：owner 的决定（规定）、对照代码核实（描述）、新案例累积（证据）。来源这条轴落在段落上，不在整条记忆上。
 - 描述运行事实的一段，写入时带上版本锚（截至哪个版本、经哪条路径）：它只会变旧、不会变错，读者据锚点去核对代码，馆长不必追着改。与 WIP 同理：真相在代码仓库中、变化又快的东西，不让馆长追着改。
 - 类型是否还写进稠密向量的输入文本，随具体划分一起决定。

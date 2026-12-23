@@ -26,7 +26,7 @@ code_paths:
   - src/hivememory/engines/artifacts/
   - src/hivememory/patchouli/services/memory_generation.py
 related_docs:
-  - docs/ideas/memory-write-side.md
+  - docs/plans/memory-flow-write-path.md
   - docs/ideas/memory-read-side.md
   - docs/ideas/memory-maintenance.md
   - docs/ideas/memory-type-system.md
@@ -42,14 +42,14 @@ related_docs:
   - docs/patchouli/artifacts.md
   - docs/todo/generation-dedup-decision-signal.md
   - docs/todo/passive-extraction-volume-and-retention.md
-last_reviewed: 2026-12-15
+last_reviewed: 2026-12-12
 ---
 
 # 记忆核心：短期到中期的流转
 
-> 2026-12-01 归档：决定要做的方向改为在 `plans/` 中从未成型的计划开始设计，不再设总纲。v0.8 的目标、原则与顺序并入 [ROADMAP](../../ROADMAP.md) 第 3 节；第 4.2 节的评判方式与“样本统计不作为设计依据”并入评测集计划第 7 节（现为[记忆评测](../../evaluation/memory-evaluation.md)第 2 节）；第 3 节的启发并入《写入链路》第 3.4 节与《库的形状》第 3.2 节；第 5 节的搁置项并入这两份计划与已有的 Todo；第 2 节的代码现状不再单独维护，以代码与事实文档为准；第 4.1 节的开放问题以各计划的阻塞问题为准。下文是归档时的原文。
+> 2026-12-01 归档：决定要做的方向改为在 `plans/` 中从未成型的计划开始设计，不再设总纲。v0.8 的目标、原则与顺序并入 [ROADMAP](../../ROADMAP.md) 第 3 节；第 4.2 节的评判方式与“样本统计不作为设计依据”并入评测集计划第 7 节（现为[记忆评测](../../evaluation/memory-evaluation.md)第 2 节）；第 3 节的启发并入[写入链路](../../plans/memory-flow-write-path.md)第 3.4 节与《库的形状》第 3.2 节；第 5 节的搁置项并入这两份计划与已有的 Todo；第 2 节的代码现状不再单独维护，以代码与事实文档为准；第 4.1 节的开放问题以各计划的阻塞问题为准。下文是归档时的原文。
 >
-> 下文《写入链路》的章节号沿用 `ac8df14e` 中的同名计划，退回 Idea 前最后一版见 `9f6360f2`。《库的形状》的章节号沿用归档时的版本，见 `ac8df14e` 中的 `docs/plans/memory-library-shape-and-index.md`。拆分前最后一版见 `827ff6d4`。存储机制见 [MemoryLibrary](../../patchouli/memory-library.md)，设计分别见[读取链路](../../ideas/memory-read-side.md)、[写入链路](../../ideas/memory-write-side.md)和[记忆的维护与演化](../../ideas/memory-maintenance.md)。
+> 下文《库的形状》的章节号沿用归档时的版本，见 `ac8df14e` 中的 `docs/plans/memory-library-shape-and-index.md`。拆分前最后一版见 `827ff6d4`。存储机制见 [MemoryLibrary](../../patchouli/memory-library.md)，设计分别见[读取链路](../../ideas/memory-read-side.md)、[写入链路](../../plans/memory-flow-write-path.md)和[记忆的维护与演化](../../ideas/memory-maintenance.md)。
 
 ## 0. 文档性质与阅读路径
 
@@ -58,7 +58,7 @@ last_reviewed: 2026-12-15
 | 文档 | 内容 |
 |:---|:---|
 | 本文（总纲） | 目标与原则（第 1 节）；共用的代码现状（第 2 节）；外部调研中尚未写进子文档的启发（第 3 节）；顺序、开放问题的位置与评判方式（第 4 节）；搁置项、与其他文档的关系和升级为计划的条件（第 5 至 7 节） |
-| [写入链路](../../ideas/memory-write-side.md) | 对照已有记忆的判断与修订、主动写入的背景与短期记忆、时间线、什么值得写；馆长与结算；来源；写入与维护的边界；两条写入路径的汇合 |
+| [写入链路](../../plans/memory-flow-write-path.md) | 对照已有记忆的判断与修订、主动写入的背景与短期记忆、时间线、什么值得写；馆长与结算；来源；写入与维护的边界；两条写入路径的汇合 |
 | 库的形状、图索引与保存形态 | 平铺的库、时空图索引、关系层；保存形态 |
 | [类型体系](../../ideas/memory-type-system.md) | 类型的用途、判据、已移出的三处与剩下的类型 |
 | [记忆评测](../../evaluation/memory-evaluation.md) | 用公开评测集与 agent 工作流数据检验记忆核心 |
@@ -77,16 +77,16 @@ last_reviewed: 2026-12-15
 
 ### 1.2 跨子文档的原则
 
-- **两条写入路径都保留**：被动提取与 agent 的主动写入是大多数 agent 记忆项目会采用的两种做法，人本来就有“潜意识记忆”与“主动记忆”两种行为（《写入链路》第 1 节）。
+- **两条写入路径都保留**：被动提取与 agent 的主动写入是大多数 agent 记忆项目会采用的两种做法，人本来就有“潜意识记忆”与“主动记忆”两种行为（[写入链路](../../plans/memory-flow-write-path.md)第 1 节）。
 - **两种交互形式都在范围内**：chatbot 式的交互天然像流水账，倾向于记住“用户说的”；agent 工作式的交互要记的是工作要点。两侧的信息同样重要，真实情况比这复杂得多，不能只凭这几点概括设计。
-- **记忆即知识**：持久化、可寻址、可追溯、可演化的记忆资产是 agent 所有知识的外部积累，记忆生成链路要把材料统一内化，成为真正属于 agent 的知识（《写入链路》第 2.4 节）。
-- **价值由写入者判定**：只有终端的 Patchouli 才有资格决定“看到了什么但不写成记忆”，入口不给价值标记（《写入链路》第 1 节）。
-- **写入与维护分属**：dreaming 一类的工作属于生命周期维护；记忆的分裂与合并、冲突检测属于落库之后的演化质量（《写入链路》第 4 节）。
-- **知识不等于工具**：知识由模型的推理消费，工具由环境执行；“记忆作为工具”的对象与目标要从头考虑，在孵化中（《写入链路》第 3.3 节）。
+- **记忆即知识**：持久化、可寻址、可追溯、可演化的记忆资产是 agent 所有知识的外部积累，记忆生成链路要把材料统一内化，成为真正属于 agent 的知识（[写入链路](../../plans/memory-flow-write-path.md)第 2.4 节）。
+- **价值由写入者判定**：只有终端的 Patchouli 才有资格决定“看到了什么但不写成记忆”，入口不给价值标记（[写入链路](../../plans/memory-flow-write-path.md)第 1 节）。
+- **写入与维护分属**：dreaming 一类的工作属于生命周期维护；记忆的分裂与合并、冲突检测属于落库之后的演化质量（[写入链路](../../plans/memory-flow-write-path.md)第 4 节）。
+- **知识不等于工具**：知识由模型的推理消费，工具由环境执行；“记忆作为工具”的对象与目标要从头考虑，在孵化中（[写入链路](../../plans/memory-flow-write-path.md)第 3.3 节）。
 - **动态检索、渐进式披露**：记忆动态检索加载，保留从索引到正文的渐进式披露；存储平铺，分层由派生的时空图索引承担（《库的形状》第 1 节）。
 - **记忆的价值在长时间段内衡量**：agent memory 的重点在可演化与动态维护；一个系统连续跑一周、一个月，它积累的内容能否有效用在未来的运行中，以及需要多少人类的介入，才是这个领域真正的价值。单轮召回只是 RAG（第 4.2 节）。
 - **样本统计不作为设计依据**：设计从底层机制出发，不从数据推出。样本以 owner 自己的 HiveMemory 开发会话为主，从中得到的特征只对 owner 现在的使用成立，不能推广；数据只用来验收已建成的机制。
-- **完整性的上限在 harness**：作为第三方拿不到真正完整的会话记录，保存了原始会话记录也改变不了这一点；owner 因此一直在开发自己的 harness，让会话记录透明、可见、可操控（《写入链路》第 2.2 节）。
+- **完整性的上限在 harness**：作为第三方拿不到真正完整的会话记录，保存了原始会话记录也改变不了这一点；owner 因此一直在开发自己的 harness，让会话记录透明、可见、可操控（[写入链路](../../plans/memory-flow-write-path.md)第 2.2 节）。
 
 ## 2. 现状（以代码为准）
 
@@ -172,7 +172,7 @@ last_reviewed: 2026-12-15
 
 **顺序**：
 
-1. 生成核心的升级：类型的更迭（[类型体系](../../ideas/memory-type-system.md)）、生成的记忆指向交互轮次与 Patchouli 馆长 agent（《写入链路》第 3.1、5 节）。
+1. 生成核心的升级：类型的更迭（[类型体系](../../ideas/memory-type-system.md)）、生成的记忆指向交互轮次与 Patchouli 馆长 agent（[写入链路](../../plans/memory-flow-write-path.md)第 3.1、5 节）。
 2. 被动生成：被动结算具体产出什么，主要取决于提示词怎样写。馆长 agent 是被动生成体系中的一环。
 3. 主动写入。
 
@@ -184,10 +184,10 @@ last_reviewed: 2026-12-15
 
 | 问题 | 位置 |
 |:---|:---|
-| 主动写入生成时能拿到什么材料 | 《写入链路》第 2.2 节 |
+| 主动写入生成时能拿到什么材料 | [写入链路](../../plans/memory-flow-write-path.md)第 2.2 节 |
 | 短期记忆：话题进度的判定 | [短期记忆](../../ideas/short-term-memory-and-context-compaction.md)第 9 节 |
 | 什么值得写成记忆 | 孵化中 |
-| 第一当事人“没写”算不算判断 | 搁置，《写入链路》第 6 节 |
+| 第一当事人“没写”算不算判断 | 搁置，[写入链路](../../plans/memory-flow-write-path.md)第 6 节 |
 | 记忆的保存形态 | 《库的形状》第 5 节的 `storage-form` |
 | 首个评测切片、原始时间怎样带进评测 | [记忆评测](../../evaluation/memory-evaluation.md)第 3、5 节 |
 | 用什么评判新的流转更好 | 本文第 4.2 节 |
@@ -218,9 +218,9 @@ owner 每天实际使用 HiveMemory，这本身就是现成的长程试验场；
 
 ## 6. 与其他文档的关系
 
-- 已归档的[统一的交互记忆](unified-interaction-memory.md)：轨迹、断言、整理与消费水位的设想，曾被视为 v0.8 可能的出发点；消费水位的语义已经退场（《写入链路》第 2.3 节），断言层作为“生成之前汇合”的做法不采用为当前方向（同文第 5 节），“没写”算不算判断搁置在同文第 6 节。
+- 已归档的[统一的交互记忆](unified-interaction-memory.md)：轨迹、断言、整理与消费水位的设想，曾被视为 v0.8 可能的出发点；消费水位的语义已经退场（[写入链路](../../plans/memory-flow-write-path.md)第 2.3 节），断言层作为“生成之前汇合”的做法不采用为当前方向（同文第 5 节），“没写”算不算判断搁置在同文第 6 节。
 - [短期记忆](../../ideas/short-term-memory-and-context-compaction.md)：短期这一层，话题的进展、生命周期、折叠与读回，以及沉淀时馆长按进展记录读原文。V1 在 v0.8.1 中实现，话题折叠的重构完成之后初步成立；之后是两种模式的统一（候选）与兼容长 turn 的 V2。
-- [生命力分数长期演进](../../ideas/VitalityScoringLongTermEvolutionIdeas.md)与记忆价值体系的重新设计（[ROADMAP](../../ROADMAP.md) 第 4.7 节）：维护一侧；落库之后的演化质量（分裂与合并、冲突检测、对照轨迹纠错）现见[记忆的维护与演化](../../ideas/memory-maintenance.md)，边界见《写入链路》第 4 节。
+- [生命力分数长期演进](../../ideas/VitalityScoringLongTermEvolutionIdeas.md)与记忆价值体系的重新设计（[ROADMAP](../../ROADMAP.md) 第 4.7 节）：维护一侧；落库之后的演化质量（分裂与合并、冲突检测、对照轨迹纠错）现见[记忆的维护与演化](../../ideas/memory-maintenance.md)，边界见[写入链路](../../plans/memory-flow-write-path.md)第 4 节。
 - [Memory-Centric Agent TDA](../../ideas/TDA_Memory_Centric_Agent_Ideas.md)：多视图的记忆图能否优于平面检索，与《库的形状》第 4.1 节相关。
 - [耐久性与故障恢复](../../governance/reliability/durability-and-recovery.md)：跨存储写入的事务边界、对账与 archive、revive 的恢复，与《库的形状》第 3.2 节相关。
 - 已归档的 [MaaT 与 Skill/Plugin 边界](memory-as-tool-skill-plugin-boundary.md)：可执行记忆与 RUN 的早期草案，前提已变（RUN 的用户工具路径关闭、CODE_SNIPPET 并入资源记忆）；“记忆作为工具”的对象与目标在孵化中，已作出的边界见 [ADR-0003](../../architecture/decisions/0003-memory-as-a-tool-and-mtp-run-boundary.md)。

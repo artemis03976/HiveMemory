@@ -25,7 +25,6 @@ last_reviewed: 2026-12-15
 | [记忆置信度：起始值与浮动](./memory-confidence.md) | 置信度的起始值由来源推出，并由带证据的事件推动浮动 |
 | [记忆核心：v0.8.2 之后的候选演进切片](./memory-core-evolution-slices.md) | 记忆核心中可以分别验证的问题、各自的依据与前提 |
 | [记忆核心：类型体系](./memory-type-system.md) | 记忆类型的用途、划分与回放检验 |
-| [记忆核心：写入链路](./memory-write-side.md) | 按新增材料发现待办，按停顿或积量触发加工，让主动写入与被动沉淀在中期记忆上汇合 |
 | [记忆核心：读取链路](./memory-read-side.md) | 读取与工作的双循环，怎样组合互补的记忆，并在新证据改变问题时重新查证 |
 | [查询长度与分数阈值](./query-length-and-score-thresholds.md) | agent 写的短查询稳不稳，固定的余弦阈值在不同长度的查询上是否还是同一个意思 |
 | [短期记忆：话题的进展及其维护](./short-term-memory-and-context-compaction.md) | 怎样从进展和后续原文恢复当前状态，何时值得写一条，如何处理持续增长的目录和轮内进展 |
@@ -38,7 +37,7 @@ last_reviewed: 2026-12-15
 | [孵化场、试验场与垃圾回收场：低成本地定型、验证与搁置想法](./experiment-field.md) | 项目的开发规范：孵化场定型模糊的想法，试验场在冻结的真实数据上验证机制并承载 v0.8 评测，垃圾回收场冷藏说不清的想法与失败的方案 |
 | [外部 Actor 的接入登记与运行时访问](./external-actor-registration-and-runtime-access.md) | 外部 harness 与 agent 的接入登记和运行时访问 |
 | [执行环境](./execution-environment.md) | 执行任务的 CPU 与执行环境 |
-| [话题系统：交错对话中的上下文连续性](./topic-system.md) | 统一确认交互归属，用话题池限定近期注意范围，比较跨会话接续时原文回查与记忆加工各自的作用 |
+| [话题系统：交错对话中的上下文连续性](./topic-system.md) | 跨会话组织和辨认持续增长的话题，区分近期关注与历史回查，比较直接查原文、沿话题展开和接入记忆后的效果 |
 | [外部会话消息的接收与 Topic 投影](./external-session-and-topic-projection.md) | 外部会话的输入、交接与话题投影 |
 | [任务进程表与任务请求唯一注册入口](./task-process-table-and-registration-entry.md) | 任务进程表、注册入口与四阶段骨架的演进 |
 | [第五代架构：Workspace 网络](./fifth-generation-architecture.md) | 第五代架构的核心理念及其检验问题 |

@@ -7,20 +7,17 @@ code_paths:
   - scripts/replay/topics.py
   - src/hivememory_lab/replay/topics.py
   - src/hivememory/memory_library/topics/
-  - src/hivememory/patchouli/services/topic_runtime.py
 related_docs:
   - docs/patchouli/memory-library.md
-  - docs/patchouli/README.md
 last_reviewed: 2026-12-15
 ---
 
 # 回查话题时间线
 
-本文说明怎样用回放工具在一个隔离目录中建立话题、按给定归属回放已经封口的交互，并在重启或重建索引之后按原来的范围读回；以及怎样只给出路由选择，在一次运行中观察每一轮的归属与话题池。读完能回答：
+本文说明怎样用回放工具在一个隔离目录中建立话题、按给定归属回放已经封口的交互，并在重启或重建索引之后按原来的范围读回。读完能回答：
 
 - 输入要整理成什么样；
 - 每个命令做什么、输出什么；
-- 同一轮在什么时候首次确认归属，话题池会有什么不同；
 - 出错之后怎样续上；
 - 回放目录与线上实例有什么关系。
 
@@ -109,73 +106,7 @@ python scripts/replay/topics.py --dir $timeline --owner u1 --workspace w1 rebuil
 
 从原始记录重建索引，输出话题数、交互数与已索引的字节数，例如 `{"topics": 1, "interactions": 2, "indexed_bytes": 2305}`。索引文件丢失、损坏或与原始记录对不上时，普通的打开会自动重建，不需要先运行它；移动或替换过目录中的文件之后，运行一次。
 
-## 3. 运行时回放
-
-`replay` 由维护者给定每一轮的话题。`runtime` 换一种问法：只给出路由选择，由 Patchouli 的话题运行时确认每一轮属于哪个话题，同时观察近期的话题池怎样变化（机制见 [Patchouli](../patchouli/README.md#34-话题时间线上的交互归属与话题池)第 3.4 节）。一次命令打开目录、构造一个运行时，按文件顺序处理全部操作：
-
-```powershell
-python scripts/replay/topics.py --dir $timeline --owner u1 --workspace w1 runtime --capacity 5 ops.jsonl
-```
-
-`--capacity` 必须给出，是话题池的容量。归属登记与话题池只在这一次运行内：再运行一次从空池开始，已经收下的轮次仍由时间线回答。输入每行一条操作：
-
-| `op` | 字段 | 输出的话题 |
-|:---|:---|:---|
-| `determine` | `interaction_id`、`target`（已有话题的标识或 `NEW_TOPIC`），可选 `initial_request` | 确认的话题；同一轮再次确定，沿用第一次的结果 |
-| `query` | `interaction_id` | 已经确认的话题，未知时为 `null`；只查询，不算访问 |
-| `receive` | `interaction`（一轮封口交互，字段同第 2 节），这一轮还没有确认时带 `target` | 实际收下这一轮的话题 |
-
-`initial_request` 只在新建话题时作初始摘要；`receive` 首次确认并新建话题时，取这一轮第一条用户消息。每条成功的操作输出一行：行号、操作、交互标识、话题标识与操作之后的话题池（`pool`，从最久未访问到最近访问），`receive` 另带位置与首次接收时间。输入不能指定位置、接收时间或池的顺序，多出的键报告错误。
-
-**同一轮，两种首次确认的时机**。准备两个目录，各建立 A～F 六个空话题：
-
-```powershell
-foreach ($group in "group1", "group2") {
-    $dir = ".hivememory/lab/topic-timeline/$group"
-    python scripts/replay/topics.py --dir $dir --owner u1 --workspace w1 create A --init
-    foreach ($topic in "B", "C", "D", "E", "F") {
-        python scripts/replay/topics.py --dir $dir --owner u1 --workspace w1 create $topic
-    }
-}
-```
-
-`group1.jsonl` 在轮内先确认 I 属于 A，B～F 再各确认一轮推动话题池；然后查询、写回、再查询、重交，最后另一轮 I2 确认接续 A：
-
-```json
-{"op": "determine", "interaction_id": "I", "target": "A"}
-{"op": "determine", "interaction_id": "IB", "target": "B"}
-{"op": "determine", "interaction_id": "IC", "target": "C"}
-{"op": "determine", "interaction_id": "ID", "target": "D"}
-{"op": "determine", "interaction_id": "IE", "target": "E"}
-{"op": "determine", "interaction_id": "IF", "target": "F"}
-{"op": "query", "interaction_id": "I"}
-{"op": "receive", "target": "A", "interaction": {"interaction_id": "I", "session_id": "s1", "identity": {"user_id": "u1", "agent_id": "runner"}, "outcome": "completed", "turn_events": [{"kind": "user_message", "sequence": 0, "content": "重跑两组评测"}, {"kind": "assistant_message", "sequence": 1, "content": "两组均已通过"}]}}
-{"op": "query", "interaction_id": "I"}
-{"op": "receive", "target": "A", "interaction": {"interaction_id": "I", "session_id": "s1", "identity": {"user_id": "u1", "agent_id": "runner"}, "outcome": "completed", "turn_events": [{"kind": "user_message", "sequence": 0, "content": "重跑两组评测"}, {"kind": "assistant_message", "sequence": 1, "content": "两组均已通过"}]}}
-{"op": "determine", "interaction_id": "I2", "target": "A"}
-```
-
-`group2.jsonl` 去掉第一行与最后一行：系统直到写回时才第一次为 I 确认归属。各运行一次：
-
-```powershell
-foreach ($group in "group1", "group2") {
-    python scripts/replay/topics.py --dir ".hivememory/lab/topic-timeline/$group" --owner u1 --workspace w1 runtime --capacity 5 "$group.jsonl"
-}
-```
-
-两组的原文与写回顺序相同，话题池不同：
-
-| 观察点 | group1：轮内已经确认 | group2：轮末首次确认 |
-|:---|:---|:---|
-| F 确认之后的池 | B、C、D、E、F | B、C、D、E、F |
-| 写回前查询 I | A | `null` |
-| 写回 I | A 的第 1 轮，池仍是 B～F | A 的第 1 轮，池变为 C、D、E、F、A |
-| 再次查询与重交 | 查询得到 A；重交返回首次的位置与接收时间，池不变 | 同左 |
-| I2 确认接续 A | 池变为 C、D、E、F、A | 不执行 |
-
-第一组里 A 在写回前已经被换出，这一轮照样交回 A，写回不把 A 换回来；第二组的写回是对 A 的第一次访问，A 在此刻换入、B 被换出。最后用 `read A` 与 `list` 核对：两个目录的 A 都只有 I 一轮，B～F 仍然为空。
-
-## 4. 出错时
+## 3. 出错时
 
 失败时在标准错误中写明原因，以非零状态退出，标准输出只包含已经确认的结果。原因是错误码与 `details`，或者字段路径与违反的规则，不含交互正文与附件令牌。
 
@@ -183,16 +114,14 @@ foreach ($group in "group1", "group2") {
 - **同一交互标识、内容不同**：报告 `workspace.topic.conflict`，`reason` 为 `interaction_differs`，并带首次所在的话题。只补上原先未知的时间或模型也算内容不同，时间线不借重交修订已经收下的一轮。
 - **指定的话题不存在**：报告 `workspace.resource.not_found`。回放不会隐式建立话题，先用 `create` 建立。
 - **读取范围超出 1 到当前轮数，或首位置大于末位置**：报告这个范围与话题现有的位置，不缩短范围。
-- **运行时回放同样在出错的一行停止**，报告行号与这一行能取得的 `op`、`interaction_id` 与 `target`，例如 `line 3 op=determine interaction_id=I3 target=Z: workspace.resource.not_found ...`，不带初始请求。确认归属失败不改变话题池。修正之后再运行整个文件：已经收下的轮次按交互标识核对，确认与话题池从头开始。
 - **打开时发现原始记录中有坏行**：报告 `storage.read_failed`，`reason` 为 `invalid_record`，`offset` 是坏行在原始记录文件中的字节位置。文件保持原样，需要人工检查这一行。只有文件末尾没有换行的半行会在打开时自动清除。
 
-## 5. 与线上实例的关系
+## 4. 与线上实例的关系
 
-回放目录与线上实例的话题互不可见：线上的感知、检索与维护仍使用短期存储，回放写下的话题不会出现在线上的话题池中，也不会生成记忆；`runtime` 的话题池只存在于那一次运行。工具不解析各个 harness 的原始会话记录，输入需要事先整理成上面的格式；把会话记录导入试验实例、经过真实话题路由的做法见[把历史会话记录导入试验实例的话题](./history-import.md)。
+回放目录与线上实例的话题互不可见：线上的感知、检索与维护仍使用短期存储，回放写下的话题不会出现在话题池中，也不会生成记忆。工具不解析各个 harness 的原始会话记录，输入需要事先整理成上面的格式；把会话记录导入试验实例、经过真实话题路由的做法见[把历史会话记录导入试验实例的话题](./history-import.md)。
 
-## 6. 参考
+## 5. 参考
 
 - 入口：`scripts/replay/topics.py`；实现：`src/hivememory_lab/replay/topics.py`
 - 话题时间线存储：`src/hivememory/memory_library/topics/`
-- 话题运行时：`TopicRuntime`（`src/hivememory/patchouli/services/topic_runtime.py`）
 - 测试：[回放工具](../../tests/integration/hivememory_lab/replay/test_topics.py)

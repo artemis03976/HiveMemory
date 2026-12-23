@@ -4,10 +4,10 @@ status: baseline
 owner: patchouli
 scope: external-memory-projects-and-articles-referenced-by-the-v0.8-memory-core-redesign
 snapshot_at: 2026-11-15
-last_reviewed: 2026-12-15
+last_reviewed: 2026-12-12
 related_docs:
   - docs/archive/ideas/memory-flow-short-to-mid-term.md
-  - docs/ideas/memory-write-side.md
+  - docs/plans/memory-flow-write-path.md
   - docs/ideas/memory-read-side.md
   - docs/ideas/memory-maintenance.md
   - docs/ideas/memory-type-system.md
@@ -118,7 +118,7 @@ VCPToolBox 是 owner 一年前开始做 HiveMemory 的启蒙，它的 Rust 记�
 
 ## 4. Anthropic：The components of agent memory（2026-11-06）
 
-Anthropic 工程团队的文章（[原文](https://www.anthropic.com/research/components-of-agent-memory)），2026-11-15 阅读。它把 agent 记忆定义为从经历中得到、跨会话保留、以可读上下文保存的知识，不含权重变化、单次对话内的学习与上下文压缩；主线是两种时机的分工：会话中由 agent 判断重要性并写笔记，离线时（文中称 dreaming，思路来自 Letta 与 UC Berkeley 的 sleep-time compute）回看日志与轨迹，修正、补充、重组与提升已有笔记。这里摘录写入一侧的要点。离线整理的同期摘记见 `341c9269` 中的 `docs/ideas/VitalityScoringLongTermEvolutionIdeas.md` 第六个方向。项目设计见[写入链路](../ideas/memory-write-side.md#73-写入和维护的分工)和[记忆的维护与演化](../ideas/memory-maintenance.md)。
+Anthropic 工程团队的文章（[原文](https://www.anthropic.com/research/components-of-agent-memory)），2026-11-15 阅读。它把 agent 记忆定义为从经历中得到、跨会话保留、以可读上下文保存的知识，不含权重变化、单次对话内的学习与上下文压缩；主线是两种时机的分工：会话中由 agent 判断重要性并写笔记，离线时（文中称 dreaming，思路来自 Letta 与 UC Berkeley 的 sleep-time compute）回看日志与轨迹，修正、补充、重组与提升已有笔记。这里摘录写入一侧的要点。离线整理的同期摘记见 `341c9269` 中的 `docs/ideas/VitalityScoringLongTermEvolutionIdeas.md` 第六个方向。项目设计见[写入链路](../plans/memory-flow-write-path.md#4-为生命周期维护留下的接口)和[记忆的维护与演化](../ideas/memory-maintenance.md)。
 
 - **记忆是一种预测**：写下规则，是预测这个模式还会用到；写下验证过的事实，是预测以后的 agent 可以直接依赖、不必再查。在 CL-Bench 的数据库题上，几代模型的差别在于能否闭合学习回路：较早的模型只留下零散、未验证的猜测；之后的模型开始标出已确认与未确认、答错时写更正；Opus 5 起，每条笔记写明规则本身、怎么知道它成立，以及踩过的坑。
 - **判断什么值得记**：在 Pokémon 实验中，Sonnet 3.7 什么都记（约一万步时 413 个文件、225 个文件夹，1 枚徽章），记录随游戏状态持续过时，翻找记忆还挤占了行动；Fable 5 只写 9 个文件加一个当仪表盘用的 `global.md`（当前目标、计划、自己的记忆规则），拿到 4 枚徽章。分界是：环境每一轮都会重新告诉你的（金钱、位置）不记；只有自己推出来、不写就会消失的（策略、计划、验证过的规则）才记。

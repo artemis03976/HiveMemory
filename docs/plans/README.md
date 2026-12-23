@@ -26,6 +26,7 @@ last_reviewed: 2026-12-15
 - [生成任务的材料引用与按需装配](./memory-generation-task-material.md)：接纳时固定取材范围，执行时按引用装配生成材料
 - [生成任务的持久化与恢复](./memory-generation-task-recovery.md)：重启后按原顺序和范围继续已接纳的工作，避免遗漏或重复提交
 - [短期向中期的有序沉淀](./ordered-short-to-mid-term-settlement.md)：先让进展覆盖本批交互，再交给中期处理，后续交互仍可进入话题
+- [记忆核心：写入链路](./memory-flow-write-path.md)：从短期到中期：两条写入路径的汇合、主动写入的背景、Patchouli 作为馆长与保存来源
 - [话题路由：新话题只由明确的请求开启](./topic-opened-by-explicit-request.md)：消除第一轮没有请求的会话：派生会话接上来源会话，没有请求也无处续接的一轮
 
 ## 规则

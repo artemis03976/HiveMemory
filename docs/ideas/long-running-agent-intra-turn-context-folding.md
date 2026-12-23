@@ -28,9 +28,9 @@ last_reviewed: 2026-12-15
 
 前台 CPU 维护执行视图和检查点，后台按实际交付维护未结束交互的资料。两边各自推进，CPU 压缩不确认后台已经接收。话题的成立、短期进展写作与生成取材也各有边界。[一次性生成的折叠](../architecture/short-term-memory.md#44-折叠)只在生成任务中压缩材料。手动压缩的入口另见[命令 Todo](../todo/conversation-compact-command.md)。
 
-**什么时候需要提前接收**。长 turn 迟迟没有结束，前台压缩或写入却需要更早看到事实，这时可以考虑[按需取得本轮材料](./memory-write-side.md#5-主动写入的背景)。保持一轮 Interaction 的边界，把已经完成的事件交给 Patchouli 供取材。仅仅收到事件不触发提前沉淀（第 10.1 节）。
+**什么时候需要提前接收**。长 turn 迟迟没有结束，前台压缩或写入却需要更早看到事实，这时可以考虑[按需追平](../plans/memory-flow-write-path.md#23-时间线)。保持一轮 Interaction 的边界，把已经完成的事件交给 Patchouli 供取材。仅仅收到事件不触发提前沉淀（第 10.1 节）。
 
-话题可以在第一次写入时建立，也可以在交互应用时建立（[外部会话 Idea](./external-session-and-topic-projection.md)第 10 节）。话题未定时怎样保存轮内输入、是否需要第 3.1 节的独立容器，仍是候选问题（第 13 节问题 1）。[当前主动写入](../patchouli/generation.md#32-mode-b主动-write)取得的话题原文只包含已完成的轮次。
+话题可以在第一次写入时建立，也可以在交互应用时建立（[外部会话 Idea](./external-session-and-topic-projection.md)第 10 节）。话题未定时怎样保存轮内输入、是否需要第 3.1 节的独立容器，仍是候选问题（第 13 节问题 1）。[当前主动写入](../plans/memory-flow-write-path.md#22-主动写入的背景与短期记忆)取得的话题原文只包含已完成的轮次。
 
 ## 0. 核心判断与升级门槛
 
