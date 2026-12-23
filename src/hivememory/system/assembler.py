@@ -226,7 +226,7 @@ class SystemAssembler:
             runtime, subsystems, access_control, processes, capabilities
         )
 
-        return HiveMemorySystem(
+        system = HiveMemorySystem(
             config=self._config,
             runtime=runtime,
             registries=registries,
@@ -235,6 +235,25 @@ class SystemAssembler:
             subsystems=subsystems,
             services=services,
         )
+        self._take_over_write_intents(runtime)
+        return system
+
+    @staticmethod
+    def _take_over_write_intents(runtime: _RuntimeBundle) -> None:
+        """读回上次关闭时写盘的写入意图登记，再订阅失效与结算事件。
+
+        读回会删除登记文件，因此放在装配的最后：之前任何一步构造失败，文件都原样留给
+        下一次装配。构造期间没有子系统启动，不会产生结算；调用方拿到系统时订阅已经
+        生效，Patchouli 启动时恢复的生成工作结算，事件落到读回的句柄上。
+        """
+        read_view = runtime.workspace_read_view
+        try:
+            read_view.intents.load()
+            read_view.subscribe(runtime.global_bus)
+        except BaseException:
+            # 关闭会撤销已建立的订阅，并把已经读回的登记写回原文件。
+            read_view.close()
+            raise
 
     # ------------------------------------------------------------------
     # 层一：运行时基础设施
@@ -255,11 +274,6 @@ class SystemAssembler:
             intent_record_file=Path(intents_config.record_file),
             intent_retention=timedelta(days=intents_config.retention_days),
         )
-        # 先读回上次关闭时写盘的写入意图登记，再订阅失效与结算事件，最后装配可能
-        # 产生 canonical 写入的子系统：Patchouli 启动时恢复的生成工作结算时，句柄已在
-        # 登记中；首个请求进入之前，workspace 的唯一意图登记与读取缓存已就绪。
-        workspace_read_view.intents.load()
-        workspace_read_view.subscribe(global_bus)
 
         runtime_events_config = self._config.runtime_events
 

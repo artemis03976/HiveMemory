@@ -1,5 +1,6 @@
 """系统生命周期测试：启动与停止的步骤，以及停止时各步的先后。"""
 
+import asyncio
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -199,6 +200,31 @@ class TestHiveMemorySystemLifecycle:
             PendingAtomStatus.SETTLED,
             "fact_written",
         )
+
+    @pytest.mark.asyncio
+    async def test_cancelled_stop_reports_the_cancellation_over_an_earlier_error(
+        self, system_factory, mock_patchouli
+    ):
+        """Alice 已报错、随后等待 Patchouli 时被取消：调用方收到取消，Patchouli 之后的资源保留。"""
+        alice = MagicMock()
+        system = system_factory(alice=alice)
+        alice.stop = AsyncMock(side_effect=RuntimeError("alice boom"))
+        waiting = asyncio.Event()
+
+        async def wait_forever():
+            waiting.set()
+            await asyncio.Event().wait()
+
+        mock_patchouli.stop = wait_forever
+        await system.start()
+        stopping = asyncio.create_task(system.stop())
+        await asyncio.wait_for(waiting.wait(), timeout=5)
+        stopping.cancel()
+
+        with pytest.raises(asyncio.CancelledError):
+            await stopping
+
+        assert system.workspace_read_view.is_closed is False
 
     @pytest.mark.asyncio
     async def test_stop_without_start_is_noop(self, system_factory, mock_patchouli):

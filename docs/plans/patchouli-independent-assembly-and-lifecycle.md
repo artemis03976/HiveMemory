@@ -1,6 +1,6 @@
 ---
 title: Patchouli 的独立装配与基础生命周期
-status: planned
+status: active
 owner: patchouli
 scope: patchouli-independent-assembly-and-lifecycle
 code_paths:
@@ -178,3 +178,22 @@ System 启动成功后插件写入失败，属于 Server 初始化失败。Syste
 本次不恢复 Profile、话题、三级记忆、生成队列或其余旧业务路由，不在 System 层另设独立入口，不定义最低业务集合，也不定义 Store 的端口与开闭约定。不设计通用生命周期框架、全层开关或旧数据迁移。Lab 的业务选择与时钟调度、桌面端拉起外部服务的方式和进程崩溃恢复均不在范围内。
 
 最终收尾时核对[启动失败 Todo 的完成条件](../todo/system-startup-failure-cleanup.md#完成条件)，按[文档晋升门禁](../DOCUMENTATION.md#27-开发分支设计稿晋升门禁)处理 `updates` 所列机制、计划与 Todo 的索引和入链。只晋升实际验收通过的行为。
+
+## 7. 实施与收尾记录
+
+从 `e33b75d1` 开始，在 `refactor/patchouli-independent-assembly-and-lifecycle` 分支上实施。
+
+### 阶段一（已实现并验证，等待 owner 验收）
+
+写入意图的读回与订阅移到 `SystemAssembler.assemble()` 的最后。读回先算出要保留的全部句柄再一次放入，交接中断时由读取视图的关闭撤销订阅并写回。`HiveMemorySystem` 记下仍须执行的停止步骤，启动失败、取消与正常停止共用同一份有序步骤。导入、任务进程与 Patchouli 三步没有完成时停在原地，其余步骤出错后继续。
+
+实施时确定的细节：
+
+- 启动被取消也发布 `SYSTEM_START_FAILED`，`error_class` 为 `CancelledError`，否则观测流里只有开始、没有结局。
+- 停止事件的 `steps` 只列这一次要执行的步骤。从未启动时不含调度器与三个子系统，重复停止时为空。
+- 停止报错后再次调用 `stop()`，只执行还没有完成的步骤，包括上次失败的那一步。
+- 停止途中已有步骤报错、随后又被取消时，传出的是取消，`SYSTEM_STOP_FAILED` 仍记第一个失败的步骤。
+
+验证：新增与改写的用例在 `e33b75d1` 的源码上失败，在本阶段实现上通过。生产组合根上核对了装配失败、订阅中途失败、Alice 启动失败与停止报错四种情况，下一次装配都能读回原句柄。Alice 启动失败、启动取消与调度器运行后抛错之后，总线上没有路由与订阅，没有遗留任务，共享资源均已关闭。
+
+[系统组合](../system/composition.md)与[事件契约](../contracts/routes-and-events.md)中的停止步骤、启动失败收尾和 `steps` 的含义，留到整份计划收尾时更新。

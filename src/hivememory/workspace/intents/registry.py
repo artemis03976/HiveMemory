@@ -153,7 +153,11 @@ class WriteIntentRegistry:
         读回后立即删除文件：进程崩溃时这段时间的句柄随之丢失，与关闭时保存的生成工作
         一同丢失，下次启动不会读回一份过时的登记。满保留期的句柄不读回。文件读不回或
         任一句柄读不回时整份改名保留，登记以空表开始。
+
+        文件删除后，登记是这些句柄唯一的副本：先算出要保留的全部句柄再一次放入，之后
+        重新写盘不会只留下一部分。
         """
+        cutoff = self._cutoff()
         try:
             atoms = take_json_items(
                 self.record_file,
@@ -170,11 +174,9 @@ class WriteIntentRegistry:
             return
         if atoms is None:
             return
-        cutoff = self._cutoff()
-        for atom in atoms:
-            if atom.created_at > cutoff:
-                self._atoms[atom.pending_alias] = atom
-                self._intent_ids.add(atom.intent_id)
+        kept = {atom.pending_alias: atom for atom in atoms if atom.created_at > cutoff}
+        self._atoms.update(kept)
+        self._intent_ids.update(atom.intent_id for atom in kept.values())
         logger.info("已读回写入句柄登记: read=%d, kept=%d", len(atoms), len(self._atoms))
 
     def save(self) -> None:

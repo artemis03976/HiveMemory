@@ -1,5 +1,6 @@
 """HiveMemorySystem 门面委托测试"""
 
+import asyncio
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -130,6 +131,24 @@ def system(mock_patchouli, recorded_events):
     return system
 
 
+def _record_stops(system) -> list[str]:
+    """按先后记下各组件收到的停止请求，调度器照常真实停止。"""
+    stopped: list[str] = []
+    stop_scheduler = system._scheduler.stop
+
+    async def record_scheduler():
+        stopped.append("scheduler")
+        await stop_scheduler()
+
+    system._scheduler.stop = record_scheduler
+    system._import_bus_service.shutdown.side_effect = lambda: stopped.append("import_bus")
+    system._process_service.shutdown.side_effect = lambda: stopped.append("process_service")
+    system._alice.stop.side_effect = lambda: stopped.append("alice")
+    system._patchouli.stop.side_effect = lambda: stopped.append("patchouli")
+    system._gateway.stop.side_effect = lambda: stopped.append("gateway")
+    return stopped
+
+
 class TestHiveMemorySystem:
     @pytest.mark.asyncio
     async def test_start_emits_system_lifecycle_events(self, system, recorded_events):
@@ -180,6 +199,89 @@ class TestHiveMemorySystem:
         assert failed.data["error_class"] == "RuntimeError"
         assert "boom" not in failed.model_dump_json()
         assert system._started is False
+
+    @pytest.mark.asyncio
+    async def test_start_failure_stops_entered_components_and_releases_the_rest(self, system):
+        """Alice 启动失败：连同它在内逆序停止，没有进入启动的调度器不收到停止请求。"""
+        stopped = _record_stops(system)
+        system._alice.start = AsyncMock(side_effect=RuntimeError("boom"))
+
+        with pytest.raises(RuntimeError, match="boom"):
+            await system.start()
+
+        assert stopped == ["import_bus", "process_service", "alice", "patchouli", "gateway"]
+        system._access_gateway.close.assert_called_once_with()
+        assert system.workspace_read_view.is_closed is True
+        assert system._workspace_asset_store.is_closed is True
+
+        # 已经收尾的实例再停止一次不重复释放，也不能重新启动。
+        await system.stop()
+        assert len(stopped) == 5
+        with pytest.raises(RuntimeError, match="重启必须重新装配"):
+            await system.start()
+
+    @pytest.mark.asyncio
+    async def test_scheduler_failing_after_it_runs_is_stopped_first(self, system, recorded_events):
+        """调度器已经开始运行才抛错：它也算进入启动，最先停止，不留下调度循环。"""
+        stopped = _record_stops(system)
+        scheduler = system._scheduler
+        start_scheduler = scheduler.start
+
+        def start_then_fail():
+            start_scheduler()
+            raise RuntimeError("scheduler boom")
+
+        scheduler.start = start_then_fail
+
+        with pytest.raises(RuntimeError, match="scheduler boom"):
+            await system.start()
+
+        assert stopped[0] == "scheduler"
+        assert scheduler.is_running is False
+        failed = recorded_events.events[-1]
+        assert failed.event_type == RuntimeEventType.SYSTEM_START_FAILED
+        assert failed.data["failed_step"] == "scheduler.start"
+
+    @pytest.mark.asyncio
+    async def test_cancelled_start_cleans_up_and_stays_cancelled(self, system, recorded_events):
+        """启动被取消时与启动失败同样收尾，调用方收到的仍是取消。"""
+        stopped = _record_stops(system)
+        entered = asyncio.Event()
+
+        async def wait_forever():
+            entered.set()
+            await asyncio.Event().wait()
+
+        system._alice.start = wait_forever
+        starting = asyncio.create_task(system.start())
+        await asyncio.wait_for(entered.wait(), timeout=5)
+        starting.cancel()
+
+        with pytest.raises(asyncio.CancelledError):
+            await starting
+
+        assert stopped == ["import_bus", "process_service", "alice", "patchouli", "gateway"]
+        assert system._workspace_asset_store.is_closed is True
+        failed = recorded_events.events[-1]
+        assert failed.event_type == RuntimeEventType.SYSTEM_START_FAILED
+        assert (failed.data["failed_step"], failed.data["error_class"]) == (
+            "alice.start",
+            "CancelledError",
+        )
+
+    @pytest.mark.asyncio
+    async def test_cleanup_error_does_not_replace_the_start_failure(self, system, caplog):
+        """收尾中的错误只留下日志：传出的仍是启动失败，其余清理照常完成。"""
+        stopped = _record_stops(system)
+        system._alice.start = AsyncMock(side_effect=RuntimeError("boom"))
+        system._alice.stop = AsyncMock(side_effect=ValueError("cleanup boom"))
+
+        with pytest.raises(RuntimeError, match="boom"):
+            await system.start()
+
+        assert stopped == ["import_bus", "process_service", "patchouli", "gateway"]
+        assert system._workspace_asset_store.is_closed is True
+        assert "系统停止步骤失败: step=alice.stop" in caplog.text
 
     @pytest.mark.asyncio
     async def test_stop_stops_scheduler_then_drain_then_registry(self, system):
@@ -259,7 +361,6 @@ class TestHiveMemorySystem:
         assert stopped.data["already_stopped"] is True
         assert stopped.data["completed_steps"] == [
             "access_gateway.close",
-            "scheduler.stop",
             "import_bus.shutdown",
             "process_service.shutdown",
             "sessions.close_and_clear",
@@ -275,19 +376,20 @@ class TestHiveMemorySystem:
         assert system._workspace_asset_store.is_closed is True
 
     @pytest.mark.asyncio
-    async def test_stopped_system_rejects_restart_instead_of_reopening_store(self, system):
+    async def test_stopped_system_must_be_assembled_again(self, system):
         system._scheduler.start = MagicMock()
         system._scheduler.stop = AsyncMock()
         await system.start()
         await system.stop()
 
-        with pytest.raises(RuntimeError, match="不能重新启动已关闭的 AssetStore"):
+        with pytest.raises(RuntimeError, match="重启必须重新装配"):
             await system.start()
 
     @pytest.mark.asyncio
-    async def test_stop_failure_emits_failed_lifecycle_event(self, system, recorded_events):
-        system._started = True
-        system._scheduler.stop = AsyncMock()
+    async def test_stop_failure_finishes_the_remaining_cleanup(self, system, recorded_events):
+        """Alice 停止报错时其余步骤照常完成，事件给出失败的一步，最后抛出它的错误。"""
+        await system.start()
+        recorded_events.events.clear()
         system._alice.stop = AsyncMock(side_effect=RuntimeError("stop boom"))
 
         with pytest.raises(RuntimeError, match="stop boom"):
@@ -308,12 +410,68 @@ class TestHiveMemorySystem:
             "import_bus.shutdown",
             "process_service.shutdown",
             "sessions.close_and_clear",
+            "patchouli.stop",
+            "gateway.stop",
+            "workspace_read_view.close",
+            "workspace_asset_store.close_and_clear",
         ]
         assert failed.data["failed_step"] == "alice.stop"
         assert failed.data["scheduler_stopped"] is True
         assert failed.data["import_bus_shutdown"] == {"waited_requests": 0}
         assert failed.data["error_class"] == "RuntimeError"
         assert "stop boom" not in failed.model_dump_json()
+
+    @pytest.mark.parametrize(
+        ("component", "stop", "failed_step"),
+        [
+            ("_import_bus_service", "shutdown", "import_bus.shutdown"),
+            ("_process_service", "shutdown", "process_service.shutdown"),
+            ("_patchouli", "stop", "patchouli.stop"),
+        ],
+    )
+    @pytest.mark.asyncio
+    async def test_stop_keeps_resources_that_unfinished_work_may_still_use(
+        self, system, recorded_events, component, stop, failed_step
+    ):
+        """在途工作或 Patchouli 没有停下时，其后的步骤都不执行；再次停止从这一步接着做完。"""
+        await system.start()
+        recorded_events.events.clear()
+        holder = getattr(system, component)
+        release = getattr(holder, stop)
+        setattr(holder, stop, AsyncMock(side_effect=RuntimeError("still busy")))
+
+        with pytest.raises(RuntimeError, match="still busy"):
+            await system.stop()
+
+        failed = recorded_events.events[-1].data
+        finished = len(failed["completed_steps"])
+        assert failed["failed_step"] == failed_step
+        assert failed["completed_steps"] == failed["steps"][:finished]
+        assert failed["steps"][finished] == failed_step
+        assert system.workspace_read_view.is_closed is False
+        assert system._workspace_asset_store.is_closed is False
+
+        setattr(holder, stop, release)
+        await system.stop()
+
+        stopped = recorded_events.events[-1]
+        assert stopped.event_type == RuntimeEventType.SYSTEM_STOPPED
+        assert stopped.data["completed_steps"] == failed["steps"][finished:]
+        assert system._workspace_asset_store.is_closed is True
+
+    @pytest.mark.asyncio
+    async def test_repeated_stop_releases_nothing_again(self, system, recorded_events):
+        """停止之后再次停止没有要做的步骤，组件不会再收到一次停止请求。"""
+        await system.start()
+        await system.stop()
+
+        await system.stop()
+
+        stopped = recorded_events.events[-1]
+        assert stopped.event_type == RuntimeEventType.SYSTEM_STOPPED
+        assert (stopped.data["already_stopped"], stopped.data["completed_steps"]) == (True, [])
+        for component in (system._alice, system._patchouli, system._gateway):
+            component.stop.assert_awaited_once()
 
     @pytest.mark.asyncio
     async def test_health_returns_structure(self, system):

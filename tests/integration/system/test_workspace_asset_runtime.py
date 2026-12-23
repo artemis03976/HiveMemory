@@ -137,7 +137,7 @@ class _AssetReadingSubsystem:
         self._store = store
         self._belong_to = belong_to
         self._asset_ref = asset_ref
-        self._fail_on_stop = fail_on_stop
+        self.fail_on_stop = fail_on_stop
         self.asset_id_seen_on_stop: str | None = None
 
     async def start(self) -> None:
@@ -149,7 +149,7 @@ class _AssetReadingSubsystem:
             self._belong_to,
             self._asset_ref,
         ).asset_id
-        if self._fail_on_stop:
+        if self.fail_on_stop:
             raise RuntimeError(f"{self.name} stop failed")
 
     async def health(self) -> dict[str, str]:
@@ -362,12 +362,12 @@ async def test_system_closes_store_only_after_all_asset_consumers_stop() -> None
 
 
 @pytest.mark.asyncio
-async def test_upstream_stop_failure_does_not_clear_store_or_report_stopped() -> None:
-    """捕获上游 shutdown 失败后仍清空 Store 并谎报有序停止成功。"""
+async def test_store_stays_readable_until_patchouli_has_stopped() -> None:
+    """Patchouli 停止失败时可能仍在读附件：Store 保留、不报告已停止；它停下之后再次停止才清理。"""
     store = InMemoryWorkspaceAssetStore()
     workspace = _workspace()
     handle = _ready_asset(store, workspace)
-    system, calls, _, sink = _build_system(
+    system, calls, subsystems, sink = _build_system(
         store,
         workspace,
         handle.asset_ref,
@@ -386,6 +386,12 @@ async def test_upstream_stop_failure_does_not_clear_store_or_report_stopped() ->
         RuntimeEventType.SYSTEM_SHUTTING_DOWN,
         RuntimeEventType.SYSTEM_STOP_FAILED,
     ]
+
+    subsystems["patchouli"].fail_on_stop = False
+    await system.stop()
+
+    assert calls[4:] == ["patchouli", "gateway"]
+    assert store.is_closed is True
 
 
 @pytest.mark.asyncio
