@@ -89,20 +89,20 @@ async def open_topic_services(
     operation_limit: int = 256,
     topic_writer: Any = None,
     runtime_events: RuntimeEventPublisher | None = None,
-    short_term_runtime: ShortTermRuntime | None = None,
+    short_term_store: ShortTermMemoryStore | None = None,
     short_term_writer: Any = None,
     clock: Callable[[], float] = time.time,
 ) -> AsyncIterator[OpenTopicServices]:
     """开启真实的话题运行时与话题使魔，本地总线按生产的局部路由表挂载（中期记忆不装配）。
 
-    与生产相同的分工：这里像 Patchouli 运行时一样始终装配短期使魔，短期运行时与 ``short_term_writer``
-    都可以不给，缺少时由使魔按原因拒绝；像 Patchouli 系统一样在短期能加工时启动消费者。短期运行时的开库
-    与关闭由调用方负责，挂载前应已开库，关闭时消费者随之结束。命名用 ``topic_writer``，与
-    短期写作分开给出，只测写作的测试因此不必应付命名的模型调用。``clock`` 给出各轮的首次接收时间。退出时
-    同 Patchouli 停止，收尾话题运行时并闭馆。
+    与生产相同的分工：像 Patchouli 运行时一样始终装配短期使魔，给了 ``short_term_store`` 时由书库开闭它、
+    并装配短期运行时，它与 ``short_term_writer`` 缺少时由使魔按原因拒绝；像 Patchouli 系统一样在开馆
+    之后、短期能加工时启动消费者，退出时先关闭短期运行时，再收尾话题运行时并闭馆。命名用
+    ``topic_writer``，与短期写作分开给出，只测写作的测试因此不必应付命名的模型调用。``clock`` 给出各轮的
+    首次接收时间。
     """
     store = TopicStore(FileTopicStorage(root), clock=clock)
-    library = MemoryLibrary(topics=store)
+    library = MemoryLibrary(topics=store, short_term=short_term_store)
     runtime = TopicRuntime(
         store=store, pool_capacity=pool_capacity, operation_limit=operation_limit
     )
@@ -110,8 +110,9 @@ async def open_topic_services(
         store=store, runtime=runtime, topic_writer=topic_writer, runtime_events=runtime_events
     )
     bus = PatchouliBus()
+    short_term_runtime = ShortTermRuntime() if short_term_store is not None else None
     short_term = ShortTermFamiliar(
-        runtime=short_term_runtime, topic_writer=short_term_writer, bus=bus
+        store=short_term_store, runtime=short_term_runtime, topic_writer=short_term_writer, bus=bus
     )
     assembled = Mock(
         topics=familiar,
@@ -120,13 +121,13 @@ async def open_topic_services(
         local_bus=bus,
         mid_term=None,
     )
-    if short_term.processing_unavailable_reason is None:
-        assert short_term_runtime is not None
-        short_term_runtime.serve(short_term.write_progress_entry)
-    for route, handler in build_patchouli_route_bindings(assembled, Mock()):
-        bus.register(route, handler)
-    await start_topic_runtime(runtime, library)
     try:
+        await start_topic_runtime(runtime, library)
+        if short_term.processing_unavailable_reason is None:
+            assert short_term_runtime is not None
+            short_term_runtime.serve(short_term.write_progress_entry)
+        for route, handler in build_patchouli_route_bindings(assembled, Mock()):
+            bus.register(route, handler)
         yield OpenTopicServices(
             store=store,
             runtime=runtime,
@@ -137,6 +138,8 @@ async def open_topic_services(
             short_term=short_term,
         )
     finally:
+        if short_term_runtime is not None:
+            await short_term_runtime.close()
         await stop_topic_runtime(runtime, library)
 
 

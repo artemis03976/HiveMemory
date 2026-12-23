@@ -1,7 +1,7 @@
 """短期记忆库：进展条目的存储端口与 Store。
 
-短期库只保存进展条目，交互原文由话题时间线保管。端口约定条目的存取语义，各种存储介质都须一致；
-Store 在一个 Workspace 下把正文与取回的整轮材料写成下一条进展。
+短期库只保存进展条目，交互原文由话题时间线保管。端口约定条目的存取与开闭语义，各种存储介质都须一致；
+Store 开闭存储并记下是否打开，在一个 Workspace 下把正文与取回的整轮材料写成下一条进展。
 """
 
 from __future__ import annotations
@@ -23,6 +23,8 @@ class ShortTermStoragePort(ABC):
     条目以 Workspace、话题与编号定位。打不开时以 ``StorageOfflineError`` 报告；读取失败以
     ``StorageReadError`` 报告，不当作没有条目；写入未能确认成功时以 ``StorageWriteError`` 报告，这时
     条目可能已经写下。
+
+    打开、读写与关闭一经开始执行就会做完：调用方取消等待时，等它真正结束再传播取消。
     """
 
     @abstractmethod
@@ -31,10 +33,11 @@ class ShortTermStoragePort(ABC):
 
     @abstractmethod
     async def close(self) -> None:
-        """关闭存储；已经交给存储执行的读写结束之后才释放。
+        """关闭存储：等先于关闭交来的读写结束再释放，之后交来的读写不再执行。
 
-        没有打开时（还没初始化，或初始化失败）直接返回，可以重复调用：启动被取消或开库失败之后，
-        调用方不论是否记下了打开成功，都交给这里释放实际取得的连接。
+        关闭途中出错时照样释放取得的资源，再报告最先的错误。没有打开时（还没初始化，或初始化失败）直接
+        返回，可以重复调用：启动被取消或开库失败之后，调用方不论是否记下了打开成功，都交给这里释放实际
+        取得的连接。
         """
 
     @abstractmethod
@@ -92,6 +95,27 @@ class ShortTermMemoryStore:
     ) -> None:
         self._storage = storage
         self._clock = clock
+        self._opened = False
+
+    @property
+    def opened(self) -> bool:
+        """短期库是否已经打开、可以读写。"""
+        return self._opened
+
+    async def open(self) -> None:
+        """打开短期库；打不开时以 ``StorageOfflineError`` 报告，``opened`` 保持为假。
+
+        等待途中被取消时 ``opened`` 同样保持为假，存储却可能已经打开，仍须调用 ``close``。
+        """
+        await self._storage.initialize()
+        self._opened = True
+
+    async def close(self) -> None:
+        """关闭短期库，不论是否记下了打开成功都交给存储释放；出错时照样记为没有打开。可以重复调用。"""
+        try:
+            await self._storage.close()
+        finally:
+            self._opened = False
 
     async def list_entries(
         self,
