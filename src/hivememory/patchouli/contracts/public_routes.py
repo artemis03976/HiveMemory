@@ -124,12 +124,18 @@ class PatchouliRoutes:
 
     @route("patchouli.public.agent_profile.update")
     async def AGENT_PROFILE_UPDATE(agent_id: str, changes: Mapping[str, Any]) -> StoredAgentProfile:
-        """修改已有 Profile 中给出的字段，agent_id 不变；不存在时抛出 ``ResourceNotFoundError``。"""
+        """修改已有 Profile 中给出的字段，agent_id 不变；不存在时抛出 ``ResourceNotFoundError``。
+
+        内置与保留的名字、已损坏的文件和不合格的结果以 ``InvalidAgentProfileError`` 拒绝。
+        """
         raise NotImplementedError  # 仅声明签名，不执行此函数。
 
     @route("patchouli.public.agent_profile.delete")
     async def AGENT_PROFILE_DELETE(agent_id: str) -> bool:
-        """删除 Profile，返回是否确有 Profile 被删除。"""
+        """删除 Profile，返回是否确有 Profile 被删除；损坏的文件同样可以删除。
+
+        内置与保留的名字以 ``InvalidAgentProfileError`` 拒绝。
+        """
         raise NotImplementedError  # 仅声明签名，不执行此函数。
 
     @route("patchouli.public.agent_profile.seed_presets")

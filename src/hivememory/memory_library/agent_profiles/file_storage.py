@@ -35,6 +35,25 @@ class FileAgentProfileStorage(AgentProfileStoragePort):
     def __init__(self, root_dir: str | Path) -> None:
         self._root = Path(root_dir)
 
+    def list_ids(self) -> tuple[str, ...]:
+        """枚举目录中的图纸文件；目录还不存在时为空，不能做标识的文件名不对应任何图纸。
+
+        Windows 上文件名不区分大小写，按标识读取时会打开手工放入的大写文件名；这里同样把它
+        列为小写的标识，列举与读取看到的是同一批图纸。
+        """
+        try:
+            names = os.listdir(self._root)
+        except FileNotFoundError:
+            return ()
+        except OSError as exc:
+            raise StorageReadError(details={"resource": "agent_profile"}) from exc
+        paths = [Path(os.path.normcase(name)) for name in names]
+        return tuple(
+            path.stem
+            for path in paths
+            if path.suffix == ".md" and AGENT_ID_PATTERN.fullmatch(path.stem)
+        )
+
     def read(self, agent_id: str) -> StoredAgentProfile | None:
         """读取一份图纸；不能做标识的名字没有对应的文件，也不会被拼进路径。"""
         if AGENT_ID_PATTERN.fullmatch(agent_id) is None:
@@ -53,7 +72,30 @@ class FileAgentProfileStorage(AgentProfileStoragePort):
         return StoredAgentProfile(profile=_decode(agent_id, data), saved_at=saved_at)
 
     def insert(self, profile: AgentProfile) -> StoredAgentProfile | None:
-        """写入新文件；同名文件已经存在时不写，不论它能否解析。
+        """写入新文件；同名文件已经存在时不写，不论它能否解析。"""
+        return self._save(profile, replacing=False)
+
+    def replace(self, profile: AgentProfile) -> StoredAgentProfile | None:
+        """整份替换已有的文件；文件已不存在时不写。替换失败时原文件不变。"""
+        return self._save(profile, replacing=True)
+
+    def delete(self, agent_id: str) -> bool:
+        """删除文件，不读取内容；不能做标识的名字没有对应的文件，也不会被拼进路径。"""
+        if AGENT_ID_PATTERN.fullmatch(agent_id) is None:
+            return False
+        try:
+            self._reject_non_directory()
+            self._path(agent_id).unlink()
+        except FileNotFoundError:
+            return False
+        except OSError as exc:
+            raise StorageWriteError(
+                details={"resource": "agent_profile", "agent_id": agent_id}
+            ) from exc
+        return True
+
+    def _save(self, profile: AgentProfile, *, replacing: bool) -> StoredAgentProfile | None:
+        """核对文件是否存在再写入；与 ``replacing`` 要求的前提不符时不写，返回 ``None``。
 
         先按读取的规则解析要写入的内容：标识不合格的图纸不会进入路径，写成的文件一定能读回。
         """
@@ -62,7 +104,8 @@ class FileAgentProfileStorage(AgentProfileStoragePort):
         saved = _decode(agent_id, data)
         path = self._path(agent_id)
         try:
-            if path.exists():
+            self._reject_non_directory()
+            if path.exists() != replacing:
                 return None
             write_atomically(path, data)
             saved_at = _modified_at(path)

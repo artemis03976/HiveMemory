@@ -105,11 +105,32 @@ def test_damaged_file_is_reported_and_kept(root, storage, content, reason):
 
 
 def test_name_that_cannot_be_an_agent_id_has_no_record(root, storage):
-    """不合命名规则的名字不会被拼进路径：目录之外的同名文件读不到。"""
-    _write(root.parent, "outside.md", "---\ntitle: 目录之外\n---\n")
+    """不合命名规则的名字不会被拼进路径：目录之外的同名文件读不到，也删不掉。"""
+    outside = _write(root.parent, "outside.md", "---\ntitle: 目录之外\n---\n")
     root.mkdir()
 
     assert storage.read("../outside") is None
+    assert storage.delete("../outside") is False
+    assert outside.exists()
+
+
+def test_list_ids_reports_every_occupied_id_and_nothing_else(root, storage):
+    """损坏的图纸同样占用标识；其他文件与不能做标识的文件名不对应图纸。"""
+    storage.insert(AgentProfile(agent_id="reviewer"))
+    _write(root, "damaged.md", "没有写完的图纸")
+    for name in ("reviewer_x1.tmp", "notes.txt", "review plan.md", ".md"):
+        _write(root, name, "")
+
+    assert sorted(storage.list_ids()) == ["damaged", "reviewer"]
+
+
+def test_listing_and_reading_agree_on_a_capitalized_file_name(root, storage):
+    """文件名不区分大小写时，手工放入的大写文件名就是这份图纸；区分时列举与读取都找不到它。"""
+    _write(root, "Writer.md", "---\ntitle: 手工放入\n---\n")
+
+    listed = "writer" in storage.list_ids()
+
+    assert listed is (storage.read("writer") is not None)
 
 
 def test_file_with_a_reserved_name_is_invalid(root, storage):
@@ -138,8 +159,12 @@ def test_profile_that_could_not_be_read_back_is_not_written(tmp_path, storage, p
     assert list(tmp_path.iterdir()) == []
 
 
-def test_reading_before_the_first_insert_finds_nothing_and_creates_nothing(tmp_path, storage):
+def test_directory_that_does_not_exist_yet_is_empty_and_stays_absent(tmp_path, storage):
+    """首次新建之前没有任何图纸：列举、读取、替换与删除都不建立目录。"""
+    assert storage.list_ids() == ()
     assert storage.read("reviewer") is None
+    assert storage.replace(AgentProfile(agent_id="reviewer")) is None
+    assert storage.delete("reviewer") is False
     assert list(tmp_path.iterdir()) == []
 
 
@@ -148,25 +173,33 @@ def test_location_that_is_a_file_is_a_storage_failure(root, storage):
     root.parent.mkdir()
     root.write_text("别的文件", encoding="utf-8")
 
-    with pytest.raises(StorageReadError) as reading:
-        storage.read("reviewer")
-    with pytest.raises(StorageWriteError) as writing:
-        storage.insert(AgentProfile(agent_id="reviewer"))
+    failures = [
+        (StorageReadError, storage.list_ids),
+        (StorageReadError, lambda: storage.read("reviewer")),
+        (StorageWriteError, lambda: storage.insert(AgentProfile(agent_id="reviewer"))),
+        (StorageWriteError, lambda: storage.replace(AgentProfile(agent_id="reviewer"))),
+        (StorageWriteError, lambda: storage.delete("reviewer")),
+    ]
+    for error, operation in failures:
+        with pytest.raises(error) as caught:
+            operation()
+        assert isinstance(caught.value.__cause__, OSError)
 
-    assert isinstance(reading.value.__cause__, OSError)
-    assert isinstance(writing.value.__cause__, OSError)
     assert root.read_text(encoding="utf-8") == "别的文件"
 
 
-def test_record_that_cannot_be_opened_is_a_read_failure(root, storage):
-    """记录存在却打不开，不能解释成缺失。"""
+def test_record_that_cannot_be_accessed_is_not_reported_as_missing(root, storage):
+    """记录存在却打不开、删不掉，不能解释成缺失。"""
     (root / "reviewer.md").mkdir(parents=True)
 
-    with pytest.raises(StorageReadError) as caught:
+    with pytest.raises(StorageReadError) as reading:
         storage.read("reviewer")
+    with pytest.raises(StorageWriteError) as deleting:
+        storage.delete("reviewer")
 
-    assert caught.value.details["agent_id"] == "reviewer"
-    assert isinstance(caught.value.__cause__, OSError)
+    for caught in (reading, deleting):
+        assert caught.value.details["agent_id"] == "reviewer"
+        assert isinstance(caught.value.__cause__, OSError)
 
 
 def test_failed_write_leaves_no_file_behind(root, storage, monkeypatch):
@@ -188,3 +221,39 @@ def test_write_that_cannot_be_confirmed_is_a_write_failure(storage, monkeypatch)
 
     with pytest.raises(StorageWriteError):
         storage.insert(AgentProfile(agent_id="reviewer"))
+
+
+def test_replace_rewrites_the_whole_record(root, storage):
+    """替换之后只剩新的内容，原来覆盖过的采样参数不会留下。"""
+    storage.insert(AgentProfile(agent_id="reviewer", title="原来的", temperature=0.2))
+    changed = AgentProfile(agent_id="reviewer", title="新的", persona="新的人设。")
+
+    replaced = storage.replace(changed)
+
+    assert replaced is not None and replaced.profile == changed
+    assert storage.read("reviewer") == replaced
+    assert [path.name for path in root.iterdir()] == ["reviewer.md"]
+
+
+def test_failed_replacement_keeps_the_original_file(root, storage, monkeypatch):
+    storage.insert(AgentProfile(agent_id="reviewer", title="原来的"))
+    original = (root / "reviewer.md").read_bytes()
+
+    def fail_replace(_source, _target):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(os, "replace", fail_replace)
+
+    with pytest.raises(StorageWriteError):
+        storage.replace(AgentProfile(agent_id="reviewer", title="新的"))
+
+    assert {path.name: path.read_bytes() for path in root.iterdir()} == {"reviewer.md": original}
+
+
+def test_delete_removes_only_that_record_even_if_damaged(root, storage):
+    storage.insert(AgentProfile(agent_id="reviewer"))
+    _write(root, "damaged.md", "没有写完的图纸")
+
+    assert storage.delete("damaged") is True
+    assert storage.delete("damaged") is False
+    assert [path.name for path in root.iterdir()] == ["reviewer.md"]

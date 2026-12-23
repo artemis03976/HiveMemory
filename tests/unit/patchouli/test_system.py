@@ -22,7 +22,13 @@ NEIGHBOUR_PING: Route[[], str] = Route("test.neighbour.ping")
 
 
 # 装配了图纸业务时开放的公开路由。
-PROFILE_ROUTES = [PatchouliRoutes.AGENT_PROFILE_CREATE, PatchouliRoutes.GET_AGENT_PROFILE]
+PROFILE_ROUTES = [
+    PatchouliRoutes.AGENT_PROFILE_CREATE,
+    PatchouliRoutes.AGENT_PROFILE_UPDATE,
+    PatchouliRoutes.AGENT_PROFILE_LIST,
+    PatchouliRoutes.AGENT_PROFILE_DELETE,
+    PatchouliRoutes.GET_AGENT_PROFILE,
+]
 
 
 async def _pong() -> str:

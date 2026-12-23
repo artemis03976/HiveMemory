@@ -27,6 +27,22 @@ class AgentProfilePublicApi:
             PatchouliLocalRoutes.AGENT_PROFILE_CREATE, agent_id, fields
         )
 
+    async def update_agent_profile(
+        self, agent_id: str, changes: Mapping[str, Any]
+    ) -> StoredAgentProfile:
+        """修改图纸中给出的字段，返回修改后的图纸与保存时间。"""
+        return await self._local_bus.request(
+            PatchouliLocalRoutes.AGENT_PROFILE_UPDATE, agent_id, changes
+        )
+
+    async def list_agent_profiles(self) -> list[StoredAgentProfile]:
+        """列出全部合格的图纸与保存时间，含停用的。"""
+        return await self._local_bus.request(PatchouliLocalRoutes.AGENT_PROFILE_LIST)
+
+    async def delete_agent_profile(self, agent_id: str) -> bool:
+        """删除图纸，返回是否确有图纸被删除。"""
+        return await self._local_bus.request(PatchouliLocalRoutes.AGENT_PROFILE_DELETE, agent_id)
+
     async def get_agent_profile(self, agent_alias: str | None) -> AgentProfile:
         """按别名解析可以执行的图纸，不交付保存时间。"""
         return await self._local_bus.request(

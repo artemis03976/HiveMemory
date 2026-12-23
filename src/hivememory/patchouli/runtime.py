@@ -33,11 +33,17 @@ class PatchouliRuntime:
         """装配图纸库、使魔与公开 API，返回要开放的公开路由。"""
         familiar = AgentProfileFamiliar(self.memory_library.add_agent_profiles())
         self.local_bus.register(PatchouliLocalRoutes.AGENT_PROFILE_CREATE, familiar.create)
+        self.local_bus.register(PatchouliLocalRoutes.AGENT_PROFILE_UPDATE, familiar.update)
+        self.local_bus.register(PatchouliLocalRoutes.AGENT_PROFILE_LIST, familiar.list)
+        self.local_bus.register(PatchouliLocalRoutes.AGENT_PROFILE_DELETE, familiar.delete)
         self.local_bus.register(PatchouliLocalRoutes.AGENT_PROFILE_RESOLVE, familiar.resolve)
 
         api = AgentProfilePublicApi(self.local_bus)
         return (
             RouteBinding.of(PatchouliRoutes.AGENT_PROFILE_CREATE, api.create_agent_profile),
+            RouteBinding.of(PatchouliRoutes.AGENT_PROFILE_UPDATE, api.update_agent_profile),
+            RouteBinding.of(PatchouliRoutes.AGENT_PROFILE_LIST, api.list_agent_profiles),
+            RouteBinding.of(PatchouliRoutes.AGENT_PROFILE_DELETE, api.delete_agent_profile),
             RouteBinding.of(PatchouliRoutes.GET_AGENT_PROFILE, api.get_agent_profile),
         )
 

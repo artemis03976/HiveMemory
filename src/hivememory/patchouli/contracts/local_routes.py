@@ -24,6 +24,21 @@ class PatchouliLocalRoutes:
         """用给出的字段新建图纸；字段不合格或标识已被占用时拒绝。"""
         raise NotImplementedError  # 仅声明签名，不执行此函数。
 
+    @route("patchouli.local.agent_profile.update")
+    async def AGENT_PROFILE_UPDATE(agent_id: str, changes: Mapping[str, Any]) -> StoredAgentProfile:
+        """修改已有图纸中给出的字段；图纸不存在、已损坏或结果不合格时拒绝。"""
+        raise NotImplementedError  # 仅声明签名，不执行此函数。
+
+    @route("patchouli.local.agent_profile.list")
+    async def AGENT_PROFILE_LIST() -> list[StoredAgentProfile]:
+        """按标识排序列出全部合格的图纸，含停用的。"""
+        raise NotImplementedError  # 仅声明签名，不执行此函数。
+
+    @route("patchouli.local.agent_profile.delete")
+    async def AGENT_PROFILE_DELETE(agent_id: str) -> bool:
+        """删除图纸，返回是否确有图纸被删除。"""
+        raise NotImplementedError  # 仅声明签名，不执行此函数。
+
     @route("patchouli.local.agent_profile.resolve")
     async def AGENT_PROFILE_RESOLVE(agent_alias: str | None) -> AgentProfile:
         """按别名取得可以执行的图纸；缺失、损坏或已停用时拒绝。"""
