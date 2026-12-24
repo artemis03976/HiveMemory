@@ -172,7 +172,12 @@ def _decode(agent_id: str, data: bytes) -> AgentProfile:
         raise InvalidAgentProfileError(
             details={"reason": "invalid_frontmatter", "agent_id": agent_id}
         )
-    return profile_from_fields(agent_id, fields, persona=text[match.end() :])
+    if "persona" in fields:
+        # 人设是正文：frontmatter 里再写一份会被正文盖掉，按多余的字段拒绝。
+        raise InvalidAgentProfileError(
+            details={"reason": "unknown_field", "agent_id": agent_id, "fields": ["persona"]}
+        )
+    return profile_from_fields(agent_id, {**fields, "persona": text[match.end() :]})
 
 
 __all__ = ["FileAgentProfileStorage"]

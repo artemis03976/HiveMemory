@@ -27,7 +27,7 @@ class AgentProfileFamiliar:
 
     async def create(self, agent_id: str, fields: Mapping[str, Any]) -> StoredAgentProfile:
         """用给出的字段新建图纸，遗漏的取默认值；标识已被占用时拒绝，不覆盖。"""
-        return self._store.create(_profile_from_submission(agent_id, fields))
+        return self._store.create(profile_from_fields(agent_id, fields))
 
     async def update(self, agent_id: str, changes: Mapping[str, Any]) -> StoredAgentProfile:
         """只改给出的字段，其余沿用原图纸；标识不可改。
@@ -41,7 +41,7 @@ class AgentProfileFamiliar:
         if stored is None:
             raise ResourceNotFoundError(details={"resource": "agent_profile", "agent_id": agent_id})
         current = stored.profile.model_dump(exclude={"agent_id"})
-        return self._store.replace(_profile_from_submission(agent_id, {**current, **changes}))
+        return self._store.replace(profile_from_fields(agent_id, {**current, **changes}))
 
     async def list(self) -> list[StoredAgentProfile]:
         """按标识排序列出全部合格的自定义图纸，含停用的；内置图纸不在其中。"""
@@ -70,12 +70,6 @@ class AgentProfileFamiliar:
         if not stored.profile.enabled:
             raise ProfileResolutionError(agent_alias=alias, reason="profile_disabled")
         return stored.profile
-
-
-def _profile_from_submission(agent_id: str, fields: Mapping[str, Any]) -> AgentProfile:
-    submitted = dict(fields)
-    persona = submitted.pop("persona", "")
-    return profile_from_fields(agent_id, submitted, persona=persona)
 
 
 def _reject_reserved_id(agent_id: str) -> None:

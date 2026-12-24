@@ -29,15 +29,14 @@ AGENT_ID_PATTERN = re.compile(r"[a-z0-9_-]{1,60}")
 # 指向内置图纸的名字，不对应任何保存的记录。
 BUILTIN_AGENT_IDS = frozenset({"default", "omni_doll"})
 RESERVED_AGENT_IDS = BUILTIN_AGENT_IDS | {SYSTEM_AGENT_ID}
-_FIELDS = frozenset({"title", "summary", "model", "temperature", "top_p", "enabled"})
+# 标识以外的全部字段；标识由调用方单独给出，不随字段提交。
+_FIELDS = frozenset(AgentProfile.model_fields) - {"agent_id"}
 
 
-def profile_from_fields(
-    agent_id: str, fields: Mapping[Any, Any], *, persona: object
-) -> AgentProfile:
+def profile_from_fields(agent_id: str, fields: Mapping[Any, Any]) -> AgentProfile:
     """校验并构造自定义图纸；调用方提交的字段与保存的内容读回时都经过这里。
 
-    人设单独给出，``fields`` 是其余字段，遗漏的取模型默认值。取值不做类型转换，写成字符串的
+    ``fields`` 是标识以外的字段，遗漏的取模型默认值。取值不做类型转换，写成字符串的
     ``temperature`` 同样不合格。不合格时抛出 ``InvalidAgentProfileError``。
     """
     if AGENT_ID_PATTERN.fullmatch(agent_id) is None or agent_id in RESERVED_AGENT_IDS:
@@ -49,9 +48,7 @@ def profile_from_fields(
             details={"reason": "unknown_field", "agent_id": agent_id, "fields": unknown}
         )
     try:
-        return AgentProfile.model_validate(
-            {**fields, "agent_id": agent_id, "persona": persona}, strict=True
-        )
+        return AgentProfile.model_validate({**fields, "agent_id": agent_id}, strict=True)
     except ValidationError as exc:
         field = ".".join(str(part) for part in exc.errors()[0]["loc"])
         raise InvalidAgentProfileError(

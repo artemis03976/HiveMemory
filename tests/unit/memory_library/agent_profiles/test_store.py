@@ -21,7 +21,7 @@ from hivememory.memory_library.agent_profiles.store import AgentProfileStore, pr
 def test_agent_id_outside_the_naming_rule_is_rejected(agent_id):
     """不合命名规则的标识、内置图纸的两个名字与保留的 system 都不能用于自定义图纸。"""
     with pytest.raises(InvalidAgentProfileError) as caught:
-        profile_from_fields(agent_id, {}, persona="")
+        profile_from_fields(agent_id, {})
 
     assert caught.value.details == {"reason": "invalid_agent_id", "agent_id": agent_id}
 
@@ -37,25 +37,25 @@ def test_agent_id_outside_the_naming_rule_is_rejected(agent_id):
 )
 def test_unknown_fields_are_rejected_by_name(fields, names):
     with pytest.raises(InvalidAgentProfileError) as caught:
-        profile_from_fields("reviewer", fields, persona="")
+        profile_from_fields("reviewer", fields)
 
     assert caught.value.details["reason"] == "unknown_field"
     assert caught.value.details["fields"] == names
 
 
 @pytest.mark.parametrize(
-    ("fields", "persona", "field"),
+    ("fields", "field"),
     [
-        ({"temperature": "0.3"}, "", "temperature"),
-        ({"top_p": 1.5}, "", "top_p"),
-        ({"enabled": 1}, "", "enabled"),
-        ({}, None, "persona"),
+        ({"temperature": "0.3"}, "temperature"),
+        ({"top_p": 1.5}, "top_p"),
+        ({"enabled": 1}, "enabled"),
+        ({"persona": None}, "persona"),
     ],
 )
-def test_values_are_checked_without_conversion(fields, persona, field):
+def test_values_are_checked_without_conversion(fields, field):
     """写成字符串的数字、超出范围的值与类型不符的值都不合格，并指出是哪个字段。"""
     with pytest.raises(InvalidAgentProfileError) as caught:
-        profile_from_fields("reviewer", fields, persona=persona)
+        profile_from_fields("reviewer", fields)
 
     assert (caught.value.details["reason"], caught.value.details["field"]) == (
         "invalid_value",
