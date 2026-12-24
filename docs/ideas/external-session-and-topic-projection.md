@@ -17,7 +17,7 @@ related_docs:
   - docs/todo/conversation-compact-command.md
   - docs/archive/ideas/unified-interaction-memory.md
   - docs/archive/plans/import-bus-authorization-in-capability-layer.md
-last_reviewed: 2026-12-15
+last_reviewed: 2026-12-23
 ---
 
 # 外部会话消息的接收与 Topic 投影
@@ -26,7 +26,7 @@ last_reviewed: 2026-12-15
 
 本文是会话、交互输入与 Topic 之间关联与交接的设计，要解决的问题是：Topic 体系要能接收外部 Actor 的会话消息。正文写要实现的设计，不代表已经决定做；候选设计标“候选”；已经实现的部分以当前事实文档为准。
 
-- **已经实现**：ConversationSession 承接 Alice 的会话资源（[会话资源](../workspace/sessions.md)）；主动链路与 Import Bus 共用封口函数，提交同一种 `InteractionPayload`，经 root API 的“提交交互”（[任务进程](../workspace/task-process.md)第 8 节、[Import Bus](../system/import-bus.md)）；话题按需建立（第 10 节）。
+- **入口已有的约定**。ConversationSession 承接 Alice 的[会话资源](../workspace/sessions.md)。[任务进程](../workspace/task-process.md)与 [Import Bus](../system/import-bus.md)共用封口函数，经 root API 提交同一种 `InteractionPayload`。第 10 节说明这两个入口需要的行为。[Patchouli 实际装配的能力](../patchouli/README.md#当前实现)单独核对。
 - **仍是候选**：外部输入的事件表达、顺序与封口语义，面向外部的结果查询，以及 controller 模式下的会话交接。
 - **两种接入模式**：plugin 模式的会话归外部 harness 所有；Alice 与 controller 模式的会话由 HiveMemory 发起（[外部 Actor Idea](./external-actor-registration-and-runtime-access.md#11-两种接入模式owner2026-09-27) 1.1）。controller 模式是候选方向。
 - **交接与送达**。外部输入决定[话题系统](./topic-system.md#23-一轮交互何时算收下)能接到哪些原始资料。接入短期记忆后，[进展怎样送达](./short-term-memory-and-context-compaction.md#14-两种接入模式的分工)再按前台能力选择。
@@ -60,18 +60,16 @@ last_reviewed: 2026-12-15
 - **会话压缩**。前台执行器控制压缩，恢复执行与恢复工作进展的关系见[两边的关系与不变量](./short-term-memory-and-context-compaction.md#82-两边的关系与不变量)。
 - **执行环境与外部 harness**：外部会话的恢复和压缩依赖 harness 的能力；会话绑定执行环境的选择见[执行环境 Idea](./execution-environment.md) T-8a，同一 harness 会话切换 Agent 是尽力应用另一份 Profile（第五代架构 P-10a）。面向外部输入的模型演进留给 controller 模式。
 - **会话持久化**：会话只在进程内保存，跨后端重启恢复要另行立项。
-- **Gateway 会话提示**：最近 N 轮与每轮 Topic 关联可以为它提供输入，但提示判断还没有实现；会话 ID 不需要进入 Patchouli。现在的话题路由单列本会话上一轮所在的话题，边界模糊时留在原话题，这对识别属于另一个会话的内容不利（见下一条）；提议本身不改变用户的上下文。
+- **Gateway 会话提示**。最近几轮与各轮已知的归属可以为提示提供输入。来源会话标识随交互保留，外部会话无须维护上一轮的话题标识。提出恢复会话的建议本身不改变用户的上下文。
   - **路由上下文的矛盾**（开放）：会话中指代不清的输入（如“把它修好”）只有结合会话上下文才能路由到正确的话题；会话提示却要求路由不受会话惯性影响，才能识别“本轮属于另一个会话的话题”。话题路由不带会话、只看消息与话题菜单时，指代衔接不上；先做依赖上一轮会话内容的意图理解，或在路由中带入会话，会话提示就无法生效。这一矛盾自话题路由与查询理解拆成两步时就存在。路由一侧已经定下：两项分析都接收最近几轮，话题路由的模型先判断这一轮是继续上一轮的事（`continue`，包括离开前文读不懂的短指令）、开启一件新事还是回到另一个已有话题，`continue` 必须选本会话上一轮所在的话题（[Gateway 分析](../gateway/analysis.md)第 3 节）。仍开放的是会话提示一侧：在这样的路由下怎样识别本轮属于另一个会话的话题。
   - **实测约束**：会话轮次以用户/助手对话消息交给分析模型时，真实模型会接着对话回答用户，JSON 模式下返回空白，两项分析随之降级；所以会话轮次渲染为 `<session_recent_turns>` 块中按先后编号的轮次元素，写进提示词，不作为对话消息发送：话题路由写在 user 消息中，查询分析写在 system 提示词中（[Gateway 分析](../gateway/analysis.md)第 3、4.1 节）。以后提供会话上下文时同样不能使用对话消息的形式。
   - **候选方向**（需以真实模型实验验证）：把指代展开与路由分开。先用会话上下文只展开指代，能独立理解的输入原样保留；再以展开后的消息做不带会话的路由，会话惯性不进入路由判断；查询理解仍在路由之后进行。
 
 ## 1. 目标与非目标
 
-目标是在现有 `InteractionPayload`、`TurnEvent` 和提交结果上补齐会话、顺序与来源语义，让增量接收的外部 adapter 也能提交同一种封口交互；Patchouli 内部继续产生 `LogicalBlock`、`TopicData` 和交互到 Topic 的路由关联。Session 历史可以跨多个 Topic；Alice 取得全量历史，外部 harness 的上下文交接按各自能力设计。非目标包括：把 Session 变成 Topic 的另一份 canonical store、要求外部 Actor 构造 Alice 的 `TurnRecord`、在此决定摘要算法、实现全历史导入或替换外部 harness 的上下文压缩。
+目标是在 `InteractionPayload`、`TurnEvent` 和提交结果上补齐会话、顺序与来源语义，让增量接收的外部 adapter 也能提交封口交互。接入方保留来源顺序，[话题系统](./topic-system.md#4-怎样认出一直在变化的话题)负责归属和追加。这里不要求外部 Actor 构造内部模型，也不处理摘要算法、全历史导入或外部 harness 的上下文压缩。
 
-Topic 的路由、提交、应用与资料交接集中在第 4 节定义。
-
-代码依据：actor 身份不含 `session_id`，HTTP chat 请求体以该字段绑定 workspace 会话资源；`core/protocol/models.py` 的 `InteractionPayload` 只有 `outcome`、`turn_events`、`model_used` 与 `used_attachments`，交互内容只以 `turn_events` 表达，构造时校验事件集以序号 0 的用户消息开头；`core/models/interaction.py` 的 `TurnEvent` 有 `user_message`、`assistant_message`、`thought`、`subagent_message`、`tool_call` 五种 kind，一次工具调用与它的结局是同一个事件，`TurnRecord` 只保存结局、标识、actor 与事件集；`core/models/topic.py` 的 LogicalBlock 内嵌 TurnRecord。`patchouli/application/interaction_submission_service.py` 接纳后等待应用，返回的 `InteractionSubmitResult`（定义在 `patchouli/contracts/interaction_submission.py`）带进度、成功时实际所在的话题与失败时的异常类名，提交队列以 `topic:{topic_id}` 排序，同一交互的幂等只由提交队列负责。外部 harness 的整轮交互由连接器读出、经 Import Bus（`system/services/import_bus/`）导入，按（user、Agent、source、external_conversation_id）串行并推导 `interaction_id`。Patchouli 的进度查询与等待路由只在 root API 内部调用；外部无损输入（开放段与增量接收）和面向外部的应用结果查询没有实现。
+[现有封口模型](../../src/hivememory/core/protocol/models.py)只携带 `outcome`、`turn_events`、`model_used` 与 `used_attachments`，首个事件须为序号 0 的用户消息。[外部入口](../system/import-bus.md#43-交互标识与串行)按来源会话串行交付并推导 `interaction_id`。如何把来源会话、身份与封口内容一起交付，仍需核对公开契约。
 
 ## 2. 数据模型（候选）
 
@@ -84,7 +82,7 @@ Topic 的路由、提交、应用与资料交接集中在第 4 节定义。
 | ConversationPart | 不新建；扩展现有 TurnEvent | 有序消息、工具事件及其来源 |
 | SessionRef | 不作为必需包装；可信访问范围内使用 session_id | 跨范围寻址确有需要时可定义小型复合值类型 |
 | InteractionContext | 不新增通用容器 | 会话/来源关联归交互输入，授权归 A1 access |
-| TopicAssignment | 不要求独立实体；interaction_id → topic_id 的关联已记在话题日志中（[短期记忆](../architecture/short-term-memory.md)第 7 节），其余扩展公开结果投影 | interaction_id → topic_id 的稳定关联及真实路由信息 |
+| TopicAssignment | 按[交互归属](./topic-system.md#42-查询交互归属)核对，无须另存一份会话映射 | 区分本轮已确认的目标和已经写成的历史 |
 
 减少的是重复内容、重复身份和重复状态所有者，不是限制 Python 类的数量。路由指令或只读查询结果可按实际契约定义小型值类型；不能因此再复制整份交互正文或创建同义生命周期。
 
@@ -114,7 +112,7 @@ Session 不在事务上拥有 Topic，`session_id` 也不进入 `ActorIdentity` 
 
 1. 提交可靠性是过线契约：主动链路与 Import Bus 共用的 root API“提交交互”提交并等待应用（第 10 节）。
 2. 关闭 Session 不级联关闭 Topic 或删除 Memory。会话的停顿、话题的活动变化与后续整理分别判断，见[切换、停下和离池](./topic-system.md#51-切换停下和离池)。
-3. Session 持封口 payload、Topic 持路由 blocks 的双份内容是接受的成本，不新增第三份。
+3. Session 保留会话历史，Topic 独立保留已接收的原文。外部会话无须复制到本地才能交付一轮。
 
 对外能力上，会话相关操作可归为三类：session 管理与读取、交互提交、topic 资料读取；领域行为只在 Patchouli 领域实现维护，能力层不复制。现状：会话管理在 root API；交互提交是 root API 的“提交交互”，由系统执行、参与的 Agent 显式传递，任务进程与 Import Bus 都经它提交（[身份与授权](../workspace/identity-and-authorization.md#4-操作授权)）。外部交互提交面的设计没有实施。
 
@@ -139,11 +137,11 @@ InteractionPayload（演进现有模型）
 
 `InteractionPayload` 表达已经完成或明确封口的一次交互，是跨 Actor 的共同提交输入。它可以包含普通消息、助手回复、工具调用和工具结果，不等同于 Alice run，也不要求特定 prompt history；不引入独立 `segment_id` 或 Segment→Payload 的内容转换层。
 
-`interaction_id` 同时标识封口交互及其逻辑提交。重交、队列信封和公开结果沿用同一值。若兼容参数和正文都带有标识，须校验一致。`work_id` 仍是队列工作身份，外部轮次与事件标识、执行引用只用于关联来源。[会话内、话题内和轮内的顺序](./topic-system.md#24-每条时间线各自向前)也要分开。接入侧根据可信会话标识与来源顺序交付，`TurnEvent.sequence` 只排列同一轮的事件。来源确实提供的时间另作[原始资料](./PatchouliPageFoldingRawEvidenceDesign.md#54-导入轮次的原始时间候选)保存。
+`interaction_id` 同时标识封口交互及其逻辑提交。重交和公开结果沿用同一值。外部轮次与事件标识、执行引用只用于关联来源。[会话内、话题内和轮内的顺序](./topic-system.md#24-每条时间线各自向前)也要分开。接入侧根据可信会话标识与来源顺序交付，`TurnEvent.sequence` 只排列同一轮的事件。来源确实提供的时间另作[原始资料](./PatchouliPageFoldingRawEvidenceDesign.md#54-导入轮次的原始时间候选)保存。
 
-开放段是 accumulator 的可变工作记录，公开提交的是封口后的不可变快照。`completion_state` 描述交互实际结束结果，`seal_reason` 描述为何封口，两者都不表示 Patchouli 已接纳。取消与失败也可有可保存内容，不因没有成功的最终回复而丢弃全部记录。一份交互不硬性要求恰好一条 user 和一条 assistant；可包含多条消息或不完整工具事件。可信 scope 仍由 access 与内部 envelope 承载，正文中的来源信息不能成为第二份授权身份。Alice 使用 `outcome=completed/cancelled/failed`，有输出即封口提交；外部输入的 `completion_state` 与 `seal_reason` 是候选，不是另一套现行结局字段。
+开放段是 accumulator 的可变工作记录，公开提交的是封口后的不可变快照。`completion_state` 描述交互实际结束结果，`seal_reason` 描述为何封口，两者都不表示 Patchouli 已接纳。取消与失败也可有可保存内容，不因没有成功的最终回复而丢弃全部记录。一份交互不硬性要求恰好一条 user 和一条 assistant；可包含多条消息或不完整工具事件。授权仍由入口按次核对，正文中的来源信息不能成为第二份授权身份。Alice 使用 `outcome=completed/cancelled/failed`，有输出即封口提交；外部输入的 `completion_state` 与 `seal_reason` 是候选，不是另一套现行结局字段。
 
-路由指令表达本次交互的处理意图，不成为另一份正文或授权容器。话题不预建，root API 的“为一轮确定话题”直接返回话题标识，没有 prepare 结果模型或 handle（第 10 节）；接纳结果未知或已经接纳时，须先定位原结果，不能改变既有路由。
+路由指令只表达本次请求的处理意图，不携带正文或授权。单凭“新开”的路由建议不提前建题。第一次轮内操作需要确定目标时可以先建题，最终交付沿用同一归属（第 10 节）。
 
 ### 2.3 TurnEvent：复用并扩展事件表达
 
@@ -176,47 +174,24 @@ TurnEvent 现有字段
 | ConversationSession | 对外连续性、历史顺序、open/paused/closed、展示索引 | 记忆生成的相关性、Topic 摘要及 CPU 派生工作视图的预算算法 |
 | InteractionPayload | 一次封口交互、TurnEvent 顺序、来源、提交幂等 | 直接决定最终 Memory 或强制绑定一个用户 Topic |
 | Topic | 按上下文承接关系组织交互，保留归属和话题内顺序 | 外部 session 生命周期、全量对话展示与短期进展写作 |
-| LogicalBlock | 交互转换后的 Patchouli 内容投影 | 保存整个 Session 或代替原始来源 |
-| TopicData | Topic 内容事实、blocks、summary、bindings 的不可变快照 | 保存执行器 prompt history |
 
 一个 Session 可以跨多个 Topic，同一 Workspace 的多个 Session 也可以接续同一个 Topic。[一轮交互只归入一个话题](./topic-system.md#21-从分段到接续)，其他话题可以引用原话。Topic 归属 Workspace，保留来源会话的关联，不合并不同 Session 的历史。
 
-`LogicalBlock` 可以保存 `session_id`、`interaction_id` 和 source provenance 引用，但不复制整个 Session。Session 保留提交时的内容，Topic 的 TurnRecord 与 LogicalBlock 是记忆侧投影；Topic 折叠、摘要或淘汰不回写 Session 历史。既有 blocks、summary、bindings 和 TopicData 快照保持 Patchouli 领域语义；新增关联优先使用兼容字段或现有应用记录，不为此重写整个 Topic 存储模型。
+交互保留 `session_id` 和 `interaction_id`。会话压缩或结束，不影响已接收的原文。话题换出、改名或记忆加工也不回写会话历史。详见[话题与交互各自保留的事实](./topic-system.md#33-哪些事实要经得起重启)。
 
 ## 4. Topic 路由指令与交接
 
-话题不预建：第一次写入或交互应用时建立，任何路径都不补偿；建立后没有接收交互的话题停下超过沉淀阈值时直接退役，或在池满时退役（第 10 节）。本节定义路由、提交、应用与资料交接，包含没有 Session 的主动意图场景，不意味着 Topic 属于 Session。公开方法、总线路由映射、operation 绑定和领域实现应在同一处定义；生成侧只引用本节，不另行决定路由关联的有效性或来源绑定。
+[同一轮只确定一次归属](./topic-system.md#41-同一轮只确定一次归属)。需要轮内操作时可以先建立空话题。若直到轮末才知道有这次交互，交付时再确定。普通换出不能让已确认的目标失效。接入方把上文和稳定的交互标识交给系统，无须先向话题系统查询上一轮。
 
-首版指令（候选）采用窄判别模型：`auto`、`continue(topic_id)`、`explicit(topic_id)` 和 `new`。交互路由处理形成稳定的 interaction_id → topic_id 关联。这一关联已经由话题日志持有：收下一轮的那一行记着它的交互标识，Patchouli 的公开路由 `patchouli.public.topic.of_interaction` 据此回答一轮交互被哪个话题收下，只认日志还在的话题，进程重启之后同样查得到（[短期记忆](../architecture/short-term-memory.md)第 7 节）；面向外部时再通过授权的公开结果投影观察：
-
-```text
-InteractionSubmitResult / 应用结果查询投影（扩展既有结果语义）
-  interaction_id / work_id
-  admission / application status
-  topic_id（路由确定后可用）
-  optional route_reason / router_revision / confidence / manual_override
-```
-
-上述为候选的结果语义与内部指令，不意味着已经提供同名外部接口。提交队列的有界内部工作记录不能直接充当公共历史或查询 API；还需补齐结果可见范围、保留期、过期行为和 A1 授权。`InteractionSubmitResult` 是初次调用的不可变返回值，不会在后台自动变为 applied；后续查询读取新的结果投影，不暴露内部 queue 或 work record。不另设 TopicAssignment 实体或与 application status 竞争的状态机。
+外部输入允许哪些路由指令、是否开放结果查询，仍是候选。可比较 `auto`、`continue(topic_id)`、`explicit(topic_id)` 和 `new`。结果若对外可查，需要明确可见范围和保留期，区分已确定的归属和成功追加的事实。
 
 `auto` 在允许的候选中判断；`continue` 将上次 Topic 作为提示，允许明确的改路由；`explicit` 在通过授权后固定目标；`new` 强制新建并排除自动并回相似 Topic。若 `continue` 与 `explicit` 在真实调用中没有不同语义，应合并枚举，不能留下两个同义分支。confidence 与 router_revision 只有路由器实际提供时才返回，不伪造精度和版本。
 
 用户新建 Session 只创建会话容器；显式新 Topic 才约束内层路由。清空 Actor 的 prompt context 也不等同删除 Session 历史或 Topic，adapter 若还要强制新 Topic 须另发 `new`。这让手动选择和自动路由遵循显式优先级，避免“标题相似”覆盖用户选择。UI 按钮、会话分支与批量重路由另行规划。adapter 不把外部 session_id 伪装成 topic_id。
 
-交互流程是：
+整轮交接时，外部来源交付有序事件，入口封口并授权。系统先核对同一轮的已知结果，需要时才路由和建立话题。Patchouli 将交互追加到已确认的话题，入口据此确认接收。
 
-```text
-外部事件 -> Session 开放段中的 TurnEvent 序列 -> seal/flush
-  -> 同一份 InteractionPayload 封口快照
-  -> A1 access + 交互提交
-  -> Patchouli 接纳交互（返回初始收据）、路由 Topic
-  -> InteractionPayload -> TurnRecord / LogicalBlock / TopicData
-  -> 通过结果查询观察实际 Topic 关联与应用状态
-```
-
-同一会话的交互即使切换话题，接入侧仍要按来源顺序交付。不同会话进入同一话题时，由话题成功追加的顺序确定各自位置。入口负责识别同一会话的重复或顺序缺口。Patchouli 仍需独立核对 Workspace、来源会话、交互身份、顺序和规范化后的内容。相同标识对应不同原文、同一来源位置出现两份不同快照，都要报告冲突。候选做法是沿用会话串行与话题占用机制分别保证各自的顺序，避免让某个会话的停顿阻塞无关话题。
-
-二者不使用跨领域大事务，而通过稳定 ID、路由关联、幂等和应用记录交接。accepted、routed、applied 是不同事实，即使共用一个结果结构也必须可区分。接纳时可能还没有最终 Topic，初始收据只报告 accepted；路由后可观察 topic_id，是否已应用仍须单独表达。已接纳且应用成功的重试必须定位同一结果，不能重新创建 Topic 或 block。结果已过保留窗口必须明确返回不可查询或已过期，不能据此认定从未提交再执行一次；幂等窗口与结果保留的协调待定（第 8 节）。
+[来源会话的先后与话题追加顺序](./topic-system.md#24-每条时间线各自向前)分别维护。来源已表明缺口、同一来源位置有两份不同快照时，由接入侧处理。Patchouli 在所属 Workspace 内独立核对[重交的内容和首次归属](./topic-system.md#43-回执丢失后怎样认出重交)。
 
 ### 4.1 分开维护的状态与迟到事件
 
@@ -224,7 +199,7 @@ InteractionSubmitResult / 应用结果查询投影（扩展既有结果语义）
 |:---|:---|:---|
 | Session | workspace 会话服务；open/paused/closed | 不等于 Actor 正在运行或 Topic 已 settle |
 | 开放段/封口快照 | adapter + Session accumulator；open→sealed，附 completion outcome | sealed 不等于已接纳或成功回复 |
-| interaction 提交 | Patchouli application/queue；accepted→applied/failed | applied 不保证生成 Memory |
+| 交互提交 | Patchouli 按首次成功追加确认 | 写入原文不保证生成记忆 |
 | Topic 路由关联 | Patchouli 路由/应用结果 | 对同一已应用交互稳定，不成为访问凭证；不新增独立状态机 |
 | Memory/写入意图的物化 | Patchouli 领域任务；属于后续消费 | 独立于 Session 关闭和普通交互结果 |
 
@@ -234,14 +209,14 @@ InteractionSubmitResult / 应用结果查询投影（扩展既有结果语义）
 
 ### 4.2 Topic 引用词汇与责任
 
-`TopicManagementService.prepare_topic()` 返回 topic_id 字符串，经 root API 的“为一轮确定话题”使用；没有 prepare 结果模型、handle 注册、预留或过期机制（第 10 节）。下表统一引用的含义，不要求为每个概念新增一个服务或 Python 类。
+轮内操作可能早于原文交付。下表区分几种引用能证明什么。
 
 | 对象 | 表达什么 | 不代表什么 |
 |:---|:---|:---|
 | Topic identity/ref | Workspace 中的具体 Topic 身份 | 访问许可、资料版本或某次交互已应用 |
-| Topic 路由关联（assignment） | 交互与 Topic 的路由关联，记在话题日志中；可用路由来源信息保存在结果中；对已应用交互稳定 | 存在关联不单独证明 blocks 已应用 |
+| Topic 路由关联（assignment） | 本轮已经确定的目标。交回后由时间线保留首次归属 | 仅有目标不能证明已经收到原文 |
 | interaction receipt | 交互接纳、应用或失败及其关联结果 | Topic 的整个生命周期，也不等于 Memory 已生成 |
-| TopicData/资料快照 | 某一读取时点实际可用的 blocks、summary、bindings/provenance | 永远新鲜的内容、全部 Session 历史或完整原文档案；router_revision 也不是内容版本 |
+| 资料快照 | 某一读取时点实际可用的原文范围、元信息与来源 | 全部会话历史、永久有效的内容版本 |
 | 主动意图的 Topic 资料绑定 | 该意图实际选择的 Topic 来源及资料快照关联 | Session 的可变 route cursor |
 
 Patchouli 拥有路由关联与资料读取的语义；Topic 领域实现只有一处，API 目录和主动生成只是消费者，不产生新的运行时所有者。System 与 Actor adapter 持有引用并请求操作，不能凭持有引用绕过后续授权，也不能从引用字符串自行推断 Topic 身份。
@@ -254,8 +229,8 @@ Patchouli 拥有路由关联与资料读取的语义；Topic 领域实现只有�
 |:---|:---|:---|
 | 尚未提交或接纳结果未知 | 调用方保留封口内容和提交 identity；响应丢失先查询或受控重试 | 结果未知不能推断为未接纳；不悄悄换 Topic |
 | 交互提交的校验与接纳 | 校验 scope 与路由指令；需要路由时在提交方法内查重、路由 | 接纳后由 Patchouli 接管已承诺的领域工作；adapter 断连不撤销 |
-| interaction apply | 使用已确认的路由关联应用 blocks；重试复用同一交互结果 | 路由结果与 applied 分别观察；应用成功固定关联，不重复创建 Topic 或 block |
-| 调用方失败或放弃 | 不补偿、不清理：已经应用的交互与写入的结果各自成立 | 建立后没有接收交互的话题停下超过沉淀阈值时直接退役，或在池满时退役 |
+| 交互写回 | 按已确认的归属追加，核对重交结果 | 首次位置固定，重交不重复建题或追加 |
+| 调用方失败或放弃 | 已接收的交互与已发生的写入各自成立 | 话题为空不能证明没有发生过主动写入 |
 
 管理员主动 settle 或 evict 是另一种操作语义，不代替提交路径上的任何补偿。附件 lease 的持有与释放按既有契约处理，与 Topic 的回收互不依赖。
 
@@ -266,17 +241,13 @@ Topic 身份、路由关联和资料快照分别交接。主动意图不要求�
 | 输入情形 | 共同处理要求 |
 |:---|:---|
 | 明确指定已有 Topic | 校验存在、Workspace 归属和当前读取权限，再交付真实资料；失败不当作空资料 |
-| Topic 合法但 blocks 为空 | 返回成功的空资料；不把内容为空视为意图无效或读取失败 |
+| 已建立的空话题 | 返回成功的空资料。意图仍可成立 |
 | 来源为已应用交互 | 按实际应用结果中的 Topic 关联选择，不使用当前 Session cursor 重选 |
 | 未提供 Topic/交互 | 意图独立生成；写入需要话题，由“为一轮确定话题”在派发前确定，需要新话题时在第一次写入时建立，派发时为空（第 10 节） |
 
 资料读取与绑定须固定本次任务的来源，后续 Session 路由变化不能让同一任务重试悄悄切换 Topic。若处理需要继续访问活 Topic，应明确保护何时取得和释放；若已取得独立资料快照，则按快照保留约定处理。选择哪种绑定、取样时点、Topic 内容变化后的重试行为以及可用版本证据待定（第 8 节），不假定 Topic 已有可持久化 revision 或通用 pin 能力。
 
-本节涉及资料身份、全部可用内容的读取与绑定、保留与释放；主动写入生成时的材料见[写入链路计划](../plans/memory-flow-write-path.md)第 2.2 节，写入意图见[读取视图与写入意图](../workspace/read-view-and-write-intents.md)。资料为空、原文已经折叠而不可恢复、读取失败和无权读取必须区分。
-
-### 4.5 实现复用方向（候选）
-
-复用 `TopicManagementService`、`InteractionSubmissionService` 与现有全局路由地址，对尚未公开的方法补齐明确地址和 operation；不另包一层 provider 或 Workspace service。演进后的 `InteractionPayload` 是公开提交输入，`InteractionSubmission` 仍是内部 queue envelope；二者沿用同一个 interaction_id。apply 与路由关联观察应与提交入口同时可用。
+主动写入生成时的材料见[写入链路](../plans/memory-flow-write-path.md#22-主动写入的背景与短期记忆)，写入意图见[读取视图与写入意图](../workspace/read-view-and-write-intents.md)。资料为空、来源没有交付原文、读取失败和无权读取必须区分。
 
 ## 5. 结构化事件的构建时机
 
@@ -289,20 +260,20 @@ Topic 身份、路由关联和资料快照分别交接。主动意图不要求�
 1. 接收时保存有序 `TurnEvent` 及来源；未知 kind、缺失说话者或工具关联按 schema 显式表达，不等完整 Action 才记录。
 2. 封口时冻结 `InteractionPayload`、interaction_id、Session sequence 与结束状态；不另造 Segment 或 execution_projection 正文。
 3. 调用与结局的配对在接收时完成：调用事件写出后，结局到达时按调用标识补到同一个事件上；结局缺失的调用照常保留，表示结局没有记录，不虚构成功结果，也不凭相邻位置把无法关联的结果配给某个调用。
-4. 形成 `TurnRecord` 和 `LogicalBlock` 时保留 interaction/event provenance；生成材料等派生视图由事件渲染，不反向覆盖原事件。结局缺失的调用不等于可以从输入历史中删除。
+4. 原始交互保留事件与来源。生成材料等视图按需从事件渲染，不能反向改写原文。
 
-外部客户端只须按外部接入协议（见[外部 Actor 的接入登记与运行时访问](./external-actor-registration-and-runtime-access.md)）提交它实际拥有的消息与工具事件；内部 adapter 负责转换为 TurnEvent，不要求客户端实例化 Python 类型或构造 `TurnRecord`。Alice 直接保留既有 TurnEvent 的结构与 action 关联，提交相同的 InteractionPayload，Patchouli 使用同一领域投影规则。`TurnRecord.identity` 不承担 session 身份；资源授权只使用 A1 的 access context。
+外部客户端只须按外部接入协议（见[外部 Actor 的接入登记与运行时访问](./external-actor-registration-and-runtime-access.md)）提交它实际拥有的消息与工具事件；内部 adapter 负责转换为 TurnEvent，不要求客户端实例化 Python 类型或构造 `TurnRecord`。Alice 直接保留既有 TurnEvent 的结构与 action 关联，提交相同的 InteractionPayload，Patchouli 使用同一领域投影规则。来源会话与参与者均不授予权限。
 
 现有来源各自给出可靠关联：Alice 的 MTP 调用带自己的 action_id，Claude Code 与 dsh 的连接器按工具调用标识把结果补到调用上，找不到调用的结果跳过（[Import Bus](../system/import-bus.md)第 8.3、9.3 节）。外部输入沿用这一规则：只接受显式关联或可证明的来源映射，无法关联时按上一条保留，不引入按相邻位置推断的归约。
 
-目标上 Session 保存封口 InteractionPayload，TurnRecord 是 Topic 内的结构化内容投影；TurnRecord 现在定义为单轮内容记录、事件集是唯一的内容事实，迁移时要明确它在 Topic 领域内的含义，不让两份正文相互回写。事件集的不变量要求以序号 0 的用户消息开头，外部输入若要接收无 user 的合法事件记录，需要先修订这一不变量；保留记录不意味着必须生成记忆。未知 kind 或多模态 ref 无法完整进入 Topic 投影时，保留在共同记录及 provenance 中，并在结果中表达投影缺口，不能冒充无损应用。
+现有封口模型要求序号 0 的用户消息。若要接收无用户消息的合法事件序列，需先核对入口契约。遇到无法映射的事件类型或多模态引用，应明确哪些内容未能交付。
 
-## 6. InteractionPayload、队列 envelope 与主动意图
+## 6. InteractionPayload、交互标识与主动意图
 
 `InteractionPayload` 只有 `outcome`、`turn_events`、`model_used` 与 `used_attachments`：用户消息与回复正文以只读属性从事件读取，不保存、不序列化。迁移目标（候选）：
 
 - 演进 `InteractionPayload` 为外部输入的正式共同输入，补齐 Session、顺序、封口与来源语义；`turn_events` 已是唯一的内容来源。
-- `InteractionSubmission` 继续是进入 Patchouli submission lane 的内部 envelope，携带可信 scope、同一 interaction_id 和 ordering；queue/work 身份不外化为会话身份。
+- 同一轮的轮内操作与最终交付使用同一个 `interaction_id`。来源轮次标识的映射由入口负责，访问权限仍按次核对。
 - 主动 WRITE/UPDATE 保持独立提交责任，不进入 interaction 输入，其公共模型 `MemoryIntent` 见[公开路由与事件](../contracts/routes-and-events.md)。
 
 | 现有字段 | 目标承接 | 兼容要求 |
@@ -312,7 +283,7 @@ Topic 身份、路由关联和资料快照分别交接。主动意图不要求�
 | used_attachments | 已实际编译使用的 ref/revision 快照与 provenance | retry 原样重用；应用成功后才建立 binding，不回查 UI 或上传列表 |
 | model_used | 来源展示信息/可选执行元数据 | 外部未提供时未知，不要求绑定本地模型注册表 |
 
-`InteractionSubmission` codec 有 schema_version 和严格字段校验，引入新载荷时必须显式升级版本并验证规范化摘要与往返一致性。旧版本按受信兼容解码路径转换，不能用一组可选字段同时猜测新旧语义。同一次封口保留唯一 interaction_id；旧 envelope 已有 ID 时原样沿用，缺失时在首次封口或受信转换边界生成并保存，重试不重新生成。随机 turn_id 与 block_id 不作为提交幂等依据。
+重交要能重建同一份封口资料，不能重新生成交互标识，也不能用新的调用参数悄悄替换原文。
 
 一次交互可以没有主动意图；一个主动意图可以没有交互或 Session。交互结果向主动意图交接 Topic 资料的条件见第 4.4 节。独立主动任务的提交不与交互入口合并。
 
@@ -335,26 +306,25 @@ Topic 身份、路由关联和资料快照分别交接。主动意图不要求�
 各留一行，需要时再展开；括号内为相关章节与归属方向。
 
 - TurnEvent 新增 kind、来源与时间、外部调用关联和多模态引用；外部来源的调用关联规则（第 2.3、5 节；controller 模式）。
-- `InteractionPayload` 增加会话与顺序字段，`InteractionSubmission` codec 的新旧兼容样例；interaction_id 与 work_id、外部 ID、turn/block ID 的映射（第 2.2、6 节；controller 模式）。
+- `InteractionPayload` 增加会话与顺序字段，明确外部轮次标识与 `interaction_id` 的映射（第 2.2、6 节，controller 模式）。
 - 封口信号、迟到、重复与 sequence 缺口；开放段容量与无 user 事件的接收（第 4.1、5 节；controller 模式）。
-- Topic 资料与结果：资料来源与保留、面向外部的 accepted/routed/applied 结果查询与保留（第 4 节）。
-- 路由指令的优先级与显式 attach（第 4 节；默认候选范围为整个 workspace）。
-- Gateway 的会话提示（恢复已有会话或新开会话）的判断方式、提议的呈现与确认（0.1、0.2；后续版本，路由上下文的矛盾见 0.2）；会话 ID 无需为此进入 Patchouli。
+- Topic 资料的来源与保留、归属和追加结果是否对外可查、如何控制可见性（第 4 节）。
+- 路由指令的优先级与显式 attach，以及是否允许补入池外的历史候选（第 4 节）。
+- Gateway 的会话提示（恢复已有会话或新开会话）的判断方式、提议的呈现与确认（0.1、0.2；后续版本，路由上下文的矛盾见 0.2）。会话提示不要求外部会话保存话题标识。
 
 ## 9. 设计需满足的行为约束
 
 以下是候选设计必须满足的行为，不是测试计划：
 
-- 同 Session 跨多个 Topic 仍按序提交；显式 new/continue/attach 不合并历史；Topic 折叠不改写仍在保留范围内的 Session 原事件；完整资料集合与删除语义按 Raw Evidence 收敛。
+- 同 Session 跨多个 Topic 仍按序提交；显式 new/continue/attach 不合并历史；生成材料折叠不改写仍在保留范围内的 Session 原事件；完整资料集合与删除语义按 Raw Evidence 收敛。
 - 两个相邻工具调用后的无关联结果不会被强配到最后一个动作；孤立结果、无 user 消息、未知事件、多模态引用和部分失败交互可保留并报告投影缺口。
-- 重复 seal 与提交沿用同一 interaction_id；响应丢失后重试不新建 Topic 或 block；同 ID 不同内容、同 Session sequence 冲突及迟到事件按契约处理。
-- 同名外部 conversation 在不同 source 或 Workspace 中隔离；Session 读取和结果查询均校验权限，猜中 interaction_id 或 work_id 不授予访问权。
-- 初次 accepted 与后续 routed/applied 查询可区分；结果过期不当作未提交；Session、结果及幂等记录的保留边界可解释。
-- 新旧 codec 的字段、摘要和往返转换稳定。
+- 重复封口与提交沿用同一交互标识。回执丢失后重试不重复建题或追加。同标识内容不同、来源顺序冲突、迟到事件分别处理。
+- 同名外部 conversation 在不同 source 或 Workspace 中隔离；Session 读取和结果查询均校验权限，猜中 interaction_id 或 topic_id 不授予访问权。
+- 归属确认与原文写成可以分别核对。结果查询过期不能作为从未提交的证据。
 
 ## 10. 交互提交收束与话题按需创建
 
-已经实现，当前事实见[任务进程](../workspace/task-process.md)与 [Import Bus](../system/import-bus.md)。
+[任务进程](../workspace/task-process.md)与 [Import Bus](../system/import-bus.md)的共同需求，是以同一交互标识确定话题、得到成功写回或失败的明确答复。
 
 ### 10.1 背景
 
@@ -366,12 +336,12 @@ Topic 身份、路由关联和资料快照分别交接。主动意图不要求�
 ### 10.2 设计
 
 1. **话题按需建立**：不预建话题；第一次写入时建立，否则推迟到接受交互时建立。
-2. **轮内操作不代替交互提交**。主动写入可以使用[已经建立的空话题](./topic-system.md#23-一轮交互何时算收下)。交互没有交回时，调用方不回滚话题或已发生的写入。现有的空话题退役规则见[话题的建立](../architecture/short-term-memory.md#41-建立)。
+2. **轮内操作不代替交互提交**。主动写入可以使用[已经建立的空话题](./topic-system.md#23-一轮交互何时算收下)。交互没有交回时，调用方不回滚话题或已发生的写入。
 3. **检索命中在每次检索时记录**，不等到交互提交。
 4. **准备与提交拆成单独的能力层调用**，不与 Patchouli 强耦合。
-5. **提交逻辑只在一处**：交互提交队列收束提交接口、完整封装提交逻辑，入口不各自管理。
+5. **入口共用一次提交的语义**。提交成功以写入话题时间线为准，无须约定内部排队方式。
 6. **Alice 一侧与 Import Bus 共用 root API 的方法**，这是统一交互提交的核心。
-7. **写入先授权、再建立话题**，MCP 同样：被拒的写入不触发路由、建立话题或 LRU 结算。
+7. **写入先授权、再建立话题**，MCP 同样：被拒的写入不触发路由、建立话题或 话题换出。
 8. **交互提交与写入时确定话题收束为 root API 的两个方法**，入口各授权一次：
    - “提交交互”接收封口后的交互与话题来源（已确定的话题、Gateway 的新话题决定，或一轮待路由的导入）。需要路由时先在方法内查重，未接纳或应用失败的才做 PASSIVE_MEMORY 路由，然后交给 Patchouli 的“提交并等待应用”，返回结构化结局；
    - “为一轮确定话题”：按 Gateway 的决定，或在方法内查重、路由之后，确认或建立话题；
