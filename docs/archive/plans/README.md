@@ -14,6 +14,10 @@ last_reviewed: 2026-12-23
 
 ## v0.8.2 之后（版本未定）
 
+- 话题系统：交互时间线的建立与回读，2026-12-23。原实现见 PR #286，重建分支将保留的设计并入[话题时间线与原文](../../ideas/topic-system.md#33-哪些事实要经得起重启)。删除前最后一版 `a66b8d92`。
+- 话题系统与短期记忆的分离，2026-12-23。旧库拆分方案作废，职责边界并入[话题与记忆加工](../../ideas/topic-system.md#7-让记忆加工成为可插拔的能力)。删除前最后一版 `a66b8d92`。
+- 话题历史的持续保存，2026-12-23。保留与重交约定并入[话题系统](../../ideas/topic-system.md#43-回执丢失后怎样认出重交)。删除前最后一版 `a66b8d92`。
+
 - Agent Profile 的独立装配与管理：只启用这项业务时，独立实例与完整宿主都能创建、管理图纸并按别名解析，关闭后回到空书库、已有文件保留；Server 启动时不再写入预设：2026-12-23，PR 待补；计划与实施在同一个 PR 中，计划正文在该 PR 的提交 `cdfac34a`；[Patchouli](../../patchouli/README.md#当前实现)、[MemoryLibrary](../../patchouli/memory-library.md#15-agent-profile人偶图纸)、[检索](../../patchouli/retrieval.md#24-agent-profile-解析)
 - Patchouli 的独立装配与基础生命周期：空 Patchouli 经同一个入口独立运行与接入宿主，宿主与 Server 在装配、启停中断时释放资源、保全写入意图：2026-12-23，PR #302；计划与实施在同一个 PR 中，计划正文在该 PR 的提交 `61adb3fd`；[Patchouli](../../patchouli/README.md#当前实现)、[System 组合根](../../system/composition.md#2-启动顺序)
 - 记忆核心：中期库的形状、索引与维护（拆分），2026-12-12。存储见 PR #280，候选设计分入[读取链路](../../ideas/memory-read-side.md)、写入链路和[记忆的维护与演化](../../ideas/memory-maintenance.md)。删除前最后一版 `827ff6d4`，主线拆分前版本 `341c9269`。
