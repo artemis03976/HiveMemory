@@ -41,7 +41,7 @@ last_reviewed: 2026-12-23
 
 | 区域 | 模块 | 主要内容 | 责任边界 |
 |:---|:---|:---|:---|
-| `system` / `logging` / `i18n` | `config.app` | server 自身的 principal 标识 `server_principal_id`、预设 Agent 写入标记的路径 `preset_agent_profiles_marker`（默认 `.hivememory/preset_agent_profiles_seeded`，相对工作目录）、插件服务记下各 harness 安装版本的文件 `plugin_install_record`（默认 `.hivememory/plugin_installs.json`，相对工作目录）、是否代为安装插件 `plugin_installation_enabled`（默认关闭，只有桌面安装版以环境变量打开）；日志级别、格式、控制台与文件输出及 WebSocket 日志广播（第 4 节）；默认语言 | System / 全局文本解析 |
+| `system` / `logging` / `i18n` | `config.app` | server 自身的 principal 标识 `server_principal_id`、旧版本写入预设 Agent 时留下的标记文件的路径 `preset_agent_profiles_marker`（默认 `.hivememory/preset_agent_profiles_seeded`，相对工作目录；现在不再写入，只在删除记忆数据时一并删除）、插件服务记下各 harness 安装版本的文件 `plugin_install_record`（默认 `.hivememory/plugin_installs.json`，相对工作目录）、是否代为安装插件 `plugin_installation_enabled`（默认关闭，只有桌面安装版以环境变量打开）；日志级别、格式、控制台与文件输出及 WebSocket 日志广播（第 4 节）；默认语言 | System / 全局文本解析 |
 | `scheduler` / `runtime_events` | `config.runtime` | tick、关闭等待，话题扫描（`perception_scan`，写进展记录与沉淀）、lifecycle GC 与推理模型空闲卸载任务的开关与间隔；事件 ring buffer 与订阅队列大小 | 共享运行时设施 |
 | `shared` | `config.shared` | 默认 embedding 模型 | 共享模型能力 |
 | `gateway` | `config.gateway` | 模型选择与生成参数（`llm`）、interceptor、commands、workflow、topic router、query analysis | Gateway |
@@ -49,9 +49,9 @@ last_reviewed: 2026-12-23
 | `memory_compiler` | `config.memory_compiler` | 编译策略 | MemoryCompiler 所有者；由组合根注入 workspace 任务进程（检索结果编译）与 Alice（MTP 输出编译） |
 | `attachment_parser` / `attachment_compiler` | `config.attachments` | 附件解析资源限制；附件编译预算 | 附件解析器 / AttachmentCompiler；`attachment_compiler` 由组合根注入 workspace 任务进程 |
 | `workspace` | `config.workspace` | 读取视图的原子缓存容量、会话容量、任务进程关闭等待与写入句柄登记 | workspace |
-| `patchouli` / `alice` | `config.patchouli` / `config.alice` | 各自的运行时配置；Patchouli 目前只有模型选择（`llm`）与 Qdrant 连接（`storage`），两者都没有读取方（第 3 节） | 对应子系统 |
+| `patchouli` / `alice` | `config.patchouli` / `config.alice` | 各自的运行时配置；Patchouli 目前有 Agent Profile 的业务开关（`agent_profiles`）与文件位置（`memory_library.agent_profiles`），以及没有读取方的模型选择（`llm`）与 Qdrant 连接（`storage`）（第 3 节） | 对应子系统 |
 
-Patchouli 的记忆能力正在重建，`patchouli` 段的其余配置已随旧实现删除。本文对 `patchouli.perception`、`patchouli.generation`、`patchouli.retrieval`、`patchouli.lifecycle` 与 `patchouli.agent_profiles` 的说明属于拆除之前的实现，现在写进配置会被当作未知键拒绝，启动失败。
+Patchouli 的记忆能力正在重建，`patchouli` 段的其余配置已随旧实现删除。本文对 `patchouli.perception`、`patchouli.generation`、`patchouli.retrieval` 与 `patchouli.lifecycle` 的说明属于拆除之前的实现，现在写进配置会被当作未知键拒绝，启动失败。
 
 访问登记不在 `HiveMemoryConfig` 中，见下文“访问登记文件”。System 只直接拥有顶层设施、接入登记和 Import Bus 配置；Gateway 的 workflow timeout、Patchouli 的 retrieval 和 Alice 的 MTP 权限仍由各自所有者解释。当前没有用于创建、切换或复制 Workspace 的配置项；默认 `main_workspace` 由入口按用户身份解析，Workspace 资源边界和 AssetStore 生命周期见 [Workspace](../workspace/README.md)。
 
@@ -71,9 +71,11 @@ Patchouli 的记忆能力正在重建，`patchouli` 段的其余配置已随旧�
 
 推理模型的驻留方式按模型配置：`shared.embedding.default` 与 `patchouli.retrieval.reranker` 各有 `residency` 与 `idle_timeout_seconds`。`residency` 取 `resident`（加载后一直驻留到进程结束）或 `idle_unload`（空闲超过时限即卸载，下一次使用时重新加载），两处默认都是 `idle_unload`；`idle_timeout_seconds` 是空闲时限（大于 0），嵌入模型默认 1800 秒、重排模型默认 600 秒。检查周期与开关在 `scheduler.tasks.model_idle_unload_interval_seconds`（默认 60 秒）与 `enable_model_idle_unload`（默认开启）；关闭该任务时模型不卸载。内存充足的机器可以把两处 `residency` 设为 `resident`。语义见 [Patchouli](../patchouli/README.md#41-模型驻留与空闲卸载)。
 
-`patchouli.agent_profiles.root_dir`（默认 `.hivememory/agent_profiles`，相对工作目录即数据根）是 Agent Profile 文件的根目录，一个 Profile 一个文件，不按 Workspace 分目录（[MemoryLibrary](../patchouli/memory-library.md#15-agent-profile人偶图纸)第 1.5 节）。
+Agent Profile 的管理与解析由 `patchouli.agent_profiles.enabled` 启用（代码缺省与随附配置都是 `false`），重启后生效。文件的根目录是 `patchouli.memory_library.agent_profiles.root_dir`（默认 `.hivememory/agent_profiles`，相对工作目录即数据根），一个 Profile 一个文件，不按 Workspace 分目录（[MemoryLibrary](../patchouli/memory-library.md#15-agent-profile人偶图纸)第 1.5 节）。只填位置不会启用业务，关闭业务也不改动已有的文件（[Patchouli](../patchouli/README.md#配置决定装配哪些业务)）。
 
-升级注意（Agent Profile 移出记忆库）：Agent Profile 改为 `patchouli.agent_profiles.root_dir` 下的文件，`workspace.cache.profile_capacity` 随 Profile 缓存删除，个人覆盖或 `HIVEMEMORY__*` 环境变量中仍写着它时启动失败，需要删除。中期库里已有的 Profile 原子不会自动转成文件：新版本把它们当作普通记忆，这些 Agent 不能执行，也不在 Agent 页中。一次性迁移脚本在换装之前、旧版本运行时把它们写成文件，日常库迁移后已删除（提交 `677baa51`）。
+升级注意（Agent Profile 的开关与位置）：根目录原来的键 `patchouli.agent_profiles.root_dir` 改为 `patchouli.memory_library.agent_profiles.root_dir`，个人覆盖或环境变量中仍写着旧键时启动失败，按新键改写。业务默认关闭，要使用已有的 Profile 文件需要把 `patchouli.agent_profiles.enabled` 设为 `true`。
+
+升级注意（Agent Profile 移出记忆库）：Agent Profile 改为各自独立的文件，`workspace.cache.profile_capacity` 随 Profile 缓存删除，个人覆盖或 `HIVEMEMORY__*` 环境变量中仍写着它时启动失败，需要删除。中期库里已有的 Profile 原子不会自动转成文件：新版本把它们当作普通记忆，这些 Agent 不能执行，也不在 Agent 页中。一次性迁移脚本在换装之前、旧版本运行时把它们写成文件，日常库迁移后已删除（提交 `677baa51`）。
 
 升级注意（推理模型驻留）：新增的驻留配置都有默认值，旧配置无需修改即可加载；升级后两个模型默认空闲卸载，想保持加载后一直驻留的原行为，把两处 `residency` 设为 `resident`。`/health/ready` 的含义随之变化：它表示模型至少成功加载过一次，不再表示模型此刻在内存中（[应用服务](./application-services.md#3-系统级服务)）。
 
@@ -116,7 +118,7 @@ Patchouli 的记忆能力正在重建，`patchouli` 段的其余配置已随旧�
 
 访问登记的白名单是 Agent 操作权限的唯一来源：Agent Profile 不承载权限，`sys_*` 系统工具不设权限。白名单可以在设置页的“接入与权限”中编辑，也可以修改本文件后重启。
 
-保留的 `system` 记录只登记准入，不得配置 `allowed_operations`：root 授权只要求 actor 是 `system`，不读取白名单。管理入口、chat 的系统阶段与 Import Bus 都以这条记录准入 `system`，用户级记录不覆盖它，因此用于对话、导入或 MCP 写入的 Workspace 都要为该用户单独登记 `system`，否则以 403 `actor_not_admitted` 拒绝。预设 Agent 不经接入登记写入（[桌面客户端](../frontend/desktop-client.md#7-推理模型与首次部署)）；更早生成的生效登记中残留的 `hivememory:profile-injector` 已不再使用，留着不影响启动。
+保留的 `system` 记录只登记准入，不得配置 `allowed_operations`：root 授权只要求 actor 是 `system`，不读取白名单。管理入口、chat 的系统阶段与 Import Bus 都以这条记录准入 `system`，用户级记录不覆盖它，因此用于对话、导入或 MCP 写入的 Workspace 都要为该用户单独登记 `system`，否则以 403 `actor_not_admitted` 拒绝。更早生成的生效登记中残留的 `hivememory:profile-injector` 已不再使用，留着不影响启动。
 
 升级注意（能力层分为 root API 与 actor API）：旧名称 `resource.read`、`resource.search`、`profile.read`、`asset.acquire`、`interaction.submit`、`memory_intent.submit`、`task.observe` 与 `management.*` 已删除，配置中出现时装载失败并指出值与记录坐标；`system` 记录配置任何 operation 时同样装载失败。自定义过该文件的部署应改用新名称，并删除 `system` 记录上的 `allowed_operations`。旧 `memory_intent.submit` 拆为 `memory.write` 与 `memory.update`；RUN 的记忆目标改为需要 `memory.run`（不再借用 READ）。缺少对应操作时，MTP 权限拒绝沿用 `mtp.permission.verb_denied` 文案键，缺少 `agent.call` 时 CALL 以准备失败回填。
 

@@ -71,9 +71,7 @@ Router 不得直接访问 `HiveMemorySystem.patchouli`、Alice/Gateway runtime�
 
 `SystemReadinessService` 提供模型 warmup、ready 查询和就绪摘要，经 Patchouli readiness routes 取得状态，不参与 Workspace 资源授权。ready 表示每个启用的推理模型自进程启动后至少成功加载过一次，且当前不处于加载失败状态；空闲卸载不改变 ready，ready 也不表示模型此刻在内存中。未就绪时，摘要按 `patchouli.public.models.failed` 区分两种状态：有模型最近一次加载失败时为 `model_load_failed` 并带 `failed_models`（模型名），否则为 `warming_up`（预热中或重新加载中）。失败的模型在下一次使用或预取时重新加载，开始加载后不再列为失败。预热由 server 在后台任务中请求，请求本身失败时任务只记一条错误日志（`reason=model_warmup_failed`），不影响服务。`/health/ready` 未就绪时以 503 返回这份摘要，桌面客户端据此提示失败而不是一直等待。
 
-初次部署的预设 Agent 由门面的 `seed_preset_agent_profiles` 写入：server 的 lifespan 在系统启动之后、接受请求之前调用，写入不需要模型；目标是不带身份声明的请求所在的 Workspace。数据根中没有标记文件（`system.preset_agent_profiles_marker`）时，门面经 `patchouli.public.agent_profile.seed_presets` 写入缺少的预设，成功后写下标记，之后不再写入；它不认证、不授权。写入失败只记录日志、不留标记，下次启动重试（[桌面客户端](../frontend/desktop-client.md#7-推理模型与首次部署)）。驻留与卸载见 [Patchouli](../patchouli/README.md#41-模型驻留与空闲卸载)。
-
-这两项都依赖 Patchouli 的公开路由，而 Patchouli 目前没有装配模型与 Profile 能力，路由没有处理者（[Patchouli](../patchouli/README.md#当前实现空装配)）。启动时的预热与预设写入因此各记一条错误日志，服务照常接受请求；就绪查询以路由未注册失败，`/health/ready` 返回 500，不伪装成已就绪或仍在预热。
+这些查询依赖 Patchouli 的公开路由，而 Patchouli 目前没有装配推理模型，路由没有处理者（[Patchouli](../patchouli/README.md#当前实现)）。启动时的预热因此记一条错误日志，服务照常接受请求；就绪查询以路由未注册失败，`/health/ready` 返回 500，不伪装成已就绪或仍在预热。
 
 ## 4. 错误、观测与收尾
 

@@ -191,7 +191,7 @@ last_reviewed: 2026-12-07
 **已登记的例外与暂缓**
 
 - chat 请求体中 `session_id` 的未来语义：[外部会话与 Topic 投影 Idea](./external-session-and-topic-projection.md)；
-- **root 的声明范围**：能以保留的 `system` 进入 root API 的只有用户经 HTTP 入口的管理访问与系统自身的 principal `hivememory:system`，其他接入来源不能声明 `system`；接入登记的 `allow_system_actor` 逐个声明，默认不能，外部 harness 不能（[认证与访问登记](../workspace/authentication.md#1-两阶段认证)第 1 节、[第 5 节](../workspace/authentication.md#5-系统自身的-principal)）。预设 Agent 的写入不在这条规则的范围内：数据根第一次启动时，Patchouli 把随程序发布的预设直接写成 Profile 文件，不经认证网关、root API 与授权，这时还没有任何调用方（[桌面客户端](../frontend/desktop-client.md#7-推理模型与首次部署)）。
+- **root 的声明范围**：能以保留的 `system` 进入 root API 的只有用户经 HTTP 入口的管理访问与系统自身的 principal `hivememory:system`，其他接入来源不能声明 `system`；接入登记的 `allow_system_actor` 逐个声明，默认不能，外部 harness 不能（[认证与访问登记](../workspace/authentication.md#1-两阶段认证)第 1 节、[第 5 节](../workspace/authentication.md#5-系统自身的-principal)）。
 
 **相关 Todo 与治理工作包**
 

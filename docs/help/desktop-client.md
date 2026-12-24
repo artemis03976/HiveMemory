@@ -6,7 +6,7 @@ scope: install-first-start-upgrade-data-deletion-and-uninstall-of-the-windows-de
 related_docs:
   - docs/frontend/desktop-client.md
   - docs/help/setup.md
-last_reviewed: 2026-12-11
+last_reviewed: 2026-12-23
 ---
 
 # 使用桌面客户端
@@ -26,7 +26,7 @@ GitHub Release 上没有附安装包，安装包从源码生成：在 `desktop` 
    - 默认位置是 `%LOCALAPPDATA%\HiveMemory`。
    - 已经有 HiveMemory 的数据时，可以直接选择那个目录，不需要搬动文件。开发 HiveMemory 时不要选择仓库的 checkout：checkout 是开发实例的数据（[安装与启动](./setup.md#47-与桌面安装版同时开发)）。
    - 路径不能超过 100 个字符，否则会提示重新选择。
-2. **等待推理模型下载**：启动页显示已下载的大小，首次共约 1.6 GB。下载完成后自动打开界面，并写入两个预设 Agent（coder_doll、reviewer_doll）。
+2. **等待推理模型下载**：启动页显示已下载的大小，首次共约 1.6 GB。下载完成后自动打开界面。
 3. **配置模型提供商**：在 Provider 页面保存 API key，与开发方式相同（[配置指南](./configuration.md)）。
 
 ## 3. 日常使用
@@ -53,7 +53,7 @@ GitHub Release 上没有附安装包，安装包从源码生成：在 `desktop` 
 
 托盘“删除全部记忆数据…”，确认两次后删除，没有备份，不能撤销。
 
-- **删除**：全部记忆（包括休眠的记忆）、来源与版本记录、旧版本留下的冷归档、短期话题、还没生成完的记忆工作、写入句柄与记忆生成任务的记录；重启后补写缺少的预设 Agent。
+- **删除**：全部记忆（包括休眠的记忆）、来源与版本记录、旧版本留下的冷归档、短期话题、还没生成完的记忆工作、写入句柄与记忆生成任务的记录。
 - **保留**：Agent、配置、Provider 密钥、harness 接入凭据与已安装的插件、推理模型与日志。
 
 删除后应用自动重新启动，可以直接继续使用。数据目录指向仓库 checkout 时，删除的就是 checkout 中的记忆库，仓库文件不受影响。

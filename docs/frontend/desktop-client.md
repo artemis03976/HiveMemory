@@ -13,14 +13,12 @@ code_paths:
   - src/hivememory/server/__main__.py
   - src/hivememory/server/management_credential.py
   - src/hivememory/config/files.py
-  - src/hivememory/system/system.py
-  - src/hivememory/patchouli/application/preset_agent_profiles.py
 related_docs:
   - docs/help/desktop-client.md
   - docs/workspace/authentication.md
   - docs/system/configuration.md
   - docs/patchouli/generation.md
-last_reviewed: 2026-12-14
+last_reviewed: 2026-12-23
 ---
 
 # 桌面客户端
@@ -110,9 +108,9 @@ HiveMemory 是个人软件，后端在用户自己的电脑上运行。桌面客
 
 | 删除 | 保留 |
 |:---|:---|
-| 记忆库（记录系统的数据库及其 `-wal`、`-shm` 伴生文件，Qdrant 存储）、Artifact、旧版本的冷归档、短期话题的日志目录、关闭时写盘的生成工作、写入句柄与生成任务历史（各含读不回的 rejected 文件）、预设 Agent 的写入标记 | Agent Profile 文件、配置、Provider 密钥、harness 接入凭据、推理模型缓存、日志 |
+| 记忆库（记录系统的数据库及其 `-wal`、`-shm` 伴生文件，Qdrant 存储）、Artifact、旧版本的冷归档、短期话题的日志目录、关闭时写盘的生成工作、写入句柄与生成任务历史（各含读不回的 rejected 文件）、旧版本写入预设 Agent 时留下的标记 | Agent Profile 文件、配置、Provider 密钥、harness 接入凭据、推理模型缓存、日志 |
 
-步骤：主进程正常关闭后端与 Qdrant，删除 Qdrant 存储目录，再以一次性模式 `python -m hivememory.server --delete-memory-data` 运行后端，按配置删除后端拥有的路径（相对路径按数据根解析），然后重启应用。重启后记忆库为空；预设 Agent 只写入缺少的文件，已有的 Profile 文件不变。只删除上面列出的路径，不删除数据根本身：数据根指向 checkout 时，仓库文件、随仓库发布的 `configs\` 文件与 `.hivememory\dev.env` 都不受影响。
+步骤：主进程正常关闭后端与 Qdrant，删除 Qdrant 存储目录，再以一次性模式 `python -m hivememory.server --delete-memory-data` 运行后端，按配置删除后端拥有的路径（相对路径按数据根解析），然后重启应用。重启后记忆库为空，已有的 Profile 文件不变。只删除上面列出的路径，不删除数据根本身：数据根指向 checkout 时，仓库文件、随仓库发布的 `configs\` 文件与 `.hivememory\dev.env` 都不受影响。
 
 卸载只删除程序与快捷方式，保留数据根与 userData；删除数据只经这个入口。
 
@@ -127,14 +125,6 @@ HiveMemory 是个人软件，后端在用户自己的电脑上运行。桌面客
 就绪状态的含义见 [System 应用服务](../system/application-services.md)。
 
 **语言的初始值**：安装版第一次选择数据根之后、启动后端之前，如果数据根中没有 `configs\config.local.yaml`，就看 Windows 的首选语言：以 `zh` 开头时不写，否则写入一个只含 `i18n.language: en` 的个人覆盖文件。数据根中已有覆盖文件时不改动；用 checkout 运行时不写。
-
-**预设 Agent**：数据根第一次启动时写入预设的 Agent Profile（coder_doll、reviewer_doll），预设内容在 `patchouli/application/preset_agent_profiles.py`。
-
-- server 的 lifespan 在接受请求之前调用门面的 `seed_preset_agent_profiles`，推理模型随后在后台预热；目标是不带身份声明的请求所在的 Workspace，也就是桌面窗口管理的 Workspace。
-- 门面在数据根中没有标记文件（`system.preset_agent_profiles_marker`，默认 `.hivememory\preset_agent_profiles_seeded`）时，经 Patchouli 公开路由 `patchouli.public.agent_profile.seed_presets` 写入缺少的预设，成功后写下标记。
-- Patchouli 把预设直接写成 Profile 文件，已有同名文件的跳过，不经认证网关、root API 与授权：这时还没有任何调用方，写入的也只是随程序发布的内容。
-- 标记让写入只发生一次，用户删掉预设 Agent 后重启不会写回；删除记忆数据会一并删除标记。
-- 写入不需要模型。写入失败只记录日志、不留标记，下次启动重试，不影响服务。
 
 ## 8. 打包与升级
 
@@ -177,5 +167,4 @@ HiveMemory 是个人软件，后端在用户自己的电脑上运行。桌面客
 - 主进程与服务管理：`desktop/src/main.js`、`desktop/src/services.js`、`desktop/src/layout.js`；源码修改时间的记录与恢复：`desktop/src/source-times.js`；启动页：`desktop/src/starting.html`；打包：`desktop/scripts/package.mjs`。
 - 后端桌面模式、删除记忆数据的一次性模式：`src/hivememory/server/__main__.py`，测试 `tests/unit/server/test_main.py`；凭据：`server/management_credential.py`，测试 `tests/unit/server/test_management_credential.py`、`tests/unit/server/routers/test_app_lifespan.py`。
 - 数据根：`src/hivememory/config/files.py`，测试 `tests/unit/system/test_access_registration_files.py`、`tests/unit/system/test_config_agent_runtime.py`。
-- 预设 Agent：门面 `system/system.py`，Patchouli `application/agent_profile_management_service.py`，测试 `tests/unit/system/test_hivememory_system.py`、`tests/unit/patchouli/application/test_agent_profile_management_service.py`。
 - 模型加载失败的报告：`system/application/readiness_service.py`，测试 `tests/unit/system/application/test_readiness_service.py`。

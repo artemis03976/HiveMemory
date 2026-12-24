@@ -11,14 +11,14 @@ code_paths:
   - src/hivememory/infrastructure/rerank/
   - src/hivememory/patchouli/service.py
   - src/hivememory/core/models/agent.py
-  - src/hivememory/memory_library/agent_profiles.py
+  - src/hivememory/patchouli/services/agent_profiles.py
 related_contracts:
   - docs/contracts/subsystem-contracts.md
   - docs/contracts/mtp.md
   - docs/architecture/boundaries.md
 related_docs:
   - docs/workspace/README.md
-last_reviewed: 2026-12-11
+last_reviewed: 2026-12-23
 ---
 
 # 记忆检索
@@ -47,7 +47,7 @@ RetrievalRequest
   -> caller-owned MemoryCompiler
 ```
 
-`RetrievalEngine` 是很薄的执行层：编排召回与重排两个阶段，在重排之后做唯一一次截取，并统计 latency/count。业务过滤、话题读取、Agent Profile 读取和生命周期副作用由 RetrievalFamiliar 承担。
+`RetrievalEngine` 是很薄的执行层：编排召回与重排两个阶段，在重排之后做唯一一次截取，并统计 latency/count。业务过滤、话题读取和生命周期副作用由 RetrievalFamiliar 承担。
 
 ## 2. 读取面
 
@@ -67,11 +67,25 @@ RetrievalFamiliar 通过 MemoryLibrary.short_term 返回不可变 `TopicData` �
 
 ### 2.4 Agent Profile 解析
 
-`RetrievalFamiliar.get_agent_profile` 是 Profile 解析的唯一实现，读取 AgentProfileStore 中的文件（[MemoryLibrary](./memory-library.md#15-agent-profile人偶图纸)第 1.5 节），任务进程加载执行者的图纸与 CALL 解析被调用方都经它。只有未指定 Profile 时才使用内置 `OMNI_DOLL_PROFILE`；`default` / `omni_doll` 是对该内置 Profile 的直接选择，每次交出独立副本。其余 `agent_id` 读取同名的 Profile 文件：没有文件时为 `ResourceNotFoundError`；文件不合格时为 `ProfileResolutionError(reason="invalid_config")`；`enabled` 为假时为 `ProfileResolutionError(reason="profile_disabled")`。三种失败都不降级为内置 Profile。每次解析都直接读文件，改动在下一次解析时生效。
+> 本节描述当前实现。检索能力尚未重建，图纸的解析由 `AgentProfileFamiliar` 负责，不依赖检索。
 
-Profile 是全局的，没有可见性，解析路由不接收 `IdentityScope`：调用方在解析之前已经完成授权（任务进程以 root 授权，CALL 以 `agent.call`）。以停用的 Agent 发起对话时，任务进程在 PREPARE 开始解析 Profile 时失败；CALL 到停用的子 Agent 时，调用方得到“目标不可用”（[错误模型](../contracts/error-model.md#45-memory-输入校验与存储错误)）。停用只决定图纸能否用于执行，不是操作权限，权限仍只由 Workspace 访问登记表达；Agent Profile 列表照常返回停用的 Profile，管理页据此显示与切换。拒绝放在唯一的解析实现中，任务进程与 CALL 两条加载路径因此得到同一个判定。
+解析回答一个问题：以这个名字运行 Agent 时，用哪一份图纸。任务进程加载执行者的图纸与 CALL 解析被调用方都经公开路由 `patchouli.public.get_agent_profile` 到达同一处实现，得到同一个判定。
 
-Profile 不是记忆，不出现在检索结果中：预检索、MTP SEARCH 与 MCP `memory_search` 都只返回记忆原子。迁移之前留在中期库的 `AGENT_PROFILE` 原子照常解码，按普通记忆交付，但不再被解析为 agent。
+| 给出的名字 | 结果 |
+|:---|:---|
+| 没有给出、只有空白，或 `default`、`omni_doll` | 内置图纸 `OMNI_DOLL_PROFILE`，每次交出独立的副本，不读文件 |
+| 一份启用的自定义图纸 | 文件中的图纸（[MemoryLibrary](./memory-library.md#15-agent-profile人偶图纸)第 1.5 节），不带保存时间 |
+| 没有对应的文件 | `ResourceNotFoundError` |
+| 文件不合格 | `ProfileResolutionError(reason="invalid_config")` |
+| 图纸的 `enabled` 为假 | `ProfileResolutionError(reason="profile_disabled")` |
+
+三种失败都不改用内置图纸：用户点名要一个 Agent，悄悄换成另一个，得到的回答会被误认为出自前者。每次解析都直接读文件，改动在下一次解析时生效。
+
+**图纸有效与能否执行是两个判断。** 停用只挡住执行，图纸本身仍然有效：管理列表照常返回它，管理页据此显示、修改与重新启用。以停用的 Agent 发起对话时，任务进程在 PREPARE 开始解析图纸时失败；CALL 到停用的子 Agent 时，调用方得到“目标不可用”（[错误模型](../contracts/error-model.md#45-memory-输入校验与存储错误)）。停用不是操作权限，权限仍只由 Workspace 访问登记表达。
+
+图纸是全局的，没有可见性，解析路由不接收 `IdentityScope`：调用方在解析之前已经完成授权（任务进程以 root 授权，CALL 以 `agent.call`）。
+
+图纸不是记忆，不出现在检索结果中：预检索、MTP SEARCH 与 MCP `memory_search` 都只返回记忆原子。
 
 ## 3. 身份与可见性过滤
 

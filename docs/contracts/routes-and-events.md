@@ -75,7 +75,7 @@ Pub/Sub 是通知语义，不能用于要求调用方获得确定返回值的工
 
 一个公开调用的契约由三部分共同构成：route 字符串确定能力身份，handler 参数名和调用形式确定交接方式，公共模型确定输入输出语义。只同步其中一项仍可能让注册方与调用方在运行时分叉，因此参数重命名、模型字段变化和 route 重命名都属于契约变更。
 
-声明一条路由不等于它有处理者。Patchouli 目前没有装配记忆能力，第 2.2 至 2.4 节的 `patchouli.public.*` 路由都没有处理者，请求按第 1.1 节以路由未注册失败（`KeyError`），不返回空结果或默认值；各表描述的是这些路由约定的输入输出（[Patchouli](../patchouli/README.md#当前实现空装配)）。
+声明一条路由不等于它有处理者。Patchouli 正在重建，第 2.2 至 2.4 节的 `patchouli.public.*` 路由中，目前只有 Agent Profile 的五条有实现：`agent_profile.create`、`update`、`delete`、`list` 与 `get_agent_profile`，启用这项业务后才挂载。请求其余的路由，或在关闭时请求这五条，都按第 1.1 节以路由未注册失败（`KeyError`），不返回空结果或默认值；各表描述的是这些路由约定的输入输出（[Patchouli](../patchouli/README.md#当前实现)）。
 
 ### 2.1 Gateway
 
@@ -130,11 +130,11 @@ Patchouli 公共 handler 验证 scope 后拆分身份，内部服务、引擎与
 | `patchouli.public.memory_task.get` | `get_memory_task` | task id、`identity_scope` | task；越域与不存在统一抛 `ResourceNotFoundError` |
 | `patchouli.public.memory_task.cancel` | `cancel_memory_task` | task id、`identity_scope` | `bool`；越域与不存在统一抛 `ResourceNotFoundError` |
 | `patchouli.public.agent_profile.create` | `create_agent_profile` | `agent_id`、`fields`（title、summary、persona、model、temperature、top_p、enabled 中给出的部分） | `StoredAgentProfile`（Profile 与文件的修改时间）；同名已存在抛 `AgentProfileExistsError`，标识或字段不合格抛 `InvalidAgentProfileError` |
-| `patchouli.public.agent_profile.update` | `update_agent_profile` | `agent_id`、`changes`（同上，只改给出的字段；`agent_id` 不可改） | `StoredAgentProfile`；不存在抛 `ResourceNotFoundError` |
-| `patchouli.public.agent_profile.delete` | `delete_agent_profile` | `agent_id` | `bool`（是否确有 Profile 被删除） |
+| `patchouli.public.agent_profile.update` | `update_agent_profile` | `agent_id`、`changes`（同上，只改给出的字段；`agent_id` 不可改） | `StoredAgentProfile`；不存在抛 `ResourceNotFoundError`，目标是保留名、原文件已损坏或结果不合格抛 `InvalidAgentProfileError` |
+| `patchouli.public.agent_profile.delete` | `delete_agent_profile` | `agent_id` | `bool`（是否确有 Profile 被删除），损坏的文件同样可以删除；目标是保留名抛 `InvalidAgentProfileError` |
 | `patchouli.public.agent_profile.list` | `list_agent_profiles` | 无 | 按 `agent_id` 排序的 `StoredAgentProfile` 列表，含停用的；不合格的文件不在其中 |
-| `patchouli.public.agent_profile.seed_presets` | `seed_preset_agent_profiles` | 无 | 写入的 `agent_id` 列表；写入缺少的预设 Profile 文件，已有同名文件的跳过，不经授权；只供初次部署 |
-| `patchouli.public.get_agent_profile` | `get_agent_profile` | agent alias | 可以执行的 `AgentProfile`；缺失抛 `ResourceNotFoundError`，文件不合格或已停用抛 `ProfileResolutionError`（[错误模型](./error-model.md#45-memory-输入校验与存储错误)） |
+| `patchouli.public.agent_profile.seed_presets` | `seed_preset_agent_profiles` | 无 | 写入的 `agent_id` 列表；约定写入缺少的预设 Profile 文件，已有同名文件的跳过，不经授权。目前没有实现，也没有调用方 |
+| `patchouli.public.get_agent_profile` | `get_agent_profile` | agent alias，不给出时取内置图纸 | 可以执行的 `AgentProfile`；缺失抛 `ResourceNotFoundError`，文件不合格或已停用抛 `ProfileResolutionError`（[错误模型](./error-model.md#45-memory-输入校验与存储错误)） |
 | `patchouli.public.topic.list_active` | `list_active_topics` | `identity_scope`、`include_empty` | `tuple[TopicSnapshot, ...]` |
 | `patchouli.public.topic.get_data` | `get_topic_data` | `identity_scope`、topic id | `TopicData | None`：只交出话题池中的话题，越域、已退役与已删除的都为 `None`；调用方是 Gateway 与 workspace 读取视图（agent 读话题句柄） |
 | `patchouli.public.topic.of_interaction` | `topic_of_interaction` | `identity_scope`、interaction id | `str | None`：收下这一轮交互的话题标识，只认目标 Workspace 中日志还在的话题（池中的，与等最后一次沉淀的退役话题），找不到时为 `None`；由话题日志回答，进程重启之后同样查得到；调用方是 root API 为外部交互路由时查上一轮所在的话题 |

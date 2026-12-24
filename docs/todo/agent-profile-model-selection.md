@@ -7,7 +7,7 @@ code_paths:
   - src/hivememory/core/models/agent.py
   - src/hivememory/core/models/model_definition.py
   - src/hivememory/agent_runtime/model/resolution.py
-  - src/hivememory/memory_library/agent_profiles.py
+  - src/hivememory/memory_library/agent_profiles/file_storage.py
   - src/hivememory/server/models/agent.py
   - frontend/src/types/agent.ts
 related_docs:
@@ -25,7 +25,7 @@ last_reviewed: 2026-12-07
 - [`AgentProfile`](../../src/hivememory/core/models/agent.py) 有 `model`、`temperature`、`top_p`，没有 `max_tokens`；
 - Alice 的 [`resolve_frame_model`](../../src/hivememory/agent_runtime/model/resolution.py) 按会话优先于 Profile 的顺序，把这三项逐项拼进一份 `ModelSelection`；
 - 同一个概念（注册表模型 ID）在 Profile 中叫 `model`，在 `ModelSelection` 中叫 `model_id`；
-- Profile 持久化为 Profile 文件的 frontmatter（[`AgentProfileStore`](../../src/hivememory/memory_library/agent_profiles.py)），经 Agent 管理接口（[`server/models/agent.py`](../../src/hivememory/server/models/agent.py)）与前端 Agent 编辑页读写（[`frontend/src/types/agent.ts`](../../frontend/src/types/agent.ts)）。
+- Profile 持久化为 Profile 文件的 frontmatter（[`FileAgentProfileStorage`](../../src/hivememory/memory_library/agent_profiles/file_storage.py)），经 Agent 管理接口（[`server/models/agent.py`](../../src/hivememory/server/models/agent.py)）与前端 Agent 编辑页读写（[`frontend/src/types/agent.ts`](../../frontend/src/types/agent.ts)）。
 
 ## 影响范围
 

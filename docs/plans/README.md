@@ -12,7 +12,7 @@ last_reviewed: 2026-12-23
 
 ## 实施中（`active`）
 
-- [Agent Profile 的独立装配与管理](./agent-profile-independent-assembly-and-management.md) | 只装配 Profile 时可创建、管理并按别名解析图纸，停用整项能力后保留文件并回到空装配
+当前没有。
 
 ## 已成型（`planned`）
 

@@ -45,7 +45,7 @@
 | --- | --- | --- |
 | L0 | `core`、`config`、`utils`、`i18n`、`_version` | 公共模型、协议、事件常量与配置段。Core 不做业务编排、I/O 或可变状态管理 |
 | L1 | `components` | 总线、调度、队列等进程内机制，不持有业务状态或做业务判断 |
-| L2 | `engines`、`infrastructure`、`prompts`、`memory_library` | 算法、适配与存储。`memory_library` 只供 Patchouli 和 engines 使用，目前是一座没有 Store 的空书库 |
+| L2 | `engines`、`infrastructure`、`prompts`、`memory_library` | 算法、适配与存储。`memory_library` 只供 Patchouli 和 engines 使用，目前只有 Agent Profile 一个库 |
 | L3 | `workspace`、`patchouli`、`gateway`、`alice` 与 `agent_runtime` | 子系统间只导入对方公开的 `contracts`。`alice` 与 `agent_runtime` 同属一个子系统 |
 | L4 | `system` | 组合根、门面与系统级服务。只有入口层可导入 |
 | L5 | `server`、`mcp_server` | HTTP 和 MCP 适配器，经门面取得服务，不重写业务流程 |
@@ -59,7 +59,7 @@
 - **System** 的 `HiveMemorySystem` 负责装配、门面、生命周期、模型注册和接入认证。System 持有 Import Bus 控制状态，负责就绪检查和共享设施启停，业务授权交给 Workspace。
 - **Workspace** 负责准入、逐次授权、会话、附件工作集和任务进程。`workspace.process` 持有进程表，编排 chat、CPU 分配与交互提交。写入意图、读取视图、完整引用解析与记录、原子缓存和 Profile 读取都归 Workspace。
 - **Gateway** 负责拦截、解析命令与分析话题和查询，产出 `GatewayDecision`。不执行命令、检索、生成或交互提交。
-- **Patchouli** 拥有 Memory、Topic、Interaction、Artifact、Profile 与记忆任务，负责话题确认与建立、交互应用、感知、生成、检索和存储。它正在这条分支上从零重建：目前只有公开契约 `patchouli/contracts` 和一份空装配，独立运行与接入宿主都经 `PatchouliSystem` 开闭空书库。没有真实的提供方就不挂载公开路由，也不为调用方伪造回答。本文涉及 Patchouli 的流程只说明契约约定的行为，相应能力重建前无法走通。当前实现见 [Patchouli 的空装配](docs/patchouli/README.md#当前实现空装配)，`docs/patchouli/` 的其余内容停在拆除之前，不能当作当前实现。
+- **Patchouli** 拥有 Memory、Topic、Interaction、Artifact、Profile 与记忆任务，负责话题确认与建立、交互应用、感知、生成、检索和存储。它正在这条分支上从零重建：目前只有 Agent Profile 的管理与解析，默认关闭，由业务配置段的 `enabled` 在 `PatchouliRuntime` 装配时决定，关闭后仍是一座可启停的空书库。独立运行与接入宿主都经 `PatchouliSystem`。没有真实的提供方就不挂载公开路由，也不为调用方伪造回答。本文涉及 Patchouli 的其余流程只说明契约约定的行为，相应能力重建前无法走通。当前实现见 [Patchouli 的当前实现](docs/patchouli/README.md#当前实现)，`docs/patchouli/` 中标明描述当前实现的小节之外停在拆除之前，不能当作当前实现。
 - **Alice** 负责本次 Agent run 的 frame、turn events、MTP、工具、CALL 和 ACK 别名清单。执行者经 Workspace 提交操作，Alice 不直接请求 Patchouli 或写入正式记忆。
 
 ### 访问与身份

@@ -104,7 +104,7 @@ Gateway 只解析命令，不执行命令：`CommandParseResult` 与 `CommandPar
 
 Patchouli 的公开面分为交互提交、记忆、任务、Agent Profile、话题与就绪状态。调用方不能直接调用 Patchouli local route。
 
-本节描述这些公开能力约定的行为。Patchouli 目前没有装配记忆能力，对应的路由都没有处理者，请求以路由未注册失败（[Patchouli](../patchouli/README.md#当前实现空装配)）。
+本节描述这些公开能力约定的行为。Patchouli 正在重建，目前只实现了 Agent Profile；其余能力的路由没有处理者，请求以路由未注册失败（[Patchouli](../patchouli/README.md#当前实现)）。
 
 这些能力虽然服务于不同用例，却共享一个核心约束：Patchouli 对长期状态和身份可见性拥有最终解释权。公开契约允许外部请求“创建、检索或提交”，但不会把 MemoryLibrary、Familiar 或生成 Controller 交给调用方直接操作。
 
