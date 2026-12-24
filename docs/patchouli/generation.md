@@ -17,7 +17,7 @@ related_contracts:
   - docs/contracts/subsystem-contracts.md
 related_docs:
   - docs/workspace/README.md
-last_reviewed: 2026-12-11
+last_reviewed: 2026-12-23
 ---
 
 # 记忆生成
@@ -358,7 +358,7 @@ spec 会被拒绝。跨重启结果记录、数据面内部副作用幂等和 re
 
 手工 memory create/update 同样通过 Familiar，两者都只接收调用方提交的字段材料：创建由 Familiar 构造原子，记忆 ID、来源记录（取本次发起者）、默认访问策略、生命周期与完整时间戳都在提交边界确定，字段非法以 `InvalidMemoryFieldError` 拒绝，alias 唯一性在写版本记录之前检查；创建时没有给出 alias 的记忆同样以 `mem_<记忆 ID>` 命名并落库。HTTP 的记忆管理入口不接受只作历史取值的类型（包括 `AGENT_PROFILE`）。
 
-Agent Profile 不是记忆，不经过 Familiar：它是 AgentProfileStore 中的文件，由 Patchouli 的 Profile 管理服务直接读写，没有版本记录（[MemoryLibrary](./memory-library.md#15-agent-profile人偶图纸)第 1.5 节）。
+Agent Profile 不是记忆，不经过这条链路：它是 AgentProfileStore 中的文件，由 `AgentProfileFamiliar` 直接读写，没有版本记录（[MemoryLibrary](./memory-library.md#15-agent-profile人偶图纸)第 1.5 节）。
 
 编辑捕获 before snapshot，仅当传入值与当前值不同（值相等判定）才递增 version 并生成 MANUAL_EDIT version artifact，无变化调用原样返回。
 

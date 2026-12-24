@@ -79,10 +79,10 @@ def _delete_memory_data(config: HiveMemoryConfig) -> list[Path]:
     """删除后端拥有的记忆数据，返回实际删除的路径。
 
     包括写入句柄登记（含读不回的 rejected 文件）与预设 Agent 的写入标记：句柄指向记忆库中的
-    内容，记忆删除后不能留下；删除标记后，下次启动补写缺少的预设 Agent。由桌面端在关闭后端与
-    Qdrant 之后调用，记忆库的 Qdrant 存储由桌面端删除。Agent Profile 文件不是记忆，与配置、
-    密钥、接入凭据、模型缓存和日志一样保留。相对路径按工作目录（数据根）解析；只删这些路径，
-    不删数据根本身，数据根指向仓库 checkout 时仓库文件不受影响。
+    内容，记忆删除后不能留下。由桌面端在关闭后端与 Qdrant 之后调用，记忆库的 Qdrant 存储由
+    桌面端删除。Agent Profile 文件不是记忆，与配置、密钥、接入凭据、模型缓存和日志一样保留。
+    相对路径按工作目录（数据根）解析；只删这些路径，不删数据根本身，数据根指向仓库 checkout
+    时仓库文件不受影响。
     """
     write_intents = Path(config.workspace.write_intents.record_file)
     targets = [

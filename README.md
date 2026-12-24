@@ -37,7 +37,7 @@ HiveMemory 是一套面向 LLM Agent 的持久化记忆管理系统，目标是�
 
 ### 桌面客户端
 
-- **Windows 桌面客户端**（`desktop/`，Electron）：托盘常驻，启动并持有本机的后端与 Qdrant，关窗后外部 harness 的记忆工具照常可用；管理凭据只在内存中，只有桌面窗口能管理；首次启动选择数据目录并下载推理模型、写入预设 Agent；托盘中可二次确认后删除记忆数据。安装包由 `desktop` 目录的 `npm run package` 生成，随带 Python 运行时、依赖与 Qdrant，没有代码签名与自动升级。使用见[使用桌面客户端](docs/help/desktop-client.md)，设计见[桌面客户端](docs/frontend/desktop-client.md)
+- **Windows 桌面客户端**（`desktop/`，Electron）：托盘常驻，启动并持有本机的后端与 Qdrant，关窗后外部 harness 的记忆工具照常可用；管理凭据只在内存中，只有桌面窗口能管理；首次启动选择数据目录并下载推理模型；托盘中可二次确认后删除记忆数据。安装包由 `desktop` 目录的 `npm run package` 生成，随带 Python 运行时、依赖与 Qdrant，没有代码签名与自动升级。使用见[使用桌面客户端](docs/help/desktop-client.md)，设计见[桌面客户端](docs/frontend/desktop-client.md)
 
 ### Workspace 与访问
 

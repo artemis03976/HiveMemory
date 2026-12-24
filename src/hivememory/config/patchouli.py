@@ -18,11 +18,38 @@ class QdrantConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+class AgentProfilesConfig(BaseModel):
+    """Agent Profile 业务。"""
+
+    # 是否装配图纸的创建、管理与解析，重启后生效。关闭时不访问图纸目录，已有文件留在原处；
+    # 单份图纸能否用于执行由它自己的 enabled 决定。
+    enabled: bool = Field(default=False)
+
+    model_config = ConfigDict(extra="forbid")
+
+
+class AgentProfileStorageConfig(BaseModel):
+    # 每份图纸是目录下的 <agent_id>.md；相对路径按工作目录（数据根）解析。
+    root_dir: str = Field(default=".hivememory/agent_profiles")
+
+    model_config = ConfigDict(extra="forbid")
+
+
+class MemoryLibraryConfig(BaseModel):
+    """书库中每个库的位置与介质参数；是否装配某个库由使用它的业务决定，这里不放开关。"""
+
+    agent_profiles: AgentProfileStorageConfig = Field(default_factory=AgentProfileStorageConfig)
+
+    model_config = ConfigDict(extra="forbid")
+
+
 class PatchouliConfig(BaseModel):
     # Patchouli 选用的模型；None 表示不使用 LLM。目前没有使用模型的能力，装配时不解析它。
     llm: ModelSelection | None = Field(
         default_factory=lambda: ModelSelection(temperature=0.3, max_tokens=32768)
     )
     storage: QdrantConfig = Field(default_factory=QdrantConfig)
+    agent_profiles: AgentProfilesConfig = Field(default_factory=AgentProfilesConfig)
+    memory_library: MemoryLibraryConfig = Field(default_factory=MemoryLibraryConfig)
 
     model_config = ConfigDict(extra="forbid")

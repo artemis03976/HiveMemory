@@ -21,7 +21,7 @@ related_contracts:
   - docs/architecture/boundaries.md
 related_docs:
   - docs/system/import-bus.md
-last_reviewed: 2026-12-02
+last_reviewed: 2026-12-23
 ---
 
 # HiveMemory 配置指南
@@ -184,10 +184,22 @@ Claude Code、DeepSeek Harness 等外部工具的对话经 `POST /api/v1/import/
 
 ### 5.5 Agent Profile 文件
 
-Agent 页中的每个 Agent 是一个 Markdown 文件：`<patchouli.agent_profiles.root_dir>/<agent_id>.md`，全部 Workspace 共用，`root_dir` 默认 `.hivememory/agent_profiles`，相对路径按工作目录解析（桌面客户端即数据根）。文件名就是 Agent ID；frontmatter 只能写 `title`、`summary`、`model`、`temperature`、`top_p` 与 `enabled`，正文是系统指令。格式与校验规则见 [MemoryLibrary](../patchouli/memory-library.md#15-agent-profile人偶图纸)。
+Agent Profile 的管理与使用默认关闭，在 `configs/config.local.yaml` 中启用，重启后生效：
+
+```yaml
+patchouli:
+  agent_profiles:
+    enabled: true
+```
+
+关闭时 Agent 页读不到列表，新建与保存都会失败，对话也取不到执行所用的 Agent，内置的默认 Agent 同样如此。已有的文件留在原处，再次启用后照常可用。
+
+启用之后，Agent 页中的每个 Agent 是一个 Markdown 文件：`<root_dir>/<agent_id>.md`，全部 Workspace 共用。目录 `patchouli.memory_library.agent_profiles.root_dir` 默认是 `.hivememory/agent_profiles`，相对路径按工作目录解析（桌面客户端即数据根）。文件名就是 Agent ID；frontmatter 只能写 `title`、`summary`、`model`、`temperature`、`top_p` 与 `enabled`，正文是系统指令。格式与校验规则见 [MemoryLibrary](../patchouli/memory-library.md#15-agent-profile人偶图纸)。
 
 - 直接编辑文件与在 Agent 页保存等同，不需要重启，后端下一轮对话就按新文件运行；Agent 页与对话页要重新进入才显示改动；
-- 不合格的文件（文件名不是小写字母、数字、`_` 与 `-`，frontmatter 有其他字段或取值不合法）不出现在 Agent 列表中，后端日志记一条警告，带文件路径与原因；以它对话或调用它都会失败，不会改用默认 Agent；
+- 文件名只能用小写字母、数字、`_` 与 `-`，至多 60 个字符，其他文件名不会被当作 Agent，也没有提示；
+- 内容不合格的文件（frontmatter 有其他字段或取值不合法）不出现在 Agent 列表中，后端日志记一条警告，带 Agent ID 与原因；以它对话或调用它都会失败，不会改用默认 Agent；
+- `default`、`omni_doll` 与 `system` 是保留名，以它们命名的文件不会被使用；
 - 修改 `root_dir` 后重启生效。
 
 升级时需要删除的旧配置项见[配置](../system/configuration.md#1-配置树)第 1 节的升级注意。

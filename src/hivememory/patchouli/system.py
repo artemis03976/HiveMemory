@@ -1,10 +1,11 @@
 """PatchouliSystem：Patchouli 的门面，独立调用方与完整宿主使用同一个入口。
 
-目前没有装配任何记忆能力，不挂载公开路由；经全局总线调用 Patchouli 的请求以路由未注册失败。
+只挂载启用的业务的公开路由；经全局总线请求其余契约，以路由未注册失败。
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Any
 
@@ -17,14 +18,13 @@ logger = logging.getLogger(__name__)
 
 
 class PatchouliSystem(SubsystemProtocol):
-    """协调书库的开闭并报告健康状态，内部装配交给 PatchouliRuntime。"""
+    """协调书库的开闭与公开路由的挂载并报告健康状态，内部装配交给 PatchouliRuntime。"""
 
     def __init__(self, config: PatchouliConfig, global_bus: GlobalSystemBus) -> None:
-        # 配置里的模型选择与存储地址目前没有读取方，填写它们不会启用能力。
-        self._config = config
-        # 借用的总线：目前没有公开路由要挂载。
+        # 借用的总线：只撤下自己挂载的路由，不关闭它。
         self._global_bus = global_bus
-        self._runtime = PatchouliRuntime()
+        self._runtime = PatchouliRuntime(config)
+        self._mounted_routes: list[str] = []
         self._started = False
 
     @property
@@ -32,28 +32,54 @@ class PatchouliSystem(SubsystemProtocol):
         return "patchouli"
 
     async def start(self) -> None:
-        """开馆；运行中重复调用没有效果。
+        """先开馆，再挂载公开路由；运行中重复调用没有效果。
 
-        开馆失败或被取消时先闭馆，再传出原来的错误或取消。
+        途中失败或被取消时，先撤下已挂载的路由并闭馆，再传出原来的错误或取消。
         """
         if self._started:
             return
         try:
             await self._runtime.memory_library.open()
+            self._mount_public_routes()
         except BaseException:
-            await self.stop()
+            try:
+                await self.stop()
+            except (Exception, asyncio.CancelledError):
+                # 向外传出的是原来的失败或取消，收尾的错误只留在日志里。
+                logger.exception("Patchouli 启动中断后的收尾出错: reason=release_failed")
             raise
         self._started = True
-        logger.info("Patchouli 已启动，没有装配记忆能力")
+        logger.info("Patchouli 已启动: public_routes=%d", len(self._mounted_routes))
 
     async def stop(self) -> None:
-        """闭馆；没有启动或已经停止时也可以调用。"""
+        """先撤下公开路由，再闭馆；没有启动或已经停止时也可以调用。
+
+        图纸的请求从进入公开路由到最后一次读写文件不让出事件循环，撤下路由时没有还在使用
+        书库的请求。
+        """
         self._started = False
+        while self._mounted_routes:
+            self._global_bus.unregister(self._mounted_routes.pop())
         await self._runtime.memory_library.close()
 
     async def health(self) -> dict[str, Any]:
-        """``empty`` 表示没有装配记忆能力。"""
-        return {"status": "empty"}
+        """``empty`` 表示没有装配业务；装配了业务时区分运行中（``ok``）与未运行（``stopped``）。"""
+        if not self._runtime.public_routes:
+            return {"status": "empty"}
+        return {"status": "ok" if self._started else "stopped"}
+
+    def _mount_public_routes(self) -> None:
+        """挂载启用的业务的公开路由；任何一个名称已被占用时都不挂载，保留原来的处理者。"""
+        bindings = self._runtime.public_routes
+        occupied = {binding.route for binding in bindings}.intersection(
+            self._global_bus.list_routes()
+        )
+        if occupied:
+            raise RuntimeError(f"全局总线上已有同名的公开路由: {', '.join(sorted(occupied))}")
+        for binding in bindings:
+            # 先记下再注册：注册途中出错时，这条路由可能已经写入总线，同样要撤下。
+            self._mounted_routes.append(binding.route)
+            self._global_bus.register(binding.route, binding.handler)
 
 
 __all__ = ["PatchouliSystem"]

@@ -7,9 +7,9 @@ code_paths:
   - frontend/src/components/AgentManagement.tsx
   - frontend/src/services/agentApi.ts
   - frontend/src/stores/chat/chatStore.ts
-  - src/hivememory/memory_library/agent_profiles.py
+  - src/hivememory/memory_library/agent_profiles/store.py
   - src/hivememory/server/models/agent.py
-  - src/hivememory/patchouli/services/retrieval.py
+  - src/hivememory/patchouli/services/agent_profiles.py
   - src/hivememory/server/routers/access.py
   - src/hivememory/workspace/sessions/service.py
 related_docs:
@@ -23,9 +23,9 @@ last_reviewed: 2026-12-07
 
 ## 现状与证据
 
-Agent 的标识 `agent_id` 是它的 Profile 文件名（[`AgentProfileStore`](../../src/hivememory/memory_library/agent_profiles.py)），创建后不可改；可以修改的 `title` 只是展示用的名字（[`AgentProfile`](../../src/hivememory/core/models/agent.py)）。`agent_id` 同时是 Agent 在系统中的引用：
+Agent 的标识 `agent_id` 是它的 Profile 文件名（[`AgentProfileStore`](../../src/hivememory/memory_library/agent_profiles/store.py)），创建后不可改；可以修改的 `title` 只是展示用的名字（[`AgentProfile`](../../src/hivememory/core/models/agent.py)）。`agent_id` 同时是 Agent 在系统中的引用：
 
-- Profile 解析按 `agent_id` 读取 Profile 文件（[`RetrievalFamiliar.get_agent_profile`](../../src/hivememory/patchouli/services/retrieval.py)）；
+- Profile 解析按 `agent_id` 读取 Profile 文件（[`AgentProfileFamiliar.resolve`](../../src/hivememory/patchouli/services/agent_profiles.py)）；
 - Workspace 的访问登记以 `agent_id` 记录 Agent 的操作白名单（[`/actors/agents/{agent_id}`](../../src/hivememory/server/routers/access.py)），外部接入的来源以 `allowed_agent_ids` 声明可以代表哪些 Agent；
 - 对话请求以 `agent_id` 指定执行的 Agent，前端把当前选择持久化在 `chat-store` 的 `currentAgentId` 中；
 - 会话的每一轮记录产生它的 `agent_id`（[`sessions/service.py`](../../src/hivememory/workspace/sessions/service.py)）；

@@ -245,8 +245,8 @@ class SystemConfig(BaseModel):
     # server 自身作为调用来源经统一认证网关认证时使用的 principal 标识；
     # 必须与 configs/system_principals.yaml 中的接入登记一致。
     server_principal_id: str = Field(default="hivememory:http-server")
-    # 初次部署写入预设 Agent 之后留下的标记文件；存在时不再写入，用户删掉预设 Agent
-    # 后重启不会写回。相对路径按工作目录（数据根）解析。
+    # 数据根写入过预设 Agent 的标记文件。启动时不写入预设，也不读写这个标记；删除记忆数据时
+    # 一并删除它。相对路径按工作目录（数据根）解析。
     preset_agent_profiles_marker: str = Field(default=".hivememory/preset_agent_profiles_seeded")
     # 插件服务记下每个 harness 安装时的 HiveMemory 版本；升级之后据此重新安装复制安装
     # 的插件。相对路径按工作目录（数据根）解析。

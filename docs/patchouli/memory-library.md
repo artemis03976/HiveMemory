@@ -6,7 +6,6 @@ scope: storage-ownership-and-tier-transitions
 code_paths:
   - src/hivememory/memory_library/
   - src/hivememory/infrastructure/storage/
-  - src/hivememory/memory_library/agent_profiles.py
 related_contracts:
   - docs/architecture/boundaries.md
   - docs/contracts/subsystem-contracts.md
@@ -23,7 +22,7 @@ MemoryLibrary（书库）是 Patchouli 对记忆存储所有权的工程表达�
 
 代码位于 L2 的 `hivememory.memory_library`，与 engines 同层（2026-11-09 从 Patchouli 包内下移）：存储层只依赖 core、engines 的模型与编解码和 infrastructure，engines 的查重检索、生命周期与 Artifact 构建又直接使用存储类型，放在 Patchouli 包内时这些用法都成了向上导入。所有权不随代码位置改变：只有 Patchouli runtime 构造并持有它，分层测试只允许 Patchouli 与 engines 导入它，其他子系统经 Patchouli 的公开 route 访问记忆与 Artifact。
 
-**当前实现是一座空书库。** Patchouli 正在从零重建，[`MemoryLibrary`](../../src/hivememory/memory_library/library.py) 目前没有任何存储，也没有声明存储的类型或端口。它只有开馆与闭馆两个动作，两者都不接触目录、文件或外部服务。书库仍在这一层，由 Patchouli 的内部装配构造并持有；启动时开馆，停止时闭馆，启动中断时同样闭馆（[Patchouli](./README.md#当前实现空装配)）。下文描述拆除之前的存储实现，供重建时核对，不能当作当前实现。
+**当前实现只有图纸库。** Patchouli 正在从零重建，[`MemoryLibrary`](../../src/hivememory/memory_library/library.py) 目前只能装配 AgentProfileStore 一个库，见第 1.5 节；没有启用图纸业务时，它是一座空书库。书库由 Patchouli 的内部装配构造并持有，按启用的业务逐个添加库，同一种库只能添加一次。它启动时开馆，停止时闭馆，启动中断时同样闭馆；图纸按次读写文件，没有需要保持打开的资源，所以开馆与闭馆目前都不接触目录、文件或外部服务（[Patchouli](./README.md#当前实现)）。**除第 1.5 节外，下文描述拆除之前的存储实现**，供重建时核对，不能当作当前实现。
 
 ## 1. 存储角色
 
@@ -138,11 +137,53 @@ Artifact 的 get、exists、list 与 verify 只接收 `belong_to`；ref 中的�
 
 ### 1.5 Agent Profile：人偶图纸
 
-AgentProfileStore 保存 Alice 的“人偶图纸”：一个 Agent Profile 一个 Markdown 文件，位于 `<agent_profiles.root_dir>/<agent_id>.md`。文件名就是 `agent_id`，只用小写字母、数字、`_` 与 `-`（至多 60 个字符；Windows 文件名不分大小写，大小写不同的两个 id 会指向同一个文件），不能是内置的 `default`、`omni_doll` 与保留的 `system`；创建后不可改。frontmatter 只有 `title`（用户给它起的名字，用于展示）、`summary`（它负责的功能）、`model`（模型注册表中的模型 id）、`temperature`、`top_p`（为空时沿用模型定义）与 `enabled`；正文是人设提示词。没有标签、访问策略、版本与生命力，也不保留编辑历史：Profile 不是记忆原子，不经过 `MemoryGenerationFamiliar`，Profile 曾是中期记忆时写下的版本 Artifact 原样保留（`AGENT_PROFILE` 因此只作历史取值留在 `MemoryType` 中）。
+> 本节描述当前实现。
 
-读取与列出每次都直接读目录，不设缓存：直接改动文件与经 Agent 页保存等同，下一次读取就生效，后端不需要重启。写入与读取共用同一套校验：保存先按读取的规则校验，再写临时文件、替换原文件，替换失败时原文件不变；读取时不合格的文件（文件名、frontmatter 字段或取值不合法）在列出时跳过并记一条带原因码的日志，按 `agent_id` 读取时以 `InvalidAgentProfileError` 失败，解析为可执行的 Profile 时转为 `invalid_config`（[检索](./retrieval.md#24-agent-profile-解析)第 2.4 节）。取值按严格模式校验，`temperature: "0.3"` 这类字符串数字也被拒绝。保存时间取文件的修改时间。
+AgentProfileStore 保存 Alice 的“人偶图纸”：一个 Agent Profile 是一个 Markdown 文件，用户可以在 Agent 页编辑它，也可以直接改文件。它不是记忆：没有标签、访问策略、版本与生命力，不保留编辑历史，也不参与检索（`AGENT_PROFILE` 只作历史取值留在 `MemoryType` 中）。
 
-Profile 是全局的，不属于任何 Workspace，也没有可见性：agent 作为工作者进入 Workspace，能否在某个 Workspace 执行或被调用，由该 Workspace 访问登记的准入与 CALL 授权决定（[执行线程](../workspace/execution-threads.md)）。同一实例的全部用户共用这一组 Profile。删除记忆数据不删除 Profile 文件（[桌面客户端](../frontend/desktop-client.md#6-删除记忆数据)）。管理（新建、编辑、删除、列出）由 Patchouli 的 `AgentProfileManagementService` 直接读写本 Store；新建遇到同名文件时以 `AgentProfileExistsError` 拒绝，不覆盖。
+**一份文件写什么。** 文件位于 `<root_dir>/<agent_id>.md`，根目录由 `patchouli.memory_library.agent_profiles.root_dir` 给出。
+
+```markdown
+---
+title: 审查员
+summary: 指出问题，给出修改建议
+model: deepseek-chat
+temperature: 0.2
+enabled: true
+---
+
+严格审查，先看边界条件。
+```
+
+- 文件名就是 `agent_id`，创建后不可改。只用小写字母、数字、`_` 与 `-`，至多 60 个字符：Windows 的文件名不区分大小写，允许大写会让两个标识指向同一个文件。
+- `default`、`omni_doll` 与 `system` 是保留名。前两个指向随代码提供的内置图纸，`system` 是系统自己的身份，都不能用来新建、修改或删除。
+- frontmatter 只能写 `title`（用户起的名字，用于展示）、`summary`（它负责的功能）、`model`（模型注册表中的模型 id）、`temperature`、`top_p`（不写即沿用模型定义）与 `enabled`（能否用于执行）。正文是人设提示词，换行一律保存为 LF。
+- 保存时间取文件的修改时间，直接改文件同样会推进它。
+
+**每次都读文件，不设缓存。** 直接改文件与经 Agent 页保存等同，下一次读取就生效，后端不需要重启。
+
+**写入与读取共用一套校验。** 取值不做类型转换，`temperature: "0.3"` 这类写成字符串的数字也不合格。保存之前先把要写的内容按读取的规则解析一遍，通过了才写临时文件、替换原文件，所以写成的文件一定能读回，替换失败时原文件不变。
+
+**内容写坏了，记录仍然占用着标识。** 例如手改 `reviewer.md` 时写坏了 frontmatter：
+
+| 操作 | 结果 |
+|:---|:---|
+| 列出 | 其余图纸照常列出，这一份跳过，记一条带标识与原因码的警告 |
+| 读取、修改 | 报告资料不合格（`InvalidAgentProfileError`）。修改不会用默认值补上读不出的字段，那会悄悄丢掉用户写的内容 |
+| 新建同名图纸 | 以已存在拒绝（`AgentProfileExistsError`），原文件逐字保留 |
+| 删除 | 照常删除，不需要先能解析 |
+
+**“没有这份图纸”与“读不出来”是两种结果。** 文件不存在、目录还没有建立，以及标识根本不合命名规则，都是没有。目录的位置是一个普通文件、权限不足或磁盘出错，则是存储故障（`StorageReadError`、`StorageWriteError`），列出时也不会把它当作空目录或跳过。目录在第一次新建时才建立。
+
+文件名不合命名规则的 Markdown 文件不对应任何图纸，列出时直接略过。Windows 上手工放入的 `Reviewer.md` 是例外：按 `reviewer` 能打开它，所以列出时也算作 `reviewer`，否则执行端正在使用的图纸不会出现在 Agent 页。
+
+**写入前先核对目标在不在。** 新建只写还不存在的文件，修改只替换已有的文件。核对与写入在一次同步调用内完成，同一进程里的另一次操作插不进来。其他进程或编辑器恰好在两者之间写入同名文件时，可能被覆盖：图纸是低频的手工编辑，不为此引入文件锁。
+
+库本身不决定介质：AgentProfileStore 规定什么算占用、缺失与损坏，经端口 `AgentProfileStoragePort` 读写；`FileAgentProfileStorage` 负责文件格式与路径，由书库选定并注入。
+
+图纸是全局的，不属于任何 Workspace，也没有可见性：agent 作为工作者进入 Workspace，能否在某个 Workspace 执行或被调用，由该 Workspace 访问登记的准入与 CALL 授权决定（[执行线程](../workspace/execution-threads.md)）。同一实例的全部用户共用这一组图纸。删除记忆数据不删除图纸文件（[桌面客户端](../frontend/desktop-client.md#6-删除记忆数据)）。
+
+代码与测试：[`memory_library/agent_profiles/`](../../src/hivememory/memory_library/agent_profiles/)、[`tests/unit/memory_library/agent_profiles/`](../../tests/unit/memory_library/agent_profiles/)。能否用于执行的判断见[检索](./retrieval.md#24-agent-profile-解析)第 2.4 节。
 
 ## 2. 状态转移
 
@@ -227,7 +268,7 @@ Qdrant 的 SDK 与连接错误在实际 I/O 处转换为中立的离线、读取
 - `perception.topic_dir`：短期话题日志所在的目录，默认 `.hivememory/topics`，相对路径按工作目录（数据根）解析；`perception.max_resident_topics`：每个 Workspace 同时驻留的话题数上限；
 - `lifecycle.archiver.archive_dir`：旧版本冷归档的目录，只在一次性迁移时读取；`compression` 已没有读取方，为让既有配置继续合法而保留；
 - `artifacts`：artifact 根目录、摘要内联长度和各 builder 开关；**memory 版本记录组件关闭时内容 create/update 会失败**（Runtime 装配处输出启动诊断，既有读取与 lifecycle 更新不受影响）；
-- `agent_profiles.root_dir`：Agent Profile 文件的根目录，默认 `.hivememory/agent_profiles`，相对路径按工作目录（数据根）解析。
+- `memory_library.agent_profiles.root_dir`：Agent Profile 文件的根目录，默认 `.hivememory/agent_profiles`，相对路径按工作目录（数据根）解析。它是这一节里唯一的当前配置（第 1.5 节）。
 
 Runtime 经书库的装配函数构造唯一的书库。Engine、Familiar 和应用服务不能自行重新读取配置并创建另一套 store，否则会破坏“同一进程只有一个 MemoryLibrary 状态图”的前提；记录系统只有一个连接，第二套 store 还会让两把锁各管各的写入。
 

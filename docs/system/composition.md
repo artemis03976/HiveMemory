@@ -127,7 +127,7 @@ System 只创建一个 `LiteLLMService`，它是 `infrastructure.llm.base.BaseLL
 | 子系统 | System 负责的部分 | 子系统自己负责的部分 |
 |:---|:---|:---|
 | Gateway | 注入 `gateway` 配置段、共享 LLM 服务与 Gateway 请求参数、全局总线和观测 sink | GatewayRuntime、命令、上下文、workflow 与公共 process route |
-| Patchouli | 注入 `patchouli` 配置段与全局总线 | 内部装配、书库的开闭与健康状态；目前没有装配记忆能力（[Patchouli](../patchouli/README.md#当前实现空装配)） |
+| Patchouli | 注入 `patchouli` 配置段与全局总线 | 按配置装配各项业务、书库的开闭与健康状态；目前只有 Agent Profile 一项业务，默认关闭（[Patchouli](../patchouli/README.md#当前实现)） |
 | Alice | 注入 `alice` / `memory_compiler` 配置段、共享 LLM 服务、全局总线、模型解析端口（`ModelRegistry` 实现 `ModelResolver`）、操作入口（`WorkspaceOperationEntry` 实现 `OperationEntry`）和观测 sink | Agent run、frame、MTP 生成与执行、工具与 ACK alias 集合 |
 
 System 不通过这些宿主的具体 Runtime 互相串联；跨边界链路由服务（chat 编排、Import Bus、能力层）通过 `GlobalSystemBus` 发起。
@@ -203,7 +203,7 @@ ActorAuthenticationGateway.close
 
 ### 3.2 Server 取得系统之后的收尾
 
-System 只能处理自己启动时的中断。它启动成功之后，Server 还要写插件文件、接上日志广播、写入预设 Agent、创建后台任务，然后才接受请求；其中任何一步失败，System 都无从得知。所以从装配返回的那一刻起，收尾由 Server 负责，范围从启动系统之前开始，直到服务退出。
+System 只能处理自己启动时的中断。它启动成功之后，Server 还要写插件文件、接上日志广播、创建后台任务，然后才接受请求；其中任何一步失败，System 都无从得知。所以从装配返回的那一刻起，收尾由 Server 负责，范围从启动系统之前开始，直到服务退出。
 
 启动失败、被取消、接单期间被取消与正常退出走同一段收尾，一步出错或被取消，后面的照常执行：
 

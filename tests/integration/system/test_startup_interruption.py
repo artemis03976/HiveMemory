@@ -12,6 +12,7 @@ from hivememory.components.scheduler.global_scheduler import GlobalMaintenanceSc
 from hivememory.config.app import HiveMemoryConfig
 from hivememory.gateway.contracts import GatewayPublicRoutes
 from hivememory.memory_library.library import MemoryLibrary
+from hivememory.patchouli.contracts import PatchouliRoutes
 from hivememory.system.system import HiveMemorySystem
 
 pytestmark = pytest.mark.integration
@@ -19,7 +20,7 @@ pytestmark = pytest.mark.integration
 
 @pytest.mark.parametrize("fault", ["alice_failed", "alice_cancelled", "scheduler_failed"])
 @pytest.mark.asyncio
-async def test_interrupted_start_returns_every_resource(monkeypatch, fault):
+async def test_interrupted_start_returns_every_resource(monkeypatch, tmp_path, fault):
     """Alice 启动后失败、启动途中被取消、调度器开始运行后失败，都不需要调用方再停止一次。"""
     bus = GlobalSystemBus()
     monkeypatch.setattr("hivememory.system.assembler.GlobalSystemBus", lambda: bus)
@@ -62,7 +63,15 @@ async def test_interrupted_start_returns_every_resource(monkeypatch, fault):
             AliceSystem, "start", fail_alice if fault == "alice_failed" else block_alice
         )
 
-    system = HiveMemorySystem.build(config=HiveMemoryConfig(runtime_events={"enabled": False}))
+    system = HiveMemorySystem.build(
+        config=HiveMemoryConfig(
+            runtime_events={"enabled": False},
+            patchouli={
+                "agent_profiles": {"enabled": True},
+                "memory_library": {"agent_profiles": {"root_dir": str(tmp_path / "profiles")}},
+            },
+        )
+    )
     other_tasks = asyncio.all_tasks()
     starting = asyncio.create_task(system.start())
     await asyncio.wait_for(interrupted.wait(), timeout=5)
@@ -71,8 +80,10 @@ async def test_interrupted_start_returns_every_resource(monkeypatch, fault):
     with pytest.raises(asyncio.CancelledError if fault == "alice_cancelled" else RuntimeError):
         await starting
 
-    # 中断之前 Gateway 已经挂载、Patchouli 已经开馆，收尾之后总线上什么都不剩，书库也已闭馆。
-    assert GatewayPublicRoutes.PROCESS in routes_when_interrupted
+    # 中断之前 Gateway 与 Patchouli 都已挂载，收尾之后总线上什么都不剩，书库也已闭馆。
+    assert {GatewayPublicRoutes.PROCESS, PatchouliRoutes.GET_AGENT_PROFILE} <= set(
+        routes_when_interrupted
+    )
     assert library_closed_after_interruption == [True]
     assert (bus.list_routes(), bus.list_events()) == ([], [])
     assert asyncio.all_tasks() <= other_tasks
