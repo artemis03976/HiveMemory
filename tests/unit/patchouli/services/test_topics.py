@@ -7,14 +7,13 @@ from pathlib import Path
 
 import pytest
 
-from hivememory.core.errors import ResourceNotFoundError, StorageReadError
+from hivememory.core.errors import ResourceNotFoundError
 from hivememory.memory_library.topics.file_storage import FileTopicStorage
 from hivememory.memory_library.topics.store import TopicStore
 from hivememory.patchouli.contracts import NEW_TOPIC, InteractionReceipt
 from hivememory.patchouli.services.topics import TopicFamiliar
 from tests.helpers.topics import (
     TOPIC_A,
-    TOPIC_B,
     make_background_interaction,
     make_interaction,
     make_topic,
@@ -80,26 +79,10 @@ async def test_new_topic_starts_from_the_user_request(familiar, store, interacti
     assert (receipt.position, receipt.appended) == (1, True)
 
 
-async def test_each_new_request_opens_its_own_topic(familiar, root):
-    """交互标识不同就是另一轮，正文相同也各开一个话题。"""
-    receipts = [
-        await familiar.receive(
-            belong_to=HERE, requested_topic_id=NEW_TOPIC, interaction=make_interaction(key, "继续")
-        )
-        for key in ("i1", "i2")
-    ]
-
-    assert sorted(receipt.topic_id for receipt in receipts) == _topic_files(root)
-    assert len(_topic_files(root)) == 2
-
-
-@pytest.mark.parametrize(
-    "target", [NEW_TOPIC, TOPIC_B, MISSING], ids=["new-topic", "another-topic", "missing-topic"]
-)
-async def test_redelivery_returns_the_first_place(familiar, store, root, target):
-    """已经写在 A 的一轮再次交付，无论要求新开还是改投别处，都回到 A，也不多建话题。"""
+@pytest.mark.parametrize("target", [NEW_TOPIC, MISSING], ids=["new-topic", "missing-topic"])
+async def test_redelivery_reports_the_first_place(familiar, store, root, target):
+    """已经写在 A 的一轮再次交付，无论要求新开还是改投不存在的话题，回执都指向 A，也不多建话题。"""
     store.create(make_topic(TOPIC_A))
-    store.create(make_topic(TOPIC_B))
     await familiar.receive(
         belong_to=HERE, requested_topic_id=TOPIC_A, interaction=make_interaction("i1")
     )
@@ -109,7 +92,7 @@ async def test_redelivery_returns_the_first_place(familiar, store, root, target)
     )
 
     assert receipt == InteractionReceipt("i1", TOPIC_A, 1, 1000.0, False)
-    assert _topic_files(root) == [TOPIC_A, TOPIC_B]
+    assert _topic_files(root) == [TOPIC_A]
 
 
 @pytest.mark.parametrize("target", ["", "  ", "看展出行", TOPIC_A.upper()])
@@ -127,24 +110,4 @@ async def test_malformed_target_is_refused_even_for_a_received_turn(familiar, st
             )
         assert caught.value.details == {"resource": "topic", "topic_id": target}
     assert store.lookup(HERE, "new") is None
-    assert _topic_files(root) == [TOPIC_A]
-
-
-async def test_no_topic_is_opened_when_the_lookup_fails(root):
-    """查不清是否已经收下时报告故障，不能当作新的一轮去建话题。"""
-    store = TopicStore(FileTopicStorage(root))
-    store.open()
-    store.create(make_topic(TOPIC_A))
-    store.append(HERE, TOPIC_A, make_interaction("i1"))
-    store.close()
-    path = root / f"{TOPIC_A}.jsonl"
-    path.write_bytes(path.read_bytes()[:-10])
-
-    store.open()
-    with pytest.raises(StorageReadError):
-        await TopicFamiliar(store).receive(
-            belong_to=HERE, requested_topic_id=NEW_TOPIC, interaction=make_interaction("i1")
-        )
-    store.close()
-
     assert _topic_files(root) == [TOPIC_A]

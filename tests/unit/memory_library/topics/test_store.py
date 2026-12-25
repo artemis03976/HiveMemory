@@ -8,6 +8,7 @@ import pytest
 
 from hivememory.core.errors import (
     ResourceNotFoundError,
+    StorageReadError,
     StorageWriteError,
     TopicConflictError,
     WorkspaceMismatchError,
@@ -139,6 +140,15 @@ def test_append_does_not_create_the_topic(store):
     assert store.lookup(HERE, "i1") is None
 
 
+def test_each_new_turn_opens_its_own_topic(store):
+    """新话题跟着交互标识走：标识不同就是另一轮，正文与摘要都相同也各开一个。"""
+    first, _ = store.append_to_new_topic(HERE, make_interaction("i1", "继续"), summary="继续")
+    second, _ = store.append_to_new_topic(HERE, make_interaction("i2", "继续"), summary="继续")
+
+    assert first.topic_id != second.topic_id
+    assert (first.position, second.position) == (1, 1)
+
+
 def test_interrupted_new_topic_is_reused_as_first_created(store, storage, clock, tmp_path):
     """建立话题之后、写成第一轮之前中断：重试落在同一个话题，沿用首次的建立时间与摘要。
 
@@ -165,6 +175,19 @@ def test_received_turn_asking_for_a_new_topic_opens_none(store, tmp_path):
     with pytest.raises(TopicConflictError):
         store.append_to_new_topic(HERE, make_interaction("i1", "换了一个问题"), summary="")
     assert [path.stem for path in (tmp_path / "topics").glob("*.jsonl")] == [TOPIC_A]
+
+
+def test_no_topic_is_opened_when_the_lookup_fails(store, tmp_path):
+    """查不清这一轮是否已经收下时报告故障，不能当作从未收下而另建话题。"""
+    store.create(make_topic(TOPIC_A))
+    store.append(HERE, TOPIC_A, make_interaction("i1"))
+    path = tmp_path / "topics" / f"{TOPIC_A}.jsonl"
+    path.write_bytes(path.read_bytes()[:-10])
+
+    with pytest.raises(StorageReadError):
+        store.append_to_new_topic(HERE, make_interaction("i1"), summary="")
+
+    assert list(path.parent.glob("*.jsonl")) == [path]
 
 
 def test_new_topic_left_by_another_workspace_is_not_taken_over(store, storage):

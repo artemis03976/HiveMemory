@@ -21,7 +21,7 @@ related_contracts:
 related_docs:
   - docs/workspace/README.md
   - docs/system/import-bus.md
-last_reviewed: 2026-12-23
+last_reviewed: 2026-12-25
 ---
 
 # System 组合根与生命周期
@@ -127,7 +127,7 @@ System 只创建一个 `LiteLLMService`，它是 `infrastructure.llm.base.BaseLL
 | 子系统 | System 负责的部分 | 子系统自己负责的部分 |
 |:---|:---|:---|
 | Gateway | 注入 `gateway` 配置段、共享 LLM 服务与 Gateway 请求参数、全局总线和观测 sink | GatewayRuntime、命令、上下文、workflow 与公共 process route |
-| Patchouli | 注入 `patchouli` 配置段与全局总线 | 按配置装配各项业务、书库的开闭与健康状态；目前只有 Agent Profile 一项业务，默认关闭（[Patchouli](../patchouli/README.md#当前实现)） |
+| Patchouli | 注入 `patchouli` 配置段与全局总线 | 按配置装配各项业务、书库的开闭与健康状态；目前有 Agent Profile 与接收交互两项业务，默认都关闭（[Patchouli](../patchouli/README.md#当前实现)） |
 | Alice | 注入 `alice` / `memory_compiler` 配置段、共享 LLM 服务、全局总线、模型解析端口（`ModelRegistry` 实现 `ModelResolver`）、操作入口（`WorkspaceOperationEntry` 实现 `OperationEntry`）和观测 sink | Agent run、frame、MTP 生成与执行、工具与 ACK alias 集合 |
 
 System 不通过这些宿主的具体 Runtime 互相串联；跨边界链路由服务（chat 编排、Import Bus、能力层）通过 `GlobalSystemBus` 发起。

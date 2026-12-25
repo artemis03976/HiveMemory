@@ -12,7 +12,7 @@ code_paths:
   - src/hivememory/server/deps.py
   - src/hivememory/system/application/import_bus_service.py
   - src/hivememory/mcp_server/
-  - src/hivememory/memory_library/short_term/store.py
+  - src/hivememory/memory_library/topics/store.py
 related_contracts:
   - docs/contracts/subsystem-contracts.md
   - docs/contracts/error-model.md
@@ -22,7 +22,7 @@ related_docs:
   - docs/system/import-bus.md
   - docs/architecture/data-model.md
   - docs/governance/security/identity-and-execution-safety.md
-last_reviewed: 2026-12-11
+last_reviewed: 2026-12-25
 ---
 
 # 身份与授权
@@ -156,12 +156,12 @@ Workspace 资源的最终寻址同时包含 WorkspaceIdentity 和资源 ID。复
 | 资源 | 当前寻址结构 | 主要所有者 |
 |:---|:---|:---|
 | ConversationSession | `WorkspaceIdentity + session_id`，管理入口先做 root 授权 | workspace `ConversationSessionService`（[会话资源](./sessions.md)） |
-| Topic | 公共边界为 `IdentityScope + topic_id`；内部为 `belong_to + topic_id`（存储按全局 `topic_id` 存放，读写时核对归属） | Patchouli Perception / `ShortTermMemoryStore` |
+| Topic | 公共边界为 `IdentityScope + topic_id`；内部为 `belong_to + topic_id`（存储按全局 `topic_id` 存放，读写时核对归属） | Patchouli `TopicFamiliar` / `TopicStore` |
 | Memory | `WorkspaceMemoryKey(workspace_identity, memory_id)` | Patchouli `MidTermMemoryStore` / 长期存储 |
 | Artifact | `WorkspaceArtifactKey(workspace_identity, artifact_id)`；`ArtifactRef` 同时带 WorkspaceIdentity | Patchouli `ArtifactStore` 及其适配器 |
 | WorkspaceAsset | `WorkspaceAssetKey(workspace_identity, asset_id)`；外部使用当前 Store 的 opaque `WorkspaceAssetRef` | workspace 持有的 `WorkspaceAssetStore`（[WorkspaceAsset](./assets.md)） |
 
-`topic_id` 在领域上是全局唯一身份。正常创建路径由统一流程生成新的 UUID，两个 Workspace 可以使用相同标题，但不能把同一个 `topic_id` 作为两个合法 Topic 并存。公共调用方以 `IdentityScope + topic_id` 访问，Patchouli 内部只传 `belong_to + topic_id`；短期存储按全局 `topic_id` 存放话题，读取与写入时核对 Workspace 归属，另一个 Workspace 的同名话题按不存在处理。
+`topic_id` 在领域上是全局唯一身份。新话题的标识由话题库生成，两个 Workspace 可以使用相同标题，但不能把同一个 `topic_id` 作为两个合法 Topic 并存。公共调用方以 `IdentityScope + topic_id` 访问，Patchouli 内部只传 `belong_to + topic_id`；[话题库](../patchouli/memory-library.md#16-话题库每个话题一份完整的原文)由全部 Workspace 共用，归属只写在话题上，交互经所在的话题继承归属。交付内容、比较重交或追加之前都先核对归属：话题或交互属于另一个 Workspace 时以 `WorkspaceMismatchError` 拒绝，错误里不带它所在的话题与位置。
 
 ### 5.2 Memory 的归属
 
@@ -215,11 +215,12 @@ Interaction codec 为 v9，generation codec 的 `schema_version` 为字符串 `"
 - principal 标识接入来源，一个外部 harness 对应一个 principal（[认证与访问登记](./authentication.md#1-两阶段认证)第 1 节），不与 Agent 绑定：同一个 harness 可以以不同的具体 Agent 运行，Agent 由经过凭据证明的来源声明，权限与记忆可见性只跟随 Agent，与经哪个来源接入无关。接入登记可以以 `allowed_agent_ids` 限定一个来源能声明哪些 Agent，插件服务为 harness 登记来源时初始只允许插件的缺省 Agent，之后可以增加（[认证与访问登记](./authentication.md#1-两阶段认证)第 1 节）。仍然存在的限制是不限定的来源（前端使用的 server 来源）可以声明用户级访问记录接纳的任意具体 Agent，chat 需要对应的 Agent Profile。请求级提交只能检索、读取、写入与更新，RUN 与 CALL 仍需要执行线程；
 - 工作 actor 是普通值，进程内的防误用由构造、持有与调用位置的架构测试承担，不隔离刻意违规的进程内代码；
 - Patchouli 的交互提交（含状态查询与等待）、话题准备、存储健康、检索命中与主动记忆意图提交路由只接收 `IdentityScope`、不做操作授权。前三类路由的生产调用方只有 root API（交互提交与等待只由提交交互调用，状态查询另由确定话题调用），检索命中与意图提交路由唯一的生产调用方是 actor API，分别在 `memory.search` 与 `memory.write`/`memory.update` 授权之后调用。新的调用方必须在自己的授权点先完成授权；
+- 接收交互的路由（`patchouli.public.topic.receive`）目前没有生产调用方。它在公开边界另外核对 scope 的执行者是目标 Workspace 所有者名下的 `system`，因此以 Agent 身份得到的 scope 不能写入话题；这不代替调用方一侧的 root 授权，准入与驻留仍由授权点检查；
 - 第 3 阶段只接受目标等于驻留 Workspace，跨 Workspace 的授权模型尚不存在；后续方向见[身份与访问体系 Idea](../ideas/identity-and-access-model.md)。
 
 ## 9. 代码与测试入口
 
 - 模型：[`identity.py`](../../src/hivememory/core/models/identity.py)、[`workspace.py`](../../src/hivememory/core/models/workspace.py)、[`core/access.py`](../../src/hivememory/core/access.py)（操作目录、工作 actor、调用来源身份与端口）；
 - 授权：[`workspace/authorization.py`](../../src/hivememory/workspace/authorization.py)；任务进程的 Gateway、Profile、附件与取消的授权：[`workspace/process/`](../../src/hivememory/workspace/process/)；交互提交与确定话题的 root 授权：[`workspace/capability/root/`](../../src/hivememory/workspace/capability/root/)；导入与确定话题的系统认证：[`import_bus_service.py`](../../src/hivememory/system/application/import_bus_service.py)；声明解析与请求的工作 actor：[`server/deps.py`](../../src/hivememory/server/deps.py)；
-- 资源边界：[`topic.py`](../../src/hivememory/core/models/topic.py)、[`memory.py`](../../src/hivememory/core/models/memory.py)、[`artifact.py`](../../src/hivememory/core/models/artifact.py)、[`ShortTermMemoryStore`](../../src/hivememory/memory_library/short_term/store.py)、[`PerceptionFamiliar`](../../src/hivememory/patchouli/services/perception.py)、[`TopicLifecycle`](../../src/hivememory/patchouli/services/topic_lifecycle.py)；
+- 资源边界：[`topic.py`](../../src/hivememory/core/models/topic.py)、[`memory.py`](../../src/hivememory/core/models/memory.py)、[`artifact.py`](../../src/hivememory/core/models/artifact.py)、[`TopicStore`](../../src/hivememory/memory_library/topics/store.py)、[`TopicPublicApi`](../../src/hivememory/patchouli/application/topics.py)；
 - 测试：[`tests/unit/workspace/test_access.py`](../../tests/unit/workspace/test_access.py)、[`tests/unit/architecture/test_access_boundaries.py`](../../tests/unit/architecture/test_access_boundaries.py)、[`test_identity_resolution.py`](../../tests/unit/server/routers/test_identity_resolution.py)、[`test_import_bus.py`](../../tests/unit/server/routers/test_import_bus.py)（导入的声明、准入与 `system` 拒绝）、[`test_import_bus_submission.py`](../../tests/integration/system/test_import_bus_submission.py)（交互的发起者是参与者，目标不是参与者驻留的 Workspace 时被拒）、[`test_chat_run_control_contract.py`](../../tests/unit/workspace/process/test_chat_run_control_contract.py)（注册的两次认证与取消的 root 授权）、[`test_gateway_chat_flow.py`](../../tests/unit/workspace/process/test_gateway_chat_flow.py)（系统阶段以 root scope 执行、预检索经操作入口按执行者授权）、[`test_mcp_memory_access.py`](../../tests/integration/system/test_mcp_memory_access.py)（被拒的写入不确定话题）、[`tests/unit/core/models/test_workspace.py`](../../tests/unit/core/models/test_workspace.py)、[`test_application_access_boundary.py`](../../tests/integration/workspace/test_application_access_boundary.py)、[`test_workspace_access_propagation.py`](../../tests/integration/system/test_workspace_access_propagation.py)、[`test_memory_workspace_isolation.py`](../../tests/integration/patchouli/test_memory_workspace_isolation.py)、[`test_topic_access_chain.py`](../../tests/integration/patchouli/test_topic_access_chain.py)。

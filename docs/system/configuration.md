@@ -22,7 +22,7 @@ related_contracts:
 related_docs:
   - docs/workspace/README.md
   - docs/system/import-bus.md
-last_reviewed: 2026-12-23
+last_reviewed: 2026-12-25
 ---
 
 # System 配置与注册表
@@ -49,7 +49,7 @@ last_reviewed: 2026-12-23
 | `memory_compiler` | `config.memory_compiler` | 编译策略 | MemoryCompiler 所有者；由组合根注入 workspace 任务进程（检索结果编译）与 Alice（MTP 输出编译） |
 | `attachment_parser` / `attachment_compiler` | `config.attachments` | 附件解析资源限制；附件编译预算 | 附件解析器 / AttachmentCompiler；`attachment_compiler` 由组合根注入 workspace 任务进程 |
 | `workspace` | `config.workspace` | 读取视图的原子缓存容量、会话容量、任务进程关闭等待与写入句柄登记 | workspace |
-| `patchouli` / `alice` | `config.patchouli` / `config.alice` | 各自的运行时配置；Patchouli 目前有 Agent Profile 的业务开关（`agent_profiles`）与文件位置（`memory_library.agent_profiles`），以及没有读取方的模型选择（`llm`）与 Qdrant 连接（`storage`）（第 3 节） | 对应子系统 |
+| `patchouli` / `alice` | `config.patchouli` / `config.alice` | 各自的运行时配置；Patchouli 目前有两项业务的开关（`agent_profiles`、`topics`）与各自的存储位置（`memory_library` 下的同名小节），以及没有读取方的模型选择（`llm`）与 Qdrant 连接（`storage`）（第 3 节） | 对应子系统 |
 
 Patchouli 的记忆能力正在重建，`patchouli` 段的其余配置已随旧实现删除。本文对 `patchouli.perception`、`patchouli.generation`、`patchouli.retrieval` 与 `patchouli.lifecycle` 的说明属于拆除之前的实现，现在写进配置会被当作未知键拒绝，启动失败。
 
@@ -72,6 +72,8 @@ Patchouli 的记忆能力正在重建，`patchouli` 段的其余配置已随旧�
 推理模型的驻留方式按模型配置：`shared.embedding.default` 与 `patchouli.retrieval.reranker` 各有 `residency` 与 `idle_timeout_seconds`。`residency` 取 `resident`（加载后一直驻留到进程结束）或 `idle_unload`（空闲超过时限即卸载，下一次使用时重新加载），两处默认都是 `idle_unload`；`idle_timeout_seconds` 是空闲时限（大于 0），嵌入模型默认 1800 秒、重排模型默认 600 秒。检查周期与开关在 `scheduler.tasks.model_idle_unload_interval_seconds`（默认 60 秒）与 `enable_model_idle_unload`（默认开启）；关闭该任务时模型不卸载。内存充足的机器可以把两处 `residency` 设为 `resident`。语义见 [Patchouli](../patchouli/README.md#41-模型驻留与空闲卸载)。
 
 Agent Profile 的管理与解析由 `patchouli.agent_profiles.enabled` 启用（代码缺省与随附配置都是 `false`），重启后生效。文件的根目录是 `patchouli.memory_library.agent_profiles.root_dir`（默认 `.hivememory/agent_profiles`，相对工作目录即数据根），一个 Profile 一个文件，不按 Workspace 分目录（[MemoryLibrary](../patchouli/memory-library.md#15-agent-profile人偶图纸)第 1.5 节）。只填位置不会启用业务，关闭业务也不改动已有的文件（[Patchouli](../patchouli/README.md#配置决定装配哪些业务)）。
+
+接收交互由 `patchouli.topics.enabled` 启用（代码缺省与随附配置都是 `false`），重启后生效。话题库的目录是 `patchouli.memory_library.topics.root_dir`（默认 `.hivememory/memory_library/topics`，相对工作目录即数据根），每个话题一个文件，全部 Workspace 共用（[MemoryLibrary](../patchouli/memory-library.md#16-话题库每个话题一份完整的原文)第 1.6 节）。它与旧话题日志的目录 `.hivememory/topics` 不同，不读取也不改动旧日志。启用后，启动时会独占这个目录，两个进程不能指向同一处。对话与外部导入目前还不使用这项业务，启用它不改变对话的结果（[Patchouli](../patchouli/README.md#当前实现)）。
 
 升级注意（Agent Profile 的开关与位置）：根目录原来的键 `patchouli.agent_profiles.root_dir` 改为 `patchouli.memory_library.agent_profiles.root_dir`，个人覆盖或环境变量中仍写着旧键时启动失败，按新键改写。业务默认关闭，要使用已有的 Profile 文件需要把 `patchouli.agent_profiles.enabled` 设为 `true`。
 
