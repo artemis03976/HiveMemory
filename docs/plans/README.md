@@ -20,6 +20,7 @@ last_reviewed: 2026-12-25
 
 ## 未成型（`draft`）
 
+- [交互归属的统一确认与写回](./interaction-topic-assignment.md) | 独立生成话题标识，运行期间保管待写回归属，重启后按已写成的原文核对重交
 - [记忆生成的来源引用](./memory-generation-source-references.md)：按版本定位生成时的交互范围，核对实际引用的原话
 - [生成任务的材料引用与按需装配](./memory-generation-task-material.md)：接纳时固定取材范围，执行时按引用装配生成材料
 - [生成任务的持久化与恢复](./memory-generation-task-recovery.md)：重启后按原顺序和范围继续已接纳的工作，避免遗漏或重复提交
