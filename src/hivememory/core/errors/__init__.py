@@ -28,6 +28,7 @@ from .resources import (
     ResourceNotVisibleError,
     ResourceUnavailableError,
     StaleAssetResultError,
+    TopicConflictError,
 )
 from .storage import StorageOfflineError, StorageReadError, StorageWriteError
 
@@ -52,6 +53,7 @@ __all__ = [
     "ResourceNotFoundError",
     "InvalidAgentProfileError",
     "AgentProfileExistsError",
+    "TopicConflictError",
     "ResourceNotVisibleError",
     "ResourceUnavailableError",
     "MemoryAliasConflictError",

@@ -90,6 +90,16 @@ class AgentProfileExistsError(WorkspaceDomainError):
     code = "workspace.agent_profile.exists"
 
 
+class TopicConflictError(WorkspaceDomainError):
+    """重复的建立或交付与已经保存的内容不同，原记录保持不变。
+
+    ``details["reason"]``：``initial_metadata_differs``（同一话题标识、不同的初始标题或摘要）、
+    ``interaction_differs``（同一交互标识、不同的封口内容）。
+    """
+
+    code = "workspace.topic.conflict"
+
+
 class ResourceNotVisibleError(WorkspaceDomainError):
     """资源存在但当前 Actor 未通过可见性授权。
 
@@ -149,6 +159,7 @@ __all__ = [
     "ResourceNotFoundError",
     "InvalidAgentProfileError",
     "AgentProfileExistsError",
+    "TopicConflictError",
     "ResourceNotVisibleError",
     "ResourceUnavailableError",
     "MemoryAliasConflictError",

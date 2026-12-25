@@ -1,4 +1,4 @@
-"""轮次事件的单元测试：单个事件的字段规则、一轮事件集的不变量、回复正文与最后一条助手消息。"""
+"""轮次与一轮交互：单个事件的字段规则、一轮事件集的不变量、回复正文，以及封口交互接受什么。"""
 
 from __future__ import annotations
 
@@ -8,6 +8,8 @@ import pytest
 from pydantic import ValidationError
 
 from hivememory.core.models import (
+    ActorIdentity,
+    Interaction,
     TurnEvent,
     final_assistant_message,
     turn_reply_text,
@@ -210,3 +212,51 @@ def test_final_assistant_message_is_the_last_assistant_message_by_sequence():
 
     assert final_assistant_message(events) == "结论"
     assert final_assistant_message([_user()]) == ""
+
+
+class TestInteraction:
+    def _interaction(self, **fields: Any) -> Interaction:
+        return Interaction.model_validate(
+            {
+                "interaction_id": "i1",
+                "session_id": "s1",
+                "identity": ActorIdentity(user_id="u1", agent_id="reviewer"),
+                "outcome": "completed",
+                "turn_events": (_user(),),
+                **fields,
+            }
+        )
+
+    def test_turn_may_start_without_a_user_message(self):
+        """后台唤醒的一轮由其他事件开头，原起点与间隔保留；来源没有给出的时间保持未知。"""
+        interaction = self._interaction(turn_events=(_call(3), _subagent(7)))
+
+        assert [event.sequence for event in interaction.turn_events] == [3, 7]
+        assert (interaction.started_at, interaction.completed_at) == (None, None)
+
+    @pytest.mark.parametrize(
+        ("fields", "match"),
+        [
+            ({"turn_events": ()}, "at least one event"),
+            ({"turn_events": (_call(-1),)}, "non-negative"),
+            ({"turn_events": (_call(3), _call(3, "a2"))}, "strictly increasing"),
+            ({"turn_events": (_call(3), _call(4))}, "duplicate tool_call action_id"),
+            ({"identity": ActorIdentity(user_id="u1", agent_id="")}, "took part"),
+            ({"session_id": ""}, "session_id"),
+            ({"started_at": float("inf")}, "started_at"),
+            ({"summary": "x"}, "summary"),
+        ],
+        ids=[
+            "no-events",
+            "negative-sequence",
+            "repeated-sequence",
+            "duplicate-call",
+            "unnamed-agent",
+            "unnamed-session",
+            "infinite-time",
+            "unknown-field",
+        ],
+    )
+    def test_rejects_an_incomplete_or_inconsistent_turn(self, fields, match):
+        with pytest.raises(ValidationError, match=match):
+            self._interaction(**fields)

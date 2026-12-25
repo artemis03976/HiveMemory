@@ -35,10 +35,18 @@ class AgentProfileStorageConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+class TopicStorageConfig(BaseModel):
+    # 目录下每个话题一份 <topic_id>.jsonl，全库共用索引 index.db；相对路径按工作目录（数据根）解析。
+    root_dir: str = Field(default=".hivememory/memory_library/topics")
+
+    model_config = ConfigDict(extra="forbid")
+
+
 class MemoryLibraryConfig(BaseModel):
     """书库中每个库的位置与介质参数；是否装配某个库由使用它的业务决定，这里不放开关。"""
 
     agent_profiles: AgentProfileStorageConfig = Field(default_factory=AgentProfileStorageConfig)
+    topics: TopicStorageConfig = Field(default_factory=TopicStorageConfig)
 
     model_config = ConfigDict(extra="forbid")
 

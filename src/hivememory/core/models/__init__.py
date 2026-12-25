@@ -32,6 +32,7 @@ from .immutable import FrozenDict, freeze_mapping, freeze_value
 from .interaction import (
     TURN_TEXT_MAX_CHARS,
     ActorIdentity,
+    Interaction,
     StreamMessage,
     StreamMessageType,
     TurnEvent,
@@ -141,6 +142,7 @@ __all__ = [
     "MemoryAtom",
     "WorkspaceMemoryKey",
     "ActorIdentity",
+    "Interaction",
     "StreamMessageType",
     "StreamMessage",
     "TurnEvent",

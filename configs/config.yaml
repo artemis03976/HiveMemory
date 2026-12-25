@@ -113,6 +113,9 @@ patchouli:
     agent_profiles:
       # 每份图纸是目录下的 <agent_id>.md；相对路径按工作目录（数据根）解析。
       root_dir: ".hivememory/agent_profiles"
+    topics:
+      # 每个话题一份 <topic_id>.jsonl，保存建立信息与逐轮原文；index.db 是可以由它们重建的索引。
+      root_dir: ".hivememory/memory_library/topics"
 
 # ========== Workspace 运行时配置 ==========
 workspace:

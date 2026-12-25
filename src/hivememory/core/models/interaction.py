@@ -21,6 +21,7 @@ from pydantic import (
 
 from hivememory.core.models.identity import ActorIdentity
 from hivememory.core.models.immutable import FrozenDict, freeze_mapping
+from hivememory.core.models.workspace_asset import WorkspaceAssetRef
 from hivememory.i18n import get_truncation_marker
 
 InteractionOutcome = Literal["completed", "cancelled", "failed"]
@@ -137,7 +138,7 @@ class TurnEvent(BaseModel):
       都不带。
 
     单个事件的字段规则在构造时校验；一轮事件集的不变量由
-    ``validate_turn_events`` 校验。
+    ``validate_event_order`` 与 ``validate_turn_events`` 校验。
     """
 
     kind: Literal[
@@ -238,24 +239,34 @@ class TurnEvent(BaseModel):
 
 
 def validate_turn_events(events: Sequence[TurnEvent]) -> None:
-    """校验一轮事件集的不变量，违反时抛出 ``ValueError``，不修补。
+    """校验由一条用户消息开启的一轮事件集，违反时抛出 ``ValueError``，不修补。
 
-    - 首个事件是这一轮唯一的用户消息，序号为 0；序号轮内唯一、严格递增；
+    首个事件是这一轮唯一的用户消息，序号为 0；其余规则同 ``validate_event_order``。
+    """
+    if not events or events[0].kind != "user_message" or events[0].sequence != 0:
+        raise ValueError("turn events must start with the user message at sequence 0")
+    if any(event.kind == "user_message" for event in events[1:]):
+        raise ValueError("a turn has exactly one user message")
+    validate_event_order(events)
+
+
+def validate_event_order(events: Sequence[TurnEvent]) -> None:
+    """校验任何一轮事件集都要满足的不变量，违反时抛出 ``ValueError``，不修补。
+
+    - 至少一条事件；序号非负、轮内严格递增，起点与间隔保留来源的取值；
     - 每个调用的 ``action_id`` 轮内唯一；
     - 响应序号全有或全无：只要有一个事件带它，全部助手正文、思考与调用都带；
       它随序号单调不减，因为一次响应的事件总在下一次响应之前写出。
     """
-    if not events or events[0].kind != "user_message" or events[0].sequence != 0:
-        raise ValueError("turn events must start with the user message at sequence 0")
-    previous = 0
+    if not events:
+        raise ValueError("a turn must have at least one event")
+    previous = -1
     calls: set[str | None] = set()
     response_indexes: list[int | None] = []
-    for event in events[1:]:
+    for event in events:
         if event.sequence <= previous:
-            raise ValueError("turn event sequences must be strictly increasing")
+            raise ValueError("turn event sequences must be non-negative and strictly increasing")
         previous = event.sequence
-        if event.kind == "user_message":
-            raise ValueError("a turn has exactly one user message")
         if event.kind == "tool_call":
             if event.action_id in calls:
                 raise ValueError(f"duplicate tool_call action_id: {event.action_id}")
@@ -335,3 +346,39 @@ class TurnRecord(BaseModel):
     turn_events: tuple[TurnEvent, ...] = Field(description="本轮事件集，以序号 0 的用户消息开头")
 
     model_config = ConfigDict(frozen=True)
+
+
+class Interaction(BaseModel):
+    """来源方封口的一轮交互：谁参与、怎样结束，以及这一轮的原文。
+
+    ``interaction_id`` 由来源方给出，重交同一轮时沿用；封口之后任何字段都不再改变，补上原先
+    未知的时间也算另一份内容。``turn_events`` 是唯一的正文，可以由后台唤醒等事件开头，不要求
+    有用户消息，也不补造。
+
+    ``used_attachments`` 只能证明当时交付了哪些附件：引用在附件 Store 重启之后失效，读回它不
+    代表还能取得附件内容。
+    """
+
+    interaction_id: str = Field(min_length=1)
+    # 来源会话的标识；会话由外部 harness 管理、本地没有对应的会话时同样保留。
+    session_id: str = Field(min_length=1)
+    # 实际参与这一轮的执行者，不是提交这次操作的身份。
+    identity: ActorIdentity
+    model_used: str = Field(default="", description="实际使用的模型，未知时为空")
+
+    # 来源记录的起止时间（Unix 秒）。来源没有给出时保持未知，不用接收时间补齐。
+    started_at: float | None = Field(default=None, allow_inf_nan=False)
+    completed_at: float | None = Field(default=None, allow_inf_nan=False)
+
+    outcome: InteractionOutcome
+    turn_events: tuple[TurnEvent, ...]
+    used_attachments: tuple[WorkspaceAssetRef, ...] = ()
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    @model_validator(mode="after")
+    def _check_participant_and_events(self) -> "Interaction":
+        if not self.identity.user_id or not self.identity.agent_id:
+            raise ValueError("interaction must name the user and the agent that took part")
+        validate_event_order(self.turn_events)
+        return self
