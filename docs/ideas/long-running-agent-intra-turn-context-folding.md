@@ -17,7 +17,7 @@ related_ideas:
   - docs/archive/ideas/pending-intent-migration.md
 related_todos:
   - docs/todo/conversation-compact-command.md
-last_reviewed: 2026-12-15
+last_reviewed: 2026-12-25
 ---
 
 # 长时间运行 Agent 的 Turn 内上下文折叠
@@ -30,7 +30,7 @@ last_reviewed: 2026-12-15
 
 **什么时候需要提前接收**。长 turn 迟迟没有结束，前台压缩或写入却需要更早看到事实，这时可以考虑[按需追平](../plans/memory-flow-write-path.md#23-时间线)。保持一轮 Interaction 的边界，把已经完成的事件交给 Patchouli 供取材。仅仅收到事件不触发提前沉淀（第 10.1 节）。
 
-话题可以在第一次写入时建立，也可以在交互应用时建立（[外部会话 Idea](./external-session-and-topic-projection.md)第 10 节）。话题未定时怎样保存轮内输入、是否需要第 3.1 节的独立容器，仍是候选问题（第 13 节问题 1）。[当前主动写入](../plans/memory-flow-write-path.md#22-主动写入的背景与短期记忆)取得的话题原文只包含已完成的轮次。
+[一轮交互可以在执行前进入话题](./topic-system.md#23-一轮交互何时算收下)，此时还读不到本轮的原文。流式接收要解决的是封口前哪些事件已经交到后台、在哪里保管、怎样供轮内取材。即使外部入口到整轮回流才看见本轮，也沿用[相同的归属规则](./topic-system.md#41-同一轮只确定一次归属)，无须补送轮内事件流。
 
 ## 0. 核心判断与升级门槛
 
@@ -438,7 +438,7 @@ summary 面向任务继续执行且有损，不能替代 raw evidence、来源�
 
 ## 13. 开放问题
 
-1. Patchouli 接收当前轮材料的容器直接放在 Topic 中，还是独立设置 OpenTurnWorkspace；这对话题的建立时点和最终封口有什么影响？（话题按需建立、不预建，见文首。）
+1. 已知本轮归属后，已交付但尚未封口的事件由 Topic 直接保存，还是独立放在 OpenTurnWorkspace 中？最终封口时怎样核对已交付部分，避免重复收入？
 2. Segment boundary 应由 Agent runtime 声明、由 HiveMemory 归并，还是采用混合策略？
 3. 流式原子事件接纳、完整 Interaction 封口与写入意图读取材料之间，如何冻结一致的已接收快照？
 4. 完整原始资料链中的引用期限和删除规则，如何覆盖未结束 turn、延迟事件和后来生成的 Artifact？
