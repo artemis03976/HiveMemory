@@ -3,7 +3,7 @@ title: Plans
 status: current
 owner: project
 scope: plan-rules-and-navigation-by-maturity
-last_reviewed: 2026-12-23
+last_reviewed: 2026-12-24
 ---
 
 # Plans
@@ -16,7 +16,7 @@ last_reviewed: 2026-12-23
 
 ## 已成型（`planned`）
 
-当前没有。
+- [话题库的重建与交互接收](./topic-store-and-interaction-intake.md) | 独立保存话题与原文，按明确的目标接收一轮交互，重启重交仍能核对首次归属
 
 ## 未成型（`draft`）
 
