@@ -12,6 +12,7 @@ from __future__ import annotations
 import time
 from abc import ABC, abstractmethod
 from collections.abc import Callable
+from uuid import UUID, uuid5
 
 from hivememory.core.errors import (
     ResourceNotFoundError,
@@ -20,6 +21,10 @@ from hivememory.core.errors import (
 )
 from hivememory.core.models import Interaction, WorkspaceIdentity
 from hivememory.memory_library.topics.models import Topic, TopicInteraction
+
+# 新开话题的标识由交互标识派生。建立话题之后、写成第一轮之前中断时，重试靠它落在同一个话题上；
+# 改动这个命名空间，这样的重试就会另建一个话题。
+_NEW_TOPIC_NAMESPACE = UUID("6f1d6c1e-3c57-4f0b-9d55-0b7a4f3e2c91")
 
 
 class TopicStoragePort(ABC):
@@ -122,20 +127,57 @@ class TopicStore:
         ``False``，不同时抛出 ``TopicConflictError``。首次接收才要求指定的话题存在且归属相符；
         不会顺带建立话题。
         """
-        received = self.lookup(workspace, interaction.interaction_id)
+        received = self._received(workspace, interaction)
         if received is not None:
-            if received.interaction != interaction:
-                raise TopicConflictError(
-                    details={
-                        "reason": "interaction_differs",
-                        "interaction_id": interaction.interaction_id,
-                    }
-                )
             return received, False
         topic = self._storage.read_topic(topic_id)
         if topic is None:
             raise ResourceNotFoundError(details={"resource": "topic", "topic_id": topic_id})
         _require_owner(topic, workspace)
+        return self._place(topic_id, interaction), True
+
+    def append_to_new_topic(
+        self, workspace: WorkspaceIdentity, interaction: Interaction, *, summary: str
+    ) -> tuple[TopicInteraction, bool]:
+        """为一轮交互新开话题并把它写成第一轮，返回值同 ``append``。
+
+        已经收下的一轮不再建立话题，核对内容之后返回首次的记录。新话题的标识由交互标识派生：
+        上一次只做到建立话题时，这次沿用那个话题连同它的建立时间与摘要，不比较 ``summary``。
+        """
+        received = self._received(workspace, interaction)
+        if received is not None:
+            return received, False
+        topic_id = str(uuid5(_NEW_TOPIC_NAMESPACE, interaction.interaction_id))
+        opened = self._storage.insert_topic(
+            Topic(
+                topic_id=topic_id,
+                workspace_identity=workspace,
+                created_at=self._clock(),
+                topic_summary=summary,
+            )
+        )
+        if not opened:
+            existing = self._storage.read_topic(topic_id)
+            assert existing is not None, "标识已被占用的话题必须能够读回"
+            _require_owner(existing, workspace)
+        return self._place(topic_id, interaction), True
+
+    def _received(
+        self, workspace: WorkspaceIdentity, interaction: Interaction
+    ) -> TopicInteraction | None:
+        """这一轮已经收下时返回首次的记录；封口内容与它不同时抛出 ``TopicConflictError``。"""
+        received = self.lookup(workspace, interaction.interaction_id)
+        if received is not None and received.interaction != interaction:
+            raise TopicConflictError(
+                details={
+                    "reason": "interaction_differs",
+                    "interaction_id": interaction.interaction_id,
+                }
+            )
+        return received
+
+    def _place(self, topic_id: str, interaction: Interaction) -> TopicInteraction:
+        """把首次收下的一轮写到话题的下一个位置。"""
         record = TopicInteraction(
             topic_id=topic_id,
             position=self._storage.last_position(topic_id) + 1,
@@ -143,7 +185,7 @@ class TopicStore:
             interaction=interaction,
         )
         self._storage.insert_interaction(record)
-        return record, True
+        return record
 
 
 def _require_owner(topic: Topic, workspace: WorkspaceIdentity) -> None:

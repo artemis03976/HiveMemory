@@ -1,4 +1,4 @@
-"""TopicStore：重复建立与重交的核对、话题内的追加顺序，以及 Workspace 之间的隔离。"""
+"""TopicStore：重复建立与重交的核对、话题内的追加顺序、新开话题，以及 Workspace 之间的隔离。"""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ import pytest
 
 from hivememory.core.errors import (
     ResourceNotFoundError,
+    StorageWriteError,
     TopicConflictError,
     WorkspaceMismatchError,
 )
@@ -34,11 +35,28 @@ def clock() -> _Clock:
 
 
 @pytest.fixture
-def store(tmp_path, clock) -> Iterator[TopicStore]:
-    store = TopicStore(FileTopicStorage(tmp_path / "topics"), clock=clock)
+def storage(tmp_path) -> FileTopicStorage:
+    return FileTopicStorage(tmp_path / "topics")
+
+
+@pytest.fixture
+def store(storage, clock) -> Iterator[TopicStore]:
+    store = TopicStore(storage, clock=clock)
     store.open()
     yield store
     store.close()
+
+
+def _fail_to_write(_record: TopicInteraction) -> None:
+    raise StorageWriteError(details={"resource": "topic"})
+
+
+def _open_without_first_turn(store, storage, workspace, interaction, summary) -> None:
+    """新开话题只做到建立：第一轮写入失败，留下一个空话题。"""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(storage, "insert_interaction", _fail_to_write)
+        with pytest.raises(StorageWriteError):
+            store.append_to_new_topic(workspace, interaction, summary=summary)
 
 
 def test_repeated_create_returns_the_first_topic(store):
@@ -118,6 +136,45 @@ def test_append_does_not_create_the_topic(store):
         store.append(HERE, TOPIC_A, make_interaction("i1"))
 
     assert store.get(HERE, TOPIC_A) is None
+    assert store.lookup(HERE, "i1") is None
+
+
+def test_interrupted_new_topic_is_reused_as_first_created(store, storage, clock, tmp_path):
+    """建立话题之后、写成第一轮之前中断：重试落在同一个话题，沿用首次的建立时间与摘要。
+
+    这次给出的摘要不同也不拒绝：同一轮派生出的只会是同一个话题。
+    """
+    interaction = make_interaction("i1")
+    _open_without_first_turn(store, storage, HERE, interaction, "看看报错")
+    clock.now = 2000.0
+
+    record, appended = store.append_to_new_topic(HERE, interaction, summary="换了一种节选")
+
+    topic = store.get(HERE, record.topic_id)
+    assert (record.position, record.received_at, appended) == (1, 2000.0, True)
+    assert (topic.created_at, topic.topic_title, topic.topic_summary) == (1000.0, "", "看看报错")
+    assert [path.stem for path in (tmp_path / "topics").glob("*.jsonl")] == [record.topic_id]
+
+
+def test_received_turn_asking_for_a_new_topic_opens_none(store, tmp_path):
+    """已经收下的一轮要求新开：返回首次的记录；内容不同时报告冲突。两种情况都不建立话题。"""
+    store.create(make_topic(TOPIC_A))
+    first, _ = store.append(HERE, TOPIC_A, make_interaction("i1"))
+
+    assert store.append_to_new_topic(HERE, make_interaction("i1"), summary="") == (first, False)
+    with pytest.raises(TopicConflictError):
+        store.append_to_new_topic(HERE, make_interaction("i1", "换了一个问题"), summary="")
+    assert [path.stem for path in (tmp_path / "topics").glob("*.jsonl")] == [TOPIC_A]
+
+
+def test_new_topic_left_by_another_workspace_is_not_taken_over(store, storage):
+    """另一个 Workspace 为同一交互标识建立了话题、没有写成第一轮：这里要求新开时拒绝，不接着用它。"""
+    _open_without_first_turn(store, storage, ELSEWHERE, make_interaction("i1"), "")
+
+    with pytest.raises(WorkspaceMismatchError) as caught:
+        store.append_to_new_topic(HERE, make_interaction("i1"), summary="")
+
+    assert caught.value.details == {"resource": "topic"}
     assert store.lookup(HERE, "i1") is None
 
 

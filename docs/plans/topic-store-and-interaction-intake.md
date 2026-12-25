@@ -113,7 +113,7 @@ class TopicInteraction(BaseModel):
 
 ### TopicStore 保证建立、归属和追加顺序
 
-参照 [`AgentProfileStore` 与存储端口](../../src/hivememory/memory_library/agent_profiles/store.py) 的分工，调用方给出完整的领域值。Store 只依赖端口和取得接收时间的时钟。
+参照 [`AgentProfileStore` 与存储端口](../../src/hivememory/memory_library/agent_profiles/store.py) 的分工，调用方给出完整的领域值。Store 只依赖端口和取得建立与接收时间的时钟。
 
 ```python
 class TopicStore:
@@ -129,6 +129,9 @@ class TopicStore:
     def append(
         self, workspace: WorkspaceIdentity, topic_id: str, interaction: Interaction
     ) -> tuple[TopicInteraction, bool]: ...
+    def append_to_new_topic(
+        self, workspace: WorkspaceIdentity, interaction: Interaction, *, summary: str
+    ) -> tuple[TopicInteraction, bool]: ...
     def lookup(
         self, workspace: WorkspaceIdentity, interaction_id: str
     ) -> TopicInteraction | None: ...
@@ -140,6 +143,7 @@ class TopicStore:
 | `get` | 只取指定话题。不存在或不属于本 Workspace 时返回 `None`，无需读取交互正文 |
 | `lookup` | 按交互标识取得完整的首次记录。完成全库必要的恢复后，只有未命中才返回 `None`。归属不符则拒绝，命中停用话题或无法完成查找时报告失败，防止建题前把已有交互误判为新交互 |
 | `append` | 先按交互标识核对重交。首次接收才检查指定话题存在且归属相符，取末位加一和当前接收时间，写成后返回 `(record, True)`。不隐式建题，不解释 `NEW_TOPIC` |
+| `append_to_new_topic` | 为一轮交互新开话题并写成第一轮，返回值同 `append`。已经收下的一轮不建题，核对后返回首次记录。新话题的标识由交互标识派生，建立时间取 Store 的时钟，标题留空，摘要由调用方给出。派生出的话题已经存在时沿用它的建立时间与摘要，不比较这次给出的摘要。它属于另一个 Workspace 时拒绝 |
 
 **重交时比较封口交互，返回首次写成的时间线记录。** 假设 I 已写在 A 的第 13 轮。同一 Workspace 内即使这次改投 B，仍逐项核对原记录中的 `Interaction`。相同就返回 `(record, False)`，沿用 A、第 13 轮和原接收时间。任何字段不同都报告冲突，即使只是补上原先未知的结束时间。另一个标识交来的相同正文仍是新的一轮。
 
@@ -316,13 +320,13 @@ async def TOPIC_RECEIVE(
 `TopicFamiliar` 在同一次局部调用中完成以下步骤。取得 Store 后直到形成回执都同步执行，中途不让出执行权。同一实例收到两份并发重交，也只有一次能追加。没有需要跨调用管理的待写回归属，不设 `TopicRuntime` 或提交队列。
 
 1. 指定已有话题时，直接调用 `append`。新交互的目标不存在就拒绝，不能改为新开。[已写成的交互](../ideas/topic-system.md#43-回执丢失后怎样认出重交)即使改投也按首次归属核对。
-2. 要求新开时，先用 `lookup` 按交互标识查重。已写成就用原话题调用 `append` 核对完整交互。归属不符或查找失败立即停止。只有确认未命中才准备空标题和用户请求节选，调用 `create` 后再 `append`。
-3. 从 `append` 返回的实际记录与新增标记形成回执。首次写成时 `appended=True`，相同内容重交时为 `False`，其余字段完全相同。**成功写进时间线才确认收下。** 没有排队中、待应用或等待超时等中间结果。
+2. 要求新开时，取用户请求的节选作摘要，调用 `append_to_new_topic`。Store 先按交互标识查重，已写成就核对完整交互并返回首次记录。归属不符或查找失败立即停止。只有确认未命中才建立话题并写入第一轮。
+3. 从 Store 返回的实际记录与新增标记形成回执。首次写成时 `appended=True`，相同内容重交时为 `False`，其余字段完全相同。**成功写进时间线才确认收下。** 没有排队中、待应用或等待超时等中间结果。
 
 | 中断位置 | 同一标识再次要求新开 |
 |---|---|
-| A 已建立，首轮还未写成 | 使魔用固定命名空间和完整 `interaction_id` 计算 UUIDv5 作为新话题标识。重试得到同一个 A，`create` 核对初始信息并保留原建立时间，再写入第一轮 |
-| 首轮原文已写成，索引或回执未完成 | 书库先补齐索引，`lookup` 找到原轮，直接核对并返回首次结果，不再尝试建题 |
+| A 已建立，首轮还未写成 | Store 用固定命名空间和完整 `interaction_id` 计算 UUIDv5 作为新话题标识。重试得到同一个 A，沿用它的建立时间与摘要，不比较这次给出的摘要，再写入第一轮 |
+| 首轮原文已写成，索引或回执未完成 | 书库先补齐索引，Store 查到原轮，直接核对并返回首次结果，不再尝试建题 |
 
 派生规则和命名空间在重启后保持稳定，只用于重复执行新建。空话题本身不能证明交互已经收下，也不预占交互标识。若首次追加前改投其他已有话题，原空话题保留，不补偿删除。
 
@@ -384,7 +388,7 @@ async def TOPIC_RECEIVE(
 实施时确定的细节：
 
 - **不规范的目标按话题不存在处理。** 空白、大写或任意文本都以 `ResourceNotFoundError` 拒绝，不增加错误类型。这项检查在查重之前，已收下的一轮带着这样的目标重交也会被拒绝。完全没给目标时，总线以 `RouteArgumentError` 拒绝。
-- **新话题的摘要取第一条用户消息的前 500 个字符，不附截断提示。** 提示随界面语言变化，中断后换了语言再重试，摘要就会不同，被误判为冲突。改动这个长度或 UUIDv5 的命名空间也有同样的后果，代码旁已注明。
+- **新话题的摘要取第一条用户消息的前 500 个字符，不附截断提示。** 摘要只在建立话题时写入一次。
 - **两项检查放进 `Interaction` 自身。** 参与者不能是 `system`，工具参数只能是 JSON 能表达的值。第一阶段到写入时才拒绝后一种情况，新开话题时会先留下一个空话题，现在构造时就拒绝。
 - 话题标识的写法规则移到 `memory_library/topics/models.py`，存储与使魔共用。保留值 `NEW_TOPIC` 由 `patchouli.contracts` 给出。Workspace 与 Gateway 仍各自写着同一个字符串，留到宿主接入时统一。
 - [身份边界的架构测试](../../tests/unit/architecture/test_resource_identity_boundaries.py)原先只允许 `application/*service.py` 引用 `IdentityScope`，拆除之后已没有这样的文件。现在允许整个 `application/`，它只放公开路由的处理者。
@@ -394,5 +398,11 @@ async def TOPIC_RECEIVE(
 - 三项阶段验收与整份 PR 的组合场景都有集成用例，经真实的 `PatchouliSystem` 和全局总线请求。植入的 14 处缺陷全部被用例发现。
 - 另用完整宿主试过一次。经真实认证与 root 授权交付一轮，重启后重交，回执指向同一话题和位置。
 - 相关用例在 WSL 的 Linux 上同样通过。
+
+验收反馈后的调整：
+
+- **新开并追加改由 Store 的一个操作保证。** 原先由使魔依次查重、建题、追加，话题标识的派生规则也在使魔里。重交时原文因此被读出两遍。重试能否认出同一个话题还取决于使魔里的摘要规则，规则一变，建题后中断的那一轮再要求新开就会被判为初始摘要冲突。现在 `TopicStore.append_to_new_topic` 完成这三步，派生规则与话题的建立时间随之移入 Store，已有的派生话题直接沿用，不再比较摘要。使魔只解释 `NEW_TOPIC`、拒绝不规范的目标并给出摘要。
+- 这次没有处理的有两处。新开的一轮在编码阶段被拒时仍会留下空话题，见下面的已知限制。`Interaction` 里“工具参数只能是 JSON 值”的检查也仍在核心模型中。要消除它们，需要让端口把建立记录和第一轮一起写入。
+- 调整后离线测试集单元 2287 项、集成 457 项通过，1 项跳过，ruff、black、mypy 通过。在源码副本中植入的 7 处缺陷都被用例发现，包括查重之前先建题、重试时比较摘要、接手另一个 Workspace 留下的话题。
 
 已知限制：文本中若有拆成两半、各占一个字符的代理对，写进 JSON 后会合成一个字符，这样的一轮以 `ValueError` 拒绝。它若要求新开，可能留下一个空话题。目前没有发现哪种来源会产生这样的文本，没有另作处理。
