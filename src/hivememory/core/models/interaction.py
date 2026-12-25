@@ -4,7 +4,8 @@ HiveMemory 核心数据模型 - 交互与流转领域
 定义用户身份标识和在系统中流转的消息模型。
 """
 
-from collections.abc import Sequence
+import math
+from collections.abc import Mapping, Sequence
 from datetime import datetime
 from enum import Enum
 from typing import Annotated, Any, Literal
@@ -19,6 +20,7 @@ from pydantic import (
     model_validator,
 )
 
+from hivememory.core.constants import SYSTEM_AGENT_ID
 from hivememory.core.models.identity import ActorIdentity
 from hivememory.core.models.immutable import FrozenDict, freeze_mapping
 from hivememory.core.models.workspace_asset import WorkspaceAssetRef
@@ -362,7 +364,7 @@ class Interaction(BaseModel):
     interaction_id: str = Field(min_length=1)
     # 来源会话的标识；会话由外部 harness 管理、本地没有对应的会话时同样保留。
     session_id: str = Field(min_length=1)
-    # 实际参与这一轮的执行者，不是提交这次操作的身份。
+    # 实际参与这一轮的执行者，不是提交这次操作的身份，因此不会是保留的 system。
     identity: ActorIdentity
     model_used: str = Field(default="", description="实际使用的模型，未知时为空")
 
@@ -378,7 +380,21 @@ class Interaction(BaseModel):
 
     @model_validator(mode="after")
     def _check_participant_and_events(self) -> "Interaction":
-        if not self.identity.user_id or not self.identity.agent_id:
+        if not self.identity.user_id or self.identity.agent_id in ("", SYSTEM_AGENT_ID):
             raise ValueError("interaction must name the user and the agent that took part")
         validate_event_order(self.turn_events)
+        # 原文以 JSON 长期保存，写不下的参数在这里就拒绝，不等到写入时才发现。
+        if not all(_is_json(event.tool_args) for event in self.turn_events):
+            raise ValueError("tool arguments must hold only JSON values")
         return self
+
+
+def _is_json(value: Any) -> bool:
+    """冻结后的值能否原样写成 JSON：键都是文本，数有限，没有日期等 Python 对象。"""
+    if isinstance(value, Mapping):
+        return all(isinstance(key, str) and _is_json(item) for key, item in value.items())
+    if isinstance(value, tuple):
+        return all(_is_json(item) for item in value)
+    if isinstance(value, float):
+        return math.isfinite(value)
+    return value is None or isinstance(value, (str, int))

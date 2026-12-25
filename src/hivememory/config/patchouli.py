@@ -28,6 +28,15 @@ class AgentProfilesConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+class TopicsConfig(BaseModel):
+    """话题业务。"""
+
+    # 是否装配话题库并接收交互，重启后生效。关闭时不访问话题目录，已有话题留在原处。
+    enabled: bool = Field(default=False)
+
+    model_config = ConfigDict(extra="forbid")
+
+
 class AgentProfileStorageConfig(BaseModel):
     # 每份图纸是目录下的 <agent_id>.md；相对路径按工作目录（数据根）解析。
     root_dir: str = Field(default=".hivememory/agent_profiles")
@@ -58,6 +67,7 @@ class PatchouliConfig(BaseModel):
     )
     storage: QdrantConfig = Field(default_factory=QdrantConfig)
     agent_profiles: AgentProfilesConfig = Field(default_factory=AgentProfilesConfig)
+    topics: TopicsConfig = Field(default_factory=TopicsConfig)
     memory_library: MemoryLibraryConfig = Field(default_factory=MemoryLibraryConfig)
 
     model_config = ConfigDict(extra="forbid")

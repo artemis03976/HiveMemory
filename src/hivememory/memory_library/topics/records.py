@@ -28,15 +28,11 @@ class InvalidRecordError(ValueError):
 def encode_record(record: TopicRecord) -> bytes:
     """编码成以 LF 结束的一行；读回来不能与原记录相等时抛出 ``ValueError``，不交出这一行。
 
-    工具参数可以带任意 Python 值，其中 JSON 表达不了的（非有限的数、不是文本的键、日期等）会在
-    读回时变样或丢失，因此写入之前就读一遍。
+    写坏的一行会让整个话题停用，因此写入之前就读一遍。
     """
     kind = next(name for name, model in _KINDS.items() if isinstance(record, model))
     body = {"kind": kind, "format_version": FORMAT_VERSION, **record.model_dump()}
-    try:
-        text = json.dumps(body, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
-    except TypeError as exc:
-        raise ValueError("record holds a value that JSON cannot represent") from exc
+    text = json.dumps(body, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
     # 来源在字符中间截断的文本会留下半个代理对，UTF-8 不能编码它；写成 JSON 的转义，读回时不变。
     line = text.encode("utf-8", "backslashreplace") + b"\n"
     if decode_record(line) != record:

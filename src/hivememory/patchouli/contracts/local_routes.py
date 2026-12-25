@@ -13,7 +13,13 @@ if TYPE_CHECKING:
     from collections.abc import Mapping
     from typing import Any
 
-    from hivememory.core.models import AgentProfile, StoredAgentProfile
+    from hivememory.core.models import (
+        AgentProfile,
+        Interaction,
+        StoredAgentProfile,
+        WorkspaceIdentity,
+    )
+    from hivememory.patchouli.contracts.interaction_submission import InteractionReceipt
 
 
 class PatchouliLocalRoutes:
@@ -42,6 +48,13 @@ class PatchouliLocalRoutes:
     @route("patchouli.local.agent_profile.resolve")
     async def AGENT_PROFILE_RESOLVE(agent_alias: str | None) -> AgentProfile:
         """按别名取得可以执行的图纸；缺失、损坏或已停用时拒绝。"""
+        raise NotImplementedError  # 仅声明签名，不执行此函数。
+
+    @route("patchouli.local.topic.receive")
+    async def TOPIC_RECEIVE(
+        *, belong_to: WorkspaceIdentity, requested_topic_id: str, interaction: Interaction
+    ) -> InteractionReceipt:
+        """把一轮交互写进指定的话题或新开的话题；已经写成的一轮返回首次的结果。"""
         raise NotImplementedError  # 仅声明签名，不执行此函数。
 
 

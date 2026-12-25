@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
@@ -242,6 +243,7 @@ class TestInteraction:
             ({"turn_events": (_call(3), _call(3, "a2"))}, "strictly increasing"),
             ({"turn_events": (_call(3), _call(4))}, "duplicate tool_call action_id"),
             ({"identity": ActorIdentity(user_id="u1", agent_id="")}, "took part"),
+            ({"identity": ActorIdentity(user_id="u1", agent_id="system")}, "took part"),
             ({"session_id": ""}, "session_id"),
             ({"started_at": float("inf")}, "started_at"),
             ({"summary": "x"}, "summary"),
@@ -252,6 +254,7 @@ class TestInteraction:
             "repeated-sequence",
             "duplicate-call",
             "unnamed-agent",
+            "system-as-participant",
             "unnamed-session",
             "infinite-time",
             "unknown-field",
@@ -260,3 +263,15 @@ class TestInteraction:
     def test_rejects_an_incomplete_or_inconsistent_turn(self, fields, match):
         with pytest.raises(ValidationError, match=match):
             self._interaction(**fields)
+
+    @pytest.mark.parametrize(
+        "value",
+        [float("nan"), datetime(2026, 12, 24, tzinfo=UTC), {1: "x"}, [{"x": float("inf")}]],
+        ids=["nan", "datetime", "numeric-key", "nested-infinity"],
+    )
+    def test_rejects_tool_arguments_that_json_cannot_hold(self, value):
+        """原文以 JSON 长期保存：会变样或丢失的参数在构造时就拒绝，不等到写入。"""
+        call = _call(0, tool_name="Bash", tool_args={"value": value})
+
+        with pytest.raises(ValidationError, match="only JSON values"):
+            self._interaction(turn_events=(call,))

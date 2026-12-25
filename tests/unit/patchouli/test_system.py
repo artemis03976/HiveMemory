@@ -158,14 +158,26 @@ async def test_profile_directory_is_touched_only_by_requests(
     assert not profile_root.exists()
 
 
-def test_local_and_public_handlers_can_be_checked_at_runtime(profile_config):
-    """两级处理者的参数标注都能在运行时解析，类型不符的请求在总线上就被拒绝。"""
-    runtime = PatchouliRuntime(profile_config)
+@pytest.mark.parametrize(
+    ("enabled", "routes"),
+    [
+        ((), []),
+        (("agent_profiles",), PROFILE_ROUTES),
+        (("topics",), [PatchouliRoutes.TOPIC_RECEIVE]),
+        (("agent_profiles", "topics"), [*PROFILE_ROUTES, PatchouliRoutes.TOPIC_RECEIVE]),
+    ],
+    ids=["none", "profiles", "topics", "both"],
+)
+def test_each_business_opens_only_its_own_routes(enabled, routes):
+    """业务各自启用，互不带动；两级处理者的参数标注都能解析，类型不符的请求在总线上就被拒绝。"""
+    runtime = PatchouliRuntime(
+        PatchouliConfig.model_validate({name: {"enabled": True} for name in enabled})
+    )
     public_bus = GlobalSystemBus()
     for route, handler in runtime.public_routes:
         public_bus.register(route, handler)
 
-    assert public_bus.list_routes() == sorted(PROFILE_ROUTES)
+    assert public_bus.list_routes() == sorted(routes)
     assert public_bus.list_unresolved_routes() == []
     assert runtime.local_bus.list_unresolved_routes() == []
 

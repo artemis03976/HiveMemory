@@ -108,6 +108,11 @@ patchouli:
   agent_profiles:
     enabled: false
 
+  # 话题：把一轮轮交互的原文写进各自的时间线。关闭时不访问话题目录，已有话题留在原处；
+  # 改动后重启生效。对话与导入目前还不会把交互交到这里。
+  topics:
+    enabled: false
+
   # 书库中每个库的位置；只填位置不会启用对应的业务。
   memory_library:
     agent_profiles:

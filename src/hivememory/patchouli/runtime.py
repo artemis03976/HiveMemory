@@ -7,9 +7,11 @@ from hivememory.components.bus.binding import RouteBinding
 from hivememory.config.patchouli import PatchouliConfig
 from hivememory.memory_library.library import MemoryLibrary
 from hivememory.patchouli.application.agent_profiles import AgentProfilePublicApi
+from hivememory.patchouli.application.topics import TopicPublicApi
 from hivememory.patchouli.contracts.local_routes import PatchouliLocalRoutes
 from hivememory.patchouli.contracts.public_routes import PatchouliRoutes
 from hivememory.patchouli.services.agent_profiles import AgentProfileFamiliar
+from hivememory.patchouli.services.topics import TopicFamiliar
 
 
 class PatchouliRuntime:
@@ -28,6 +30,8 @@ class PatchouliRuntime:
 
         if config.agent_profiles.enabled:
             self.public_routes += self._assemble_agent_profiles()
+        if config.topics.enabled:
+            self.public_routes += self._assemble_topics()
 
     def _assemble_agent_profiles(self) -> tuple[RouteBinding, ...]:
         """装配图纸库、使魔与公开 API，返回要开放的公开路由。"""
@@ -46,6 +50,14 @@ class PatchouliRuntime:
             RouteBinding.of(PatchouliRoutes.AGENT_PROFILE_DELETE, api.delete_agent_profile),
             RouteBinding.of(PatchouliRoutes.GET_AGENT_PROFILE, api.get_agent_profile),
         )
+
+    def _assemble_topics(self) -> tuple[RouteBinding, ...]:
+        """装配话题库、使魔与公开 API，返回要开放的公开路由。"""
+        familiar = TopicFamiliar(self.memory_library.add_topics())
+        self.local_bus.register(PatchouliLocalRoutes.TOPIC_RECEIVE, familiar.receive)
+
+        api = TopicPublicApi(self.local_bus)
+        return (RouteBinding.of(PatchouliRoutes.TOPIC_RECEIVE, api.receive_interaction),)
 
 
 __all__ = ["PatchouliRuntime"]

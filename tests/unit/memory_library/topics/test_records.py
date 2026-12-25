@@ -3,11 +3,9 @@
 from __future__ import annotations
 
 import json
-from datetime import UTC, datetime
 
 import pytest
 
-from hivememory.core.models import TurnEvent
 from hivememory.memory_library.topics.models import TopicInteraction
 from hivememory.memory_library.topics.records import (
     InvalidRecordError,
@@ -45,24 +43,12 @@ def test_record_is_one_line_that_reads_back_equal(record):
     assert decode_record(line) == record
 
 
-@pytest.mark.parametrize(
-    "value",
-    [float("nan"), datetime(2026, 12, 24, tzinfo=UTC), {1: "x"}],
-    ids=["nan", "datetime", "numeric-key"],
-)
-def test_value_that_json_cannot_hold_is_rejected_before_writing(value):
-    """工具参数里有写进 JSON 会变样或丢失的值时拒绝编码，不保存一份读不回来的原文。"""
-    call = TurnEvent(
-        kind="tool_call",
-        sequence=0,
-        content="",
-        action_id="a1",
-        tool_name="Bash",
-        tool_args={"value": value},
-    )
+def test_text_that_would_read_back_differently_is_rejected_before_writing():
+    """拆成两半、各占一个字符的代理对写进 JSON 后会合成一个字符，不能当作原文保存。"""
+    split_pair = "\ud83d" + "\ude00"
 
-    with pytest.raises(ValueError):
-        encode_record(_turn(make_interaction("i1", turn_events=(call,))))
+    with pytest.raises(ValueError, match="read back"):
+        encode_record(_turn(make_interaction("i1", split_pair)))
 
 
 def _edited(edit) -> bytes:

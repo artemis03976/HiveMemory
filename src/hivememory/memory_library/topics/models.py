@@ -2,9 +2,22 @@
 
 from __future__ import annotations
 
+import re
+
 from pydantic import BaseModel, ConfigDict, Field
 
 from hivememory.core.models import Interaction, WorkspaceIdentity
+
+_TOPIC_ID = re.compile(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")
+
+
+def is_topic_id(value: str) -> bool:
+    """是否为话题标识的规范写法：小写的 UUID 文本。
+
+    话题按标识保存成文件：这一写法可以直接做文件名，也不会有两个标识在不区分大小写的文件系统
+    上指向同一份文件。
+    """
+    return _TOPIC_ID.fullmatch(value) is not None
 
 
 class Topic(BaseModel):
@@ -37,4 +50,4 @@ class TopicInteraction(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
 
-__all__ = ["Topic", "TopicInteraction"]
+__all__ = ["Topic", "TopicInteraction", "is_topic_id"]

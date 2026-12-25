@@ -352,7 +352,7 @@ async def TOPIC_RECEIVE(
 
 从 `bd0b143a` 开始，在 `feat/topic-store-and-interaction-intake` 分支上实施。
 
-### 第一阶段（已实现并验证，等待 owner 验收）
+### 第一阶段（owner 已验收，2026-12-24）
 
 `MemoryLibrary.add_topics()` 返回装配好的 `TopicStore`，开馆后可以独立建立话题、追加和核对交互。`FileTopicStorage` 负责目录锁、逐行核对、恢复和停用，`TopicIndex` 封装 SQLite，一行的编解码单独放在 `records.py`。还没有生产代码调用 `add_topics()`，宿主和 Agent Profile 的行为不变。
 
@@ -376,3 +376,23 @@ async def TOPIC_RECEIVE(
 没有验证真实断电后的恢复。开库使用目录列举给出的文件长度，已确认同步落盘后它与文件一致，但断电后 NTFS 的目录项是否可能落后于文件没有实测。若落后，漏掉的行要到再次追加这个话题时才会发现。
 
 [书库](../patchouli/memory-library.md)、[配置](../system/configuration.md)与[错误模型](../contracts/error-model.md)等文档留到整份计划收尾时更新。
+
+### 第二阶段（已实现并验证，等待 owner 验收）
+
+启用 `patchouli.topics.enabled` 后，`PatchouliRuntime` 装配话题库、`TopicFamiliar` 和 `TopicPublicApi`，门面开馆后挂载 `PatchouliRoutes.TOPIC_RECEIVE`。宿主还没有调用方，原有的提交、查进度和等待声明照旧不挂载。
+
+实施时确定的细节：
+
+- **不规范的目标按话题不存在处理。** 空白、大写或任意文本都以 `ResourceNotFoundError` 拒绝，不增加错误类型。这项检查在查重之前，已收下的一轮带着这样的目标重交也会被拒绝。完全没给目标时，总线以 `RouteArgumentError` 拒绝。
+- **新话题的摘要取第一条用户消息的前 500 个字符，不附截断提示。** 提示随界面语言变化，中断后换了语言再重试，摘要就会不同，被误判为冲突。改动这个长度或 UUIDv5 的命名空间也有同样的后果，代码旁已注明。
+- **两项检查放进 `Interaction` 自身。** 参与者不能是 `system`，工具参数只能是 JSON 能表达的值。第一阶段到写入时才拒绝后一种情况，新开话题时会先留下一个空话题，现在构造时就拒绝。
+- 话题标识的写法规则移到 `memory_library/topics/models.py`，存储与使魔共用。保留值 `NEW_TOPIC` 由 `patchouli.contracts` 给出。Workspace 与 Gateway 仍各自写着同一个字符串，留到宿主接入时统一。
+- [身份边界的架构测试](../../tests/unit/architecture/test_resource_identity_boundaries.py)原先只允许 `application/*service.py` 引用 `IdentityScope`，拆除之后已没有这样的文件。现在允许整个 `application/`，它只放公开路由的处理者。
+
+验证：
+
+- 三项阶段验收与整份 PR 的组合场景都有集成用例，经真实的 `PatchouliSystem` 和全局总线请求。植入的 14 处缺陷全部被用例发现。
+- 另用完整宿主试过一次。经真实认证与 root 授权交付一轮，重启后重交，回执指向同一话题和位置。
+- 相关用例在 WSL 的 Linux 上同样通过。
+
+已知限制：文本中若有拆成两半、各占一个字符的代理对，写进 JSON 后会合成一个字符，这样的一轮以 `ValueError` 拒绝。它若要求新开，可能留下一个空话题。目前没有发现哪种来源会产生这样的文本，没有另作处理。

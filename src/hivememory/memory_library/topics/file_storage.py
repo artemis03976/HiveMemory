@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import logging
 import os
-import re
 import sqlite3
 import sys
 from collections.abc import Callable, Iterable, Iterator
@@ -32,7 +31,7 @@ from hivememory.memory_library.topics.index import (
     TopicRow,
     remove_index,
 )
-from hivememory.memory_library.topics.models import Topic, TopicInteraction
+from hivememory.memory_library.topics.models import Topic, TopicInteraction, is_topic_id
 from hivememory.memory_library.topics.records import (
     InvalidRecordError,
     TopicRecord,
@@ -48,8 +47,6 @@ else:
 
 logger = logging.getLogger(__name__)
 
-# 规范写法的 UUID：可以直接做文件名，也不会有两个标识在不区分大小写的文件系统上指向同一份文件。
-_TOPIC_ID = re.compile(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 _SUFFIX = ".jsonl"
 
 
@@ -442,7 +439,7 @@ class FileTopicStorage(TopicStoragePort):
         return self._root / "index.db"
 
     def _path(self, topic_id: str) -> Path:
-        if _TOPIC_ID.fullmatch(topic_id) is None:
+        if not is_topic_id(topic_id):
             raise ValueError("topic_id must be a UUID in canonical form")
         return self._root / f"{topic_id}{_SUFFIX}"
 
@@ -458,8 +455,7 @@ class FileTopicStorage(TopicStoragePort):
             return {
                 entry.name.removesuffix(_SUFFIX): entry.stat().st_size
                 for entry in entries
-                if entry.name.endswith(_SUFFIX)
-                and _TOPIC_ID.fullmatch(entry.name.removesuffix(_SUFFIX))
+                if entry.name.endswith(_SUFFIX) and is_topic_id(entry.name.removesuffix(_SUFFIX))
             }
 
 

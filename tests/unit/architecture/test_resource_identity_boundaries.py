@@ -42,13 +42,10 @@ def _symbol_references(node: ast.AST, symbols: set[str]) -> list[int]:
 
 
 def _is_public_boundary(path: Path) -> bool:
-    """公开路由签名、阶段门面与应用 service 可引用 scope，不豁免整个包。"""
+    """只有公开路由的签名与它们的处理者（``application`` 中的公开 API）可以引用 scope。"""
     relative = path.relative_to(SRC_ROOT)
-    return relative.as_posix() in {
-        "patchouli/service.py",
-        "patchouli/contracts/public_routes.py",
-    } or (
-        relative.parts[:2] == ("patchouli", "application") and relative.name.endswith("service.py")
+    return relative.as_posix() == "patchouli/contracts/public_routes.py" or (
+        relative.parts[:2] == ("patchouli", "application")
     )
 
 
