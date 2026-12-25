@@ -28,9 +28,25 @@ class AgentProfilesConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+class TopicsConfig(BaseModel):
+    """话题业务。"""
+
+    # 是否装配话题库并接收交互，重启后生效。关闭时不访问话题目录，已有话题留在原处。
+    enabled: bool = Field(default=False)
+
+    model_config = ConfigDict(extra="forbid")
+
+
 class AgentProfileStorageConfig(BaseModel):
     # 每份图纸是目录下的 <agent_id>.md；相对路径按工作目录（数据根）解析。
     root_dir: str = Field(default=".hivememory/agent_profiles")
+
+    model_config = ConfigDict(extra="forbid")
+
+
+class TopicStorageConfig(BaseModel):
+    # 目录下每个话题一份 <topic_id>.jsonl，全库共用索引 index.db；相对路径按工作目录（数据根）解析。
+    root_dir: str = Field(default=".hivememory/memory_library/topics")
 
     model_config = ConfigDict(extra="forbid")
 
@@ -39,6 +55,7 @@ class MemoryLibraryConfig(BaseModel):
     """书库中每个库的位置与介质参数；是否装配某个库由使用它的业务决定，这里不放开关。"""
 
     agent_profiles: AgentProfileStorageConfig = Field(default_factory=AgentProfileStorageConfig)
+    topics: TopicStorageConfig = Field(default_factory=TopicStorageConfig)
 
     model_config = ConfigDict(extra="forbid")
 
@@ -50,6 +67,7 @@ class PatchouliConfig(BaseModel):
     )
     storage: QdrantConfig = Field(default_factory=QdrantConfig)
     agent_profiles: AgentProfilesConfig = Field(default_factory=AgentProfilesConfig)
+    topics: TopicsConfig = Field(default_factory=TopicsConfig)
     memory_library: MemoryLibraryConfig = Field(default_factory=MemoryLibraryConfig)
 
     model_config = ConfigDict(extra="forbid")

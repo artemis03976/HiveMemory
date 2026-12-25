@@ -21,7 +21,7 @@ related_docs:
   - docs/architecture/boundaries.md
 related_inventories:
   - docs/governance/baselines/data-model-phase-i-inventory.md
-last_reviewed: 2026-12-11
+last_reviewed: 2026-12-25
 ---
 
 # 数据模型与可变性边界
@@ -78,6 +78,7 @@ Memory type 是系统对“这份资产应如何被使用”的结构化提示�
 
 - `ActorIdentity` 与仅含两个字符串的 `ExecutionLabels`；
 - `TurnEvent`、`TurnRecord` 与 `LogicalBlock`（字段见第 4.9 节）；
+- `Interaction`、`Topic` 与 `TopicInteraction`（第 4.10 节）；
 - `TopicData`、`TopicSnapshot` 与相关展示值对象；
 - Gateway 的公共 decision / command outcome 及多项私有分析结果；
 - PendingAtom 领域中的 `WriteFocus`、`UpdateFocus`、`RuntimeScope`、`PendingAtomSnapshot` 和 `PendingAtomMaterializeTask`。
@@ -198,6 +199,27 @@ Memory 持久化契约已收敛到 schema `"2.1"`（codec 只解码 `"2.1"`，fa
 
 `TurnRecord` 是感知层写入话题的单轮记录，只有结局、`turn_id`、产出本轮的 actor（由构造方显式给出）与事件集 tuple。`LogicalBlock` 包装一条 `TurnRecord`，另有块标识、写入时间与对本轮渲染材料估算的 `total_tokens`；它的 `user_message` 与 `reply_text` 同样从事件读取，不另存。
 
+### 4.10 话题时间线：Interaction 与 TopicInteraction
+
+话题库长期保存来源方交来的每一轮。它要在进程重启、读取方式变化之后仍能核对“这一轮是谁、说了什么、放在哪里”，所以保存的不是第 4.9 节的载荷，而是三个各自完整的模型：
+
+| 模型 | 定义在 | 回答什么 |
+|:---|:---|:---|
+| `Interaction` | `core/models/interaction.py` | 来源方交来的一轮是什么 |
+| `Topic` | `memory_library/topics/models.py` | 有哪个话题，属于哪个 Workspace |
+| `TopicInteraction` | `memory_library/topics/models.py` | 这一轮在哪个话题的第几位，何时首次收下 |
+
+`Interaction` 由来源方封口，字段包括交互标识 `interaction_id`、来源会话 `session_id`、参与者 `identity`、使用的模型 `model_used`、来源记录的起止时间、结局 `outcome`、事件集 `turn_events` 与附件引用 `used_attachments`。它与 `InteractionPayload` 都以 `TurnEvent` 序列为唯一的正文，区别在于：
+
+- **自己说明身份。** 载荷不带交互标识、会话与参与者，由提交请求在旁边给出；`Interaction` 要单独保存和核对，这些事实写在它里面。
+- **不要求有用户消息。** 后台任务唤醒 Agent 的一轮没有用户说话，保存原文时如实保留，不补造一条。所以它只校验 `validate_event_order`：至少一条事件，序号非负并严格递增，调用标识不重复，响应序号全有或全无且不减。载荷用的 `validate_turn_events` 在此之外还要求首个事件是序号 0 的用户消息，且只有这一条。
+- **不知道的就保持未知。** 来源没有给出起止时间时为空，不用接收时间补上，也没有名为 `system` 的参与者。
+- **只含能原样写成 JSON 的值。** 工具参数里出现日期等 Python 对象时，构造就失败，不等到写入才发现。
+
+位置与接收时间放在 `TopicInteraction`，不放进 `Interaction`，因为它们是收下时才确定的。重交时比较的是两份 `Interaction` 是否相等，话题、位置与接收时间都不参与。话题不内嵌历史，有几轮由时间线得出。
+
+三个模型都已冻结并拒绝未知字段，同时决定了话题文件的保存格式，修改字段或校验规则前要先看[话题库](../patchouli/memory-library.md#16-话题库每个话题一份完整的原文)的规则。目前对话与 Import Bus 仍构造 `InteractionPayload`，还没有生产调用方构造 `Interaction`（[接收一轮交互](../patchouli/README.md#接收一轮交互)）。
+
 ## 5. 当前仍然可变或仅浅层冻结的区域
 
 以下对象尚不能宣称具有统一的递归不可变保证：
@@ -249,7 +271,7 @@ Memory 持久化契约已收敛到 schema `"2.1"`（codec 只解码 `"2.1"`，fa
 主要验证入口：
 
 - `tests/unit/gateway/test_contracts.py`；
-- `tests/unit/memory_library/test_memory_library.py`；
+- `tests/unit/core/models/test_interaction.py`、`tests/unit/memory_library/topics/test_records.py`；
 - `tests/unit/workspace/intents/test_registry.py`、`tests/unit/workspace/resolution/test_memory_reader.py`；
 - `src/hivememory/core/models/immutable.py`、`interaction.py`、`topic.py`、`memory.py`、`pending.py`；
 - `src/hivememory/core/protocol/models.py`；

@@ -12,6 +12,24 @@ InteractionOrigin = Literal["active_chat", "import_bus", "workspace_port"]
 
 InteractionProgress = Literal["pending", "succeeded", "failed", "unknown"]
 
+# 交付一轮交互时代替话题标识的保留值：由 Patchouli 为这一轮新开话题。
+NEW_TOPIC = "NEW_TOPIC"
+
+
+@dataclass(frozen=True)
+class InteractionReceipt:
+    """一轮交互已经写进话题时间线的凭据，说明它实际在哪里。
+
+    话题、位置（从 1 开始）与接收时间都以首次写成为准：重交同一轮得到相同的取值，即使这次指定
+    了另一个话题。``appended`` 表示时间线因本次调用增加了一轮，重交时为 ``False``。
+    """
+
+    interaction_id: str
+    topic_id: str
+    position: int
+    received_at: float
+    appended: bool
+
 
 @dataclass(frozen=True)
 class InteractionSubmitResult:
@@ -59,8 +77,10 @@ class InteractionSubmissionResult:
 
 
 __all__ = [
+    "NEW_TOPIC",
     "InteractionOrigin",
     "InteractionProgress",
+    "InteractionReceipt",
     "InteractionStatus",
     "InteractionSubmitResult",
     "InteractionSubmissionResult",

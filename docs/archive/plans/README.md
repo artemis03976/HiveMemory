@@ -3,7 +3,7 @@ title: Archived Plans
 status: current
 owner: project
 scope: completed-or-superseded-plans
-last_reviewed: 2026-12-23
+last_reviewed: 2026-12-25
 ---
 
 # Archived Plans
@@ -18,7 +18,8 @@ last_reviewed: 2026-12-23
 - 话题系统与短期记忆的分离，2026-12-23。旧库拆分方案作废，职责边界并入[话题与记忆加工](../../ideas/topic-system.md#7-让记忆加工成为可插拔的能力)。删除前最后一版 `a66b8d92`。
 - 话题历史的持续保存，2026-12-23。保留与重交约定并入[话题系统](../../ideas/topic-system.md#43-回执丢失后怎样认出重交)。删除前最后一版 `a66b8d92`。
 
-- Agent Profile 的独立装配与管理：只启用这项业务时，独立实例与完整宿主都能创建、管理图纸并按别名解析，关闭后回到空书库、已有文件保留；Server 启动时不再写入预设：2026-12-23，PR 待补；计划与实施在同一个 PR 中，计划正文在该 PR 的提交 `cdfac34a`；[Patchouli](../../patchouli/README.md#当前实现)、[MemoryLibrary](../../patchouli/memory-library.md#15-agent-profile人偶图纸)、[检索](../../patchouli/retrieval.md#24-agent-profile-解析)
+- 话题库的重建与交互接收：每个话题一份 JSONL 原文，全库一份可重建的索引；独立运行的 Patchouli 按调用方明确的目标接收一轮交互，中断或丢失回执后重交，仍只有一个话题、一轮原文：2026-12-25，PR #304；计划与实施在同一个 PR 中，计划正文在该 PR 的提交 `18840408`；[MemoryLibrary](../../patchouli/memory-library.md#16-话题库每个话题一份完整的原文)、[Patchouli](../../patchouli/README.md#接收一轮交互)、[数据模型](../../architecture/data-model.md#410-话题时间线interaction-与-topicinteraction)
+- Agent Profile 的独立装配与管理：只启用这项业务时，独立实例与完整宿主都能创建、管理图纸并按别名解析，关闭后回到空书库、已有文件保留；Server 启动时不再写入预设：2026-12-23，PR #303；计划与实施在同一个 PR 中，计划正文在该 PR 的提交 `cdfac34a`；[Patchouli](../../patchouli/README.md#当前实现)、[MemoryLibrary](../../patchouli/memory-library.md#15-agent-profile人偶图纸)、[检索](../../patchouli/retrieval.md#24-agent-profile-解析)
 - Patchouli 的独立装配与基础生命周期：空 Patchouli 经同一个入口独立运行与接入宿主，宿主与 Server 在装配、启停中断时释放资源、保全写入意图：2026-12-23，PR #302；计划与实施在同一个 PR 中，计划正文在该 PR 的提交 `61adb3fd`；[Patchouli](../../patchouli/README.md#当前实现)、[System 组合根](../../system/composition.md#2-启动顺序)
 - 记忆核心：中期库的形状、索引与维护（拆分），2026-12-12。存储见 PR #280，候选设计分入[读取链路](../../ideas/memory-read-side.md)、写入链路和[记忆的维护与演化](../../ideas/memory-maintenance.md)。删除前最后一版 `827ff6d4`，主线拆分前版本 `341c9269`。
 - 记忆核心：SQLite 记录系统底座与派生热索引：SQLite 成为中期记忆的唯一记录系统，Qdrant 退为按当前状态对账、可随时重建的派生索引，归档与复活改为状态切换，合并单事务提交，显式删除留下记录：2026-12-11，PR #280；计划与实施在同一个 PR 中，计划正文在该 PR 的提交 `e2da62ba`；[MemoryLibrary 与存储层](../../patchouli/memory-library.md#12-中期记录系统与派生索引)、[记忆生命周期](../../patchouli/lifecycle.md#5-archive-与-revive)

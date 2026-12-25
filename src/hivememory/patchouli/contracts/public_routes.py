@@ -18,6 +18,7 @@ if TYPE_CHECKING:
         ActorIdentity,
         AgentProfile,
         IdentityScope,
+        Interaction,
         MemoryAtom,
         StoredAgentProfile,
         TopicData,
@@ -26,6 +27,7 @@ if TYPE_CHECKING:
     from hivememory.core.protocol.models import InteractionPayload, RetrievalRequest
     from hivememory.patchouli.contracts.interaction_submission import (
         InteractionOrigin,
+        InteractionReceipt,
         InteractionStatus,
         InteractionSubmitResult,
     )
@@ -168,6 +170,21 @@ class PatchouliRoutes:
 
         话题日志记着每一轮的交互标识，进程重启之后同样查得到。外部会话的下一轮据此续接上一轮
         所在的话题。
+        """
+        raise NotImplementedError  # 仅声明签名，不执行此函数。
+
+    @route("patchouli.public.topic.receive")
+    async def TOPIC_RECEIVE(
+        *, identity_scope: IdentityScope, requested_topic_id: str, interaction: Interaction
+    ) -> InteractionReceipt:
+        """把一轮已封口的交互写进话题时间线，写成之后才返回；只接受 Workspace 的 ``system`` 操作。
+
+        ``requested_topic_id`` 是已有话题的标识，或以 ``NEW_TOPIC`` 新开话题；目标不存在时抛出
+        ``ResourceNotFoundError``，不改为新开。已经写成的一轮按 ``interaction_id`` 认出：内容
+        相同就返回首次的结果，不看这次的目标；内容不同时抛出 ``TopicConflictError``。交互或话题
+        属于另一个 Workspace 时抛出 ``WorkspaceMismatchError``。
+
+        存储错误（``storage.*``）表示结果不明或暂时无法核对，以相同的标识和内容重交即可。
         """
         raise NotImplementedError  # 仅声明签名，不执行此函数。
 
@@ -330,6 +347,7 @@ class PatchouliRoutes:
         TOPIC_LIST_ACTIVE,
         TOPIC_GET_DATA,
         TOPIC_OF_INTERACTION,
+        TOPIC_RECEIVE,
         MEMORY_RETRIEVE,
         MEMORY_RETRIEVE_BY_ALIASES,
         GET_AGENT_PROFILE,

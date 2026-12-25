@@ -54,8 +54,8 @@ class PatchouliSystem(SubsystemProtocol):
     async def stop(self) -> None:
         """先撤下公开路由，再闭馆；没有启动或已经停止时也可以调用。
 
-        图纸的请求从进入公开路由到最后一次读写文件不让出事件循环，撤下路由时没有还在使用
-        书库的请求。
+        图纸与话题的请求从进入公开路由到最后一次读写文件都不让出事件循环，撤下路由时没有还在
+        使用书库的请求。
         """
         self._started = False
         while self._mounted_routes:

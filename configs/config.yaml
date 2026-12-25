@@ -108,11 +108,19 @@ patchouli:
   agent_profiles:
     enabled: false
 
+  # 话题：把一轮轮交互的原文写进各自的时间线。关闭时不访问话题目录，已有话题留在原处；
+  # 改动后重启生效。对话与导入目前还不会把交互交到这里。
+  topics:
+    enabled: false
+
   # 书库中每个库的位置；只填位置不会启用对应的业务。
   memory_library:
     agent_profiles:
       # 每份图纸是目录下的 <agent_id>.md；相对路径按工作目录（数据根）解析。
       root_dir: ".hivememory/agent_profiles"
+    topics:
+      # 每个话题一份 <topic_id>.jsonl，保存建立信息与逐轮原文；index.db 是可以由它们重建的索引。
+      root_dir: ".hivememory/memory_library/topics"
 
 # ========== Workspace 运行时配置 ==========
 workspace:

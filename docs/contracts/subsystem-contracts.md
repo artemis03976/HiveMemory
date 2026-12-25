@@ -18,7 +18,7 @@ related_contracts:
 related_docs:
   - docs/workspace/README.md
   - docs/system/import-bus.md
-last_reviewed: 2026-12-23
+last_reviewed: 2026-12-25
 ---
 
 # 子系统公共契约
@@ -104,7 +104,7 @@ Gateway 只解析命令，不执行命令：`CommandParseResult` 与 `CommandPar
 
 Patchouli 的公开面分为交互提交、记忆、任务、Agent Profile、话题与就绪状态。调用方不能直接调用 Patchouli local route。
 
-本节描述这些公开能力约定的行为。Patchouli 正在重建，目前只实现了 Agent Profile；其余能力的路由没有处理者，请求以路由未注册失败（[Patchouli](../patchouli/README.md#当前实现)）。
+本节描述这些公开能力约定的行为。Patchouli 正在重建，目前只实现了 Agent Profile 与接收交互（第 3.7 节）；其余能力的路由没有处理者，请求以路由未注册失败（[Patchouli](../patchouli/README.md#当前实现)）。
 
 这些能力虽然服务于不同用例，却共享一个核心约束：Patchouli 对长期状态和身份可见性拥有最终解释权。公开契约允许外部请求“创建、检索或提交”，但不会把 MemoryLibrary、Familiar 或生成 Controller 交给调用方直接操作。
 
@@ -158,7 +158,7 @@ storage.available() -> bool
 | Memory | 携带 `IdentityScope` 的 create/list/get/update/delete、feedback、retrieve、retrieve_by_aliases；create/update 在提交边界生成完整版本记录（无历史不成功），无变化的编辑不创建版本 |
 | Memory Task | 携带 `IdentityScope` 的 list/get/cancel；按 task 的 `belong_to` 检查归属，get/cancel 对越域与不存在统一抛 `ResourceNotFoundError` |
 | Agent Profile | create/update/delete/list/get，读写 AgentProfileStore 中的文件；Profile 是全局的、没有可见性，路由不接收 `IdentityScope`，授权在调用方一侧的 root API 或 actor API 完成；get 解析可以执行的 Profile（[检索](../patchouli/retrieval.md#24-agent-profile-解析)第 2.4 节） |
-| Topic | 携带 `IdentityScope` 的 list active、topic data、prepare（第 3.2 节）、settle and retire（`patchouli.public.topic.settle_and_retire`）、delete（`patchouli.public.topic.delete`）；Patchouli owner 拒绝越域 topic |
+| Topic | 接收一轮交互（第 3.7 节）；携带 `IdentityScope` 的 list active、topic data、prepare（第 3.2 节）、settle and retire（`patchouli.public.topic.settle_and_retire`）、delete（`patchouli.public.topic.delete`）；Patchouli owner 拒绝越域 topic |
 | Citation 与命中 | 记录正式记忆引用，workspace 引用交付统一使用 `workspace.reference_read` 来源；为 actor 的检索记录命中（第 3.3 节） |
 | Readiness | 模型 warmup、预取与 ready 查询；存储健康（第 3.3 节） |
 
@@ -170,7 +170,7 @@ Profile、Topic 与交互提交的公共失败定义在 `patchouli.contracts.err
 
 ### 3.5 工作 actor 与操作授权
 
-Patchouli 是授权点以下的资源 owner：公开方法与 `PatchouliService`（引用、检索命中与存储健康）以 `IdentityScope` 接收操作身份，不接收工作 actor，也不做操作授权；不涉及任何 Workspace 资源的存储健康与 Agent Profile 路由不接收 scope。操作授权在调用方一侧的授权点以真正执行这项操作的身份完成，再把 `WorkspaceOperationAuthorizer` 返回的 `IdentityScope` 交给紧随的 Patchouli 路由：actor API 用 `authorize_agent(actor, operation, target)` 检查 actor 操作白名单，目标取工作 actor 的驻留 Workspace，任务进程的预检索也是执行者的 actor 操作，经操作入口到达这里；root API 用 `authorize_root(actor, target)`，只接受保留的 `system`，HTTP 管理路由、任务进程的系统阶段（确定话题、存储健康与交互提交）与 Import Bus 都经它，Gateway 的话题读取与 Profile、附件由执行器与 CPU 分配在调用前以 root 授权。root API 的每个方法在入口授权一次，方法内部依次调用的公开路由沿用同一个 scope，不再各自授权；交互的参与者另以 `participant` 显式传递。公共 handler 拆分身份后，内部调用只传归属与需要的发起者（完整模型见[身份与授权](../workspace/identity-and-authorization.md#2-访问边界两阶段认证与两阶段授权)第 2 节）。Gateway 的处理路由同样只接收 `IdentityScope`。
+Patchouli 是授权点以下的资源 owner：公开方法与 `PatchouliService`（引用、检索命中与存储健康）以 `IdentityScope` 接收操作身份，不接收工作 actor，也不做操作授权；不涉及任何 Workspace 资源的存储健康与 Agent Profile 路由不接收 scope。只有接收交互的路由在公开边界另外核对一项：scope 的执行者必须是保留的 `system`（第 3.7 节）。操作授权在调用方一侧的授权点以真正执行这项操作的身份完成，再把 `WorkspaceOperationAuthorizer` 返回的 `IdentityScope` 交给紧随的 Patchouli 路由：actor API 用 `authorize_agent(actor, operation, target)` 检查 actor 操作白名单，目标取工作 actor 的驻留 Workspace，任务进程的预检索也是执行者的 actor 操作，经操作入口到达这里；root API 用 `authorize_root(actor, target)`，只接受保留的 `system`，HTTP 管理路由、任务进程的系统阶段（确定话题、存储健康与交互提交）与 Import Bus 都经它，Gateway 的话题读取与 Profile、附件由执行器与 CPU 分配在调用前以 root 授权。root API 的每个方法在入口授权一次，方法内部依次调用的公开路由沿用同一个 scope，不再各自授权；交互的参与者另以 `participant` 显式传递。公共 handler 拆分身份后，内部调用只传归属与需要的发起者（完整模型见[身份与授权](../workspace/identity-and-authorization.md#2-访问边界两阶段认证与两阶段授权)第 2 节）。Gateway 的处理路由同样只接收 `IdentityScope`。
 
 Patchouli 一侧仍独立执行资源授权：资源归属与 `MemoryAccessPolicy` 可见性在最终读写处校验，越域目标按不存在处理，不因调用方已通过操作授权而放宽。
 
@@ -213,6 +213,26 @@ root API 的提交交互 `submit_interaction(*, target_workspace, participant, p
 Gateway 的异常原样传出，可恢复与否由调用方判断；`PASSIVE_MEMORY` 返回命令结果、已接纳的交互在等待时查不到都是契约违约，以 `RuntimeError` 传播。
 
 Interaction codec 为 v9，不编码话题的标题与摘要，载荷的事件可以包含子 Agent 交回的消息，助手正文、思考与调用可以带响应序号；当前进程内队列不注册旧版本。查重与进度都只覆盖进程内的保留窗口，不跨重启。
+
+### 3.7 接收一轮交互
+
+```python
+topic.receive(
+    *,
+    identity_scope: IdentityScope,
+    requested_topic_id: str,
+    interaction: Interaction,
+) -> InteractionReceipt
+```
+
+调用方交来一轮已经封口的 `Interaction`，写成之后才得到回执。它不排队，也没有进度可查：调用返回即写成，抛出存储错误即结果不明，以相同的标识和内容重交就能得到确定的结果。各种目标与失败怎样处理，见 [Patchouli](../patchouli/README.md#接收一轮交互)；双方要遵守的约定是：
+
+- **调用方决定目标。** 给出话题标识，或以 `patchouli.contracts` 导出的 `NEW_TOPIC` 要求新开。Patchouli 不运行 Gateway，话题不存在时拒绝，不改为新开。
+- **调用方给出稳定的交互标识。** 重交时沿用同一个 `interaction_id`，封口后的内容不再改变。查重不设保留窗口，跨重启有效，这与第 3.6 节的提交队列不同。
+- **以回执为准。** 重交的一轮返回首次的话题、位置与接收时间，可能不同于这次请求的目标。
+- **scope 必须来自系统操作。** 执行者是目标 Workspace 所有者名下的 `system`，否则以 `OperationDeniedError`（`root_required`）拒绝。参与者写在 `Interaction.identity` 中，不另外传递，也不用来判断权限。
+
+它没有沿用第 3.6 节的提交：那里先查进度，已接纳的交互直接返回旧结局，核对不到内容是否相同；载荷里也没有交互标识、来源会话与参与者。对话与 Import Bus 目前仍使用第 3.6 节的提交，这条路由还没有生产调用方。
 
 ## 4. CPU 端口与 Alice 实现
 
@@ -413,7 +433,7 @@ Import Bus 由 System 拥有：`ImportBusService` 只认证系统的 root 工作
 `InteractionPayload.used_attachments` 携带任务进程的 `AttachmentCompiler` 确认实际进入上下文的 bound ref 快照（由任务进程封口时写入）：submission handler 把这份快照以 `asset_refs` 形参一次性传给感知的 `receive_interaction`，不回查原始选择、asset 列表或当前 UI 状态。retry 重放同一份快照，不能替换 ref。
 
 1. **Interaction 内全序由生产者冻结。** `TurnEvent.sequence` 只在所属 interaction 内有效；payload 一旦进入 submission queue，retry、dedup 和 handler 都不得改写既有事件顺序或生成新的语义身份。
-2. **Topic append 顺序由 Patchouli 拥有。** 当前以成功 apply 的实际 append 顺序作为 topic-local 权威投影。若未来增加 `topic_position`，必须由 topic owner 在持久化提交时原子分配，调用方不能根据时间戳自行计算。
+2. **Topic append 顺序由 Patchouli 拥有。** 以成功写入的实际 append 顺序作为 topic-local 权威投影。话题库在写入时为每一轮分配从 1 开始的 `position`，与原文写在同一行（[话题库](../patchouli/memory-library.md#16-话题库每个话题一份完整的原文)），调用方不能根据时间戳自行计算。
 3. **Queue FIFO 只是执行约束。** ordering key 只串行化已经入队的 work，不代表源事件发生时间，也不表达 Agent 因果关系。话题的维护（写进展记录与命名）不进队列，也不占用话题；一轮写入时话题正被沉淀（等待生成队列接纳）或删除占着，感知让这一轮排队等它做完。一次性沉淀在生成任务里写回的折叠只往后追加一条折叠记录，不改写交互内容与交互之间的先后。队列的幂等接纳只防止重复副作用，不参与排序。
 4. **外部轮次的先后由提交方保证。** Import Bus 只保证同一外部会话内按到达顺序接纳与应用；连接器按会话顺序提交、确认后才推进，Patchouli 不按外部时间缓存、等待或重排晚到的轮次。导入与主动链路落到同一话题时，由同一个按话题的排序键保证先后。
 5. **一轮执行读取的是某一时刻的 topic snapshot。** Gateway 路由读取候选话题的快照，写入的生成材料读取派发时话题的进展记录与最近几轮；apply 的先后位置只能证明提交顺序，不能证明某个 run 在生成 LLM input 时看见过中间提交。多个 run 可以基于同一 revision 并发执行。
@@ -451,4 +471,4 @@ Import Bus 由 System 拥有：`ImportBusService` 只认证系统的 root 工作
 - 改变 CPU 端口的输出语义、执行结果终态和交互提交资格；
 - 将 local route 或内部 workflow state 暴露为公共 API。
 
-验证入口：`tests/unit/system/contracts/`、`tests/unit/workspace/process/`、`tests/unit/system/application/`、`tests/unit/gateway/test_contracts.py`、`tests/unit/patchouli/test_service.py`、`tests/unit/workspace/capability/root/`、`tests/unit/alice/run/test_service.py`、`tests/unit/alice/interface/test_cpu.py`、`tests/unit/workspace/process/test_cpu_port.py`、`tests/unit/patchouli/application/`、`tests/unit/patchouli/control/test_interaction_submission.py`、`tests/unit/core/protocol/test_seal_interaction.py`、`tests/unit/system/services/import_bus/`、`tests/integration/system/test_import_bus_submission.py`、`tests/integration/workspace/test_application_access_boundary.py`。
+验证入口：`tests/unit/system/contracts/`、`tests/unit/workspace/process/`、`tests/unit/system/application/`、`tests/unit/gateway/test_contracts.py`、`tests/unit/patchouli/test_service.py`、`tests/unit/workspace/capability/root/`、`tests/unit/alice/run/test_service.py`、`tests/unit/alice/interface/test_cpu.py`、`tests/unit/workspace/process/test_cpu_port.py`、`tests/unit/patchouli/application/`、`tests/unit/patchouli/control/test_interaction_submission.py`、`tests/unit/core/protocol/test_seal_interaction.py`、`tests/unit/system/services/import_bus/`、`tests/integration/patchouli/test_topics.py`、`tests/integration/system/test_import_bus_submission.py`、`tests/integration/workspace/test_application_access_boundary.py`。

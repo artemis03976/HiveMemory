@@ -30,7 +30,7 @@ related_contracts:
 related_docs:
   - docs/workspace/README.md
   - docs/system/import-bus.md
-last_reviewed: 2026-12-23
+last_reviewed: 2026-12-25
 ---
 
 # 公开路由与事件
@@ -75,7 +75,7 @@ Pub/Sub 是通知语义，不能用于要求调用方获得确定返回值的工
 
 一个公开调用的契约由三部分共同构成：route 字符串确定能力身份，handler 参数名和调用形式确定交接方式，公共模型确定输入输出语义。只同步其中一项仍可能让注册方与调用方在运行时分叉，因此参数重命名、模型字段变化和 route 重命名都属于契约变更。
 
-声明一条路由不等于它有处理者。Patchouli 正在重建，第 2.2 至 2.4 节的 `patchouli.public.*` 路由中，目前只有 Agent Profile 的五条有实现：`agent_profile.create`、`update`、`delete`、`list` 与 `get_agent_profile`，启用这项业务后才挂载。请求其余的路由，或在关闭时请求这五条，都按第 1.1 节以路由未注册失败（`KeyError`），不返回空结果或默认值；各表描述的是这些路由约定的输入输出（[Patchouli](../patchouli/README.md#当前实现)）。
+声明一条路由不等于它有处理者。Patchouli 正在重建，第 2.2 至 2.4 节的 `patchouli.public.*` 路由中，目前只有两项业务的路由有实现，启用对应的业务后才挂载：Agent Profile 的五条（`agent_profile.create`、`update`、`delete`、`list` 与 `get_agent_profile`），以及接收交互的一条（`topic.receive`）。请求其余的路由，或在业务关闭时请求它的路由，都按第 1.1 节以路由未注册失败（`KeyError`），不返回空结果或默认值；各表描述的是这些路由约定的输入输出（[Patchouli](../patchouli/README.md#当前实现)）。
 
 ### 2.1 Gateway
 
@@ -138,6 +138,7 @@ Patchouli 公共 handler 验证 scope 后拆分身份，内部服务、引擎与
 | `patchouli.public.topic.list_active` | `list_active_topics` | `identity_scope`、`include_empty` | `tuple[TopicSnapshot, ...]` |
 | `patchouli.public.topic.get_data` | `get_topic_data` | `identity_scope`、topic id | `TopicData | None`：只交出话题池中的话题，越域、已退役与已删除的都为 `None`；调用方是 Gateway 与 workspace 读取视图（agent 读话题句柄） |
 | `patchouli.public.topic.of_interaction` | `topic_of_interaction` | `identity_scope`、interaction id | `str | None`：收下这一轮交互的话题标识，只认目标 Workspace 中日志还在的话题（池中的，与等最后一次沉淀的退役话题），找不到时为 `None`；由话题日志回答，进程重启之后同样查得到；调用方是 root API 为外部交互路由时查上一轮所在的话题 |
+| `patchouli.public.topic.receive` | `TopicPublicApi.receive_interaction` | `identity_scope`、`requested_topic_id`（已有话题的标识，或 `NEW_TOPIC`）、`interaction: Interaction` | `InteractionReceipt`：写成之后才返回，给出实际所在的话题、位置与首次接收时间；只接受目标 Workspace 的 `system` 操作；目前没有生产调用方（[子系统契约](./subsystem-contracts.md#37-接收一轮交互)第 3.7 节） |
 | `patchouli.public.topic.prepare` | `TopicManagementService.prepare_topic` | `identity_scope`、`target_topic_id`、这一轮的 `user_message` | 真实话题标识；已有话题确认存在并刷新驻留（不存在抛 `ResourceNotFoundError`），`NEW_TOPIC` 以标题“新建话题”、摘要为 `user_message`（压成一行、截到 200 字）建立新话题，池满时先按 LRU 结算（候选都被占用抛 `TopicBusyError`）；不检索 |
 | `patchouli.public.topic.settle_and_retire` | `settle_and_retire_topic` | `identity_scope`、`topic_id` | `TopicSettleResult` |
 | `patchouli.public.topic.delete` | `delete_topic` | `identity_scope`、topic id | `TopicDeleteResult` |

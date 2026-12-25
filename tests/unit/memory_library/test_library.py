@@ -4,9 +4,14 @@ from __future__ import annotations
 
 import pytest
 
-from hivememory.config.patchouli import AgentProfileStorageConfig, MemoryLibraryConfig
+from hivememory.config.patchouli import (
+    AgentProfileStorageConfig,
+    MemoryLibraryConfig,
+    TopicStorageConfig,
+)
 from hivememory.core.models import AgentProfile
 from hivememory.memory_library.library import MemoryLibrary
+from tests.helpers.topics import make_topic
 
 
 def test_agent_profile_store_uses_the_configured_directory_and_is_added_once(tmp_path):
@@ -23,3 +28,41 @@ def test_agent_profile_store_uses_the_configured_directory_and_is_added_once(tmp
 
     store.create(AgentProfile(agent_id="reviewer"))
     assert (root / "reviewer.md").is_file()
+
+
+def _library_with_topics_at(root) -> MemoryLibrary:
+    return MemoryLibrary(MemoryLibraryConfig(topics=TopicStorageConfig(root_dir=str(root))))
+
+
+@pytest.mark.asyncio
+async def test_topic_store_is_added_once_before_opening(tmp_path):
+    """添加时不接触目录；重复添加，或开馆之后才添加，都是装配错误。"""
+    root = tmp_path / "topics"
+    library = _library_with_topics_at(root)
+
+    store = library.add_topics()
+    with pytest.raises(RuntimeError, match="话题库"):
+        library.add_topics()
+    assert not root.exists()
+
+    await library.open()
+    store.create(make_topic())
+    await library.close()
+    assert len(list(root.glob("*.jsonl"))) == 1
+
+    late = _library_with_topics_at(root)
+    await late.open()
+    with pytest.raises(RuntimeError, match="话题库"):
+        late.add_topics()
+
+
+@pytest.mark.asyncio
+async def test_library_without_topics_leaves_the_topic_directory_alone(tmp_path):
+    root = tmp_path / "topics"
+    library = _library_with_topics_at(root)
+    library.add_agent_profiles()
+
+    await library.open()
+    await library.close()
+
+    assert not root.exists()
