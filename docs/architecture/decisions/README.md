@@ -20,16 +20,33 @@ ADR 解释 HiveMemory 在几种可行的设计中选择了哪一种，为什么�
 
 ## 决策索引
 
+### 资源与使用者
+
 | 遇到的设计问题 | 有效决定 |
 |---|---|
-| 读到记忆内容后，什么条件下可以执行？ | [ADR-0001　Memory-as-a-Tool 与 MTP RUN](./0001-memory-as-a-tool-and-mtp-run-boundary.md) |
-| 哪些状态归记忆库管护？书库为什么可以空馆或分层运行？ | [ADR-0004　记忆库的管护权与书库的独立运行](./0004-memory-library-custody-criteria-and-independence-contract.md) |
 | 何时沿用记忆身份，何时建立新资产？话题为什么可以先于首轮交互存在？ | [ADR-0005　资源身份与生命周期](./0005-resource-identity-and-lifecycle.md) |
 | 谁写下、谁能读、谁管护，会改变记忆所属的 Workspace 吗？ | [ADR-0006　资源归属与 Workspace](./0006-resource-ownership-and-workspace.md) |
 | 委派任务或提交交互时，谁在操作，谁是记录中的参与者？ | [ADR-0007　Agent 与工作身份](./0007-agent-and-actor-identity.md) |
 | 获准进入后能做什么？命中缓存还要检查什么？ | [ADR-0008　使用者对资源的访问与授权](./0008-resource-access-and-authorization.md) |
 
-核对现有能力时，查 [MTP 的 RUN 处理](../../../src/hivememory/agent_runtime/mtp/verbs/run.py)和 [Patchouli 当前实现](../../patchouli/README.md#当前实现)。书库的分层独立性是设计要求，当前实现支持空书库、Agent Profile 库和话题库。
+### 执行与能力
+
+| 遇到的设计问题 | 有效决定 |
+|---|---|
+| MTP 和 MCP 如何共用一项资源操作？谁负责正式内容？ | [ADR-0009　Workspace 与执行者的资源操作](./0009-workspace-capabilities-and-resource-operations.md) |
+| 换掉 Alice 后，谁负责停止、会话写回与任务结局？ | [ADR-0010　任务进程与可替换的执行单元](./0010-task-process-and-replaceable-executors.md) |
+| 外部环境能否只用记忆？交回整轮时为什么不能重放操作？ | [ADR-0011　原生运行与外部接入](./0011-native-and-external-integration.md) |
+
+### 记忆架构
+
+| 遇到的设计问题 | 有效决定 |
+|---|---|
+| 哪些状态归记忆库管护？书库为什么可以空馆或分层运行？ | [ADR-0004　记忆库的管护权与书库的独立运行](./0004-memory-library-custody-criteria-and-independence-contract.md) |
+| 换了模型、提示词或窗口预算，哪些资料仍然可用？ | [ADR-0012　记忆资产与消费视图](./0012-memory-assets-and-consumption-views.md) |
+| 恢复会话和追溯一件事为什么会读到不同的历史？ | [ADR-0013　会话、交互与话题](./0013-sessions-interactions-and-topics.md) |
+| 能读到代码，也有 RUN 许可，为什么仍不能执行记忆？ | [ADR-0001　Memory-as-a-Tool 与 MTP RUN](./0001-memory-as-a-tool-and-mtp-run-boundary.md) |
+
+核对已接通的能力时，查 [Patchouli 当前实现](../../patchouli/README.md#当前实现)和 [MTP 的 RUN 处理](../../../src/hivememory/agent_runtime/mtp/verbs/run.py)。书库的分层独立性是设计要求，当前实现支持空书库、Agent Profile 库和话题库。
 
 ## 已失效的设计
 

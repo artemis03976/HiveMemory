@@ -5,8 +5,6 @@ owner: workspace
 scope: task-process-registration-table-orchestration-delivery-cancellation-and-close
 code_paths:
   - src/hivememory/workspace/process/
-  - src/hivememory/workspace/capability/root/interaction.py
-  - src/hivememory/workspace/capability/root/topic.py
   - src/hivememory/workspace/contracts/cpu.py
   - src/hivememory/workspace/contracts/process.py
   - src/hivememory/core/protocol/sealing.py
@@ -27,14 +25,14 @@ related_docs:
   - docs/system/application-services.md
   - docs/system/attachments.md
   - docs/system/import-bus.md
-last_reviewed: 2026-12-01
+last_reviewed: 2026-12-26
 ---
 
 # 任务进程
 
-任务进程是 workspace 运行一次任务请求的单位：请求经唯一注册入口登记为进程，此后 Gateway 分析、预检索、CPU 分配、Actor 执行与交互提交都在进程内进行，停止与关闭因此覆盖整条链路，中间产物与工作 actor 也都有明确的持有者。当前只有主动 chat 经注册入口进入；外部 harness 中已经结束的交互经 System 的 Import Bus 导入，不创建任务进程，但与任务进程共用交互记录的封口函数（第 8 节、[Import Bus](../system/import-bus.md)）。
+任务进程是 Workspace 运行一次任务请求的单位。目前由主动 chat 登记。进程协调准备、执行与收尾，执行单元只负责自己的运行。任务进程与 CPU 的分工见 [ADR-0010](../architecture/decisions/0010-task-process-and-replaceable-executors.md)。[外部回流](../system/import-bus.md)处理已经发生的记录，无须登记任务进程。
 
-这一层存在，是因为 HTTP、SSE 与未来的外部 adapter 都需要共享同一条主动 chat、取消与提交链路。若每个入口自己拼装 Gateway、Patchouli 和 Alice，就会再次出现多套预检索与提交、错误处理和取消语义。任务进程回答“这次请求应该按什么顺序跨边界运行”，而不回答“记忆如何检索”“Agent 如何生成”或“Gateway 如何分析”。
+**重建范围。** [Patchouli](../patchouli/README.md#当前实现) 尚未接入宿主的交互交付。下文涉及预检索、话题确定、写入与提交的完整流程沿用拆除前基线。当前有输出时如何保留会话并报告交付失败，见[第 8 节](#8-封口部分输出与结算)。
 
 ## 1. 唯一注册入口与三个角色
 
@@ -185,11 +183,13 @@ Actor 阶段结束时，执行器同步结束本进程仍在运行的全部线�
 
 ## 8. 封口、部分输出与结算
 
-交互记录由进程封口：Actor 有输出、进入 FINALIZE 之前，进程以 Actor 的执行结果（轮次事件、使用的模型、结局与回复正文）和实际使用的附件组装 `InteractionPayload`（core 的共用封口函数 `seal_interaction`，`core/protocol/sealing.py`）。封口只组装、不解析事件：交互内容只以轮次事件表达，序号 0 的用户消息事件由 CPU 写出（chat 入口因此拒绝空消息），入口消息与 Gateway 决定不进入交互记录，一轮事件集的不变量在载荷构造时校验；CPU 结果与交互记录都不携带物化任务；提交原样交出载荷，不派发写入，提交失败不影响已接纳写入。Import Bus 以同一个函数封口导入的轮次，经同一个 root 方法提交，两条链路交给 Patchouli 的载荷同形，Patchouli 不需要读懂执行者的运行结果。字段来源见[子系统公共契约](../contracts/subsystem-contracts.md)。
+交互记录由进程封口。进程根据执行单元交回的轮次事件、模型、结局、正文与实际使用的附件，用 `seal_interaction` 组装 `InteractionPayload`。事件集以序号 0 的用户消息开头，入口消息与 Gateway 决定不另行写入。
 
-CPU 的三种结局只要有回复文本或执行事件就封口并进入 FINALIZE；初始 `user_message` 是输入，不算输出。只有正文而无助手事件时，封口处补齐规范 `assistant_message`。
+无论执行完成、取消还是失败，只要有输出且进程未决定丢弃本轮，就进入封口判断。初始 `user_message` 不算输出。只有正文而没有助手事件时，封口处补齐 `assistant_message`。
 
-进入 FINALIZE 后，进程持有的提交任务依次：
+**当前实现。** [进程执行器](../../src/hivememory/workspace/process/runner.py)确认能进入 FINALIZE 后，把原文与执行结局写入会话，`topic_id` 留空。此时交互没有接收方，进程发出 `Finalizing`，随即以 `ActiveInteractionFinalizationError` 报告 `admission_unavailable`。因此会话可以保留一次已完成的执行，而任务以交付失败结束。
+
+**拆除前的交付流程。** 旧实现进入 FINALIZE 后，由进程持有的提交任务完成以下步骤。
 
 1. 等待进行中的话题确定结束（第一次写入启动的建立可能仍在进行）；
 2. 经 root API 提交交互并等待应用：交互标识取 `process_id`，来源为 `active_chat`，参与者为执行者，不设等待时限；有派发话题时提交到它，否则携带 Gateway 的新话题决定，话题在应用时建立。查重、提交与等待应用都在这一次调用之内，接纳、等待与结局的归类只在 Patchouli 做一次（[能力层](./capability.md#3-root-api)）；
@@ -277,17 +277,15 @@ chat 路由订阅流式交付，不轮询断连，也不为每个事件创建 ta
 ## 16. 代码与测试入口
 
 - [`workspace/process/`](../../src/hivememory/workspace/process/)：注册入口 `service.py`、进程表 `table.py`、进程状态容器 `task_process.py`、执行器 `runner.py`、CPU 分配 `allocation.py`、命令终态 `command_terminal.py`、输出通道与阶段产出 `outputs.py`、事件投影 `events.py`、工作集 `working_set.py`；
-- 封口：与 Import Bus 共用的 [`core/protocol/sealing.py`](../../src/hivememory/core/protocol/sealing.py)；
+- [交互封口](../../src/hivememory/core/protocol/sealing.py)与[会话写回](../../src/hivememory/workspace/process/runner.py)。
 - 公共契约：[`workspace/contracts/cpu.py`](../../src/hivememory/workspace/contracts/cpu.py)、[`workspace/contracts/process.py`](../../src/hivememory/workspace/contracts/process.py)；HTTP 入口：[`server/routers/chat.py`](../../src/hivememory/server/routers/chat.py)；
 - 测试：
-  - `tests/unit/workspace/process/test_gateway_chat_flow.py`（系统阶段以 root scope 执行、提交的参与者是执行者；预检索按 Gateway 的计划经读取视图交付，执行者没有 `memory.search` 或请求关闭检索时不检索；已有话题在 CPU 分配前确定，新话题且没有写入时由提交建立，CPU 返回时写入仍在建立话题则提交先等它结束、提交到同一话题；提交没有成功时会话仍有这一轮、话题为空；检索命中随预检索以执行者的 scope 记录；PREPARE 中停止拒绝预检索；Actor 中停止在等 CPU 与阻塞于通道写入时的响应，以及 Gateway 之前的模型预取；请求指定的话题交给 Gateway，被拒时以错误码失败、不提交）；
+  - [Gateway 短路和执行中停止](../../tests/unit/workspace/process/test_gateway_chat_flow.py)。
   - `tests/unit/workspace/process/test_chat_run_control_contract.py`（注册的两次认证与失败时不登记、取消的 root 授权、输出通道的容量与离开语义、订阅者暂停时进程仍推进、五种结局的唯一退出路径、交付方离开不等待关闭）；
   - `tests/unit/workspace/process/test_cpu_allocation.py`（Profile 解析、可用 agent 列表与附件租借以 root scope 执行，列表只含已启用且有准入的 agent、准入失效或 Profile 解析失败时先于预检索与话题失败、租借释放与关闭顺序）；
-  - `tests/unit/workspace/process/test_cpu_port.py`（经 CPU 端口执行：测试 CPU 跑通任务进程、自报结局与执行异常）；
+  - [更换执行单元、交回结局和传播异常](../../tests/unit/workspace/process/test_cpu_port.py)。
   - `tests/unit/workspace/process/test_command_terminal.py`、`test_process_events.py`（`chat.run.*` 投影与 best-effort 边界，交付方离开与硬取消的事件形态）；
   - `tests/unit/core/protocol/test_seal_interaction.py`（共用封口函数）；
   - `tests/unit/server/routers/test_chat.py`（注册后运行、断连关闭交付、流从未开始时的关闭）；
-  - `tests/integration/workspace/test_session_completion.py`（部分输出、停止晚于终态、交付方离开、检查点接受与系统关闭的停止、等待与硬取消）；
-  - `tests/integration/workspace/test_process_intents.py`（已接纳写入跨进程终态保留、主线程与子线程共用一个话题并各记线程标识、检索读取 RUN 与 CALL 不确定话题、被拒的写入不确定话题、确定话题失败交回这次写入并由下一次重试、确定话题期间停止时不登记、提交的授权失败不撤回已派发的意图、进程关闭拒绝等待中的更新）、`test_inflight_dispatch.py`（ACK 接纳时点、明确拒绝、未知结果与派发期间取消）；
-  - `tests/integration/workspace/test_process_threads.py`（并发取得派发话题只以 system 确定一次、一个等待者取消不影响确定、CPU 结束或用户停止时线程先于终态结束，之后的提交仍以 system 执行）；
-  - `tests/e2e/system/test_chat_operation_whitelist.py`（只有 `memory.search` 的 Agent 经 HTTP 完成 chat：Profile 与附件由系统加载，检索按执行者的可见性，交互的发起者是执行者）。
+  - [部分输出、保留会话和交付失败](../../tests/integration/workspace/test_session_completion.py)。
+  - [执行线程的派生、存活与结束](../../tests/integration/workspace/test_process_threads.py)。

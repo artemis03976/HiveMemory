@@ -14,12 +14,12 @@ related_docs:
   - docs/workspace/task-process.md
   - docs/alice/agent-runtime.md
   - docs/gateway/analysis.md
-last_reviewed: 2026-11-06
+last_reviewed: 2026-12-26
 ---
 
 # 会话资源
 
-ConversationSession 是 workspace 的进程内资源，属于 Workspace、不属于 Agent。实际使用的对话上下文由会话提供并原样积累；Topic 继续作为记忆生成的材料组织方，与会话只有路由关联。
+`ConversationSession` 是 Workspace 管理的进程内资源。恢复会话要接续前台对话，复盘一件事则可能需要跨会话读话题。两者分别保存自己的顺序，见 [ADR-0013](../architecture/decisions/0013-sessions-interactions-and-topics.md)。
 
 ## 1. 所有权
 
@@ -27,7 +27,7 @@ ConversationSession 是 workspace 的进程内资源，属于 Workspace、不属
 
 ## 2. 会话轮次与历史所有权
 
-会话保存有序 `ConversationTurn`：进程关联 `interaction_id`、Agent 标签、唯一正文 `payload: InteractionPayload`、交互实际所在的话题 `topic_id` 与写入时间。`topic_id` 可以为空：交互提交被拒或应用没有成功时，这一轮仍写入会话，但不属于任何话题；会话 HTTP 响应的同名字段随之可空。下一轮 Gateway 话题路由失败时据此续接上一轮的话题，所以它取应用后实际所在的话题，而不是本轮开始时预期的话题。读取和追加都复制嵌套载荷，调用方不能改写历史。
+会话按顺序保存 `ConversationTurn`。每轮记录 `interaction_id`、Agent 标签、正文载荷 `payload: InteractionPayload`、`topic_id` 与写入时间。只有确认交互实际所在的话题后才能记录 `topic_id`。空值表示会话没有这项确认，不能根据本轮预期的派发目标补填。HTTP 响应允许该字段为空。读取和追加都复制嵌套载荷，调用方不能改写历史。
 
 载荷的交互内容只以事件集 `turn_events` 表达（以序号 0 的用户消息开头，工具调用连同结局记在同一个事件上，模型见[数据模型](../architecture/data-model.md)），另带本轮结局、实际使用的模型与附件。用户消息与回复正文（全部助手正文按序号以空行拼接）由载荷的只读属性从事件读出，不另存一份：会话标题、Gateway 的会话上文与会话 HTTP 的 `user_message`、`assistant_final_text` 都取自这两个属性。回复正文与流式 `done` 中 CPU 组装的最终回复可能只差分段间的空行。
 
@@ -43,7 +43,9 @@ ConversationSession 是 workspace 的进程内资源，属于 Workspace、不属
 
 ## 4. 写入会话的时机
 
-有输出的 completed/cancelled/failed 交互在 Actor 阶段结束、全部线程结束后封口并进入 FINALIZE；提交任务经 root API 提交交互、等待应用之后，才同步追加会话，话题取交互实际所在的话题。FINALIZE 期间会话里还没有这一轮，进程仍持有会话认领，同一会话的下一轮不会在此期间开始。会话原文与记忆提交相互独立：提交被拒或应用没有成功时照样追加，话题为空，进程随后按失败收口；已接纳写入也不回滚。无输出、进程异常与 FINALIZE 前交付方离开不追加。取消收口与提交任务的所有权见[任务进程](./task-process.md#8-封口部分输出与结算)。
+执行单元交回输出后，进程先按停止原因判断是否保留本轮，再尝试进入 FINALIZE。进入后才把封口的原文和执行结局写入会话。用户停止可以保留部分输出。没有输出，或收尾前交付方离开、系统关闭时，不追加本轮。
+
+重建分支尚未接通交互交付。写入会话时 `topic_id` 为空，随后进程报告 `patchouli.interaction.finalization_failed`。这个错误不会把会话中已经保存的执行结局改成失败。见[任务进程](./task-process.md#8-封口部分输出与结算)。
 
 ## 5. 压缩检查点
 
@@ -61,4 +63,4 @@ ConversationSession 是 workspace 的进程内资源，属于 Workspace、不属
 ## 7. 代码与测试入口
 
 - [`workspace/sessions/service.py`](../../src/hivememory/workspace/sessions/service.py)、[`RootSessionService`](../../src/hivememory/workspace/capability/root/session.py)、容量配置 [`config/workspace.py`](../../src/hivememory/config/workspace.py)；
-- 测试：[`tests/unit/workspace/test_sessions.py`](../../tests/unit/workspace/test_sessions.py)、[`test_conversation_sessions.py`](../../tests/integration/workspace/test_conversation_sessions.py)（含提交后的轮次带交互实际所在的话题）、[`test_session_completion.py`](../../tests/integration/workspace/test_session_completion.py)、[`test_session_context.py`](../../tests/integration/workspace/test_session_context.py)、[`test_chat_session.py`](../../tests/e2e/system/test_chat_session.py)。
+- [原文与检查点](../../tests/unit/workspace/test_sessions.py)、[会话轮次](../../tests/integration/workspace/test_conversation_sessions.py)、[交付失败时保留执行结局](../../tests/integration/workspace/test_session_completion.py)、[历史上下文](../../tests/integration/workspace/test_session_context.py)与 [HTTP 访问](../../tests/integration/workspace/test_session_http.py)。

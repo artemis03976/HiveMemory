@@ -6,14 +6,7 @@ scope: memory-and-knowledge-subsystem
 code_paths:
   - src/hivememory/patchouli/
   - src/hivememory/memory_library/
-  - src/hivememory/engines/perception/
-  - src/hivememory/engines/generation/
-  - src/hivememory/engines/retrieval/
-  - src/hivememory/engines/lifecycle/
-  - src/hivememory/engines/artifacts/
   - src/hivememory/engines/memory_compiler/
-  - src/hivememory/infrastructure/embedding/
-  - src/hivememory/infrastructure/rerank/
   - src/hivememory/infrastructure/inference_worker.py
   - src/hivememory/infrastructure/model_service.py
 related_contracts:
@@ -23,16 +16,16 @@ related_contracts:
   - docs/architecture/boundaries.md
 related_docs:
   - docs/workspace/README.md
-last_reviewed: 2026-12-25
+last_reviewed: 2026-12-26
 ---
 
 # Patchouli
 
 Patchouli 是 HiveMemory 的记忆与知识子系统。若说 Gateway 决定一条输入应当如何进入系统，Alice 决定一次 Agent run 如何执行，那么 Patchouli 回答的就是另一组更缓慢、也更需要保持连续性的问题：哪些交互应形成长期资产，一条记忆如何被检索和使用，它在被修订、强化、衰减与归档时由谁维护真相。
 
-Patchouli 在公共边界接收授权点组装的 `IdentityScope`，随即拆为资源归属 `belong_to: WorkspaceIdentity` 与发起者 `from_actor: ActorIdentity`。交互提交（`INTERACTION_SUBMIT`，任务进程与 Import Bus 都经 root API 调用）由系统以 root 授权调用，scope 的 actor 是 `system`，因此只取 scope 的归属；发起者取自显式的参与者参数，是交互中的 Agent（[身份与授权](../workspace/identity-and-authorization.md#4-操作授权)）。内部领域服务、存储和后台任务分别携带需要的身份字段，不继续传递或重组 scope；Topic、Memory、Artifact 的 Workspace 归属最终由各自的 Store 校验，Memory 读取再检查资源自身的 actor policy。来源与贡献者只表达 provenance，不参与授权。
+Patchouli 在公开入口核对本次调用的 `IdentityScope`。例如，[接收交互](../../src/hivememory/patchouli/application/topics.py)要求操作者是目标 Workspace 所有者名下的 `system`，核对后只把归属和业务参数传给使魔。交互中的参与者记录当时谁在场，不参与本次授权。见[身份与授权](../workspace/identity-and-authorization.md#4-操作授权)。
 
-Patchouli 不拥有 `WorkspaceAssetStore`；它只在成功 Interaction 后接收 `TopicAssetBinding` 这类真实使用事实，并在需要时把不透明的 asset ref 作为领域输入继续交接。Workspace 身份、资源复合键和 AssetStore 生命周期见[Workspace](../workspace/README.md)，Store 的归属接口见 [WorkspaceAsset](../workspace/assets.md#3-身份与归属)，本文只描述 Patchouli 自己的领域责任。
+附件工作集由 [Workspace](../workspace/assets.md#3-身份与归属) 管护。交互保留实际使用的附件资料，书库无需接管执行者的工作集。
 
 项目借用“帕秋莉大图书馆”的形象，不是为了把所有记忆逻辑集中进一个万能馆长，而是为了强调知识所有权必须稳定。检索使魔可以找书，感知层可以整理尚未成册的交互，生成链可以提出新书或修订稿，生命周期能力可以决定何时让记忆休眠；但所有会改变长期记忆事实的路径，最终都必须回到 Patchouli 自己的存储、任务和版本边界内完成。
 
@@ -45,7 +38,7 @@ Patchouli 不拥有 `WorkspaceAssetStore`；它只在成功 Interaction 后接�
 
 两项业务各自独立，默认都关闭。都不启用时 Patchouli 只是一个外壳：可以启动、查看健康状态、停止，书库里没有任何库。
 
-**对话与外部 harness 的导入还没有接到“接收交互”上。** 它们仍然请求旧的提交与确定话题路由，那些路由没有提供方，所以完整宿主里的对话目前走不通，启用话题业务也不会改变这一点。检索与写入记忆、判断一轮属于哪个话题，也都还没有实现。
+**宿主尚未将对话和外部导入接到交互接收入口。** chat 有输出且进入收尾时，进程保存会话原文和执行结局，`topic_id` 为空，随后报告交互交付失败。Import Bus 尚未提供整轮交付。单独启用话题业务不会恢复上述链路，也不会自动判断话题、检索或写入正式记忆。参见[会话与话题的分工](../architecture/decisions/0013-sessions-interactions-and-topics.md)和[外部接入](../architecture/decisions/0011-native-and-external-integration.md)。
 
 本节之后的内容，以及本目录的其他文档，描述的是拆除之前的实现。它们保留下来供重建时核对行为与取舍，其中的代码入口与配置项大多已经不存在，不能当作当前实现。例外是下面三节，它们描述当前实现：[图纸怎样保存](./memory-library.md#15-agent-profile人偶图纸)、[图纸怎样解析](./retrieval.md#24-agent-profile-解析)与[话题怎样保存](./memory-library.md#16-话题库每个话题一份完整的原文)。
 

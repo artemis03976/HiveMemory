@@ -11,11 +11,7 @@ code_paths:
   - src/hivememory/config/import_bus.py
   - src/hivememory/core/protocol/sealing.py
   - src/hivememory/workspace/authorization.py
-  - src/hivememory/workspace/capability/root/interaction.py
-  - src/hivememory/workspace/capability/root/topic.py
-  - src/hivememory/workspace/capability/root/passive_routing.py
   - src/hivememory/patchouli/contracts/public_routes.py
-  - src/hivememory/patchouli/control/interaction_submission.py
   - integrations/hivememory/
   - integrations/.claude-plugin/marketplace.json
   - configs/workspace_actors.yaml
@@ -45,14 +41,14 @@ related_plans:
   - docs/archive/plans/codex-plugin-integration.md
   - docs/archive/plans/pi-plugin-integration.md
   - docs/archive/plans/claude-code-wake-turns.md
-last_reviewed: 2026-12-14
+last_reviewed: 2026-12-26
 ---
 
 # Import Bus
 
-Import Bus 是外部 harness 对话回流 HiveMemory 的入口。harness 中的一轮交互结束后，连接器把这一轮的完整记录（用户消息、助手正文、思考、工具调用与结果）一次交给 Import Bus；Import Bus 用与任务进程相同的封口函数组装交互记录，经 root API 的提交交互一次完成查重、Gateway 话题路由、提交与等待应用，并在感知应用完成后才确认。第一个接入的 harness 是 Claude Code，连接器以插件形式位于 `integrations/hivememory/`（第 8 节）；第二个是 DeepSeek Harness（dsh），插件也在这个目录中（第 9 节）；Codex 与 Claude Code 合用这个插件目录（第 10 节），pi 的扩展同样在其中（第 11 节）。
+Import Bus 处理外部 harness 已经结束的一轮。连接器交来用户消息、助手正文、思考、工具调用与结果。回流时保留当时交来的记录，不再运行工具或生成回答。它与外部 Agent 主动发起的 MCP 操作可以独立发生，见 [ADR-0011](../architecture/decisions/0011-native-and-external-integration.md)。
 
-外部 harness 经 MCP 写入与更新记忆时，写入发生在一轮进行之中，需要这一轮最终所在的话题；agent 读当前话题 `topic:current` 时同样需要它。Import Bus 为此在写入或读当前话题时为这一轮确定话题并登记，这一轮结束回流时沿用已确定的话题（第 4.7 节）。
+**重建范围。** 当前保留了[外部轮次模型与事件转换](../../src/hivememory/system/services/import_bus/models.py)等组件。导入端点尚未挂载，也未接通 [Patchouli 的接收入口](../patchouli/README.md#当前实现)。下文涉及整轮交付、与 MCP 共用话题、路由及等待应用的流程均为拆除前基线。
 
 Import Bus 只向记忆网络输入：它不检索记忆，也不向调用方返回记忆上下文，不运行 Alice、MTP、命令或回复生成，不经任务进程的注册入口，导入的轮次也不写入 ConversationSession（plugin 模式下会话归外部 harness 所有）。为话题路由读取候选话题属于 Gateway 的分析，不算读取记忆。Gateway 的调用模式仍名为 `PASSIVE_MEMORY`。
 
@@ -596,20 +592,17 @@ pi 的会话记录是一棵树：条目以 `id` 与 `parentId` 相连，`/tree` 
 
 - 入口：[`server/routers/import_bus.py`](../../src/hivememory/server/routers/import_bus.py)、[`server/models/import_bus.py`](../../src/hivememory/server/models/import_bus.py)、错误映射 [`server/error_handlers.py`](../../src/hivememory/server/error_handlers.py)、声明解析与请求的工作 actor [`server/deps.py`](../../src/hivememory/server/deps.py)；
 - 服务与编排：[`system/application/import_bus_service.py`](../../src/hivememory/system/application/import_bus_service.py)、[`system/services/import_bus/`](../../src/hivememory/system/services/import_bus/)（`ingestor.py`、`models.py`、`errors.py`、`events.py`）；装配见 [`system/assembler.py`](../../src/hivememory/system/assembler.py)，停止顺序见 [`system/system.py`](../../src/hivememory/system/system.py)；
-- 授权：[`workspace/authorization.py`](../../src/hivememory/workspace/authorization.py) 的 `authorize_root`；root API 的提交交互：[`workspace/capability/root/interaction.py`](../../src/hivememory/workspace/capability/root/interaction.py)，为一轮确定话题：[`workspace/capability/root/topic.py`](../../src/hivememory/workspace/capability/root/topic.py)，两者共用的被动路由：[`workspace/capability/root/passive_routing.py`](../../src/hivememory/workspace/capability/root/passive_routing.py)；
+- [系统身份认证](../../src/hivememory/system/application/import_bus_service.py)与[外部轮次模型](../../src/hivememory/system/services/import_bus/models.py)。
 - 封口：[`core/protocol/sealing.py`](../../src/hivememory/core/protocol/sealing.py)；
-- Patchouli 公开路由与提交队列：[`patchouli/contracts/public_routes.py`](../../src/hivememory/patchouli/contracts/public_routes.py)、[`patchouli/contracts/interaction_submission.py`](../../src/hivememory/patchouli/contracts/interaction_submission.py)、[`patchouli/application/interaction_submission_service.py`](../../src/hivememory/patchouli/application/interaction_submission_service.py)、[`patchouli/control/interaction_submission.py`](../../src/hivememory/patchouli/control/interaction_submission.py)；
+- [独立的交互接收入口](../../src/hivememory/patchouli/application/topics.py)及其[接收测试](../../tests/integration/patchouli/test_topics.py)。
 - 配置：[`config/import_bus.py`](../../src/hivememory/config/import_bus.py)；访问登记：[`configs/workspace_actors.yaml`](../../configs/workspace_actors.yaml)；
 - 连接器（Claude Code 与 Codex）：[`integrations/hivememory/`](../../integrations/hivememory/)、[`integrations/.claude-plugin/marketplace.json`](../../integrations/.claude-plugin/marketplace.json)；dsh 插件与 pi 扩展：[`integrations/hivememory/package.json`](../../integrations/hivememory/package.json)、[`integrations/hivememory/node/`](../../integrations/hivememory/node/)（`dsh/`、`pi/` 与共用的 `core/`）。
 
 测试：
 
-- 编排（跳过、路由输入与续接、结局到导入结果的映射与重发、导入结果带回这一轮所在的话题、失败分类、串行、事件脱敏、关闭，为一轮确定话题、回流沿用与登记的保留、以已确定的话题续接与迟到的写入）：`tests/unit/system/services/import_bus/test_ingestor.py`；输入模型、动词与交互标识：`tests/unit/system/services/import_bus/test_models.py`；
-- HTTP 入口（principal 与凭据、声明、准入、响应带回话题、413 在解析前判定、503/500 映射）：`tests/unit/server/routers/test_import_bus.py`、`tests/unit/server/test_error_handlers.py`；
-- root 授权与调用位置、系统自身的 principal 的使用位置：`tests/unit/workspace/test_access.py`、`tests/unit/architecture/test_access_boundaries.py`；提交交互（查重先于路由、仍在应用的只等待、失败后重新路由、续接上一轮的话题、路由失败不提交）：`tests/unit/workspace/capability/root/test_interaction.py`；为一轮确定话题（已应用返回实际所在的话题、应用中不返回话题）：`tests/unit/workspace/capability/root/test_topic.py`；root 方法只接受 `system`、目标不是驻留 Workspace 时先于路由拒绝：`tests/integration/workspace/test_root_api_authorization.py`；
-- 封口：`tests/unit/core/protocol/test_seal_interaction.py`；提交队列的状态、等待与失败后重交：`tests/unit/patchouli/control/test_interaction_submission.py`；提交并等待应用的结局、进度与等待：`tests/unit/patchouli/application/test_submission_services.py`；
-- 装配与关闭：`tests/unit/system/application/test_api_services.py`、`tests/unit/system/test_hivememory_system.py`、`tests/unit/system/test_lifecycle.py`；配置：`tests/unit/system/test_config_agent_runtime.py`；
-- 真实队列与感知的协作、交互的发起者是参与者、系统自身的 principal 未登记与目标不是参与者驻留的 Workspace 时的拒绝：`tests/integration/system/test_import_bus_submission.py`；经 MCP 写入后回流落在写入派发的话题：`tests/integration/system/test_mcp_memory_access.py`；离线 E2E：`tests/e2e/system/test_import_turns.py`；
+- [外部轮次和事件转换](../../tests/unit/system/services/import_bus/test_models.py)与[关闭时的串行控制](../../tests/unit/system/services/import_bus/test_ingestor.py)。
+- [输入验证、参与者与系统身份](../../tests/unit/server/routers/test_import_bus.py)。这些测试覆盖保留下来的组件，不能证明整轮已经交付。
+- [身份与调用边界](../../tests/unit/architecture/test_access_boundaries.py)和[交互封口](../../tests/unit/core/protocol/test_seal_interaction.py)。
 - 用户消息中宿主附加的块（表中从行首开始的完整块去掉，代码块、粘贴的内容、行内提及与表外的标签保留）：`tests/unit/connectors/test_user_message.py`；
 - 连接器（含唤醒开启的一轮与它的用户消息、由人发出的消息去掉宿主附加的块、子 Agent 交回的事件、上一轮提交之后的续作单独提交、回声标记、`PreToolUse` 的轮次信息与之后的导入一致、读取只在读 `topic:current` 时补上轮次信息、插件声明与 hooks matcher 和常量一致、principal、缺省 Agent、凭据变量与 hook 的解释器变量和插件服务一致、按 harness 取凭据、会话记录写明的结局、确认带回的话题记为最近所在的话题与旧状态文件的读回、压缩之后的 `SessionStart` 只注入指针、不发网络请求，其他来源与没有话题时不输出，会话标识与文件名不同时登记时记下，同一会话的几份会话记录按开始时间依次提交、较早一份没提交完时不提交较晚的、被阻塞的不挡住较晚的）：`tests/unit/connectors/test_claude_code_reader.py`、`tests/unit/connectors/test_claude_code_hooks.py`、`tests/unit/connectors/test_sync.py`；Codex（轮次切分、用户消息的拼接与去掉宿主附加的块、事件映射、回声标记与结局、根轮的取得、`PreToolUse` 的输出与子 Agent 归属（含根线程换文件续写之后）、读取只在读 `topic:current` 时补上轮次信息、扩展长度前缀、清单与插件服务的登记一致、hook 经启动脚本选择解释器、唤醒当前会话记录时先提交同一线程更早的会话记录、补发全部会话时一个线程停下不挡住其他线程、登记时记下没有处理的会话结构）：`tests/unit/connectors/test_codex_reader.py`、`tests/unit/connectors/test_codex_hooks.py`；
 - dsh 插件（轮次投影、回声标记与结局、写入与读当前话题时的轮次信息与之后的导入一致、水位与补发）：`integrations/hivememory/node/test/dsh-*.test.js`；事件种类是导入接受的，principal、缺省 Agent 与凭据变量和插件服务登记的一致，包清单的入口与 bundle 配置存在、补丁指向的使用手册 skill 目录存在：`tests/unit/connectors/test_deepseek_harness_plugin.py`；

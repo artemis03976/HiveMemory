@@ -12,7 +12,7 @@ code_paths:
   - src/hivememory/workspace/process/
   - src/hivememory/system/application/import_bus_service.py
   - src/hivememory/system/services/import_bus/
-  - src/hivememory/patchouli/services/perception.py
+  - src/hivememory/patchouli/services/topics.py
   - src/hivememory/workspace/resolution/memory.py
   - src/hivememory/gateway/system.py
   - src/hivememory/patchouli/system.py
@@ -34,7 +34,7 @@ last_reviewed: 2026-12-26
 
 # HiveMemory 当前系统架构
 
-本文描述当前开发分支中已经生效的后端总体结构，同时解释这些边界为什么会形成。历史架构名称、重构过程和未落地设想不构成当前实现依据，但它们揭示出的核心矛盾——前台响应与后台整理、长期知识与临时执行、统一入口与领域自治——仍然是理解现有设计的钥匙。
+本文说明后端各方的职责与交接关系。**Patchouli 正在重建。** 预检索、话题确定、交互提交、记忆加工和外部导入的完整流程沿用拆除前的基线。已接通的部分见 [Patchouli 当前实现](../patchouli/README.md#当前实现)。
 
 ## 1. 架构要解决的三组矛盾
 
@@ -48,18 +48,18 @@ HiveMemory 因而保留了原项目“双系统”的核心思想：热路径负
 
 记忆需要跨会话保持身份、来源和版本，Agent 执行则围绕一次 run、一个 frame 和一组临时工具结果展开。早期实现曾把两类状态放进同一运行时，结果是 Patchouli 既要管理知识，又要管理 Agent loop；任何一侧变化都可能穿透另一侧。
 
-当前架构将 Patchouli 与 Alice 分开：Patchouli 是长期记忆与知识平面，Alice 是临时执行与控制平面。二者之间由 workspace 的任务进程居中交接：Patchouli 经预检索交出未编译的检索原子，进程编译并组装与执行者无关的输入清单（`CPUInputManifest`），经 workspace 定义的 CPU 端口交给执行者（当前为 Alice），执行者交回 CPU 中立的执行结果（`CPUExecutionResult`），进程封口后经 root API 交回 Patchouli。这些交接模型不是共享内部状态的借口。
+Patchouli 管护[跨执行周期复用的资料](./decisions/0012-memory-assets-and-consumption-views.md)。Workspace 的[任务进程](./decisions/0010-task-process-and-replaceable-executors.md)经 CPU 端口把输入清单交给执行单元，当前由 Alice 执行。执行单元交回事件、输出和执行结局。进程据此决定是否封口并保存会话，交互是否已被书库收下则要由 Patchouli 确认。两份记录的用途见[会话、交互与话题](./decisions/0013-sessions-interactions-and-topics.md)。
 
 ### 1.3 统一入口与领域自治
 
 主动对话、外部交互导入和系统指令都需要理解“这条输入要去哪里”，但入口判断本身不应取得记忆或执行的所有权。Gateway 因此独立为系统级守门人：它形成决策，却不执行检索、不生成回答，也不写入记忆。
 
-应用层用例再把 Gateway 的入口决策、Patchouli 的记忆事务和 Alice 的执行能力编排为完整用例（chat 任务进程的进程表与编排位于 `workspace.process`，Import Bus 位于 System）。这样既保持统一入口，又避免 Gateway 演变成新的 God Object。
+原生对话由 Workspace 驱动，外部环境可以自行执行并通过 MCP 使用记忆。两种入口共用 [Workspace 的资源操作](./decisions/0009-workspace-capabilities-and-resource-operations.md)。外部交互回流只交付已经发生的事实，不能据此重新执行工具。取舍见[原生运行与外部接入](./decisions/0011-native-and-external-integration.md)。
 
 ## 2. 当前基线
 
 - 最新已发布 Git 标签：`v0.8.2`（2026-12-06）；
-- 当前内容基线：与 `v0.8.2` 相同，下一个版本的目标尚未确定；
+- 重建分支已拆除旧 Patchouli，运行时版本号不能说明哪些能力已恢复。
 - 当前代码、构建与运行时版本：`0.8.2`，唯一声明位于 `src/hivememory/_version.py`；
 - v0.7.0 在 v0.6.x 的独立 Gateway、Gateway workflow、Passive Ingress 与 Local Work Queue Runtime 之上，完成了 workspace 体系：任务请求的唯一注册入口与任务进程、两阶段认证与授权、能力层、执行线程、会话资源与写入意图登记；全局命令只解析、不执行；
 - v0.7.1 以 plugin 模式接入第一个外部 harness Claude Code：对话经 Import Bus 回流（第 6 节），记忆经 MCP 入口检索与读取（第 6.1 节）；`TurnEvent` 成为唯一的交互原子事件，推理模型默认空闲卸载、按需加载；
