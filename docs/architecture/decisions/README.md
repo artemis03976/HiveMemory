@@ -23,9 +23,9 @@ ADR 解释 HiveMemory 在几种可行的设计中选择了哪一种，为什么�
 | 遇到的设计问题 | 有效决定 |
 |---|---|
 | 读到记忆内容后，什么条件下可以执行？ | [ADR-0001　Memory-as-a-Tool 与 MTP RUN](./0001-memory-as-a-tool-and-mtp-run-boundary.md) |
-| 什么交给记忆库管护，断开连接后双方各自保证什么？ | [ADR-0004　管护权与独立工作](./0004-memory-library-custody-criteria-and-independence-contract.md) |
+| 哪些状态归记忆库管护？书库为什么可以空馆或分层运行？ | [ADR-0004　记忆库的管护权与书库的独立运行](./0004-memory-library-custody-criteria-and-independence-contract.md) |
 
-两篇分别讨论了可执行记忆和完整书库。核对现有能力时，查 [MTP 的 RUN 处理](../../../src/hivememory/agent_runtime/mtp/verbs/run.py)和 [Patchouli 当前实现](../../patchouli/README.md#当前实现)。
+核对现有能力时，查 [MTP 的 RUN 处理](../../../src/hivememory/agent_runtime/mtp/verbs/run.py)和 [Patchouli 当前实现](../../patchouli/README.md#当前实现)。书库的分层独立性是设计要求，当前实现支持空书库、Agent Profile 库和话题库。
 
 ## 已失效的设计
 
