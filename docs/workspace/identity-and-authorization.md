@@ -22,12 +22,14 @@ related_docs:
   - docs/system/import-bus.md
   - docs/architecture/data-model.md
   - docs/governance/security/identity-and-execution-safety.md
-last_reviewed: 2026-12-25
+last_reviewed: 2026-12-26
 ---
 
 # 身份与授权
 
 本文说明 workspace 的身份坐标、四阶段访问模型中的授权部分、各层持有的身份数据，以及资源归属如何在操作、记录与后台任务之间交接。第 1、2 阶段（认证）的登记、工作 actor 与认证网关见[认证与访问登记](./authentication.md)；授权在哪些调用面上发生见[能力层](./capability.md)。
+
+相关决定分别解释[资源归属](../architecture/decisions/0006-resource-ownership-and-workspace.md)、[Agent 与工作身份](../architecture/decisions/0007-agent-and-actor-identity.md)和[操作授权与资源可见性](../architecture/decisions/0008-resource-access-and-authorization.md)。
 
 ## 1. 身份坐标
 
@@ -70,7 +72,7 @@ Workspace 的访问控制分四个阶段。前两个阶段在 actor 进入 Works
 
 - **接入登记与准入登记分属两个配置所有者**：哪个调用来源可以经哪些 adapter 接入是 System 的配置；哪个 actor 可以进入哪个 Workspace、能执行哪些 operation 是 Workspace 的配置（[认证与访问登记](./authentication.md#2-两类访问登记)）。所有者不同，但调用方只面对一个认证入口。
 - **驻留 Workspace 与操作目标是两件事**：actor 进入 Workspace 时确定的是它驻留在哪里；每次操作时确定的是这次操作作用于哪个 Workspace。例如 coder 在 WA 中运行，想去 WB 查找资源：这次操作的发起者是 coder，目标是 WB，与 coder 驻留在 WA 无关。因此第 2 阶段的产出（工作 actor）与第 3 阶段的产出（`IdentityScope`）由一个 actor 和一个 Workspace 组成，含义却不同，不能互相代替。W0 的简化：第 3 阶段只接受目标等于驻留 Workspace，跨 Workspace 的授权模型尚不存在。
-- **执行者与参与者是两件事**：每个操作以真正执行它的身份授权（第 4 节）。交互提交、确定话题、Profile 与附件由系统执行，交互中的 Agent 只是参与者，作为数据显式交给资源 owner，记为交互的发起者（`from_actor`）。如果让参与者兼任执行者，系统级操作就只能以 Agent 的身份授权：用户为一轮对话选择的 Profile 与附件会受 Agent 的可见性约束，Agent 也会获得提交交互的能力。
+- **区分操作者与交互参与者。** 例如，系统提交交互时以 `system` 授权。交互本身记录实际参与的用户和 Agent。即使参与者在这个 Workspace 的操作白名单为空，系统仍可提交这轮记录。
 - 资源状态、输入有效性、版本冲突等仍是正常领域处理，不是第五层授权。
 
 ## 3. 身份数据的形态与流向
@@ -138,7 +140,7 @@ Workspace 的访问控制分四个阶段。前两个阶段在 actor 进入 Works
 各项归属的理由：
 
 - **取消**是用户下达的指令，不是 Agent 的操作。拒绝（请求方驻留在其他 Workspace、不是 `system`）与进程不存在一样返回 `not_found`，不泄露进程是否存在。
-- **Profile 与附件**是用户为这一轮作出的选择，对用户可见，而不是对 Agent 可见，不能以 Agent 的身份执行。Profile 按管理语义读取，只检查 Workspace 归属：加载哪份图纸取自认证得到的执行者，指向其他 Agent 的 PRIVATE 图纸也能被它自己的进程加载（[读取视图与写入意图](./read-view-and-write-intents.md)）。CALL 解析被调用方的图纸是调用方自己的 actor 操作，仍按调用方的可见性。
+- **主线程图纸与附件**由任务进程经 root 授权加载。附件取自当前 Workspace，图纸按认证得到的 Agent 身份全局解析。CALL 另由调用方经 `agent.call` 授权后解析目标图纸，被调用方还须单独通过 Workspace 准入，见[执行线程](./execution-threads.md)。
 - **Gateway 与确定话题**面对的话题属于 Workspace，与 Agent 无关：第一次写入时建立话题，是系统为这一轮执行的，不以写入者的身份进行。
 - **预检索**要按执行者的可见性返回记忆，因此是执行者的 actor 操作，以主线程经操作入口提交，与 Alice 的 SEARCH 走同一条路；执行者没有 `memory.search` 时不检索，对话照常进行。
 - **交互提交**是系统级操作，Agent 不能拥有这项能力。三个来源都在这一范畴：chat 的提交、plugin 模式的导入，以及将来的历史对话导入；前两者经同一个 root 方法提交。交互中的 Agent 作为参与者显式传给 Patchouli。导入不检查白名单：白名单为空、只登记了准入的 Agent 也能导入；外部 harness 不能声明 `system`，管的是边界上的声明，与系统执行交互提交无关。
@@ -207,7 +209,7 @@ Interaction codec 为 v9，generation codec 的 `schema_version` 为字符串 `"
 
 四个阶段的失败以稳定错误类型与 reason 区分：第 1、2 阶段的失败是 `AdmissionDeniedError`，第 3 阶段的失败是 `OperationDeniedError`，其中准入记录在授权时已被禁用或删除的 reason 是 `actor_not_admitted`。线程已结束是生命周期拒绝，以 `ThreadEndedError` 区分：线程已结束、进程已收到停止或已经关闭时，actor 请求与 CALL 派生得到它；登记的不是这一个线程句柄、子线程试图派生或 CPU 结束主线程，属于接线缺陷，以 `ScopeRequiredError` 拒绝（[执行线程](./execution-threads.md#3-生命周期与唯一的存活判定)）。reason、错误码与 HTTP 映射的完整表格只维护在[错误模型](../contracts/error-model.md)第 4.4 节。访问错误必须沿 System/application 以原语义传播，不能被通用 `RuntimeError` 捕获包装成服务不可用。
 
-会话和写入意图的异常定义由 `workspace.contracts.errors` 拥有；访问、共享资源与线程结束类型仍在 `core.errors`。读取视图的缺失/不可见为中立资源失败，Profile 类型与配置失败消费 Patchouli 的公共错误。CALL 的共享引用需要 READ，授权拒绝不能静默跳过。线程结束有稳定 code，Agent 出口明确提示停止操作；共同呈现与兼容规则见[错误模型](../contracts/error-model.md)。
+会话和写入意图的异常定义由 `workspace.contracts.errors` 拥有；访问、共享资源与线程结束类型仍在 `core.errors`。读取视图的缺失/不可见为中立资源失败，图纸缺失时报 `ResourceNotFoundError`，已停用或文件不合格时报 `ProfileResolutionError`。CALL 的共享引用需要 READ，授权拒绝不能静默跳过。线程结束有稳定 code，Agent 出口明确提示停止操作；共同呈现与兼容规则见[错误模型](../contracts/error-model.md)。
 
 ## 8. 已知限制
 
@@ -223,4 +225,6 @@ Interaction codec 为 v9，generation codec 的 `schema_version` 为字符串 `"
 - 模型：[`identity.py`](../../src/hivememory/core/models/identity.py)、[`workspace.py`](../../src/hivememory/core/models/workspace.py)、[`core/access.py`](../../src/hivememory/core/access.py)（操作目录、工作 actor、调用来源身份与端口）；
 - 授权：[`workspace/authorization.py`](../../src/hivememory/workspace/authorization.py)；任务进程的 Gateway、Profile、附件与取消的授权：[`workspace/process/`](../../src/hivememory/workspace/process/)；交互提交与确定话题的 root 授权：[`workspace/capability/root/`](../../src/hivememory/workspace/capability/root/)；导入与确定话题的系统认证：[`import_bus_service.py`](../../src/hivememory/system/application/import_bus_service.py)；声明解析与请求的工作 actor：[`server/deps.py`](../../src/hivememory/server/deps.py)；
 - 资源边界：[`topic.py`](../../src/hivememory/core/models/topic.py)、[`memory.py`](../../src/hivememory/core/models/memory.py)、[`artifact.py`](../../src/hivememory/core/models/artifact.py)、[`TopicStore`](../../src/hivememory/memory_library/topics/store.py)、[`TopicPublicApi`](../../src/hivememory/patchouli/application/topics.py)；
-- 测试：[`tests/unit/workspace/test_access.py`](../../tests/unit/workspace/test_access.py)、[`tests/unit/architecture/test_access_boundaries.py`](../../tests/unit/architecture/test_access_boundaries.py)、[`test_identity_resolution.py`](../../tests/unit/server/routers/test_identity_resolution.py)、[`test_import_bus.py`](../../tests/unit/server/routers/test_import_bus.py)（导入的声明、准入与 `system` 拒绝）、[`test_import_bus_submission.py`](../../tests/integration/system/test_import_bus_submission.py)（交互的发起者是参与者，目标不是参与者驻留的 Workspace 时被拒）、[`test_chat_run_control_contract.py`](../../tests/unit/workspace/process/test_chat_run_control_contract.py)（注册的两次认证与取消的 root 授权）、[`test_gateway_chat_flow.py`](../../tests/unit/workspace/process/test_gateway_chat_flow.py)（系统阶段以 root scope 执行、预检索经操作入口按执行者授权）、[`test_mcp_memory_access.py`](../../tests/integration/system/test_mcp_memory_access.py)（被拒的写入不确定话题）、[`tests/unit/core/models/test_workspace.py`](../../tests/unit/core/models/test_workspace.py)、[`test_application_access_boundary.py`](../../tests/integration/workspace/test_application_access_boundary.py)、[`test_workspace_access_propagation.py`](../../tests/integration/system/test_workspace_access_propagation.py)、[`test_memory_workspace_isolation.py`](../../tests/integration/patchouli/test_memory_workspace_isolation.py)、[`test_topic_access_chain.py`](../../tests/integration/patchouli/test_topic_access_chain.py)。
+- 身份与操作授权见[声明解析](../../tests/unit/server/routers/test_identity_resolution.py)、[访问登记与授权](../../tests/unit/workspace/test_access.py)、[root 操作](../../tests/integration/workspace/test_root_api_authorization.py)和[访问边界](../../tests/unit/architecture/test_access_boundaries.py)测试。
+- 执行身份见[线程派生](../../tests/integration/workspace/test_process_threads.py)、[CALL 权限隔离](../../tests/integration/alice/orchestration/call/test_operation_requests.py)、[导入参与者与系统身份](../../tests/unit/server/routers/test_import_bus.py)和[跨 Workspace 并发与取消](../../tests/integration/system/test_workspace_access_propagation.py)测试。
+- 资源交付见[记忆归属与可见性](../../tests/unit/core/test_memory_access.py)、[接收交互的系统授权](../../tests/unit/patchouli/application/test_topics.py)和[话题与交互归属](../../tests/unit/memory_library/topics/test_store.py)测试。

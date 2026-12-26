@@ -24,7 +24,7 @@ related_docs:
   - docs/contracts/mcp.md
   - docs/patchouli/generation.md
   - docs/architecture/decisions/0004-memory-library-custody-criteria-and-independence-contract.md
-last_reviewed: 2026-12-23
+last_reviewed: 2026-12-26
 ---
 
 # 读取视图与写入意图
@@ -41,12 +41,12 @@ actor 读取经 workspace 读取视图完成，写入意图在正式落库之前
 
 派生视图按派生源坐标键控：完整原子缓存按 `(WorkspaceIdentity, memory_id)` 寻址并维护 alias 索引。命中后对当前发起者逐次授权，不缓存授权结论；保存与交付均复制嵌套可变对象。
 
-Profile 不缓存：它是 Patchouli 每次都直接读取的文件（[MemoryLibrary](../patchouli/memory-library.md#15-agent-profile人偶图纸)第 1.5 节），文件的改动在下一次读取时生效，`ProfileResolver` 因此只做读取，读取视图关闭后与记忆读取一样显式失败。Profile 没有可见性，读取只按授权点组装的 scope 定位 Workspace；主进程与 CALL 目标经同一个 `ProfileResolver` 解析，区别只在授权：
+[Agent Profile](../patchouli/memory-library.md#15-agent-profile人偶图纸) 在实例内全局定义。`ProfileResolver` 读取图纸不接收操作 scope，不按 Workspace 定位，也不缓存。文件改动在下次读取时生效。关闭读取视图后，解析和列举图纸都会失败。调用方在读取之前完成各自的授权。
 
-- **CALL 目标**是调用方自己的 actor 操作：actor API 先检查 `agent.call`（内置 Profile 同样检查），再以调用方的 scope 解析图纸；被调用方在 Workspace 中的准入由线程表在派生子线程时检查（[执行线程](./execution-threads.md)）；
-- **主进程执行者的 Profile** 是用户为这一轮作出的选择：CPU 分配以系统的 root scope 解析，加载哪份图纸取自认证得到的执行者；可用 agent 列表同样以 root scope 列出（[任务进程](./task-process.md#6-cpu-分配)第 6 节）。
+- **CALL 目标**由 actor API 先检查调用方的 `agent.call`，通过后解析图纸。内置图纸也要授权。线程表在派生子线程时检查被调用方在该 Workspace 的准入，见[执行线程](./execution-threads.md)。
+- **主线程图纸**由 CPU 分配器经 root 授权后按已认证的 Agent 身份解析。列出可用 Agent 同样需要 root 授权，见[任务进程](./task-process.md#6-cpu-分配)。
 
-这与事实源的规则不同：跨子系统的 WorkspaceAssetStore 等事实源以 `WorkspaceIdentity` 参与资源复合键，在最终边界校验归属（[身份与授权](./identity-and-authorization.md#5-资源归属与寻址)）。
+对有 Workspace 归属的资源，存储侧仍须核对归属。例如 `WorkspaceAssetStore` 在资源复合键中保留 `WorkspaceIdentity`，见[身份与授权](./identity-and-authorization.md#5-资源归属与寻址)。
 
 ### 1.2 canonical 变更与失效
 
@@ -130,4 +130,6 @@ agent 经同一个 READ 读话题：话题是 READ 的另一种对象，不新�
 ## 7. 代码与测试入口
 
 - [`WorkspaceReadView`](../../src/hivememory/workspace/read_view.py)（[`cache/`](../../src/hivememory/workspace/cache/)、[`resolution/`](../../src/hivememory/workspace/resolution/)）、[`MemoryReader`](../../src/hivememory/workspace/resolution/memory.py)、[`ProfileResolver`](../../src/hivememory/workspace/resolution/profile.py)、[`WriteIntentRegistry`](../../src/hivememory/workspace/intents/registry.py)；
-- 测试：[`test_operation_requests.py`](../../tests/integration/workspace/test_operation_requests.py)（线程与请求级提交的登记与派发；请求级的更新在基础冷读之后、登记之前确定话题，请求级读取 `topic:current` 在读取之前确定话题并读出它，线程读取的 `topic:current` 为 not_found 且不读话题，被拒的请求不确定话题）、[`tests/unit/workspace/capability/actor/test_memory.py`](../../tests/unit/workspace/capability/actor/test_memory.py)（`topic:current` 一次读取只确定一次话题并换成真实句柄，引用中没有它时不调用回调，确定话题失败时整次读取失败）、[`test_process_intents.py`](../../tests/integration/workspace/test_process_intents.py)（线程提交只有写入确定话题、被拒的写入不确定话题、确定话题期间停止时不登记）、[`tests/unit/workspace/intents/test_registry.py`](../../tests/unit/workspace/intents/test_registry.py)（含写盘读回、保留期与读不回的文件）、[`test_lifecycle.py`](../../tests/unit/system/test_lifecycle.py)（关闭时 Patchouli 停止期间结算的写入先落到登记再写盘）、[`test_memory_reader.py`](../../tests/unit/workspace/resolution/test_memory_reader.py)（含登记中没有的句柄按已过期交付；话题句柄按形态分派、与记忆混在一次请求里保持顺序，读不到为已过期，条目越界与不合语法为 not_found，`topic:` 开头的引用不查正式记忆）、[`test_reference_citations.py`](../../tests/integration/workspace/test_reference_citations.py)（话题句柄经公开话题读取路由以授权的 scope 读出、不记引用，别的 Workspace 的话题按已过期交付）、[`test_profile_resolver.py`](../../tests/unit/workspace/resolution/test_profile_resolver.py)（缓存串扰与授权重验，管理读取在命中与冷读两条路径交付 PRIVATE 图纸）、[`test_workspace_intent_subscription.py`](../../tests/integration/system/test_workspace_intent_subscription.py)（装配的最后读回登记并订阅、关闭即取消订阅；装配、订阅、启停与 Server 退出中断之后，下一次装配都能读回）。
+- 操作进入读取视图的路径见[线程与请求级分派](../../tests/integration/workspace/test_operation_requests.py)与[检索授权](../../tests/unit/workspace/capability/actor/test_memory.py)测试。
+- 交付边界见[共享缓存、归属与可见性](../../tests/unit/workspace/resolution/test_memory_reader.py)、[图纸变更与关闭](../../tests/unit/workspace/resolution/test_profile_resolver.py)和[写入意图的回读与隔离](../../tests/unit/workspace/intents/test_registry.py)测试。
+- 启停与恢复见[系统生命周期](../../tests/unit/system/test_lifecycle.py)和[写入意图订阅](../../tests/integration/system/test_workspace_intent_subscription.py)测试。

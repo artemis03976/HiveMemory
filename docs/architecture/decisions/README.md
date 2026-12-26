@@ -24,6 +24,10 @@ ADR 解释 HiveMemory 在几种可行的设计中选择了哪一种，为什么�
 |---|---|
 | 读到记忆内容后，什么条件下可以执行？ | [ADR-0001　Memory-as-a-Tool 与 MTP RUN](./0001-memory-as-a-tool-and-mtp-run-boundary.md) |
 | 哪些状态归记忆库管护？书库为什么可以空馆或分层运行？ | [ADR-0004　记忆库的管护权与书库的独立运行](./0004-memory-library-custody-criteria-and-independence-contract.md) |
+| 何时沿用记忆身份，何时建立新资产？话题为什么可以先于首轮交互存在？ | [ADR-0005　资源身份与生命周期](./0005-resource-identity-and-lifecycle.md) |
+| 谁写下、谁能读、谁管护，会改变记忆所属的 Workspace 吗？ | [ADR-0006　资源归属与 Workspace](./0006-resource-ownership-and-workspace.md) |
+| 委派任务或提交交互时，谁在操作，谁是记录中的参与者？ | [ADR-0007　Agent 与工作身份](./0007-agent-and-actor-identity.md) |
+| 获准进入后能做什么？命中缓存还要检查什么？ | [ADR-0008　使用者对资源的访问与授权](./0008-resource-access-and-authorization.md) |
 
 核对现有能力时，查 [MTP 的 RUN 处理](../../../src/hivememory/agent_runtime/mtp/verbs/run.py)和 [Patchouli 当前实现](../../patchouli/README.md#当前实现)。书库的分层独立性是设计要求，当前实现支持空书库、Agent Profile 库和话题库。
 

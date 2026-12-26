@@ -5,18 +5,17 @@ owner: patchouli
 scope: storage-ownership-and-tier-transitions
 code_paths:
   - src/hivememory/memory_library/
-  - src/hivememory/infrastructure/storage/
 related_contracts:
   - docs/architecture/boundaries.md
   - docs/contracts/subsystem-contracts.md
 related_docs:
   - docs/workspace/README.md
-last_reviewed: 2026-12-25
+last_reviewed: 2026-12-26
 ---
 
 # MemoryLibrary 与存储层
 
-MemoryLibrary（书库）是 Patchouli 对记忆存储所有权的工程表达。它不是一个对所有后端都透明的万能 Repository，也不负责决定何时生成记忆；它把短期话题、中期记忆（活跃的与休眠的）、artifact 旁路与 Agent Profile 文件放在同一个组合边界内，确保跨层状态转移只有一个编排者，并负责自己的装配、开馆与闭馆。
+MemoryLibrary（书库）统一管理 Patchouli 装配的存储资源。上层选择启用哪些库，书库自己开闭馆。哪些资料归库内管护、为什么允许空馆和各层记忆独立运行，见 [ADR-0004](../architecture/decisions/0004-memory-library-custody-criteria-and-independence-contract.md)。
 
 早期实现让感知层直接创建短期 store，让 archiver 同时知道向量库与文件系统，让 generation 又直接决定落库。这样的组件各自都能完成局部任务，却没有任何一个位置能够回答“这条记忆此刻究竟在哪一层”。MemoryLibrary 的首要价值不是减少代码，而是建立存储事实的单一所有者。
 
@@ -68,7 +67,7 @@ MemoryLibrary
 
 Actor 读取（UUID、alias、列表与检索）独立接收归属和必填的发起者，先检查资源归属，再应用读取策略（`MemoryAccessPolicy`）。数据库的条件与索引的条件都只是预过滤，返回之前对每条原子再次校验归属与 actor 可见性；管理读取可以显式关闭 actor policy，但不能关闭归属校验。已获管理授权的内容编辑、删除、生命周期 patch 与按复合键读取只按资源归属定位，不把来源 Agent 当作授权条件，也不在 Store 内重组 `IdentityScope`。
 
-管理编辑 PRIVATE 记忆的真实公开/本地路由与存储协作见[编辑路由集成测试](../../tests/integration/patchouli/test_memory_management_edit_route.py)；归属和 actor 可见性回归见[Workspace 隔离集成测试](../../tests/integration/patchouli/test_memory_workspace_isolation.py)。
+管理编辑与归属隔离的旧版集成测试见提交 `1350ccb5` 的 `tests/integration/patchouli/test_memory_management_edit_route.py` 和 `test_memory_workspace_isolation.py`。当前模型的归属与读取策略见[记忆访问测试](../../tests/unit/core/test_memory_access.py)。
 
 记录系统保存与读回的都是 schema `"2.1"` 的原子，其他版本读取失败。旧版本 Qdrant 点上的 payload 只在一次性迁移时经规范化解码读入（第 3.1 节）。
 
@@ -119,7 +118,7 @@ alias 在同一 Workspace 的活跃记忆中唯一。完整提交在写入前检
 
 中期变更是 workspace 派生读取视图的失效入口。Runtime 向 Store 注入 `MemoryChangePublisher`；完整提交、patch、删除、归档、复活与合并每次提交尝试都在 `finally` 中内联等待发布 `patchouli.events.memory.changed`，经 PatchouliBridge 转为同名全局事件。归档发布 `delete`，复活发布 `upsert`；合并分别为保留记忆发布 `upsert`、为被吸收记忆发布 `delete`。只改 `meta.lifecycle` 动态状态的 patch 不发布：动态统计字段（访问计数、活力、置信度等）独立成 `MemoryLifecycleState` 聚合，它们的更新不使读取视图失效，缓存中的原子可能带有较旧的统计值；涉及 `meta.access_policy` 的 patch 照常发布。`MemoryChangeEvent` 只携带 `belong_to`、`memory_id` 与 `operation=upsert|patch|delete`，不携带原子正文、访问 scope 或成功标志。存储失败和删除未命中同样失效，因为异常不能证明后端未发生变更；原始存储异常继续向调用方传播。
 
-workspace 订阅者先清除原子与旧 alias 索引，再清除来源于该 UUID 的 Profile 派生项，最后推进 Workspace 失效代次；不做回填或外部调用。发布与订阅错误不把存储结果改写为失败，但也没有未送达重试或 replay。它是当前进程内的保守失效协作，不是持久化成功通知、任务完成确认或跨介质事务。失败、内联等待与 bridge 生命周期由[Store 单元测试](../../tests/unit/memory_library/mid_term/test_memory_change_events.py)和[事件集成测试](../../tests/integration/patchouli/test_memory_change_events.py)验证；读取代次与授权边界见[Workspace](../workspace/README.md)。
+拆除前的失效路径在 Workspace 清除原子与旧别名索引后推进失效代次。它只在进程内生效，没有补发或重放。提交 `1350ccb5` 中 `tests/unit/memory_library/mid_term/` 和 `tests/integration/patchouli/` 下的 `test_memory_change_events.py` 记录了当时的协作方式。图纸是全局文件，读取不依赖记忆缓存的失效，见[读取视图](../workspace/read-view-and-write-intents.md#11-派生缓存的键控)。
 
 ### 1.3 休眠记忆
 
@@ -214,7 +213,9 @@ enabled: true
 
 核对先于其他一切动作，已经收下的一轮因此不会再带来一个话题。追加到指定的话题时，话题必须已经存在并且归属相符，不会顺带建立。
 
-**新开话题并写成第一轮，是话题库的一个操作。** 建立话题与写第一轮是文件里先后写下的两行，仍可能在两行之间中断，留下一个没有交互的话题。重试要回到这个话题，所以新话题的标识由交互标识派生（UUIDv5）：同一轮不论试几次，算出的都是同一个话题。话题已经存在时，沿用首次的建立时间与摘要，不比较这次给出的摘要，否则摘要的节选方式一改，中断过的那一轮就再也写不进去。如果这一轮后来改投了别的话题，空话题留在原处，不补偿删除。
+**当前实现与话题独立身份的差异。** [`TopicStore.append_to_new_topic`](../../src/hivememory/memory_library/topics/store.py) 把建题和写入首轮合在一次调用里，文件中先后写两行。若在两行之间中断，重试时用交互标识派生同一话题标识（UUIDv5），沿用首次的建立时间与摘要。如果这一轮后来改投别的话题，空话题留在原处。
+
+[ADR-0005](../architecture/decisions/0005-resource-identity-and-lifecycle.md) 已否决这种派生。时间线能认出已经写成的一轮。它无法保证中断后还能找回尚未写入这一轮的空话题。
 
 **每个话题一份文件，全库共用一份索引。**
 
@@ -251,7 +252,6 @@ enabled: true
 
 - 模型的字段、枚举与校验规则共同决定保存格式。只收紧一条校验，也可能让已经保存的行读不回来，话题因此停用。破坏性变更要提升行里的 `format_version`；目前没有多版本兼容，遇到未知版本就停用该话题。
 - 一次操作从查重到写成都在同一次同步调用里完成，中间不能加入等待点。两次并发交来同一轮只写一次，靠的就是这一点，没有另外加锁。
-- 派生新话题标识的命名空间不能改，否则中断过的一轮重试时会另建一个话题。
 - 新增的读写路径要先完成恢复再回答。
 
 **已知限制：**
@@ -378,6 +378,8 @@ Runtime 经书库的装配函数构造唯一的书库。Engine、Familiar 和应
 
 ## 8. 参考
 
+当前实现见[开闭馆与装配](../../tests/unit/memory_library/test_library.py)、[图纸库](../../tests/integration/patchouli/test_agent_profiles.py)和[话题库](../../tests/integration/patchouli/test_topics.py)测试。下表与后面的测试路径按重建前的提交 `1350ccb5` 查阅。
+
 | 概念 | 代码 |
 | :--- | :--- |
 | 书库、装配函数、开馆 / 闭馆 / 盘点 | `MemoryLibrary`、`build_memory_library`、`open` / `close` / `reconcile_index`（`memory_library/library.py`） |
@@ -390,11 +392,4 @@ Runtime 经书库的装配函数构造唯一的书库。Engine、Familiar 和应
 | 索引重建中的检索错误 | `StorageOfflineError`，`details.reason=vector_index_rebuilding` |
 | 同步与对账失败的日志原因码 | `vector_index_sync_failed`、`vector_index_reconcile_failed`、`legacy_point_rewrite_failed` |
 
-测试入口：
-
-- [书库](../../tests/unit/memory_library/test_memory_library.py)（开馆顺序、健康汇总）
-- [中期存储](../../tests/unit/memory_library/mid_term/test_store.py)（同步、对账、重建、alias、并发顺序）
-- [记录系统](../../tests/unit/memory_library/mid_term/test_sqlite_record_store.py)（事务、约束、翻页、删除记录）
-- [向量索引](../../tests/unit/memory_library/mid_term/test_qdrant_vector_index.py)（投影与哈希）
-- [存量迁移](../../tests/unit/memory_library/mid_term/test_migration.py)
-- [真实 Qdrant 下的索引写入与检索](../../tests/integration/patchouli/test_qdrant_real_infra_local_mutation.py)（`real_infra`）
+旧版测试位于 `tests/unit/memory_library/` 下的 `test_memory_library.py` 和 `mid_term/` 目录，覆盖开馆顺序、健康汇总、记录系统、向量索引和存量迁移。真实 Qdrant 的验证见当时的 `tests/integration/patchouli/test_qdrant_real_infra_local_mutation.py`。
