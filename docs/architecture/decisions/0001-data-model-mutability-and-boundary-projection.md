@@ -1,63 +1,59 @@
 ---
-title: ADR-0001 Data Model Mutability and Boundary Projection
+title: ADR-0001 数据的可变性、写入权与边界交付
 status: accepted
 owner: project
 scope: data-model-mutability-and-cross-boundary-projection
 decided_at: 2026-07-29
-last_reviewed: 2026-07-29
+last_reviewed: 2026-12-26
 ---
 
-# ADR-0001：按语义选择可变性，跨边界使用只读投影
+# ADR-0001：数据的可变性、写入权与边界交付
 
 ## Context
 
-HiveMemory 同时拥有长期记忆实体、话题 buffer、请求级 Gateway 状态、Agent 执行进度、领域事件和跨子系统 DTO。Gateway 与 Topic 已形成一批不可变模型，但项目仍存在 shallow frozen 外壳、可变公共 DTO 和内部实体引用泄漏风险。
-
-如果把所有模型一律冻结，实体状态机会被迫使用大量无语义复制，Builder/Accumulator 也会失去自然的生命周期表达；如果继续让所有对象自由可变，调用方就无法判断谁能写、快照是否稳定，异步边界还可能回写历史结果。
+执行过程中需要不断更新进度，已交付的历史记录却应保持稳定。判断一次修改是否安全，要看谁有权改变正式状态，以及哪些读者会看到这次变化。
 
 ## Decision
 
-1. 模型可变性由语义角色决定，不以框架类型或统一风格决定；
-2. Value Object、Domain Event、Snapshot/Read Model 默认递归不可变；
-3. Entity/Aggregate Root 与 Runtime State 可以可变，但必须声明唯一所有者、合法变更入口和生命周期；
-4. 跨子系统 public route、事件、缓存和异步任务传递递归只读 DTO、序列化数据或与内部实体脱钩的 Snapshot；
-5. frozen 外壳若仍引用可变内容，只能称为 shallow frozen，不能视为边界隔离；
-6. Builder、Accumulator、执行帧和 persistence model 不因形式统一被强制冻结；
-7. 具有业务含义的 copy-on-write 或状态变化应通过命名方法、命令或 mapper 表达。
+1. **可变性服从语义。** 值、事件与已形成的事实保持稳定。执行帧、累积器等工作状态可以随处理过程变化。
+2. **写入权归状态所有者。** 正式变更经过所有者提供的入口。取得数据不会自动获得写入权。
+3. **边界交付保证引用隔离。** 保留或分发数据时，提交方之后的修改不能改写已接收的事实。接收方修改自己的副本，也不能影响所有者或其他接收方。
+4. **交付具有时间语义。** 快照保留约定时刻的内容，当前值以每次读取为准。需要持续访问变化中的状态时，由所有者控制访问入口和有效期。
+5. **状态变化维护业务不变量。** 有业务含义的变更由掌握规则的操作完成。原地修改或构造新值都要保证变更合法。
+6. **按实际需要选择隔离方式。** 看哪些嵌套数据仍可修改、谁持有它们的引用。不可变值可以共享，需要独立修改时可交付副本，也可通过序列化保留快照。
 
 ## Consequences
 
-正面结果：
-
-- 调用方可以根据模型角色判断写权限；
-- 内部实体与公共读取结果之间形成稳定隔离；
-- 可变状态仍能自然表达工作流和聚合生命周期；
-- 文档、测试和评审可以使用统一的冻结等级口径。
-
-代价与约束：
-
-- 需要维护实体到 DTO/Snapshot 的投影代码；
-- 大对象复制可能带来性能成本，需要测量后优化；
-- 现有 shallow frozen 与可变公共 DTO 不能一次性机械迁移；
-- 每个新聚合必须额外说明所有权和合法变更入口。
+同一份数据可以供多个组件安全复用。逐层复制会增加开销，直接共享则要确认后续修改不会改变其他读者应当看到的结果。新增缓存、订阅者或异步任务时，尤其要留意引用会被保留多久。
 
 ## Alternatives
 
-### 所有模型一律冻结
+**只冻结外层容器。** 假设要记录提交时各步骤的状态。两种写法都用了元组，第一种仍共享可变的步骤记录。
 
-拒绝。它混淆值与实体，迫使请求级累积状态进行高频复制，也不能自动解决嵌套对象可变和写权限问题。
+```python
+steps = [{"status": "running"}]
+shallow = tuple(steps)                              # 反例
+snapshot = tuple(step["status"] for step in steps)  # 正例
 
-### 所有模型保持可变，依赖团队约定
+steps[0]["status"] = "done"
+assert shallow[0]["status"] == "done"
+assert snapshot == ("running",)
+```
 
-拒绝。当前规模下约定已经不足以阻止跨层共享引用、历史快照回写和多所有者写入。
+**用复制代替状态校验。** 一次工具调用只能补全一次结局，状态和结果要同时记录。执行帧可以更新自己的事件列表，同时保留原事件的含义。
 
-### 只在 API 序列化时复制
+```python
+call = events[index]
+# 反例  新对象可以有成功状态却没有结果
+invalid = call.model_copy(update={"status": "success"})
 
-不足。子系统 route、缓存、RuntimeEvent 和异步任务同样是边界，问题并不只发生在 HTTP 层。
+# 正例  检查能否补全结局，再替换列表中的事件
+events[index] = call.with_outcome("success", result)
+```
 
 ## Status
 
-Accepted。当前局部实现已经遵循该方向；项目级存量治理跨版本推进，具体切片尚未排期。
+Accepted（2026-07-29）。2026-12-26 修订，明确写入权、引用隔离与交付时点。
 
 ## Related documents
 

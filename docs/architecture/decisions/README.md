@@ -3,39 +3,33 @@ title: Architecture Decision Records
 status: current
 owner: project
 scope: architecture-decisions
-last_reviewed: 2026-10-31
+last_reviewed: 2026-12-26
 ---
 
 # Architecture Decision Records
 
-本目录保存具有长期解释价值的架构决策。ADR 使用 `NNNN-kebab-case-title.md` 命名，并包含 Context、Decision、Consequences、Alternatives、Status 和相关文档。
+ADR 记录已经做出、有长期解释价值的架构选择。设计时按[问题](#决策索引)查阅，结合决定的适用条件判断。当前行为以实现和事实文档为准。
 
 ## 编写规则
 
-适合写成 ADR 的是已经做出、在较长时间内仍有解释价值的选择：子系统边界为何形成，为什么选择某种数据所有权或通信模式，为什么拒绝一个重要备选方案，哪些约束导致当前设计，以及什么条件变化后可以重新评估。ADR 保持简短。
-
-- **只叙述已成立的内容**：已经做出的决定、理由与已成立的事实。ADR 不得反向依赖计划：不以活动计划为依据，也不把未完成事项、替代条件或后续收口交由计划承担；需要追溯实施过程时，只链接已归档计划。
-- **状态**：已接受且仍有效为 `accepted`。被替代的 ADR 不删除，状态改为 `superseded` 并链接新的 ADR；决策不再成立且没有替代时改为 `deprecated`，注明失效日期与原因，同样不删除，当前设计文档不再以它为依据。
-- **与当前文档的关系**：当前设计文档可以链接 ADR 解释“为什么”，但仍应独立说明“现在是什么”。
+- 文件名用 `NNNN-kebab-case-title.md`，保留 Context、Decision、Consequences、Alternatives、Status 和相关文档。
+- 简述决定保护什么、为何舍弃重要备选、代价和适用边界。容易误用时，可用一小段代码或反例说明什么情况值得重新评估。
+- 只写已成立的决定和依据。ADR 不依赖活动计划，追溯实施时只链接归档计划。事实文档独立说明当前机制。
+- 有效决定标为 `accepted`。被替代时保留原文，标为 `superseded` 并链接新 ADR。失效且无替代时标为 `deprecated`，注明日期与原因，移出当前依据。
 
 ## 决策索引
 
-当前决策：
+| 遇到的设计问题 | 有效决定 |
+|---|---|
+| 谁能改变正式状态，交付数据后怎样避免相互影响？ | [ADR-0001　数据的可变性、写入权与边界交付](./0001-data-model-mutability-and-boundary-projection.md) |
+| 怎样识别同一操作，何时需要查重、排队或加锁？ | [ADR-0002　全局唯一身份与按需并发保护](./0002-unique-identities-and-minimal-concurrency.md) |
+| 读到记忆内容后，什么条件下可以执行？ | [ADR-0003　Memory-as-a-Tool 与 MTP RUN](./0003-memory-as-a-tool-and-mtp-run-boundary.md) |
+| 哪些状态归记忆库，断开连接后双方各自保证什么？ | [ADR-0006　管护权与独立工作](./0006-memory-library-custody-criteria-and-independence-contract.md) |
+| 哪些步骤应由领域封装，何时由上层组合已有能力？ | [ADR-0007　基础能力、领域封装与上层组合](./0007-domain-capabilities-and-composition.md) |
 
-- [ADR-0001：按语义选择可变性，跨边界使用只读投影](./0001-data-model-mutability-and-boundary-projection.md)
-- [ADR-0002：全局唯一身份与按需并发保护](./0002-unique-identities-and-minimal-concurrency.md)
-- [ADR-0003：Memory-as-a-Tool 与 MTP RUN 的边界语义](./0003-memory-as-a-tool-and-mtp-run-boundary.md)
-- [ADR-0006：记忆库的归属判据与独立工作契约](./0006-memory-library-custody-criteria-and-independence-contract.md)
-
-已失效决策（`deprecated`，没有替代 ADR，仅供追溯，不作为设计依据）：
+以下决定已失效，仅供追溯。
 
 - [ADR-0004：执行路径派生缓存的所有权与键控](./0004-execution-path-derived-caches.md)（2026-09-27 失效）
 - [ADR-0005：统一 Actor 认证网关与 Workspace 持有的授权](./0005-unified-actor-authentication-and-workspace-authorization.md)（2026-09-27 失效）
 
-后续从历史设计中提炼 ADR 时，优先评估以下主题：
-
-- Gateway 独立为顶层子系统；
-- System / Service / Runtime 分层；
-- Agent Runtime 与 MTP Runtime 解耦；
-- MemoryCompiler 作为统一记忆表达边界；
-- 纯异步总线与全局维护调度；
+从历史设计提炼决定时，还可考察 Gateway 独立、System / Service / Runtime 分层、Agent Runtime 与 MTP Runtime 解耦、MemoryCompiler 的表达边界、异步总线与全局调度。

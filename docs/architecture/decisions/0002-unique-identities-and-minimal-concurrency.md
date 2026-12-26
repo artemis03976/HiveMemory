@@ -97,4 +97,4 @@ Accepted。该决策适用于当前单用户、单进程、低并发实现及其
 - [运行时机制：总线、调度器与 Work Queue](../../components/runtime-and-bus.md)
 - [跨子系统幂等性与重试治理](../../governance/reliability/idempotency-and-retry.md)
 - [Patchouli 感知](../../patchouli/perception.md)
-- [ADR-0001：按语义选择可变性，跨边界使用只读投影](./0001-data-model-mutability-and-boundary-projection.md)
+- [ADR-0001：数据的可变性、写入权与边界交付](./0001-data-model-mutability-and-boundary-projection.md)
