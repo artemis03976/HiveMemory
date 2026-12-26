@@ -103,7 +103,7 @@ Python/Node/Docker 前置条件、Qdrant、开发与 Docker 端口、安装、�
 
 旧文档的事实层已经进入 `architecture/data-model.md`：`FrozenDict` 的递归范围、Identity/Turn/Topic/Gateway/Pending 的冻结现状、GatewayExecutionState 与 SemanticBuffer 的受控可变、可变累积后冻结、浅层冻结外壳和公共 DTO 引用风险。迁移前 PROJECT 中 MemoryAtom 的语义事务与冰山分层也一并承接。
 
-长期裁定进入 ADR-0001：按模型角色选择可变性，跨边界使用与实体脱钩的只读投影。六阶段治理工作进入未排期 `plans/data-model-mutability-governance.md`。
+长期裁定进入 [旧版 ADR-0001](../../architecture/decisions/README.md#旧编号对照)：按模型角色选择可变性，跨边界使用与实体脱钩的只读投影。六阶段治理工作进入未排期 `plans/data-model-mutability-governance.md`。
 
 明确没有继承为现状的断言：所有 DTO 已递归不可变、字段 frozen 等于对象图冻结、MemoryAtom 已有统一写入 API、用户输入自动不可变、relations/版本/置信度策略已经完整工作。最终路径：`docs/archive/legacy-docs/architecture/DataModelImmutabilityStatusAndRoadmap.md`。
 

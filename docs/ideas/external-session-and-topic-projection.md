@@ -11,7 +11,7 @@ related_docs:
   - docs/ideas/fifth-generation-architecture.md
   - docs/archive/ideas/pending-intent-migration.md
   - docs/ideas/external-actor-registration-and-runtime-access.md
-  - docs/architecture/decisions/0006-memory-library-custody-criteria-and-independence-contract.md
+  - docs/architecture/decisions/0004-memory-library-custody-criteria-and-independence-contract.md
   - docs/ideas/PatchouliPageFoldingRawEvidenceDesign.md
   - docs/ideas/long-running-agent-intra-turn-context-folding.md
   - docs/todo/conversation-compact-command.md
@@ -108,7 +108,7 @@ Session 是由用户或调用软件控制的会话总容器，维护稳定来源
 
 Session 不在事务上拥有 Topic，`session_id` 也不进入 `ActorIdentity` 作为身份事实：actor 身份不含 `session_id`，旧交互 Artifact 只读兼容额外键并保留原始 hash 校验。候选交互输入直接携带本地 `session_id`，结合 A1 的可信访问范围定位并校验 Session，不增加 SessionRef/InteractionContext 两层包装。不同来源相同 external_conversation_id 不合并；受信 source namespace 与 Workspace、用户的映射构成 Session 定位坐标，消息声称的 speaker 不授予 Session 访问权。
 
-**Session 与 Topic 的归属**。按 [ADR-0006](../architecture/decisions/0006-memory-library-custody-criteria-and-independence-contract.md) 的管护判据，Workspace 拥有 Session，库管护已经封口并提交的材料。[话题系统](./topic-system.md#2-交互会话与话题)负责组织已接收的交互，是否据此写短期进展由记忆侧判断。
+**Session 与 Topic 的归属**。按 [ADR-0004](../architecture/decisions/0004-memory-library-custody-criteria-and-independence-contract.md) 的管护判据，Workspace 拥有 Session，库管护已经封口并提交的材料。[话题系统](./topic-system.md#2-交互会话与话题)负责组织已接收的交互，是否据此写短期进展由记忆侧判断。
 
 1. 提交可靠性是过线契约：主动链路与 Import Bus 共用的 root API“提交交互”提交并等待应用（第 10 节）。
 2. 关闭 Session 不级联关闭 Topic 或删除 Memory。会话的停顿、话题的活动变化与后续整理分别判断，见[切换、停下和离池](./topic-system.md#51-切换停下和离池)。

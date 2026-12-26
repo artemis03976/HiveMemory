@@ -8,12 +8,13 @@ last_reviewed: 2026-12-26
 
 # Architecture Decision Records
 
-ADR 记录已经做出、有长期解释价值的架构选择。设计时按[问题](#决策索引)查阅，结合决定的适用条件判断。当前行为以实现和事实文档为准。
+ADR 解释 HiveMemory 在几种可行的设计中选择了哪一种，为什么舍弃其他方案。设计时按[问题](#决策索引)查阅。当前实现查[架构与子系统文档](../README.md)，可复用的工程原则查[工程规范](../../governance/README.md)。
 
 ## 编写规则
 
 - 文件名用 `NNNN-kebab-case-title.md`，保留 Context、Decision、Consequences、Alternatives、Status 和相关文档。
-- 简述决定保护什么、为何舍弃重要备选、代价和适用边界。容易误用时，可用一小段代码或反例说明什么情况值得重新评估。
+- 从实际分歧写起。说明决定保护什么、代价和适用边界。用能区分两种设计的例子说明后果。存量代码可以提供证据，不能代替取舍。
+- 例如，如何让缓存副本与原值隔离属于工程规范。执行者与记忆库分别管护哪些状态，涉及项目的职责划分，适合写成 ADR。
 - 只写已成立的决定和依据。ADR 不依赖活动计划，追溯实施时只链接归档计划。事实文档独立说明当前机制。
 - 有效决定标为 `accepted`。被替代时保留原文，标为 `superseded` 并链接新 ADR。失效且无替代时标为 `deprecated`，注明日期与原因，移出当前依据。
 
@@ -21,15 +22,24 @@ ADR 记录已经做出、有长期解释价值的架构选择。设计时按[问
 
 | 遇到的设计问题 | 有效决定 |
 |---|---|
-| 谁能改变正式状态，交付数据后怎样避免相互影响？ | [ADR-0001　数据的可变性、写入权与边界交付](./0001-data-model-mutability-and-boundary-projection.md) |
-| 怎样识别同一操作，何时需要查重、排队或加锁？ | [ADR-0002　全局唯一身份与按需并发保护](./0002-unique-identities-and-minimal-concurrency.md) |
-| 读到记忆内容后，什么条件下可以执行？ | [ADR-0003　Memory-as-a-Tool 与 MTP RUN](./0003-memory-as-a-tool-and-mtp-run-boundary.md) |
-| 哪些状态归记忆库，断开连接后双方各自保证什么？ | [ADR-0006　管护权与独立工作](./0006-memory-library-custody-criteria-and-independence-contract.md) |
-| 哪些步骤应由领域封装，何时由上层组合已有能力？ | [ADR-0007　基础能力、领域封装与上层组合](./0007-domain-capabilities-and-composition.md) |
+| 读到记忆内容后，什么条件下可以执行？ | [ADR-0001　Memory-as-a-Tool 与 MTP RUN](./0001-memory-as-a-tool-and-mtp-run-boundary.md) |
+| 什么交给记忆库管护，断开连接后双方各自保证什么？ | [ADR-0004　管护权与独立工作](./0004-memory-library-custody-criteria-and-independence-contract.md) |
 
-以下决定已失效，仅供追溯。
+两篇分别讨论了可执行记忆和完整书库。核对现有能力时，查 [MTP 的 RUN 处理](../../../src/hivememory/agent_runtime/mtp/verbs/run.py)和 [Patchouli 当前实现](../../patchouli/README.md#当前实现)。
 
-- [ADR-0004：执行路径派生缓存的所有权与键控](./0004-execution-path-derived-caches.md)（2026-09-27 失效）
-- [ADR-0005：统一 Actor 认证网关与 Workspace 持有的授权](./0005-unified-actor-authentication-and-workspace-authorization.md)（2026-09-27 失效）
+## 已失效的设计
 
-从历史设计提炼决定时，还可考察 Gateway 独立、System / Service / Runtime 分层、Agent Runtime 与 MTP Runtime 解耦、MemoryCompiler 的表达边界、异步总线与全局调度。
+两篇均于 2026-09-27 失效。保留当时的前提和取舍，供复盘使用。
+
+- [ADR-0002　执行路径派生缓存的所有权与键控](./0002-execution-path-derived-caches.md)曾按当时的消费路径将缓存归给 Alice。执行者改变后，这个判据无法说明谁维护共享的读取状态。现状见 [Workspace 读取视图](../../workspace/read-view-and-write-intents.md)。
+- [ADR-0003　统一 Actor 认证网关与 Workspace 持有的授权](./0003-unified-actor-authentication-and-workspace-authorization.md)曾依靠签发对象和有效期表达准入。今天要分别理解工作 actor 的寿命和每次操作的授权。现状见[身份与授权](../../workspace/identity-and-authorization.md)。
+
+## 旧编号对照
+
+2026-12-26 按原先后顺序重新编号。旧版 0003、0004、0005、0006 依次对应现版 0001、0002、0003、0004，原决定日期和状态保留。旧版另三篇的工程原则按下表查找。
+
+| 旧编号 | 当前工程规范 |
+|---|---|
+| 0001 | [数据的可变性、写入权与边界交付](../../governance/data-model/mutability.md) |
+| 0002 | [标识与引用](../../governance/data-model/identifiers.md)、[幂等、重试与并发保护](../../governance/reliability/idempotency-and-retry.md) |
+| 0007 | [组件设计与能力组合](../../governance/design/component-design.md) |

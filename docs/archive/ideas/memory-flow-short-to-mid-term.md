@@ -223,7 +223,7 @@ owner 每天实际使用 HiveMemory，这本身就是现成的长程试验场；
 - [生命力分数长期演进](../../ideas/VitalityScoringLongTermEvolutionIdeas.md)与记忆价值体系的重新设计（[ROADMAP](../../ROADMAP.md) 第 4.7 节）：维护一侧；落库之后的演化质量（分裂与合并、冲突检测、对照轨迹纠错）现见[记忆的维护与演化](../../ideas/memory-maintenance.md)，边界见[写入链路](../../plans/memory-flow-write-path.md)第 4 节。
 - [Memory-Centric Agent TDA](../../ideas/TDA_Memory_Centric_Agent_Ideas.md)：多视图的记忆图能否优于平面检索，与《库的形状》第 4.1 节相关。
 - [耐久性与故障恢复](../../governance/reliability/durability-and-recovery.md)：跨存储写入的事务边界、对账与 archive、revive 的恢复，与《库的形状》第 3.2 节相关。
-- 已归档的 [MaaT 与 Skill/Plugin 边界](memory-as-tool-skill-plugin-boundary.md)：可执行记忆与 RUN 的早期草案，前提已变（RUN 的用户工具路径关闭、CODE_SNIPPET 并入资源记忆）；“记忆作为工具”的对象与目标在孵化中，已作出的边界见 [ADR-0003](../../architecture/decisions/0003-memory-as-a-tool-and-mtp-run-boundary.md)。
+- 已归档的 [MaaT 与 Skill/Plugin 边界](memory-as-tool-skill-plugin-boundary.md)：可执行记忆与 RUN 的早期草案，前提已变（RUN 的用户工具路径关闭、CODE_SNIPPET 并入资源记忆）；“记忆作为工具”的对象与目标在孵化中，已作出的边界见 [ADR-0001](../../architecture/decisions/0001-memory-as-a-tool-and-mtp-run-boundary.md)。
 
 ## 7. 升级为计划的条件
 

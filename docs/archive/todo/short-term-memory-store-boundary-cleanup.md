@@ -14,8 +14,9 @@ related_docs:
   - docs/patchouli/memory-library.md
   - docs/patchouli/perception.md
   - docs/workspace/README.md
-  - docs/architecture/decisions/0001-data-model-mutability-and-boundary-projection.md
-  - docs/architecture/decisions/0002-unique-identities-and-minimal-concurrency.md
+  - docs/governance/data-model/mutability.md
+  - docs/governance/data-model/identifiers.md
+  - docs/governance/reliability/idempotency-and-retry.md
 last_reviewed: 2026-09-05
 completed_at: 2026-09-02
 ---
@@ -237,5 +238,5 @@ Store 返回的应是不可变 `TopicData`/`TopicSnapshot` 或明确的副本；
 - [Patchouli MemoryLibrary](../patchouli/memory-library.md)：短期、中期、长期及 Artifact Store 的当前职责入口；
 - [Patchouli Perception](../patchouli/perception.md)：Topic 状态、摄入、Compact、settle 和 evict 的领域责任入口；
 - [Workspace](../../workspace/README.md)：Workspace 身份与资源隔离边界；
-- [ADR-0001：按语义选择可变性，跨边界使用只读投影](../architecture/decisions/0001-data-model-mutability-and-boundary-projection.md)：快照与可变对象边界；
-- [ADR-0002：全局唯一身份与按需并发保护](../architecture/decisions/0002-unique-identities-and-minimal-concurrency.md)：全局 ID 和按证据添加并发保护的原则。
+- [数据的可变性、写入权与边界交付](../../governance/data-model/mutability.md)：快照与可变对象边界；
+- [标识与引用](../../governance/data-model/identifiers.md)、[幂等、重试与并发保护](../../governance/reliability/idempotency-and-retry.md)：全局 ID 和按证据添加并发保护的原则。

@@ -1,5 +1,5 @@
 ---
-title: ADR-0006 Memory Library Custody Criteria and Independence Contract
+title: ADR-0004 Memory Library Custody Criteria and Independence Contract
 status: accepted
 owner: project
 scope: memory-library-custody-criteria-and-independence-contract
@@ -7,7 +7,7 @@ decided_at: 2026-09-23
 last_reviewed: 2026-09-27
 ---
 
-# ADR-0006：记忆库的归属判据与独立工作契约
+# ADR-0004：记忆库的归属判据与独立工作契约
 
 ## Context
 

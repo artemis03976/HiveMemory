@@ -18,7 +18,7 @@ related_docs:
   - docs/ideas/memory-read-side.md
   - docs/ideas/short-term-memory-and-context-compaction.md
   - docs/ideas/PatchouliPageFoldingRawEvidenceDesign.md
-  - docs/architecture/decisions/0006-memory-library-custody-criteria-and-independence-contract.md
+  - docs/architecture/decisions/0004-memory-library-custody-criteria-and-independence-contract.md
 last_reviewed: 2026-12-26
 ---
 
@@ -72,7 +72,7 @@ flowchart LR
 - **Patchouli** 核对操作身份，在公共边界将本次 `IdentityScope` 拆成所需的归属与发起者，按资源策略检查可见性。交互里的参与者用于记录谁参与了工作，授权依据来自本次操作。内部通过局部总线向各领域取材，公开 API 可以按用途组合结果。
 - **System 与 Lab** 经 [PatchouliSystem](../../src/hivememory/patchouli/system.py) 使用同一份生产装配。独立实例可以只选择所需能力，甚至空装配。宿主无需取得使魔、Runtime、Store 或局部总线。Lab 可以替换输入、模型和时钟，复用生产业务流程。
 
-依据见 [ADR-0006 的管护判据与独立工作契约](../architecture/decisions/0006-memory-library-custody-criteria-and-independence-contract.md)、[最小架构与组件职责](./patchouli-minimal-architecture.md)、[身份与授权](../workspace/identity-and-authorization.md)和 [Lab 使用生产实现的设想](../plans/lab-tools-on-production-implementation.md)。
+依据见 [ADR-0004 的管护判据与独立工作契约](../architecture/decisions/0004-memory-library-custody-criteria-and-independence-contract.md)、[最小架构与组件职责](./patchouli-minimal-architecture.md)、[身份与授权](../workspace/identity-and-authorization.md)和 [Lab 使用生产实现的设想](../plans/lab-tools-on-production-implementation.md)。
 
 ## 2. 候选公开路由总览
 
@@ -796,7 +796,7 @@ class IntentSettled:
 - **正式记忆变化。** Workspace 据此失效原子及旧别名、推进读取代次。通知携带资源引用，不能让 Patchouli 持有缓存或直接执行回填。
 - **意图完成结算。** 结果需要区分物化、合并、失败和取消。Workspace 按标识更新句柄与重定向，向读者解释之后能读到什么。需要对照旧的分项事件，检查合并发生在初次结算之后时如何表达。
 
-需要返回值、错误传播和完成确认的调用使用 RPC。上面两类通知允许 Patchouli 在没有订阅者时仍然完成提交、保留正式事实并产生结算结果。观测用 `RuntimeEvent` 不能替代业务确认。此处沿用 [ADR-0006](../architecture/decisions/0006-memory-library-custody-criteria-and-independence-contract.md) 对库内外管护权的划分。
+需要返回值、错误传播和完成确认的调用使用 RPC。上面两类通知允许 Patchouli 在没有订阅者时仍然完成提交、保留正式事实并产生结算结果。观测用 `RuntimeEvent` 不能替代业务确认。此处沿用 [ADR-0004](../architecture/decisions/0004-memory-library-custody-criteria-and-independence-contract.md) 对库内外管护权的划分。
 
 ## 11. 感知与三级记忆的内部协作
 
@@ -956,7 +956,7 @@ result = await search("上次评测为什么需要隔离缓存？")
 
 ## 14. 哪些判断值得进入 ADR
 
-[ADR-0006](../architecture/decisions/0006-memory-library-custody-criteria-and-independence-contract.md) 已经给出管护权与库内外独立性的依据。[ADR-0002](../architecture/decisions/0002-unique-identities-and-minimal-concurrency.md)要求按实际业务契约判断身份与并发保护。以下是从本组接口提出的进一步候选，尚未成为已接受的架构决定。
+[ADR-0004](../architecture/decisions/0004-memory-library-custody-criteria-and-independence-contract.md) 已经给出管护权与库内外独立性的依据。[标识与引用](../governance/data-model/identifiers.md)和[并发保护](../governance/reliability/idempotency-and-retry.md#并发保护)分别说明如何识别同一对象、何时需要协调写入。以下是从本组接口提出的进一步候选，尚未成为已接受的架构决定。
 
 | 可讨论的判断 | 保护的自由 | 可以暴露问题的反例 |
 |---|---|---|

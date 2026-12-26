@@ -22,8 +22,9 @@ updates:
   - docs/todo/short-term-memory-store-boundary-cleanup.md
 related_docs:
   - docs/todo/short-term-memory-store-boundary-cleanup.md
-  - docs/architecture/decisions/0001-data-model-mutability-and-boundary-projection.md
-  - docs/architecture/decisions/0002-unique-identities-and-minimal-concurrency.md
+  - docs/governance/data-model/mutability.md
+  - docs/governance/data-model/identifiers.md
+  - docs/governance/reliability/idempotency-and-retry.md
 last_reviewed: 2026-09-04
 ---
 

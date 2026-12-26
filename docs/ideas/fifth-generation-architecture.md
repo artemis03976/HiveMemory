@@ -9,7 +9,7 @@ related_docs:
   - docs/architecture/overview.md
   - docs/architecture/boundaries.md
   - docs/workspace/README.md
-  - docs/architecture/decisions/0006-memory-library-custody-criteria-and-independence-contract.md
+  - docs/architecture/decisions/0004-memory-library-custody-criteria-and-independence-contract.md
   - docs/ideas/ae2-hivememory-architecture-analogy.md
   - docs/ideas/task-process-table-and-registration-entry.md
   - docs/archive/ideas/execution-thread-definition.md
@@ -201,7 +201,7 @@ flowchart TB
 
 **理念**：Patchouli 只持有已经接收的记忆资产及其生成、检索与维护；尚未被接收的工作产物与为执行者服务的派生状态（会话、写入意图、读取缓存、资产仓库）都在库外，由 workspace 的共享设施持有。两侧只经过线契约协作：库外向库提交与读取，库向库外发布事件。
 
-**为什么**：归属判据见 [ADR-0006](../architecture/decisions/0006-memory-library-custody-criteria-and-independence-contract.md)，已接收的资产才归记忆库管护。库外状态放进记忆库，记忆库就要认识执行者与会话；库内语义搬到库外，就会出现第二个记忆库。
+**为什么**：归属判据见 [ADR-0004](../architecture/decisions/0004-memory-library-custody-criteria-and-independence-contract.md)，已接收的资产才归记忆库管护。库外状态放进记忆库，记忆库就要认识执行者与会话；库内语义搬到库外，就会出现第二个记忆库。
 
 **约束**：
 
@@ -215,7 +215,7 @@ flowchart TB
 - 新增的状态属于已接收的资产，还是执行者的工作产物？它放在了对应的一侧吗？
 - 新的读取能力是否开始在库外解释记忆语义？
 
-**落地入口**：ADR-0006；[读取视图与写入意图](../workspace/read-view-and-write-intents.md)；[公开路由与事件](../contracts/routes-and-events.md)第 3 节。
+**落地入口**：ADR-0004；[读取视图与写入意图](../workspace/read-view-and-write-intents.md)；[公开路由与事件](../contracts/routes-and-events.md)第 3 节。
 
 ### 3.5 两阶段认证与两阶段授权
 
@@ -379,4 +379,4 @@ engines 不再向上导入（存储层与 Gateway 命令包已下移），C 不�
 | [外部 Actor Idea](./external-actor-registration-and-runtime-access.md) | 3.1、3.3：接入侧面、操作适配器与两种接入模式 |
 | [长时间运行 Agent Idea](./long-running-agent-intra-turn-context-folding.md) | 3.9：流式同步与 turn 内折叠 |
 | [AE2 Idea](./ae2-hivememory-architecture-analogy.md) | 第 2 节的网络隐喻与子网 |
-| [ADR-0006](../architecture/decisions/0006-memory-library-custody-criteria-and-independence-contract.md) | 3.4：记忆库一侧的归属判据与独立工作契约 |
+| [ADR-0004](../architecture/decisions/0004-memory-library-custody-criteria-and-independence-contract.md) | 3.4：记忆库一侧的归属判据与独立工作契约 |

@@ -293,7 +293,7 @@ P0 已于 2026-07-28 完成：
 本批于 2026-07-29 完成，范围严格限定为清单第 4～6 节。完整逐文档结论、承接位置、拒绝项和最终路径见[迁移审计记录](./documentation-migration-audit-sections-4-6.md)。
 
 - 顶层治理：`DOCUMENTATION.md` 增加逐篇迁移门禁；PROJECT/VISION/ROADMAP 完成背景、当前边界和文档入口复核；
-- 数据模型：旧混合文档拆为 `architecture/data-model.md`、ADR-0001 与未排期治理 Plan，并保留 MemoryAtom 语义事务与冰山结构理念；
+- 数据模型：旧混合文档拆为 `architecture/data-model.md`、[旧版 ADR-0001](../../architecture/decisions/README.md#旧编号对照) 与未排期治理 Plan，并保留 MemoryAtom 语义事务与冰山结构理念；
 - 顶层旧入口：SETUP、TODO、Observability 已分别在 Help、两个 Todo、System/Contracts 中充分承接后移入 `archive/legacy-docs/`；
 - Architecture：evolution redirect 已移入 `archive/legacy-architecture/evolution-index.md`，已归档 v2/v3/v4 与 Router 材料再次复核并修正替代链接；
 - Contracts/System：MTP 的语法取舍、串行控制、READ 批量语义和 Agent 行动门槛，错误 formatter 边界，scheduler 历史原因，以及 observability 分组来由已补回当前文档；

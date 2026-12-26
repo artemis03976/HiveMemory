@@ -1,5 +1,5 @@
 ---
-title: ADR-0003 Memory-as-a-Tool 与 MTP RUN 的边界语义
+title: ADR-0001 Memory-as-a-Tool 与 MTP RUN 的边界语义
 status: accepted
 owner: project
 scope: memory-as-a-tool-asset-consumption-and-executable-boundary
@@ -13,7 +13,7 @@ related_docs:
   - docs/archive/ideas/memory-as-tool-skill-plugin-boundary.md
 ---
 
-# ADR-0003：Memory-as-a-Tool 与 MTP RUN 的边界语义
+# ADR-0001：Memory-as-a-Tool 与 MTP RUN 的边界语义
 
 ## Context
 
@@ -119,4 +119,5 @@ Accepted。本决策只冻结 MaaT 的语义边界：Memory 是统一资产，Sk
 - [MemoryCompiler](../../patchouli/memory-compiler.md)
 - [Artifacts 与来源追踪](../../patchouli/artifacts.md)
 - [MaaT 与 Skill/Plugin 边界的资产消费模型（已归档的 Idea）](../../archive/ideas/memory-as-tool-skill-plugin-boundary.md)
-- [ADR-0002：全局唯一身份与按需并发保护](./0002-unique-identities-and-minimal-concurrency.md)
+- [标识与引用](../../governance/data-model/identifiers.md)
+- [幂等、重试与并发保护](../../governance/reliability/idempotency-and-retry.md)

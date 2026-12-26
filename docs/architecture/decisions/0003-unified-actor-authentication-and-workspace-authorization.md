@@ -1,5 +1,5 @@
 ---
-title: ADR-0005 Unified Actor Authentication Gateway and Workspace-Owned Authorization
+title: ADR-0003 Unified Actor Authentication Gateway and Workspace-Owned Authorization
 status: deprecated
 owner: project
 scope: actor-authentication-workspace-admission-and-operation-authorization
@@ -9,7 +9,7 @@ applies_to: v0.7.0-access-boundary-baseline
 last_reviewed: 2026-09-27
 ---
 
-# ADR-0005：统一 Actor 认证网关与 Workspace 持有的授权
+# ADR-0003：统一 Actor 认证网关与 Workspace 持有的授权
 
 > **已失效（2026-09-27）**：owner 判定本 ADR 失效且没有替代 ADR，不再作为任何设计依据。正文保留 2026-09-19 的决定与理由，仅供追溯。
 >

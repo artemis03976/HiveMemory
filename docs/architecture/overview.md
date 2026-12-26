@@ -27,9 +27,9 @@ related_docs:
   - docs/patchouli/perception.md
   - docs/architecture/short-term-memory.md
   - docs/workspace/sessions.md
-related_decisions:
-  - docs/architecture/decisions/0002-unique-identities-and-minimal-concurrency.md
-last_reviewed: 2026-12-07
+  - docs/governance/data-model/identifiers.md
+  - docs/governance/reliability/idempotency-and-retry.md
+last_reviewed: 2026-12-26
 ---
 
 # HiveMemory 当前系统架构
@@ -324,7 +324,7 @@ Gateway -> Patchouli -> Alice -> Scheduler
 
 这些问题没有自动答案，但能把“架构看起来更整齐”转换成可以验证的所有权与失败语义。
 
-关于身份标识和并发复杂度的长期取舍见[ADR-0002：全局唯一身份与按需并发保护](./decisions/0002-unique-identities-and-minimal-concurrency.md)。当前系统把 UUID 生成的领域 ID 视为唯一身份，不为随机碰撞预先建立业务级恢复机制；队列 retry、ordering、状态迁移原子性和跨边界快照仍按各自契约保留。
+系统依赖 UUID 生成的领域标识具有唯一性。重交同一操作、不同操作并发写入和跨边界快照各有独立的保证，见[标识与引用](../governance/data-model/identifiers.md)、[幂等、重试与并发保护](../governance/reliability/idempotency-and-retry.md)和[边界交付](../governance/data-model/mutability.md)。
 
 ## 11. 已知限制
 

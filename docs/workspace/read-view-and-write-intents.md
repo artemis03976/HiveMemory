@@ -23,7 +23,7 @@ related_docs:
   - docs/workspace/execution-threads.md
   - docs/contracts/mcp.md
   - docs/patchouli/generation.md
-  - docs/architecture/decisions/0006-memory-library-custody-criteria-and-independence-contract.md
+  - docs/architecture/decisions/0004-memory-library-custody-criteria-and-independence-contract.md
 last_reviewed: 2026-12-23
 ---
 
@@ -54,7 +54,7 @@ canonical 变更经 Patchouli local bus 与 bridge 内联转发（只改 `meta.l
 
 ## 2. 写入意图为什么由 workspace 持有
 
-写入意图在正式落库之前，是 Actor 回读刚写内容的唯一句柄。它是尚未被书库接收的要约：没有入库承诺，也从未进入记忆库的管护，按 [ADR-0006](../architecture/decisions/0006-memory-library-custody-criteria-and-independence-contract.md) 的管护判据不归 Patchouli；它又必须活得过单次 run，供同 Workspace 的其他 Actor 与后续任务进程回读，所以也不归 Alice 的 run/frame 或任务进程的工作集。生成链只是消费意图的异步任务，不因消费取得所有权。两侧互相透明：Patchouli 只接收带登记标识的 `MemoryIntent`，不知道登记的存在；workspace 只看到接纳结果与结算事件，不参与生成决策。登记中的意图既不是 canonical Memory，也不是可淘汰的缓存。
+写入意图在正式落库之前，是 Actor 回读刚写内容的唯一句柄。它是尚未被书库接收的要约：没有入库承诺，也从未进入记忆库的管护，按 [ADR-0004](../architecture/decisions/0004-memory-library-custody-criteria-and-independence-contract.md) 的管护判据不归 Patchouli；它又必须活得过单次 run，供同 Workspace 的其他 Actor 与后续任务进程回读，所以也不归 Alice 的 run/frame 或任务进程的工作集。生成链只是消费意图的异步任务，不因消费取得所有权。两侧互相透明：Patchouli 只接收带登记标识的 `MemoryIntent`，不知道登记的存在；workspace 只看到接纳结果与结算事件，不参与生成决策。登记中的意图既不是 canonical Memory，也不是可淘汰的缓存。
 
 ## 3. 写入意图登记
 

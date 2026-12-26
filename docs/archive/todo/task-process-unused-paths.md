@@ -17,7 +17,7 @@ code_paths:
 related_docs:
   - docs/governance/baselines/task-process-concept-inventory-2026-10-28.md
   - docs/workspace/task-process.md
-  - docs/architecture/decisions/0002-unique-identities-and-minimal-concurrency.md
+  - docs/governance/data-model/identifiers.md
 last_reviewed: 2026-10-30
 ---
 
@@ -34,7 +34,7 @@ last_reviewed: 2026-10-30
 1. **非流式交付**：`run_process(stream=False)` 的重载、`_deliver_once`、`NonStreamingResult`、`NonStreamingAgentOutcome`、`NonStreamingCommandOutcome` 与 `non_streaming_result`。`POST /chat` 只用流式交付。测试有 35 处调用，分布在 13 个文件。
 2. **按句柄取消**：`cancel_process(ProcessHandle)` 的重载。断连经 `_detach` 直接请求停止，`POST /chat/stop` 用 `process_id` 加请求级 context。测试有 22 处调用，分布在 5 个文件。
 3. **诊断查询**：`ActorAuthenticationGateway.describe_context`、`WorkspaceAuthenticator.describe` 与 `AccessGrantSummary`。唯一的生产用途是：按 `process_id` 取消、进程不存在或不可控时，给 `chat.run.cancel_requested` 补上请求方的 `workspace_id` 观测标签。测试有 34 处调用，分布在 11 个文件，多数用来断言 context 已撤销。
-4. **重复 `process_id` 的注册预检**：server 以 uuid4 生成 `process_id`，进程表登记本身也拒绝重复。按 [ADR-0002](../../architecture/decisions/0002-unique-identities-and-minimal-concurrency.md)，不为随机碰撞保留专门的业务分支。
+4. **重复 `process_id` 的注册预检**：server 以 uuid4 生成 `process_id`，进程表登记本身也拒绝重复。按 [标识与引用](../../governance/data-model/identifiers.md)，不为随机碰撞保留专门的业务分支。
 
 合并项：
 

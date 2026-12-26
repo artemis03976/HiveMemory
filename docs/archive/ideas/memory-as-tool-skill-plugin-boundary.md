@@ -2,7 +2,7 @@
 title: MaaT 与 Skill/Plugin 边界的资产消费模型
 status: archived
 archived_at: 2026-11-20
-superseded_by: docs/architecture/decisions/0003-memory-as-a-tool-and-mtp-run-boundary.md
+superseded_by: docs/architecture/decisions/0001-memory-as-a-tool-and-mtp-run-boundary.md
 owner: alice-patchouli
 scope: memory-as-a-tool-asset-consumption-and-executable-compilation
 related_contracts:
@@ -11,13 +11,13 @@ related_contracts:
 related_docs:
   - docs/patchouli/artifacts.md
   - docs/archive/ideas/workspace-mvp-chat-attachments-design.md
-  - docs/architecture/decisions/0003-memory-as-a-tool-and-mtp-run-boundary.md
+  - docs/architecture/decisions/0001-memory-as-a-tool-and-mtp-run-boundary.md
 last_reviewed: 2026-11-16
 ---
 
 # MaaT 与 Skill/Plugin 边界的资产消费模型
 
-> 已归档（2026-11-20）。“记忆作为工具”的对象与目标要从头考虑，退回孵化重新定型；第 3～5 节的草案建立在 CODE_SNIPPET 与 MTP RUN 之上，而 RUN 的用户工具路径已关闭、CODE_SNIPPET 已并入资源记忆。仍然有效的边界见 [ADR-0003](../../architecture/decisions/0003-memory-as-a-tool-and-mtp-run-boundary.md)，可运行这条轴见[类型体系](../../ideas/memory-type-system.md)第 6.2 节，知识与工具的区分见[写入链路](../../plans/memory-flow-write-path.md)第 3.3 节。以下正文保留归档前的原文，链接已改为归档后的相对路径。
+> 已归档（2026-11-20）。“记忆作为工具”的对象与目标要从头考虑，退回孵化重新定型；第 3～5 节的草案建立在 CODE_SNIPPET 与 MTP RUN 之上，而 RUN 的用户工具路径已关闭、CODE_SNIPPET 已并入资源记忆。仍然有效的边界见 [ADR-0001](../../architecture/decisions/0001-memory-as-a-tool-and-mtp-run-boundary.md)，可运行这条轴见[类型体系](../../ideas/memory-type-system.md)第 6.2 节，知识与工具的区分见[写入链路](../../plans/memory-flow-write-path.md)第 3.3 节。以下正文保留归档前的原文，链接已改为归档后的相对路径。
 
 **文档状态**: Idea
 **目标阶段**: Unscheduled
@@ -27,7 +27,7 @@ last_reviewed: 2026-11-16
 
 **owner 的重新考虑（2026-11-14）**：记忆即知识，插件即工具，知识与工具不能划等号；本文的对象需要重新考虑，"记忆作为工具"要如何体现、目标是什么，或许要从头考虑。记录与初步分析见 [v0.8 记忆核心总纲](memory-flow-short-to-mid-term.md)第 1.2 节与[写入链路](../../plans/memory-flow-write-path.md)第 3.3 节，下文仍是此前的草案。2026-11-15 owner 决定：可运行是一条独立的轴，不绑在类型上；其中的环境声明属于知识，宿主执行（编译方式与 HiveMemory 宿主哪些环境）留给本文重新考虑，见[类型体系](../../ideas/memory-type-system.md)第 6.2 节。
 
-**前置条件**: 本 Idea 依赖已裁定边界 [ADR-0003](../../architecture/decisions/0003-memory-as-a-tool-and-mtp-run-boundary.md)；不在此重新定义 Workspace、身份或 Artifact 所有权
+**前置条件**: 本 Idea 依赖已裁定边界 [ADR-0001](../../architecture/decisions/0001-memory-as-a-tool-and-mtp-run-boundary.md)；不在此重新定义 Workspace、身份或 Artifact 所有权
 
 ---
 
@@ -37,7 +37,7 @@ last_reviewed: 2026-11-16
 
 核心问题是：业界 harness 用 skill（文本手册）和 plugin（外部可插拔能力）两种方式让 Agent 按需获得能力，HiveMemory 是否需要用记忆原子把两者"大一统"，以及 `MTP RUN` 相对"skill 文档 + 终端命令"的简单做法究竟能带来什么。
 
-边界结论已由 ADR-0003 裁定，本文只承接这些边界并展开尚未收敛的草案与验证问题：
+边界结论已由 ADR-0001 裁定，本文只承接这些边界并展开尚未收敛的草案与验证问题：
 
 - skill/plugin 是消费模式轴，不是资产类型轴；
 - 记忆原子采用 index / content / 引用三层结构，可执行内容以 Artifact 引用挂载；
@@ -107,7 +107,7 @@ ToolInvocationIR
   failure_contract           # 失败 -> 结构化 MTPErrorInfo，不回灌裸 stderr
 ```
 
-要点：这里描述的是未来 RUN 的结构化执行依据。MemoryCompiler 根据 target 编译资产信息；当前调用方的身份与权限由 workspace 的 actor API 逐次授权，参数、deadline、取消和资源限制由 MTP Runtime 在执行前绑定（[ADR-0003](../../architecture/decisions/0003-memory-as-a-tool-and-mtp-run-boundary.md)第 4 节）。Shell 只是其中一个后端，不是协议本体。
+要点：这里描述的是未来 RUN 的结构化执行依据。MemoryCompiler 根据 target 编译资产信息；当前调用方的身份与权限由 workspace 的 actor API 逐次授权，参数、deadline、取消和资源限制由 MTP Runtime 在执行前绑定（[ADR-0001](../../architecture/decisions/0001-memory-as-a-tool-and-mtp-run-boundary.md)第 4 节）。Shell 只是其中一个后端，不是协议本体。
 
 ### 4.3 执行证据回流草案
 
@@ -179,7 +179,7 @@ run 记录（原子、revision/hash、参数、IdentityScope、结果、耗时�
 1. `CODE_SNIPPET` 的"content 即代码"语义如何迁移到三层语义模型？是否继续复用现有 `CODE_SNIPPET`，还是由后续设计引入新的表示方式？
 2. 引用层是否继续使用现有 `ArtifactRef`，还是需要独立的引用结构？如果引用可执行资料，如何保证版本、hash、entrypoint 和来源完整？
 3. content 中哪些内容属于 Agent 使用指引，哪些内容必须由 Runtime 结构化校验？如何避免从自由文本推导权限和执行入口？
-4. `RUNNABLE_TOOL` 的执行依据如何与当前 `MemoryCompiler` target 对接？身份与权限已不在其中：由 workspace 的 actor API 逐次授权，Agent Profile 不承载权限（[ADR-0003](../../architecture/decisions/0003-memory-as-a-tool-and-mtp-run-boundary.md)第 4 节、[MTP 契约](../../contracts/mtp.md#4-权限)）；其余字段中哪些由 Compiler 提供，哪些由 MTP Runtime 在本次调用中绑定？
+4. `RUNNABLE_TOOL` 的执行依据如何与当前 `MemoryCompiler` target 对接？身份与权限已不在其中：由 workspace 的 actor API 逐次授权，Agent Profile 不承载权限（[ADR-0001](../../architecture/decisions/0001-memory-as-a-tool-and-mtp-run-boundary.md)第 4 节、[MTP 契约](../../contracts/mtp.md#4-权限)）；其余字段中哪些由 Compiler 提供，哪些由 MTP Runtime 在本次调用中绑定？
 5. `RUNNABLE_TOOL` 一旦进入公共契约，与 `mtp.md`、`memory-compiler.md` 的哪些字段需要同步冻结？
 6. 强沙箱、可信来源审查与资源限制应在哪个治理主题下建立，是否与 [Executable Asset Sandbox](../../ROADMAP.md) 合并立项？
 7. 执行结果如何回流为记忆演化输入：`mtp.run` citation 扩展、独立 outcome 记录还是事件回流？哪些结果只能记录，哪些结果才允许影响验证状态或 vitality？

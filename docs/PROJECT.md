@@ -285,6 +285,7 @@ Agent 使用 `⟪ VERB | TARGET | ARGS ⟫` 在生成中主动检索、读取、
 
 ### 9.1 治理与方向
 
+- [工程规范](./governance/README.md)涵盖组件组合、数据交付、可靠性、安全和测试等问题，另收录阶段性调查基线。
 - [文档治理与维护规范](./DOCUMENTATION.md)：分类、状态、目录和 PR 闭环；
 - [项目愿景](./VISION.md)：长期定位、假设和取舍原则；
 - [开发路线图](./ROADMAP.md)记录发布历史，[近期工作](./ROADMAP.md#近期工作)说明当前验证目标和优先顺序。
@@ -320,7 +321,6 @@ Agent 使用 `⟪ VERB | TARGET | ARGS ⟫` 在生成中主动检索、读取、
 
 ### 9.5 其他文档类型
 
-- [Governance](./governance/README.md)：跨版本可靠性、安全和数据模型治理主题及其阶段性基线；
 - [Research](./research/README.md)：外部 Memory、Agent 系统、论文与技术方案的调研需求、证据快照、设计比较和适配分析；
 - [Evaluation](./evaluation/README.md)：记忆评测的评判方式、各层的覆盖与缺口，以及每次评测的读数；
 - [Plans](./plans/README.md)按成熟度列出已决定解决的问题，从草稿到实施。
@@ -337,7 +337,7 @@ Agent 使用 `⟪ VERB | TARGET | ARGS ⟫` 在生成中主动检索、读取、
 
 - 复合意图目前只有分类信号与不对外提交的私有 `sub_intents`，公共 envelope、多分支消费和合并语义尚未实现；[复合意图分解 Idea](./archive/ideas/composite-intent-decomposition.md)已于 2026-11-16 归档，不再跟踪。自定义入口拦截规则同样尚未形成明确接入需求与独立 Plan；
 - RuntimeEvent、memory task、PendingAtom、Agent frame 和若干恢复状态主要是进程内能力，统一成熟度与恢复门槛见[耐久性与故障恢复治理](./governance/reliability/durability-and-recovery.md)；
-- 重试、重复投递和跨存储副作用尚未形成统一业务边界，见[跨子系统幂等性与重试治理](./governance/reliability/idempotency-and-retry.md)；
+- 重试、重复投递和跨存储副作用尚未形成统一业务边界，见[幂等、重试与并发保护](./governance/reliability/idempotency-and-retry.md)。
 - MTP RUN 不能作为执行不受信任代码的安全沙箱；身份传播、缓存隔离和执行安全见[身份隔离与执行安全治理](./governance/security/identity-and-execution-safety.md)；
 - Document Ingestion、Deep Research、完整对话分叉和高级记忆回档仍是未来工作；
 - 前端仍是面向个人开发的实验工作台：没有聊天历史恢复、账户边界和完整 Settings 配置结构对齐；mock fallback 只在 debug 模式（`VITE_DEBUG=true`）下启用，页面没有 mock 标识。
@@ -348,7 +348,8 @@ Agent 使用 `⟪ VERB | TARGET | ARGS ⟫` 在生成中主动检索、读取、
 
 | 变化 | 必须检查的文档 |
 |:---|:---|
-| 子系统职责、状态所有权或依赖方向 | Architecture overview / boundaries |
+| 子系统职责、状态所有权或依赖方向 | [架构决策](./architecture/decisions/README.md#决策索引)、系统架构概览与边界 |
+| 可复用的工程设计与质量标准 | [工程规范](./governance/README.md#工程规范) |
 | route、event、模型、错误或 MTP | Contracts 对应文档 |
 | System / Gateway / Patchouli / Alice 内部设计 | 对应子系统当前文档 |
 | Frontend 状态、页面、传输或控制面 | Frontend 对应当前文档；用户操作变化同时检查 Help |

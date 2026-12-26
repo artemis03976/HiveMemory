@@ -14,14 +14,13 @@ code_paths:
 related_contracts:
   - docs/contracts/subsystem-contracts.md
   - docs/contracts/routes-and-events.md
-related_decisions:
-  - docs/architecture/decisions/0001-data-model-mutability-and-boundary-projection.md
 related_docs:
+  - docs/governance/data-model/mutability.md
   - docs/workspace/README.md
   - docs/architecture/boundaries.md
 related_inventories:
   - docs/governance/baselines/data-model-phase-i-inventory.md
-last_reviewed: 2026-12-25
+last_reviewed: 2026-12-26
 ---
 
 # 数据模型与可变性边界
@@ -30,7 +29,7 @@ HiveMemory 的数据模型首先服务于一个长期目标：把记忆从对话
 
 因此，本项目不采用“所有模型一律冻结”的形式主义规则。MemoryAtom、话题 buffer、Gateway 请求状态和 Agent 执行进度处于不同生命周期；把它们都改成不可变对象，不会自动建立正确的所有权。当前设计按模型角色选择可变性：值对象、事件和读取快照倾向于递归不可变；实体、聚合与请求级运行状态可以受控可变；跨边界时则投影为与内部实体脱钩的 DTO 或快照。Workspace 的身份坐标遵循同一原则：`ActorIdentity`、`WorkspaceIdentity` 与 `IdentityScope` 是不可变值对象；操作 scope 只到资源 owner 的公共边界，记录与任务独立保存归属和需要的发起者。资源实体仍由各自领域 Store 所有，具体归属与寻址规则见 [身份与授权](../workspace/identity-and-authorization.md#5-资源归属与寻址)。
 
-本文描述当前已经成立的边界，并记录仍然存在的引用泄漏与冻结深度问题。后续规范化工作见[数据模型可变性治理](../governance/data-model/mutability.md)。
+本文描述各模型的职责和实际隔离方式，并记录仍然存在的引用泄漏与冻结深度问题。设计与评审依据见[数据的可变性、写入权与边界交付](../governance/data-model/mutability.md)。
 
 ## 1. MemoryAtom：语义事务与冰山结构
 
@@ -53,8 +52,8 @@ Memory type 是系统对“这份资产应如何被使用”的结构化提示�
 |:---|:---|:---|
 | Value Object | 字段和受支持的嵌套数据递归不可变 | 可以跨边界共享 |
 | Domain Event | 创建后不修改；变化产生新事件 | 可以跨边界共享 |
-| Snapshot / Read Model | 与源实体脱钩、递归只读 | 推荐作为读取结果 |
-| Public Request / Result DTO | 默认只读；流式累积必须明确例外 | 只传契约字段 |
+| Snapshot / Read Model | 与源实体脱钩，可共享不可变值或交付独立副本 | 快照保留约定时点的内容 |
+| Public Request / Result DTO | 根据接收方的用途隔离可变引用 | 只传契约字段 |
 | Entity / Aggregate Root | 由唯一所有者受控修改或版本化更新 | 不传播内部引用 |
 | Runtime State / Builder | 请求内可变、生命周期有限 | 不跨请求长期持有 |
 | Persistence Model | 服从存储映射需要 | 经 mapper/投影进入领域边界 |
@@ -233,20 +232,11 @@ Memory 持久化契约已收敛到 schema `"2.1"`（codec 只解码 `"2.1"`，fa
 | 应用服务结果 | `MemoryListPage` 等 | frozen 外壳包裹可变模型、list 或 dict |
 | Gateway Step | `GatewayStepResult.updates` | 只冻结顶层 mapping |
 
-浅层冻结外壳可以减少误替换，却不能作为跨异步边界的数据隔离。随着缓存、并发任务或事件分发增加，共享引用可能让历史结果被后来写回。治理时应根据语义选择：把内容投影成真正只读 DTO，或把它明确限制为请求内临时句柄。
+浅层冻结外壳可以减少误替换。若接收者和写入者仍共享嵌套的可变对象，后续写入就可能改变先前交付的结果。
 
 ## 6. 当前约束
 
-在完整治理项目启动前，新增代码至少遵守以下约束：
-
-1. public route 不直接返回 Store、Repository 或 Runtime 持有的可变实体；
-2. 新增值对象、事件和快照时，序列默认用 tuple，JSON mapping 用 `FrozenDict`；
-3. frozen 模型只要包含 list、dict、`Any` 或可变 model，就按 shallow frozen 描述；
-4. 新增可变状态必须说明唯一所有者和生命周期，不能被另一子系统长期持有；
-5. 有业务含义的状态变化优先使用命名方法或所有者命令，避免扩散裸字段写入；
-6. Builder、Accumulator、执行帧和持久化实体不因“统一风格”被强行冻结；
-7. snapshot 构造后不得随源实体继续变化；
-8. 边界投影不得依靠“用 frozen dataclass 包住实体引用”伪装隔离。
+跨组件交付遵循[可变性与写入权规范](../governance/data-model/mutability.md)。交互事件使用 `tuple` 和 `FrozenDict` 保留稳定内容，[原子缓存](../../src/hivememory/workspace/cache/atom.py)在保存和读取时复制可变的记忆。两种做法都要保证调用方改动自己的数据时，不会改写其他读者应看到的内容。
 
 ## 7. 尚未成立的旧设计断言
 
@@ -277,4 +267,4 @@ Memory 持久化契约已收敛到 schema `"2.1"`（codec 只解码 `"2.1"`，fa
 - `src/hivememory/core/protocol/models.py`；
 - `src/hivememory/gateway/workflow/state.py`、`steps.py`。
 
-相关设计：[系统边界与所有权](./boundaries.md)、[MemoryLibrary](../patchouli/memory-library.md)、[PendingAtom](../alice/pending-atom.md)、[数据模型边界 ADR](./decisions/0001-data-model-mutability-and-boundary-projection.md)、[Phase I 数据模型与边界清单](../governance/baselines/data-model-phase-i-inventory.md)与[后续治理主题](../governance/data-model/mutability.md)。
+相关设计见[系统边界与所有权](./boundaries.md)、[MemoryLibrary](../patchouli/memory-library.md)与[PendingAtom](../alice/pending-atom.md)。早期调查见[模型与边界清单](../governance/baselines/data-model-phase-i-inventory.md)。
