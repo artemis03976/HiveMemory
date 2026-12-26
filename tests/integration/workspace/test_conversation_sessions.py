@@ -15,7 +15,7 @@ from hivememory.workspace.process.table import ProcessTable
 from hivememory.workspace.sessions import ConversationSessionService
 from tests.helpers.chat_handoff import make_gateway_decision
 from tests.helpers.cpu import ScriptedCPU, make_cpu_result
-from tests.helpers.process import PatchouliTurnStub, collect_events, make_task_process_service
+from tests.helpers.process import collect_events, make_task_process_service
 from tests.helpers.workspace import (
     make_access_composition,
     make_actor_access_record,
@@ -92,7 +92,7 @@ async def test_registration_claim_release_and_rejection_leave_no_process():
 
 
 @pytest.mark.asyncio
-async def test_submitted_turns_are_saved_with_applied_topic_and_agents_can_switch():
+async def test_turns_are_saved_without_a_topic_and_agents_can_switch():
     """同一会话逐轮切换执行 Agent：每轮提交交互后按实际所在的话题写入会话。
 
     Gateway 指向新话题、这一轮没有写入时，交互按新话题决定提交，会话记录的是
@@ -108,7 +108,6 @@ async def test_submitted_turns_are_saved_with_applied_topic_and_agents_can_switc
     async def profile(agent_id, **kwargs):
         return OMNI_DOLL_PROFILE
 
-    patchouli = PatchouliTurnStub().install(bus)
     bus.register(GatewayPublicRoutes.PROCESS, gateway)
     bus.register(PatchouliRoutes.GET_AGENT_PROFILE, profile)
     service = make_task_process_service(
@@ -133,8 +132,7 @@ async def test_submitted_turns_are_saved_with_applied_topic_and_agents_can_switc
         events = await collect_events(service, handle)
         assert events[0]["data"]["session_id"] == session_id
     turns = store.get(access.default_workspace, session_id).turns
-    assert [s["payload"] for s in patchouli.submissions] == [t.payload for t in turns]
     assert [(t.payload.user_message, t.agent_id, t.topic_id) for t in turns] == [
-        ("问题0", "a", "topic-new"),
-        ("问题1", "b", "topic-new"),
+        ("问题0", "a", None),
+        ("问题1", "b", None),
     ]

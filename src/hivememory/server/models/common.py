@@ -8,8 +8,3 @@ from hivememory._version import __version__
 class HealthResponse(BaseModel):
     status: str = "ok"
     version: str = __version__
-
-
-class ReadinessResponse(BaseModel):
-    status: str = "ready"
-    models_ready: bool = False

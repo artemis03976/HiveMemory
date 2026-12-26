@@ -119,13 +119,9 @@ class TestFileIOViaMTP:
 
     @pytest.fixture
     def file_koakuma(self, workspace):
-        from .conftest import make_koakuma_runtime, make_mock_bus
+        from .conftest import make_koakuma_runtime
 
-        bus = make_mock_bus()
-        return make_koakuma_runtime(
-            bus,
-            KoakumaConfig(workspace_path=str(workspace)),
-        )
+        return make_koakuma_runtime(KoakumaConfig(workspace_path=str(workspace)))
 
     def test_read_file_via_mtp(self, file_koakuma, workspace):
         (workspace / "hello.txt").write_text("Hello, World!", encoding="utf-8")

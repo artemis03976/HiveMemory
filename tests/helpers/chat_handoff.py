@@ -15,7 +15,6 @@ from hivememory.core.models import (
     ExecutionLabels,
     TurnEvent,
 )
-from hivememory.core.models.pending import PendingAtomMaterializeTask, WriteFocus
 from hivememory.core.protocol.gateway import (
     GatewayDecision,
     IntentType,
@@ -23,7 +22,6 @@ from hivememory.core.protocol.gateway import (
 )
 from hivememory.core.protocol.models import ConversationTurn
 from hivememory.workspace.contracts import CPUInputManifest, ThreadDescriptor
-from tests.helpers.memory import make_memory_identity_scope
 from tests.helpers.workspace import make_execution_labels
 
 
@@ -105,20 +103,3 @@ def make_mtp_turn_events(user_message: str = "问题") -> list[TurnEvent]:
             produced_aliases=("draft_deploy",),
         ),
     ]
-
-
-def make_write_materialize_task(
-    *,
-    pending_alias: str = "draft_test",
-    intent_id: str = "intent_test",
-) -> PendingAtomMaterializeTask:
-    """构造一条 WRITE 意图的物化任务（提交者为 u1/omni_doll）。"""
-    scope = make_memory_identity_scope(user_id="u1", agent_id="omni_doll")
-    return PendingAtomMaterializeTask(
-        pending_alias=pending_alias,
-        intent_id=intent_id,
-        source_verb="WRITE",
-        belong_to=scope.workspace_identity,
-        from_actor=scope.actor_identity,
-        focus=WriteFocus(content="记住这一点"),
-    )

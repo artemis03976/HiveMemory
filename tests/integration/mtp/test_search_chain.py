@@ -13,7 +13,7 @@ SEARCH 指令执行链路测试
 """
 
 import asyncio
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
@@ -61,19 +61,13 @@ def _make_memory(
     )
 
 
-def _make_retrieval_response(memories=None) -> list[MemoryAtom]:
-    """检索路由的返回值：按领域排序的完整原子列表。"""
-    return list(memories or [])
-
-
 @pytest.fixture
 def koakuma() -> HarnessKoakumaRuntime:
-    from .conftest import make_koakuma_runtime, make_mock_bus
+    from .conftest import make_koakuma_runtime
 
-    mock_retrieval = MagicMock()
-    mock_retrieval.retrieve.return_value = _make_retrieval_response()
-    bus = make_mock_bus(mock_retrieval=mock_retrieval)
-    return make_koakuma_runtime(bus, KoakumaConfig())
+    runtime = make_koakuma_runtime(KoakumaConfig())
+    runtime.harness.backing.retrieve = AsyncMock(return_value=[])
+    return runtime
 
 
 def _execute_mtp(koakuma: HarnessKoakumaRuntime, text: str, context=None):
@@ -220,13 +214,11 @@ class TestSearchRetrievalRequest:
 
     def test_query_passed_to_retrieval(self, koakuma):
         mem = _make_memory()
-        koakuma.harness.backing.bus._mock_retrieval.retrieve.return_value = (
-            _make_retrieval_response([mem])
-        )
+        koakuma.harness.backing.retrieve.return_value = [mem]
 
         result = _execute_mtp(koakuma, '⟪ SEARCH | * | query="python decorators" ⟫')
 
-        call_args = koakuma.harness.backing.bus._mock_retrieval.retrieve.call_args[1]["request"]
+        call_args = koakuma.harness.backing.retrieve.await_args.args[0]
         assert call_args.semantic_query == "python decorators"
         assert call_args.keywords == []
         assert result.response_status == "success"
@@ -235,9 +227,7 @@ class TestSearchRetrievalRequest:
     def test_search_uses_authenticated_identity_when_observation_labels_differ(self, koakuma):
         """观测标签不能替代认证得到的工作 actor，检索仍以显式认证主体读取。"""
         mem = _make_memory(user_id="user_42")
-        koakuma.harness.backing.bus._mock_retrieval.retrieve.return_value = (
-            _make_retrieval_response([mem])
-        )
+        koakuma.harness.backing.retrieve.return_value = [mem]
         context = MTPExecutionContext(
             execution_policy=FrameExecutionPolicy.from_verbs(
                 {"SEARCH", "READ", "RUN", "WRITE", "UPDATE", "CALL"}
@@ -253,7 +243,7 @@ class TestSearchRetrievalRequest:
 
         result = _execute_mtp(koakuma, '⟪ SEARCH | * | query="test" ⟫', context=context)
 
-        request = koakuma.harness.backing.bus._mock_retrieval.retrieve.call_args[1]["request"]
+        request = koakuma.harness.backing.retrieve.await_args.args[0]
         assert request.identity_scope.actor_identity.user_id == "user_42"
         assert request.identity_scope.actor_identity.agent_id == "test_agent"
         assert request.identity_scope.workspace_identity.owner_user_id == "user_42"
@@ -263,26 +253,22 @@ class TestSearchRetrievalRequest:
 
     def test_filter_passed_to_retrieval(self, koakuma):
         mem = _make_memory(memory_type=MemoryType.RESOURCE)
-        koakuma.harness.backing.bus._mock_retrieval.retrieve.return_value = (
-            _make_retrieval_response([mem])
-        )
+        koakuma.harness.backing.retrieve.return_value = [mem]
 
         result = _execute_mtp(koakuma, '⟪ SEARCH | * | query="test" filter="type:resource" ⟫')
 
-        call_args = koakuma.harness.backing.bus._mock_retrieval.retrieve.call_args[1]["request"]
+        call_args = koakuma.harness.backing.retrieve.await_args.args[0]
         assert call_args.filters.memory_type == MemoryType.RESOURCE
         assert result.response_status == "success"
         assert "Test Memory" in result.response_content
 
     def test_no_filter_passes_none(self, koakuma):
         mem = _make_memory()
-        koakuma.harness.backing.bus._mock_retrieval.retrieve.return_value = (
-            _make_retrieval_response([mem])
-        )
+        koakuma.harness.backing.retrieve.return_value = [mem]
 
         result = _execute_mtp(koakuma, '⟪ SEARCH | * | query="test" ⟫')
 
-        call_args = koakuma.harness.backing.bus._mock_retrieval.retrieve.call_args[1]["request"]
+        call_args = koakuma.harness.backing.retrieve.await_args.args[0]
         assert call_args.filters is None
         assert result.response_status == "success"
         assert "Test Memory" in result.response_content
@@ -298,9 +284,7 @@ class TestSearchResultRendering:
         mem = _make_memory(
             title="API Spec", summary="REST API specification", alias="fact_api_spec"
         )
-        koakuma.harness.backing.bus._mock_retrieval.retrieve.return_value = (
-            _make_retrieval_response([mem])
-        )
+        koakuma.harness.backing.retrieve.return_value = [mem]
 
         result = _execute_mtp(koakuma, '⟪ SEARCH | * | query="api" ⟫')
 
@@ -314,9 +298,7 @@ class TestSearchResultRendering:
                 title="DB Config", summary="Database configuration", alias="fact_db_config"
             ),
         ]
-        koakuma.harness.backing.bus._mock_retrieval.retrieve.return_value = (
-            _make_retrieval_response(mems)
-        )
+        koakuma.harness.backing.retrieve.return_value = mems
 
         result = _execute_mtp(koakuma, '⟪ SEARCH | * | query="api db" ⟫')
 
@@ -326,11 +308,7 @@ class TestSearchResultRendering:
 
     def test_filter_warning_added_to_response_warnings(self, koakuma):
         mem = _make_memory(alias="fact_test")
-        koakuma.harness.backing.bus._mock_retrieval.retrieve.return_value = (
-            _make_retrieval_response(
-                [mem],
-            )
-        )
+        koakuma.harness.backing.retrieve.return_value = [mem]
 
         result = _execute_mtp(
             koakuma,
@@ -362,25 +340,13 @@ class TestSearchReferences:
 
     def test_search_reference_resolves_by_read(self, koakuma):
         mem = _make_memory(alias="fact_api", content="API documentation content")
-        koakuma.harness.backing.bus._mock_retrieval.retrieve.return_value = (
-            _make_retrieval_response([mem])
-        )
-        # 冷读边界刻意不可用；若检索结果未预热，READ 必然失败。
-        koakuma.harness.backing.bus._mock_storage.get_memory_by_alias.side_effect = KeyError(
-            "SEARCH 后不应再次冷读"
-        )
+        koakuma.harness.backing.retrieve.return_value = [mem]
         search = _execute_mtp(koakuma, '⟪ SEARCH | * | query="api" ⟫')
         assert "fact_api" in search.response_content
-        assert koakuma.harness.backing.bus._memory_citations == []
         result = _execute_mtp(koakuma, "⟪ READ | fact_api | ⟫")
         assert result.response_status == "success"
         assert "API documentation content" in result.response_content
-        assert koakuma.harness.backing.bus._memory_citations == [
-            {"memory_id": mem.id, "source": "workspace.reference_read"}
-        ]
-
-
-# ========== Test 5：Koakuma SEARCH E2E ==========
+        assert "retrieve_by_aliases" not in koakuma.harness.backing.reads
 
 
 class TestKoakumaSearchExecution:
@@ -388,9 +354,7 @@ class TestKoakumaSearchExecution:
 
     def test_search_returns_compiled_context(self, koakuma):
         mem = _make_memory(alias="fact_test", summary="Test summary")
-        koakuma.harness.backing.bus._mock_retrieval.retrieve.return_value = (
-            _make_retrieval_response([mem])
-        )
+        koakuma.harness.backing.retrieve.return_value = [mem]
 
         result = _execute_mtp(koakuma, '⟪ SEARCH | * | query="test" ⟫')
 
@@ -400,22 +364,18 @@ class TestKoakumaSearchExecution:
 
     def test_search_with_filter(self, koakuma):
         mem = _make_memory(alias="res_sort", memory_type=MemoryType.RESOURCE)
-        koakuma.harness.backing.bus._mock_retrieval.retrieve.return_value = (
-            _make_retrieval_response([mem])
-        )
+        koakuma.harness.backing.retrieve.return_value = [mem]
 
         result = _execute_mtp(koakuma, '⟪ SEARCH | * | query="sort" filter="type:res" ⟫')
 
         assert result.success
         # 验证 filter 被传递
-        call_args = koakuma.harness.backing.bus._mock_retrieval.retrieve.call_args[1]["request"]
+        call_args = koakuma.harness.backing.retrieve.await_args.args[0]
         assert call_args.filters.memory_type == MemoryType.RESOURCE
         assert "res_sort" in result.response_content
 
     def test_search_empty_result(self, koakuma):
-        koakuma.harness.backing.bus._mock_retrieval.retrieve.return_value = (
-            _make_retrieval_response([])
-        )
+        koakuma.harness.backing.retrieve.return_value = []
 
         result = _execute_mtp(
             koakuma,
@@ -436,9 +396,7 @@ class TestKoakumaSearchExecution:
         assert "No memories found" in result.formatted_response
 
     def test_search_empty_result_language_zh(self, koakuma):
-        koakuma.harness.backing.bus._mock_retrieval.retrieve.return_value = (
-            _make_retrieval_response([])
-        )
+        koakuma.harness.backing.retrieve.return_value = []
         context = asyncio.run(
             koakuma.make_context(
                 execution_policy=FrameExecutionPolicy.from_verbs(
@@ -460,9 +418,7 @@ class TestKoakumaSearchExecution:
         assert "未找到相关记忆" in result.formatted_response
 
     def test_search_empty_result_warning_entry(self, koakuma):
-        koakuma.harness.backing.bus._mock_retrieval.retrieve.return_value = (
-            _make_retrieval_response([])
-        )
+        koakuma.harness.backing.retrieve.return_value = []
 
         result = _execute_mtp(
             koakuma,
@@ -485,9 +441,7 @@ class TestKoakumaSearchExecution:
         )
 
     def test_search_retrieval_exception(self, koakuma):
-        koakuma.harness.backing.bus._mock_retrieval.retrieve.side_effect = Exception(
-            "Connection error"
-        )
+        koakuma.harness.backing.retrieve.side_effect = Exception("Connection error")
 
         result = _execute_mtp(
             koakuma,
@@ -509,9 +463,7 @@ class TestKoakumaSearchExecution:
 
     def test_search_formatted_response_contains_xml(self, koakuma):
         mem = _make_memory(alias="fact_test")
-        koakuma.harness.backing.bus._mock_retrieval.retrieve.return_value = (
-            _make_retrieval_response([mem])
-        )
+        koakuma.harness.backing.retrieve.return_value = [mem]
 
         result = _execute_mtp(koakuma, '⟪ SEARCH | * | query="test" ⟫')
 
@@ -521,9 +473,7 @@ class TestKoakumaSearchExecution:
     def test_search_via_intercept(self, koakuma):
         """通过 intercept_and_execute 测试"""
         mem = _make_memory(alias="fact_test")
-        koakuma.harness.backing.bus._mock_retrieval.retrieve.return_value = (
-            _make_retrieval_response([mem])
-        )
+        koakuma.harness.backing.retrieve.return_value = [mem]
 
         agent_text = 'Let me search for that. ⟪ SEARCH | * | query="test"'
         result = _intercept_and_execute(koakuma, agent_text)
@@ -551,9 +501,7 @@ class TestKoakumaSearchValidation:
     def test_invalid_filter_degrades_gracefully(self, koakuma):
         """无效 filter 静默降级，不影响搜索"""
         mem = _make_memory(alias="fact_test")
-        koakuma.harness.backing.bus._mock_retrieval.retrieve.return_value = (
-            _make_retrieval_response([mem])
-        )
+        koakuma.harness.backing.retrieve.return_value = [mem]
 
         result = _execute_mtp(koakuma, '⟪ SEARCH | * | query="test" filter="invalid:garbage" ⟫')
 

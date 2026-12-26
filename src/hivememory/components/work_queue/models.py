@@ -169,8 +169,7 @@ class WorkReceipt:
     """runtime 接受 work item 后返回的接收凭证。
 
     receipt 只确认工作项已进入运行时状态真相源，不表示 handler 已执行成功，
-    也不能替代 ``InteractionSubmissionReceipt``、``MemoryGenerationTask`` 或
-    ``RuntimeJob`` 等领域投影。
+    也不能替代业务层对任务结局的确认。
     """
 
     work_id: str

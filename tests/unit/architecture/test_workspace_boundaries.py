@@ -6,7 +6,7 @@ workspace 包内更严格的约束：
 
 1. 认证、准入、读取能力（cache / resolution / read_view）与配置模块只依赖
    core、workspace 自身与业务时间入口 ``utils.time``——读取器经 backing 协议冷读，不导入总线、
-   路由常量或任何子系统实现；运行时装配与失效订阅者仅另依赖总线机制；会话服务与
+   路由常量或任何子系统实现；会话服务与
    访问注册表另各读取自己的配置段（访问注册表装载并写回 workspace 所有的访问登记
    文件）；
 2. ``intents`` 作为共享登记只可另依赖 ``components``；
@@ -17,7 +17,7 @@ workspace 包内更严格的约束：
 4. ``contracts`` 是跨子系统公共契约子包，只依赖 ``core``——不导入
    workspace 的其他模块，也不导入任何子系统实现；
 5. root 与 actor API 互不依赖；操作入口只取得 actor API，HTTP 只取得
-   root API；actor 的六项方法、操作和请求保持一一对应的公开面。
+   root API；actor 只开放已装配的业务操作。
 
 以 AST 静态扫描直接 import（含相对导入）判定。
 """
@@ -40,10 +40,6 @@ UNRESTRICTED_SUBPACKAGES = (
     WORKSPACE_PACKAGE / "assets",
     WORKSPACE_PACKAGE / "process",
 )
-SHARED_EVENT_SUBSCRIBERS = {
-    WORKSPACE_PACKAGE / "read_view.py",
-    WORKSPACE_PACKAGE / "cache" / "invalidation.py",
-}
 # utils.time 是生产代码取得业务时间的唯一入口，与 core 一样不依赖任何子系统。
 ALLOWED_INTERNAL = ("hivememory.core", "hivememory.workspace", "hivememory.utils.time")
 PROCESS_PACKAGE_MODULE = "hivememory.workspace.process"
@@ -104,7 +100,7 @@ def test_workspace_access_and_read_modules_depend_only_on_core():
             and module == "hivememory.config.files"
         )
         and not (
-            (path in SHARED_EVENT_SUBSCRIBERS or WORKSPACE_PACKAGE / "intents" in path.parents)
+            WORKSPACE_PACKAGE / "intents" in path.parents
             and module.startswith("hivememory.components")
         )
     ]
@@ -278,8 +274,8 @@ def test_capability_parent_does_not_reexport_root_or_actor_apis():
     assert violations == []
 
 
-def test_actor_capability_surface_only_contains_six_public_methods():
-    """actor API 只提供六个明确的行为入口，不重新混入管理、撤回或旧读取方法。"""
+def test_actor_capability_surface_only_contains_executable_operations():
+    """actor API 只提供已接入的操作入口，不重新混入管理、撤回或旧读取方法。"""
     public_methods: set[str] = set()
     for path in _api_sources("actor"):
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
@@ -300,8 +296,6 @@ def test_actor_capability_surface_only_contains_six_public_methods():
         "ActorMemoryService.resolve_references",
         "ActorMemoryService.retrieve",
         "ActorMemoryService.resolve_run_target",
-        "ActorMemoryService.submit_write_intent",
-        "ActorMemoryService.submit_update_intent",
         "ActorAgentService.resolve_call_target",
     }
 

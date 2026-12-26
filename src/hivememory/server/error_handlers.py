@@ -43,12 +43,10 @@ from hivememory.infrastructure.attachments.errors import (
     EmptyAttachmentError,
     InvalidAttachmentNameError,
 )
-from hivememory.patchouli.contracts.errors import TopicBusyError, TopicSettleAdmissionError
 from hivememory.server.models.errors import ErrorResponse, ValidationIssue
 from hivememory.system.model_registry import DuplicateModelIdError
 from hivememory.system.provider_registry import ProviderNotFoundError
 from hivememory.system.services.import_bus import (
-    ImportBusApplyFailedError,
     ImportBusUnavailableError,
 )
 from hivememory.workspace.contracts.errors import (
@@ -144,10 +142,7 @@ _DOMAIN_ERRORS: dict[type[Exception], tuple[int, str]] = {
     ModelNotFoundError: (404, "model.not_found"),
     DuplicateModelIdError: (409, "model.duplicate_id"),
     ProviderNotFoundError: (404, "provider.not_found"),
-    TopicBusyError: (409, "patchouli.topic.busy"),
-    TopicSettleAdmissionError: (503, "patchouli.topic.settle_rejected"),
     ImportBusUnavailableError: (503, "import_bus.unavailable"),
-    ImportBusApplyFailedError: (500, "import_bus.apply_failed"),
     AssetNotFoundError: (404, "workspace.asset.not_found"),
     AssetExpiredError: (410, "workspace.asset.expired"),
     AssetNotReadyError: (409, "workspace.asset.not_ready"),
@@ -199,9 +194,7 @@ _REASON_ALLOWLIST: dict[type[Exception], frozenset[str]] = {
         {"invalid_agent_id", "unknown_field", "invalid_value", "unreadable"}
     ),
     AssetOperationConflictError: frozenset({"store_closed"}),
-    ImportBusUnavailableError: frozenset(
-        {"gateway_unavailable", "queue_unavailable", "apply_pending", "shutting_down"}
-    ),
+    ImportBusUnavailableError: frozenset({"gateway_unavailable", "shutting_down"}),
 }
 
 

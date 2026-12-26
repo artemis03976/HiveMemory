@@ -6,7 +6,6 @@ from hivememory.agent_runtime.frame import FrameExecutionPolicy, RuntimeScope
 from hivememory.agent_runtime.mtp.context import MTPExecutionContext
 from hivememory.agent_runtime.mtp.runtime import KoakumaRuntime
 from hivememory.components.bus.global_bus import GlobalSystemBus
-from hivememory.core.errors import ResourceUnavailableError
 from hivememory.core.models import (
     OMNI_DOLL_PROFILE,
     IdentityScope,
@@ -21,7 +20,6 @@ from hivememory.workspace.contracts import (
     ThreadOperationSubmitter,
 )
 from hivememory.workspace.read_view import WorkspaceReadView
-from tests.helpers.intent_dispatch import install_intent_admission
 from tests.helpers.workspace import (
     INTENT_RECORD_FILE,
     INTENT_RETENTION,
@@ -46,28 +44,11 @@ class MemoryBackend:
         return next((atom for atom in self.memories.values() if atom.id == memory_id), None)
 
     async def retrieve_by_aliases(self, aliases, *, scope):
-        from hivememory.patchouli.contracts import PatchouliRoutes
-
         self.reads.append("retrieve_by_aliases")
-        found = [self.memories[alias] for alias in aliases if alias in self.memories]
-        missing = [alias for alias in aliases if alias not in self.memories]
-        if self.bus is not None and missing:
-            try:
-                found.extend(
-                    await self.bus.request(
-                        PatchouliRoutes.MEMORY_RETRIEVE_BY_ALIASES,
-                        aliases=missing,
-                        identity_scope=scope,
-                    )
-                )
-            except KeyError as error:
-                raise ResourceUnavailableError("测试存储读取路由不可达") from error
-        return found
+        return [self.memories[alias] for alias in aliases if alias in self.memories]
 
     async def retrieve(self, request):
         self.reads.append("retrieve")
-        if self.bus is not None:
-            return await self.bus.request(PatchouliRoutes.MEMORY_RETRIEVE, request=request)
         return list(self.memories.values())
 
     async def get_agent_profile(self, alias):
@@ -94,13 +75,10 @@ class OperationsHarness:
         # 缺省认证声明独立于 CPU 观测标签；自定义身份必须显式签发提交函数。
         self.default_scope = make_identity_scope()
         self.bus = bus or GlobalSystemBus()
-        self.admission = install_intent_admission(self.bus)
-        self.citations: list[dict] = []
-        if bus is None:
-            self.bus.register(PatchouliRoutes.RECORD_MEMORY_CITATION, self._record_citation)
         self.backing = MemoryBackend(bus)
         self.runtime = WorkspaceReadView(
             backing=self.backing,
+            memory_backend=self.backing,
             atom_capacity=32,
             intent_record_file=INTENT_RECORD_FILE,
             intent_retention=INTENT_RETENTION,
@@ -114,20 +92,12 @@ class OperationsHarness:
             empty_access.threads,
         )
 
-    async def _record_citation(self, *, memory_id, source, identity_scope):
-        """持久化替身记录公共引用路由的副作用，读取与授权边界保持真实。"""
-        self.citations.append(
-            {"memory_id": memory_id, "source": source, "identity_scope": identity_scope}
-        )
-
     def make_entry(self, operation_authorizer, threads) -> WorkspaceOperationEntry:
         """入口与所有测试线程共享同一份登记，替身仅位于持久化边界。"""
         return WorkspaceOperationEntry(
             ActorMemoryService(
-                self.bus,
                 operation_authorizer=operation_authorizer,
                 memory_reader=self.runtime.memory,
-                threads=threads,
             ),
             agent=ActorAgentService(
                 operation_authorizer=operation_authorizer,

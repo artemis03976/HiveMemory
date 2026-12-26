@@ -9,14 +9,10 @@ from hivememory.config.gateway import SystemGatewayConfig
 from hivememory.config.import_bus import ImportBusConfig
 from hivememory.config.runtime import RuntimeEventsConfig
 from hivememory.config.workspace import WorkspaceConfig
-from hivememory.system.application.readiness_service import SystemReadinessService
 from hivememory.system.system import HiveMemorySystem
 from hivememory.workspace.authentication import ActorAuthenticationGateway
 from hivememory.workspace.capability.root.agent_profiles import RootAgentProfileService
 from hivememory.workspace.capability.root.assets import RootWorkspaceAssetService
-from hivememory.workspace.capability.root.memory import RootMemoryService
-from hivememory.workspace.capability.root.memory_tasks import RootMemoryTaskService
-from hivememory.workspace.capability.root.topic import RootTopicService
 
 
 @pytest.fixture
@@ -46,12 +42,8 @@ class TestApiApplicationServices:
         ):
             system = HiveMemorySystem.build(config=system_config)
 
-        assert isinstance(system.root_memory_service, RootMemoryService)
         assert isinstance(system.root_agent_service, RootAgentProfileService)
-        assert isinstance(system.root_topic_service, RootTopicService)
-        assert isinstance(system.root_memory_task_service, RootMemoryTaskService)
         assert isinstance(system.root_workspace_asset_service, RootWorkspaceAssetService)
-        assert isinstance(system.readiness_service, SystemReadinessService)
         # 统一认证网关随组合根装配并暴露给 server 入口。
         assert isinstance(system.access_gateway, ActorAuthenticationGateway)
 
@@ -70,13 +62,9 @@ class TestApiApplicationServices:
                 system = HiveMemorySystem.build(config=system_config)
             deps._system = system
 
-            assert deps.get_root_memory_service() is system.root_memory_service
             assert deps.get_process_service() is system.process_service
-            assert deps.get_import_bus_service() is system.import_bus_service
             assert deps.get_import_request_limit() == ImportBusConfig().max_request_bytes
             assert deps.get_root_agent_service() is system.root_agent_service
-            assert deps.get_root_topic_service() is system.root_topic_service
-            assert deps.get_root_memory_task_service() is system.root_memory_task_service
             assert deps.get_root_workspace_asset_service() is system.root_workspace_asset_service
         finally:
             deps._system = previous_system

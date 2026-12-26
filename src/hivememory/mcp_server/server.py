@@ -1,17 +1,11 @@
-"""MCP 入口：把外部 harness 的工具调用归一为操作请求，经操作入口的请求级提交进入 actor API。
+"""MCP 入口的检索与读取。调用方身份仅取自本次请求的认证结果。
 
-提供检索、读取、写入与更新四个工具。每次工具调用以请求头中的声明（principal、
-接入凭据、用户与具体 Agent）经统一认证网关认证一次，得到的工作 actor 只是
-本次调用内的局部值，经门面取得的操作入口的请求级提交进入 actor API；不建
-进程，不派生线程。写入与更新经门面取得的 Import Bus 服务为这一轮确定话题，再以
-该话题提交；检索与读取不确定话题。确定话题在 actor API 授权之后才进行，与提交
-共用同一个工作 actor。工具参数由模型生成，永远不作为身份来源；连接器补上的轮次
-信息只用于确定话题。本入口也不组装 ``IdentityScope``。
+每次调用经操作入口提交，不创建进程或派生线程。
 """
 
 import logging
 import time
-from collections.abc import Awaitable, Callable, Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, Annotated
 
@@ -31,7 +25,6 @@ from hivememory.core.models import (
     MemoryAtom,
     PendingAtom,
     ReferenceResolution,
-    WriteFocus,
 )
 from hivememory.engines.memory_compiler import (
     MemoryCompileOptions,
@@ -49,15 +42,13 @@ from hivememory.server.deps import (
     resolve_principal_claim,
     resolve_request_identity_claims,
 )
-from hivememory.server.error_handlers import APIError, project_error
+from hivememory.server.error_handlers import project_error
 from hivememory.system.access import MCP_ADAPTER
 from hivememory.system.services.import_bus.models import InFlightTurn
 from hivememory.workspace.contracts import (
     OperationRequest,
     ResolveReferencesRequest,
     RetrieveRequest,
-    SubmitUpdateIntentRequest,
-    SubmitWriteIntentRequest,
 )
 
 if TYPE_CHECKING:
@@ -68,17 +59,14 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-# 检索与读取只读取记忆；读取会记录引用，但不改变记忆内容。
+# 检索与读取不改变记忆内容。
 _READ_ONLY = ToolAnnotations(read_only_hint=True)
-# 写入只新增记忆，不改动已有内容；更新改写一条已有记忆的当前版本。
-_WRITE = ToolAnnotations(read_only_hint=False, destructive_hint=False)
-_UPDATE = ToolAnnotations(read_only_hint=False, destructive_hint=True)
 
 
 def create_mcp_server(
     get_system: Callable[[], "HiveMemorySystem"], language: Language
 ) -> MCPServer:
-    """构造检索、读取、写入与更新四个工具的 MCP 服务；门面在每次调用时取得，服务可以先于系统装配。
+    """构造提供检索和读取的 MCP 服务；门面在每次调用时取得，服务可以先于系统装配。
 
     服务说明、工具与参数描述和结果文本按 ``language``（HiveMemory 的语言设置）给出，构造后不变。
     """
@@ -142,68 +130,6 @@ def create_mcp_server(
                 return _failed("memory_read", headers, started, error)
             _log_call("memory_read", headers, started, f"unresolved={len(unresolved)}")
             return _text_result(result)
-
-    # Claude Code 连接器的 PreToolUse hook 按参数名填写 turn，回流时把它从参数中去掉；
-    # 改名时同步修改连接器。
-    @server.tool(
-        name="memory_write",
-        description=text("write_description"),
-        annotations=_WRITE,
-        structured_output=False,
-    )
-    async def memory_write(
-        content: Annotated[str, Field(min_length=1, description=text("write_content_description"))],
-        ctx: Context,
-        title: Annotated[str | None, Field(description=text("title_description"))] = None,
-        reason: Annotated[str | None, Field(description=text("reason_description"))] = None,
-        turn: Annotated[InFlightTurn | None, Field(description=text("turn_description"))] = None,
-    ) -> CallToolResult:
-        started = time.monotonic()
-        headers = ctx.headers or {}
-        with _call_trace("memory_write"):
-            try:
-                system = get_system()
-                request = SubmitWriteIntentRequest(
-                    WriteFocus(content=content, title=title, reason=reason)
-                )
-                pending = await _submit_intent(system, headers, turn, request)
-            except Exception as error:
-                return _failed("memory_write", headers, started, error)
-            _log_call("memory_write", headers, started, f"intent_id={pending.intent_id}")
-            return _text_result(text("write_accepted").format(alias=pending.pending_alias))
-
-    # Claude Code 连接器按参数名把 alias 归一化为 UPDATE 的作用对象，turn 的处理与
-    # memory_write 相同；改名时同步修改它的识别表。
-    @server.tool(
-        name="memory_update",
-        description=text("update_description"),
-        annotations=_UPDATE,
-        structured_output=False,
-    )
-    async def memory_update(
-        alias: Annotated[str, Field(min_length=1, description=text("update_alias_description"))],
-        instruction: Annotated[
-            str, Field(min_length=1, description=text("instruction_description"))
-        ],
-        ctx: Context,
-        content: Annotated[
-            str | None, Field(description=text("update_content_description"))
-        ] = None,
-        turn: Annotated[InFlightTurn | None, Field(description=text("turn_description"))] = None,
-    ) -> CallToolResult:
-        started = time.monotonic()
-        headers = ctx.headers or {}
-        with _call_trace("memory_update"):
-            try:
-                system = get_system()
-                request = SubmitUpdateIntentRequest(
-                    base_alias=alias, instruction=instruction, content=content
-                )
-                pending = await _submit_intent(system, headers, turn, request)
-            except Exception as error:
-                return _failed("memory_update", headers, started, error)
-            _log_call("memory_update", headers, started, f"intent_id={pending.intent_id}")
-            return _text_result(text("update_accepted").format(alias=pending.pending_alias))
 
     return server
 
@@ -279,45 +205,6 @@ async def _submit[R](
     """检索与读取：认证后经请求级提交分派。"""
     actor = await _authenticate(system, headers)
     return await system.operation_entry.execute_request(request, actor=actor)
-
-
-async def _submit_intent(
-    system: "HiveMemorySystem",
-    headers: Mapping[str, str],
-    turn: InFlightTurn | None,
-    request: OperationRequest[PendingAtom],
-) -> PendingAtom:
-    """写入与更新：认证后经请求级提交，授权通过才经 Import Bus 为这一轮确定话题。
-
-    缺少轮次信息时在认证前拒绝，不确定话题也不登记意图：写入必须落在这一轮最终
-    所在的话题，不退化为不绑定话题。提交由 actor API 按工作 actor 的操作白名单
-    授权，授权之后才调用确定话题的回调，被拒的写入因此不会路由、建立话题或
-    触发 LRU 结算。
-    """
-    if turn is None:
-        raise APIError("request.turn_required")
-    actor = await _authenticate(system, headers)
-    return await system.operation_entry.execute_request(
-        request, actor=actor, dispatch_topic=_determine_topic_callback(system, turn, actor)
-    )
-
-
-def _determine_topic_callback(
-    system: "HiveMemorySystem", turn: InFlightTurn, actor: WorkingActor
-) -> Callable[[], Awaitable[str]]:
-    """经 Import Bus 为这一轮确定话题的回调，写入与更新共用。
-
-    确定话题由系统执行，与 Agent 的许可无关；回调与提交共用同一个工作 actor。
-    目标 Workspace 取工作 actor 驻留的 Workspace，与导入相同。同一轮先到的写入
-    确定话题，之后的沿用它。
-    """
-
-    async def determine_topic() -> str:
-        return await system.import_bus_service.place_turn(
-            turn, actor=actor, target_workspace=actor.workspace
-        )
-
-    return determine_topic
 
 
 def _search_text(

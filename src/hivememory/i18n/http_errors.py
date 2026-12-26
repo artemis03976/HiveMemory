@@ -57,10 +57,7 @@ _HTTP_ERROR_TEXT_ZH = {
     "model.not_found": "模型不存在",
     "model.duplicate_id": "模型 ID 已存在",
     "provider.not_found": "提供商不存在或不能删除",
-    "patchouli.topic.busy": "话题正在处理，请稍后重试",
-    "patchouli.topic.settle_rejected": "沉淀材料暂未被生成队列接纳，话题内容已保留，可重试",
     "import_bus.unavailable": "导入暂时无法完成，请保留该轮并稍后重发",
-    "import_bus.apply_failed": "导入的轮次在应用时失败，重发时会重新路由并再次提交",
     "workspace.asset.not_found": "附件不存在或已失效",
     "workspace.asset.expired": "附件已失效，请重新上传",
     "workspace.asset.not_ready": "附件尚未就绪",
@@ -170,15 +167,7 @@ _HTTP_ERROR_TEXT_EN = {
     "model.not_found": "The model does not exist",
     "model.duplicate_id": "The model ID already exists",
     "provider.not_found": "The provider does not exist or cannot be deleted",
-    "patchouli.topic.busy": "The topic is busy; try again later",
-    "patchouli.topic.settle_rejected": (
-        "The generation queue has not accepted the settlement yet; the topic content is kept "
-        "and you can retry"
-    ),
     "import_bus.unavailable": "The import cannot complete right now; keep the turn and resend later",
-    "import_bus.apply_failed": (
-        "The imported turn failed while being applied; resending routes and submits it again"
-    ),
     "workspace.asset.not_found": "The attachment does not exist or has expired",
     "workspace.asset.expired": "The attachment has expired; upload it again",
     "workspace.asset.not_ready": "The attachment is not ready yet",

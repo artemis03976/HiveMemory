@@ -1,9 +1,9 @@
-"""会话取消收口与交互提交生命周期；保留真实注册入口、权限与进程编排。"""
+"""会话取消收口、原文保留与资源释放；保留真实注册入口、权限与进程编排。"""
 
 import asyncio
 import logging
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from functools import partial
 
 import pytest
@@ -16,15 +16,13 @@ from hivememory.core.models.interaction import TurnEvent
 from hivememory.core.protocol.gateway import GatewayDecisionOutcome
 from hivememory.gateway.contracts import GatewayPublicRoutes
 from hivememory.patchouli.contracts import PatchouliRoutes
-from hivememory.patchouli.contracts.interaction_submission import InteractionSubmitResult
 from hivememory.workspace.process.table import CancelResult
 from hivememory.workspace.sessions import ConversationSessionService
 from tests.helpers.chat_handoff import make_gateway_decision
 from tests.helpers.cpu import ScriptedCPU, make_cpu_result
 from tests.helpers.process import (
-    PatchouliTurnStub,
     collect_events,
-    done_data,
+    error_code,
     make_task_process_service,
 )
 from tests.helpers.sessions import make_compaction_checkpoint, make_interaction_payload
@@ -33,22 +31,10 @@ from tests.helpers.workspace import make_access_composition, make_actor_access_r
 
 @dataclass
 class CompletionProbe:
-    """记录外部 Patchouli 边界收到的交互提交，提供可控提交屏障与用户停止入口。
-
-    提交到达时置位 ``entered``，等 ``release`` 放行后才记入 ``submitted`` 并以
-    应用成功作答。``stop`` 以同一 Workspace 的 system 工作 actor 对本进程发起
-    停止，与 ``/chat/stop`` 走同一个取消方法。
-    """
-
-    submitted: list = field(default_factory=list)
-    entered: asyncio.Event = field(default_factory=asyncio.Event)
-    release: asyncio.Event = field(default_factory=asyncio.Event)
     stop: Callable[[], CancelResult] | None = None
 
 
-async def completion_chain(
-    cpu, *, block_submission=False, shutdown_wait_seconds=10.0, seed_history=False
-):
+async def completion_chain(cpu, *, shutdown_wait_seconds=10.0, seed_history=False):
     """组装进程与会话，只有 Gateway/Patchouli 服务边界使用确定性替身。"""
     access = make_access_composition(
         [
@@ -59,8 +45,6 @@ async def completion_chain(
     sessions = ConversationSessionService(WorkspaceSessionConfig())
     bus = GlobalSystemBus()
     probe = CompletionProbe()
-    if not block_submission:
-        probe.release.set()
 
     async def gateway(**_kwargs):
         return GatewayDecisionOutcome(
@@ -70,24 +54,9 @@ async def completion_chain(
     async def profile(*_args, **_kwargs):
         return OMNI_DOLL_PROFILE
 
-    async def submit(*, payload, interaction_id, requested_topic_id, **_kwargs):
-        probe.entered.set()
-        await probe.release.wait()
-        probe.submitted.append(payload)
-        return InteractionSubmitResult(
-            interaction_id=interaction_id, state="succeeded", topic_id=requested_topic_id
-        )
-
-    async def prefetch_models() -> None:
-        return None
-
-    PatchouliTurnStub().install(bus)
-    bus.unregister(PatchouliRoutes.INTERACTION_SUBMIT)
     for route, handler in (
-        (PatchouliRoutes.PREFETCH_MODELS, prefetch_models),
         (GatewayPublicRoutes.PROCESS, gateway),
         (PatchouliRoutes.GET_AGENT_PROFILE, profile),
-        (PatchouliRoutes.INTERACTION_SUBMIT, submit),
     ):
         bus.register(route, handler)
     service = make_task_process_service(
@@ -131,7 +100,7 @@ async def completion_chain(
 )
 async def test_user_stop_seals_outcome_returned_by_cpu(reported, final_text):
     """用户停止时沿用 CPU 取消后返回的结局：部分输出按 cancelled、停止前已完成按
-    completed，在 done 前封口、提交交互并写入会话。"""
+    completed。交付失败不改变会话中的 CPU 结局。"""
     cpu = ScriptedCPU(
         events=[{"event": "token", "data": {"content": final_text}}],
         hang_before_result=True,
@@ -143,19 +112,17 @@ async def test_user_stop_seals_outcome_returned_by_cpu(reported, final_text):
     await asyncio.wait_for(cpu.hang_entered.wait(), timeout=2)
     assert probe.stop().cancelled is True
     events = [first, *[event async for event in stream]]
-    done = events[-1]["data"]
-    assert (done["status"], done["final_text"]) == (reported, final_text)
+    assert error_code(events) == "patchouli.interaction.finalization_failed"
     history = sessions.get(workspace, handle.session_id)
     assert [(t.payload.outcome, t.payload.reply_text) for t in history.turns] == [
         (reported, final_text)
     ]
-    assert probe.submitted == [history.turns[0].payload]
     assert history.active_process_id is None
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("status", ["failed", "completed", "cancelled"])
-async def test_output_with_each_outcome_is_submitted_before_terminal(status):
+async def test_delivery_failure_preserves_output_and_cpu_outcome(status):
     """三种结局统一封口，失败/取消不被改写为 completed。"""
     service, handle, sessions, workspace, probe = await completion_chain(
         ScriptedCPU(
@@ -168,10 +135,12 @@ async def test_output_with_each_outcome_is_submitted_before_terminal(status):
         seed_history=True,
     )
     events = [event async for event in service.run_process(handle)]
-    assert events[-1]["data"]["status"] == status
-    assert [p.outcome for p in probe.submitted] == [status]
     saved = sessions.get(workspace, handle.session_id)
-    assert saved.turns[-1].payload == probe.submitted[0]
+    assert error_code(events) == "patchouli.interaction.finalization_failed"
+    assert saved.turns[-1].payload.outcome == status
+    assert saved.turns[-1].payload.reply_text == "已有输出"
+    assert saved.turns[-1].topic_id is None
+    assert saved.active_process_id is None
     assert saved.compaction_checkpoint.reduced_through == "old"
     assert "compaction_checkpoint" not in events[-1]["data"]
 
@@ -205,16 +174,11 @@ async def test_alice_context_guard_seals_tool_output_as_failed_turn(tmp_path):
     try:
         service, handle, sessions, workspace, probe = await completion_chain(alice.cpu_port)
         events = [event async for event in service.run_process(handle)]
-        done = events[-1]["data"]
-        assert (done["status"], done["failure_reason"]) == (
-            "failed",
-            "turn_context_budget_exceeded",
-        )
+        assert error_code(events) == "patchouli.interaction.finalization_failed"
         turns = sessions.get(workspace, handle.session_id).turns
         assert len(turns) == 1
         assert turns[0].payload.outcome == "failed"
         assert content in turns[0].payload.turn_events[-1].result
-        assert probe.submitted == [turns[0].payload]
         assert len(llm.calls) == 1
     finally:
         await alice.stop()
@@ -225,7 +189,7 @@ async def test_empty_terminal_does_not_create_turn_and_done_omits_text():
     """无输出结果不能污染历史；空 final_text 不得覆盖客户端已显示的内容。
 
     无输出判断位于终态分派之前，各终态的 done 投影由流程单测逐一覆盖；
-    这里取 cancelled 代表，它同时经过取消终态省略 topic_id 的分支。
+    这里用 cancelled 验证空输出不改变已有历史。
     """
     service, handle, sessions, workspace, probe = await completion_chain(
         ScriptedCPU(
@@ -244,30 +208,6 @@ async def test_empty_terminal_does_not_create_turn_and_done_omits_text():
     assert [turn.interaction_id for turn in saved.turns] == ["old"]
     assert saved.compaction_checkpoint.reduced_through == "old"
     assert "compaction_checkpoint" not in events[-1]["data"]
-    assert probe.submitted == []
-
-
-@pytest.mark.asyncio
-async def test_delivery_leaving_after_finalizing_never_skips_submission():
-    """交付方在 finalizing 之后离开：退订立即返回，提交照常完成，之后才写入会话并释放认领。"""
-    service, handle, sessions, workspace, probe = await completion_chain(
-        ScriptedCPU(result=make_cpu_result()), block_submission=True
-    )
-    stream = service.run_process(handle)
-    while (await anext(stream))["event"] != "run_status":
-        pass
-    assert probe.stop().reason == "already_finalizing"
-    await stream.aclose()
-    await probe.entered.wait()
-    assert probe.submitted == []
-    pending = sessions.get(workspace, handle.session_id)
-    assert (pending.active_process_id, pending.turns) == (handle.process_id, ())
-    probe.release.set()
-    await service.close_process(handle)
-    assert [p.outcome for p in probe.submitted] == ["completed"]
-    saved = sessions.get(workspace, handle.session_id)
-    assert [t.payload for t in saved.turns] == probe.submitted
-    assert saved.active_process_id is None
 
 
 @pytest.mark.asyncio
@@ -278,11 +218,9 @@ async def test_stop_after_cpu_terminal_keeps_completed_outcome():
     run = asyncio.create_task(_collect(service.run_process(handle)))
     await asyncio.wait_for(cpu.result_returning.wait(), timeout=2)
     assert probe.stop().cancelled is True
-    done = (await run)[-1]["data"]
-    assert (done["status"], done["final_text"]) == ("completed", "完整答案")
+    assert error_code(await run) == "patchouli.interaction.finalization_failed"
     turns = sessions.get(workspace, handle.session_id).turns
     assert [t.payload.outcome for t in turns] == ["completed"]
-    assert [p.outcome for p in probe.submitted] == ["completed"]
 
 
 @pytest.mark.asyncio
@@ -300,23 +238,10 @@ async def test_delivery_leaving_after_cpu_terminal_discards_turn_but_accepts_che
     assert saved.compaction_checkpoint == checkpoint
     assert [turn.interaction_id for turn in saved.turns] == ["old"]
     assert saved.active_process_id is None
-    assert probe.submitted == []
 
 
 async def _collect(stream):
     return [event async for event in stream]
-
-
-class _HardCancelSignal(logging.Handler):
-    """系统关闭记录硬取消告警时置位，用于在进程 task 被取消之后再放行提交。"""
-
-    def __init__(self) -> None:
-        super().__init__(logging.WARNING)
-        self.hard_cancelled = asyncio.Event()
-
-    def emit(self, record: logging.LogRecord) -> None:
-        if "硬取消" in record.getMessage():
-            self.hard_cancelled.set()
 
 
 @pytest.mark.asyncio
@@ -337,7 +262,6 @@ async def test_shutdown_stops_streaming_process_and_discards_partial_output(capl
     done = (await subscriber)[-1]["data"]
     assert (done["status"], done["reason"]) == ("cancelled", "system_shutdown")
     assert "final_text" not in done
-    assert probe.submitted == []
     assert cpu.finished is True
     assert [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING] == []
 
@@ -362,33 +286,6 @@ async def test_shutdown_hard_cancels_process_that_does_not_stop_in_time(caplog):
     assert probe.stop().status == "not_found"
     assert any("硬取消" in r.getMessage() for r in caplog.records)
     assert [event["event"] for event in await subscriber] == ["process_id", "memory_refs", "token"]
-
-
-@pytest.mark.asyncio
-async def test_shutdown_hard_cancel_still_waits_for_submission():
-    """进入 FINALIZE 的进程拒绝停止；被硬取消后仍等提交结束，并照常写入会话。"""
-    service, handle, sessions, workspace, probe = await completion_chain(
-        ScriptedCPU(result=make_cpu_result()), block_submission=True, shutdown_wait_seconds=0
-    )
-    stream = service.run_process(handle)
-    while (await anext(stream))["event"] != "run_status":
-        pass
-    await probe.entered.wait()
-    signal = _HardCancelSignal()
-    service_logger = logging.getLogger("hivememory.workspace.process.service")
-    service_logger.addHandler(signal)
-    try:
-        shutdown = asyncio.create_task(service.shutdown())
-        await asyncio.wait_for(signal.hard_cancelled.wait(), timeout=2)
-        probe.release.set()
-        await asyncio.wait_for(shutdown, timeout=2)
-    finally:
-        service_logger.removeHandler(signal)
-    assert [p.outcome for p in probe.submitted] == ["completed"]
-    saved = sessions.get(workspace, handle.session_id)
-    assert [t.payload.outcome for t in saved.turns] == ["completed"]
-    assert saved.active_process_id is None
-    await stream.aclose()
 
 
 @pytest.mark.asyncio
@@ -442,12 +339,11 @@ async def test_closing_cpu_accepts_old_history_checkpoint_before_releasing_claim
     assert saved.compaction_checkpoint == checkpoint
     assert [turn.interaction_id for turn in saved.turns] == ["old"]
     assert saved.active_process_id is None
-    assert probe.submitted == []
 
 
 @pytest.mark.asyncio
-async def test_rejected_checkpoint_does_not_prevent_current_turn_submission(caplog):
-    """拒绝覆盖本轮或外部轮次的游标只发告警，正常回复仍提交。"""
+async def test_rejected_checkpoint_does_not_prevent_saving_the_current_turn(caplog):
+    """拒绝覆盖本轮或外部轮次的游标只发告警，正常回复仍写入会话。"""
     cpu = ScriptedCPU(
         result=make_cpu_result(
             compaction_checkpoint=make_compaction_checkpoint(reduced_through="partial")
@@ -456,11 +352,10 @@ async def test_rejected_checkpoint_does_not_prevent_current_turn_submission(capl
     service, handle, sessions, workspace, probe = await completion_chain(cpu, seed_history=True)
     with caplog.at_level(logging.WARNING):
         events = await collect_events(service, handle)
-    assert done_data(events)["status"] == "completed"
+    assert error_code(events) == "patchouli.interaction.finalization_failed"
     saved = sessions.get(workspace, handle.session_id)
     assert saved.compaction_checkpoint is None
     assert [turn.interaction_id for turn in saved.turns] == ["old", "partial"]
-    assert probe.submitted == [saved.turns[-1].payload]
     assert any("拒绝会话压缩检查点" in record.message for record in caplog.records)
 
 
@@ -481,5 +376,4 @@ async def test_unavailable_alice_fails_process_releases_session_and_submits_noth
     saved = sessions.get(workspace, handle.session_id)
     assert saved.turns == ()
     assert saved.active_process_id is None
-    assert probe.submitted == []
     assert probe.stop().status == "not_found"

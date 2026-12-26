@@ -40,7 +40,14 @@ class _FakeProfileBacking:
 
 def _resolver(backing) -> tuple[ProfileResolver, ColdReadGuard]:
     guard = ColdReadGuard(WorkspaceEpochs())
-    return ProfileResolver(guard=guard, backing=backing), guard
+    return (
+        ProfileResolver(
+            guard=guard,
+            get_agent_profile=backing.get_agent_profile,
+            list_agent_profiles=backing.list_agent_profiles,
+        ),
+        guard,
+    )
 
 
 @pytest.mark.asyncio

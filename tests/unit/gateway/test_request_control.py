@@ -20,9 +20,9 @@ from hivememory.core.protocol.gateway import (
     GatewayIngressMode,
     GatewayTimeoutError,
 )
+from hivememory.gateway.context import GatewayContextProvider
 from hivememory.gateway.runtime import GatewayRuntime
 from hivememory.gateway.service import GatewayService
-from hivememory.patchouli.contracts import PatchouliRoutes
 from tests.helpers.workspace import make_identity_scope
 
 
@@ -40,10 +40,12 @@ async def test_task_cancel_stops_current_provider_invoke_and_propagates() -> Non
         finally:
             provider_cancelled.set()
 
-    bus.register(PatchouliRoutes.TOPIC_LIST_ACTIVE, slow_topics)
+    provider = AsyncMock(spec=GatewayContextProvider)
+    provider.prepare_candidate_topics.side_effect = slow_topics
     runtime = GatewayRuntime(
         config=SystemGatewayConfig(),
         global_bus=bus,
+        context_provider=provider,
         runtime_events=RuntimeEventPublisher(events),
     )
     task = asyncio.create_task(
@@ -78,7 +80,8 @@ async def test_deadline_uses_remaining_local_fallbacks_without_more_io() -> None
         await never_ready.wait()
         return ()
 
-    bus.register(PatchouliRoutes.TOPIC_LIST_ACTIVE, slow_topics)
+    provider = AsyncMock(spec=GatewayContextProvider)
+    provider.prepare_candidate_topics.side_effect = slow_topics
     router = AsyncMock()
     resolver = AsyncMock()
     runtime = GatewayRuntime(
@@ -90,6 +93,7 @@ async def test_deadline_uses_remaining_local_fallbacks_without_more_io() -> None
             ),
         ),
         global_bus=bus,
+        context_provider=provider,
         topic_router=router,
         analysis_resolver=resolver,
     )

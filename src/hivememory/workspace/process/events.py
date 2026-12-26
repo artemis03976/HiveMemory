@@ -98,10 +98,6 @@ class BoundProcessEvents:
     def __init__(self, publisher: RuntimeEventPublisher) -> None:
         self._publisher = publisher
 
-    def bind_topic(self, topic_id: str) -> None:
-        """本轮话题确定或交互应用之后，此后的事件都关联这个话题。"""
-        self._publisher = self._publisher.bind(topic_id=topic_id)
-
     def created(self, record: ProcessRecord) -> None:
         self._emit(record, RuntimeEventType.CHAT_RUN_CREATED)
 

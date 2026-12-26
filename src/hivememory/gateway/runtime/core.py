@@ -19,7 +19,6 @@ from hivememory.gateway.analysis import (
 )
 from hivememory.gateway.context import (
     GatewayContextProvider,
-    GlobalBusGatewayContextProvider,
 )
 from hivememory.gateway.contracts.local_routes import GatewayLocalRoutes
 from hivememory.gateway.runtime.bus import GatewayBus
@@ -57,11 +56,6 @@ class GatewayRuntime:
         self._local_bus = GatewayBus()
         self._local_routes_registered = False
 
-        if context_provider is None:
-            context_provider = GlobalBusGatewayContextProvider(
-                global_bus=global_bus,
-                include_empty_topics=config.context_preparation.include_empty_topics,
-            )
         if topic_router is None:
             topic_router = TopicRouterEngine(
                 config=config.topic_router,

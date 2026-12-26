@@ -4,7 +4,7 @@
  * 记忆。
  *
  * - 记忆工具：会话开始后在后台从 HiveMemory 的 MCP 端点取得服务说明与工具列表，
- *   注册四个记忆工具；每次开始运行时最多等一小段时间让它完成，第一轮的请求因此
+ *   注册服务端提供的记忆工具；每次开始运行时最多等一小段时间让它完成，第一轮的请求因此
  *   就带着这些工具。服务说明作为系统提示词的一节。HiveMemory 不可用时工具不
  *   出现，pi 照常工作，下一次开始运行时再试。
  * - 一轮：从开始运行（`before_agent_start`）到 `agent_settled`，运行中追加的消息
@@ -89,7 +89,7 @@ export function install(pi, env, fetchImpl) {
       ])
       abort.signal.throwIfAborted()
       const definitions = memoryToolDefinitions(serverTools, { client, turnInfo })
-      if (definitions.length === 0) throw new Error('server does not offer the four memory tools')
+      if (definitions.length === 0) throw new Error('server does not offer any supported memory tools')
       for (const definition of definitions) pi.registerTool(definition)
       instructions = text
       registered = true

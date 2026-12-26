@@ -25,19 +25,19 @@ from hivememory.workspace.contracts.threads import (
 
 @dataclass(frozen=True)
 class OperationRequest[R]:
-    """请求的结果类型契约：actor 请求一一对应能力方法。"""
+    """操作所需参数和成功时返回的结果类型。"""
 
 
 @dataclass(frozen=True)
 class SubmitWriteIntentRequest(OperationRequest[PendingAtom]):
-    """提交 WRITE，生成队列接纳后返回 workspace 已登记的意图作为 ACK。"""
+    """WRITE 请求携带写入内容，未接纳时不返回意图句柄。"""
 
     focus: WriteFocus
 
 
 @dataclass(frozen=True)
 class SubmitUpdateIntentRequest(OperationRequest[PendingAtom]):
-    """提交 UPDATE，由能力层解析基础引用并验证其可更新性。"""
+    """UPDATE 请求携带目标引用、修改指令与可选的替换内容。"""
 
     base_alias: str
     instruction: str

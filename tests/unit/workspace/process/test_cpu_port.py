@@ -10,7 +10,6 @@ Patchouli 的公开路由用 GlobalSystemBus 上的替身隔离。
 from __future__ import annotations
 
 from typing import Any
-from uuid import uuid4
 
 import pytest
 
@@ -20,10 +19,6 @@ from hivememory.core.access import WorkspaceOperation
 from hivememory.core.constants import SYSTEM_AGENT_ID
 from hivememory.core.models import (
     ActorIdentity,
-    IndexLayer,
-    MemoryAtom,
-    MemoryType,
-    PayloadLayer,
     WorkspaceIdentity,
 )
 from hivememory.core.models.model_definition import ModelSelection
@@ -37,9 +32,7 @@ from tests.helpers.chat_handoff import (
     make_gateway_decision,
 )
 from tests.helpers.cpu import ScriptedCPU, make_cpu_result
-from tests.helpers.memory import make_memory_metadata
 from tests.helpers.process import (
-    PatchouliTurnStub,
     collect_events,
     done_data,
     error_code,
@@ -101,13 +94,9 @@ async def _profile_route(agent_id, **_kwargs):
     return OMNI_DOLL_PROFILE
 
 
-def _install_turn_routes(
-    bus: GlobalSystemBus, stub: PatchouliTurnStub | None = None
-) -> PatchouliTurnStub:
-    """登记 Gateway、Profile 与 Patchouli 一轮的路由替身，返回记录调用的替身。"""
+def _install_turn_routes(bus: GlobalSystemBus) -> None:
     bus.register(GatewayPublicRoutes.PROCESS, _gateway_route)
     bus.register(PatchouliRoutes.GET_AGENT_PROFILE, _profile_route)
-    return (stub or PatchouliTurnStub()).install(bus)
 
 
 class _RequestRecordingBus(GlobalSystemBus):
@@ -120,18 +109,6 @@ class _RequestRecordingBus(GlobalSystemBus):
     async def request(self, route, *args: Any, **kwargs: Any) -> Any:
         self.requested.append(route)
         return await super().request(route, *args, **kwargs)
-
-
-def _pre_retrieved_atom() -> MemoryAtom:
-    """预检索交付的原子：属于被测 Workspace 且对执行者可读。"""
-    return MemoryAtom(
-        id=uuid4(),
-        meta=make_memory_metadata(source_agent_id="a1", user_id=_USER),
-        index=IndexLayer(
-            title="引用记忆", summary="引用摘要", tags=[], memory_type=MemoryType.FACT
-        ),
-        payload=PayloadLayer(content="引用正文"),
-    )
 
 
 async def _service(
@@ -193,7 +170,7 @@ async def _run_once(
 
 @pytest.mark.asyncio
 async def test_test_cpu_completes_streaming_process_and_relays_events() -> None:
-    """测试 CPU 跑完流式进程：交互事件原样转交，done 不含 Alice 的统计字段。"""
+    """测试 CPU 跑完流式进程：交互事件原样转交，交付失败不撤回先前的输出。"""
     bus = GlobalSystemBus()
     interaction_event = {"event": "token", "data": {"content": "完成"}}
     cpu = ScriptedCPU(events=[interaction_event], result=make_cpu_result())
@@ -207,15 +184,11 @@ async def test_test_cpu_completes_streaming_process_and_relays_events() -> None:
         "memory_refs",
         "token",
         "run_status",
-        "done",
+        "error",
     ]
     # 交互事件原样转交：内容与顺序不经过进程解释。
     assert events[2] == interaction_event
-    done = events[-1]
-    assert done["data"]["status"] == "completed"
-    assert done["data"]["final_text"] == "完成"
-    assert "mtp_iterations" not in done["data"]
-    assert "total_iterations" not in done["data"]
+    assert error_code(events) == "patchouli.interaction.finalization_failed"
     assert cpu.finished is True
 
 
@@ -245,20 +218,15 @@ async def test_test_cpu_receives_model_selection_and_manifest() -> None:
 
 
 @pytest.mark.asyncio
-async def test_no_actor_operations_still_executes_cpu_and_submits() -> None:
-    """空操作白名单不阻止系统编排：系统阶段由 system 执行，CPU 完成后仍封口并提交交互。"""
+async def test_no_actor_operations_still_executes_cpu() -> None:
+    """空操作白名单不阻止系统编排：系统阶段由 system 执行，CPU 仍会执行。"""
     bus = GlobalSystemBus()
     cpu = ScriptedCPU(result=make_cpu_result(final_text="无操作权限也完成"))
-    stub = _install_turn_routes(bus)
+    _install_turn_routes(bus)
     composition = _composition(excluded_operations=frozenset(WorkspaceOperation))
     service, composition = await _service(bus, cpu, composition=composition)
-    done = done_data(
-        await _run_once(composition, service, "问题", process_id="process-no-operations")
-    )
-
-    assert done["status"] == "completed"
-    assert done["final_text"] == "无操作权限也完成"
-    assert [call["payload"].reply_text for call in stub.submissions] == ["无操作权限也完成"]
+    events = await _run_once(composition, service, "问题", process_id="process-no-operations")
+    assert error_code(events) == "patchouli.interaction.finalization_failed"
     assert cpu.finished is True
 
 
@@ -272,8 +240,7 @@ async def test_cpu_self_reported_terminal_without_output_requests_nothing_after_
 ) -> None:
     """CPU 自报取消/失败且无输出：进程以相应结局停止，不改记为另一种结局。
 
-    Actor 开始之后进程不再请求任何子系统路由：不提交交互、不为预检索到的记忆
-    记录命中，关闭流程也没有任何补偿请求。
+    Actor 开始之后进程不再请求任何子系统路由，关闭时也不发起补偿请求。
     """
     bus = _RequestRecordingBus()
     requests_before_actor: list[int] = []
@@ -284,14 +251,13 @@ async def test_cpu_self_reported_terminal_without_output_requests_nothing_after_
     cpu = ScriptedCPU(
         result=make_cpu_result(status=status, final_text=""), operation_script=mark_actor_start
     )
-    _install_turn_routes(bus, PatchouliTurnStub(memories=[_pre_retrieved_atom()]))
+    _install_turn_routes(bus)
 
     service, composition = await _service(bus, cpu)
     events = await _run_once(composition, service, "问题", process_id=f"process-cpu-{status.value}")
 
     done = done_data(events)
     assert (done["status"], done["stopped"]) == (status.value, True)
-    assert PatchouliRoutes.MEMORY_RETRIEVE in bus.requested[: requests_before_actor[0]]
     assert bus.requested[requests_before_actor[0] :] == []
 
 

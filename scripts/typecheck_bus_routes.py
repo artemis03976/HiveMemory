@@ -8,7 +8,7 @@ from typing import assert_type
 
 from hivememory.components.bus import AsyncSystemBus, RouteBinding
 from hivememory.core.contracts.route import route
-from hivememory.core.models import IdentityScope, MemoryAtom, WorkspaceIdentity
+from hivememory.core.models import AgentProfile, IdentityScope, WorkspaceIdentity
 from hivememory.core.protocol.gateway import GatewayIngressMode, GatewayProcessResult
 from hivememory.gateway.contracts import GatewayPublicRoutes
 from hivememory.patchouli.contracts import PatchouliRoutes
@@ -68,8 +68,8 @@ async def check_routes(
     await bus.request("typecheck.prepare", selected_attachments=[])  # type: ignore[arg-type]
 
     assert_type(
-        await bus.request(PatchouliRoutes.MEMORY_GET, "memory", identity_scope=scope),
-        MemoryAtom | None,
+        await bus.request(PatchouliRoutes.GET_AGENT_PROFILE, "reviewer"),
+        AgentProfile,
     )
     assert_type(
         await bus.request(

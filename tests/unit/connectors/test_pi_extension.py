@@ -65,8 +65,10 @@ def test_extension_memory_tools_match_the_mcp_server():
     turn_param = _string_constant(_source("core/memory-tools.js"), "TURN_PARAM")
     server_tools = _server_tool_parameters()
 
-    assert set(extension_tools) == set(server_tools)
-    for name, fields in extension_tools.items():
+    # 回声表还要识别历史会话中的工具，注册范围由当前服务的工具列表决定。
+    assert server_tools
+    for name in server_tools:
+        fields = extension_tools[name]
         assert fields["verb"] in get_args(ImportedVerb), name
         if "targetParam" in fields:
             assert fields["targetParam"] in server_tools[name], name

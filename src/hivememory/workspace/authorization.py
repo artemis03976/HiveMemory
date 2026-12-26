@@ -4,11 +4,9 @@
 授权方法，按“谁在执行这项操作”区分：
 
 - :meth:`~WorkspaceOperationAuthorizer.authorize_agent`：Agent 在 actor 执行
-  期间发起的操作（actor API，含任务进程以主线程提交的预检索），按访问登记的
-  白名单授权；
+  期间发起的操作（actor API），按访问登记的白名单授权；
 - :meth:`~WorkspaceOperationAuthorizer.authorize_root`：系统以保留的
-  ``system`` 执行的操作（root API、任务进程的系统阶段与取消、Import Bus
-  的确定话题与交互提交），不检查白名单。
+  ``system`` 执行的操作（root API、任务进程的系统阶段与取消），不检查白名单。
 
 两者共用三项前提，按顺序检查：准入记录有效、目标等于驻留 Workspace、actor
 的用户是目标 Workspace 的 owner。授权成功后组装并返回 ``IdentityScope``。

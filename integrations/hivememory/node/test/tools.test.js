@@ -45,10 +45,11 @@ test('the four memory tools are offered to the model only, with the server descr
   for (const tool of Object.values(tools)) assert.equal(tool.exposure, 'model-only')
 })
 
-test('no tool is offered when the server lacks one of the four', () => {
-  const partial = SERVER_TOOLS.filter(tool => tool.name !== 'memory_update')
+test('a read-only server exposes only its supported tools', () => {
+  const partial = [...SERVER_TOOLS.slice(0, 2), { name: 'unrelated' }]
 
-  assert.deepEqual(memoryToolDefinitions(partial, { client: fakeClient(), turnInfo: () => ({}) }), [])
+  const tools = memoryToolDefinitions(partial, { client: fakeClient(), turnInfo: () => ({}) })
+  assert.deepEqual(tools.map(tool => tool.name), ['memory_search', 'memory_read'])
 })
 
 test('the turn parameter is hidden from the model', () => {

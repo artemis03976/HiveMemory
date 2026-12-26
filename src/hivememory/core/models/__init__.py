@@ -57,7 +57,6 @@ from .memory import (
     VerificationStatus,
     WorkspaceMemoryKey,
 )
-from .memory_change import MemoryChangeEvent
 from .model_definition import ModelDefinition, ModelSelection
 from .pending import (
     PendingAtom,
@@ -170,7 +169,6 @@ __all__ = [
     "OMNI_DOLL_PROFILE",
     "ModelDefinition",
     "ModelSelection",
-    "MemoryChangeEvent",
     "ReferenceResolution",
     "PendingAtomStatus",
     "PendingAtomResolution",

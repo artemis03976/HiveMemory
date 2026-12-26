@@ -26,13 +26,8 @@ class RetrievalRequest(BaseModel):
     """
     检索请求
 
-    语义检索公共路由 ``patchouli.public.memory.retrieve`` 的输入，用于热路径的
-    实时记忆检索。由授权点（能力层的 ``memory.search``、Passive 记忆上下文）
-    以授权得到的 scope 构造。
-
-    过滤语义：
-    - Patchouli 在公共边界把 ``identity_scope`` 拆为资源归属与发起者：归属是
-      Workspace 硬边界，可见性按发起者过滤
+    Workspace 在授权后用本次操作的 scope 构造请求。
+    资源归属以 Workspace 为边界，可见性按发起者过滤。
     - MTP SEARCH 指令可通过 filters 字段叠加额外过滤维度 (如 type:RESOURCE)
 
     Attributes:

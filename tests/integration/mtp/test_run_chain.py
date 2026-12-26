@@ -6,16 +6,18 @@ RUN 指令执行链路测试
 测试覆盖:
     1. Target 校验 (通配符/列表/空 target 拒绝)
     2. 系统工具快速路径 (sys_clock, sys_python_repl)
-    3. 记忆别名 (经能力层解析后一律以“不可运行”拒绝、不记录引用)；话题句柄同样拒绝
+    3. 记忆别名 (经能力层解析后一律以“不可运行”拒绝)；话题句柄同样拒绝
 """
 
 import asyncio
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
 
 from hivememory.agent_runtime.frame import FrameExecutionPolicy
 from hivememory.config.alice import KoakumaConfig
+from hivememory.core.errors import ResourceUnavailableError
 from hivememory.core.models import (
     IndexLayer,
     MemoryAtom,
@@ -60,10 +62,9 @@ def _make_code_memory(
 
 @pytest.fixture
 def koakuma() -> HarnessKoakumaRuntime:
-    from .conftest import make_koakuma_runtime, make_mock_bus
+    from .conftest import make_koakuma_runtime
 
-    bus = make_mock_bus()
-    return make_koakuma_runtime(bus, KoakumaConfig())
+    return make_koakuma_runtime(KoakumaConfig())
 
 
 def _execute_mtp(koakuma: HarnessKoakumaRuntime, text: str, context=None):
@@ -132,7 +133,6 @@ class TestRunSyscallFastPath:
         result = _execute_mtp(koakuma, "⟪ RUN | sys_clock | ⟫")
         assert result.success
         assert "UTC" in result.response_content
-        assert koakuma.harness.backing.bus._memory_citations == []
 
     def test_sys_clock_iso(self, koakuma):
         result = _execute_mtp(koakuma, '⟪ RUN | sys_clock | format="iso" ⟫')
@@ -174,7 +174,6 @@ class TestRunMemoryAlias:
 
     def test_unknown_tool_not_found(self, koakuma):
         """L1+L2 均未命中，返回 not found"""
-        koakuma.harness.backing.bus._mock_storage.get_memory_by_alias.return_value = None
         result = _execute_mtp(koakuma, "⟪ RUN | nonexistent_tool | ⟫")
         assert not result.success
         assert result.response_content == ""
@@ -183,25 +182,22 @@ class TestRunMemoryAlias:
         )
 
     def test_unknown_tool_suggests_search(self, koakuma):
-        koakuma.harness.backing.bus._mock_storage.get_memory_by_alias.return_value = None
         result = _execute_mtp(koakuma, "⟪ RUN | my_custom_tool | ⟫")
         assert not result.success
         assert result.response_content == ""
         assert "SEARCH" in result.formatted_response
 
-    def test_l2_route_failure_returns_infra_error(self, koakuma):
-        koakuma.harness.backing.bus._mock_storage.get_memory_by_alias.side_effect = KeyError(
-            "AsyncSystemBus: route 'memory.retrieve_by_aliases' not registered"
+    def test_unavailable_backing_returns_infra_error(self, koakuma):
+        koakuma.harness.backing.retrieve_by_aliases = AsyncMock(
+            side_effect=ResourceUnavailableError(details={"reason": "backing_unreachable"})
         )
-
-        result = _execute_mtp(koakuma, "⟪ RUN | my_custom_tool | ⟫")
-
+        result = _execute_mtp(koakuma, "⟪ RUN | missing | ⟫")
         assert not result.success
         assert result.response_content == ""
-        assert "Service Unavailable" in result.formatted_response
+        assert "mtp.system.service_unavailable" in result.formatted_response
 
     def test_resolved_memory_is_rejected_as_not_runnable(self, koakuma):
-        """解析到的记忆即使正文是可执行的代码也不运行，提示不可通过 RUN 运行，不记录引用。"""
+        """解析到的记忆即使正文是可执行的代码也不运行，提示不可通过 RUN 运行。"""
         mem = _make_code_memory(code="print('tool output')", alias="tool_greet")
         koakuma.memories[mem.get_alias()] = mem
 
@@ -212,7 +208,6 @@ class TestRunMemoryAlias:
         assert "tool output" not in result.formatted_response
         assert "[Not Runnable]" in result.formatted_response
         assert "不可通过 RUN 运行" in result.formatted_response
-        assert koakuma.harness.backing.bus._memory_citations == []
 
     def test_redirected_pending_alias_is_rejected_under_canonical_alias(self, koakuma):
         pending = koakuma.registry.register_write(
@@ -245,7 +240,6 @@ class TestRunMemoryAlias:
         assert "redirected tool output" not in result.formatted_response
         assert "[Not Runnable]" in result.formatted_response
         assert "'tool_canonical'" in result.formatted_response
-        assert koakuma.harness.backing.bus._memory_citations == []
 
     def test_failed_pending_alias_returns_reclaimed_error(self, koakuma):
         pending = koakuma.registry.register_write(
@@ -288,7 +282,6 @@ class TestRunMemoryAlias:
         assert result.response_content == ""
         assert "[Invalid Argument]" in result.formatted_response
         assert "是运行时 pending atom" in result.formatted_response
-        assert koakuma.harness.backing.bus._memory_citations == []
 
     def test_run_pending_from_other_scope_returns_alias_not_found(self, koakuma):
         """跨 Workspace RUN 他人 pending alias：报 Alias Not Found，不泄露 pending 状态。"""
@@ -318,7 +311,6 @@ class TestRunMemoryAlias:
         assert "[Alias Not Found]" in result.formatted_response
         assert "是运行时 pending atom" not in result.formatted_response
         assert "[Invalid Argument]" not in result.formatted_response
-        assert koakuma.harness.backing.bus._memory_citations == []
 
     def test_run_settled_redirect_from_other_scope_does_not_execute_canonical_tool(self, koakuma):
         """跨 Workspace RUN 已结算 redirect：不得执行 canonical 工具。"""
@@ -363,4 +355,3 @@ class TestRunMemoryAlias:
         assert result.response_content == ""
         assert "redirected tool output" not in result.formatted_response
         assert "[Alias Not Found]" in result.formatted_response
-        assert koakuma.harness.backing.bus._memory_citations == []

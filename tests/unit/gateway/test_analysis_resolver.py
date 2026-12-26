@@ -24,11 +24,10 @@ from hivememory.gateway.analysis import (
     LLMUserQueryAnalysisResolver,
     UserQueryAnalysisContext,
 )
-from hivememory.gateway.context import CandidateTopics
+from hivememory.gateway.context import CandidateTopics, GatewayContextProvider
 from hivememory.gateway.errors import RecoverableGatewayError
 from hivememory.gateway.runtime import GatewayRuntime
 from hivememory.gateway.service import GatewayService
-from hivememory.patchouli.contracts import PatchouliRoutes
 from tests.helpers.llm import DEFAULT_LLM_PARAMS, ScriptedLLMService
 from tests.helpers.workspace import make_identity_scope
 
@@ -144,6 +143,31 @@ async def test_llm_resolver_converts_engine_error_to_recoverable() -> None:
 
 
 @pytest.mark.asyncio
+async def test_runtime_falls_back_to_conservative_result_on_analysis_error() -> None:
+    bus = GlobalSystemBus()
+    llm_service = ScriptedLLMService(
+        '{"target_topic":"NEW_TOPIC","reason":"无匹配话题"}',
+        '{"intent_type":"RAG","rewritten_query":"  "}',
+    )
+    runtime = GatewayRuntime(
+        config=SystemGatewayConfig(),
+        global_bus=bus,
+        llm_service=llm_service,
+        llm_params=DEFAULT_LLM_PARAMS,
+    )
+
+    result = await GatewayService(runtime).process(
+        "继续处理标准查询",
+        identity_scope=make_identity_scope(user_id="u1"),
+        ingress_mode=GatewayIngressMode.ACTIVE_CHAT,
+    )
+
+    assert result.kind == "decision"
+    assert result.decision.rewritten_query == "继续处理标准查询"
+    assert result.decision.retrieval_plan.mode == RetrievalMode.HYBRID
+
+
+@pytest.mark.asyncio
 async def test_runtime_uses_topic_router_and_llm_resolver() -> None:
     bus = GlobalSystemBus()
     events = RecordingRuntimeEventSink()
@@ -155,13 +179,13 @@ async def test_runtime_uses_topic_router_and_llm_resolver() -> None:
         '"sub_intents":[],"reason":"技术问答"}',
     )
 
-    async def list_active_topics(**_kwargs):
-        return ()
-
-    bus.register(PatchouliRoutes.TOPIC_LIST_ACTIVE, list_active_topics)
+    provider = AsyncMock(spec=GatewayContextProvider)
+    provider.prepare_candidate_topics.return_value = CandidateTopics()
+    provider.prepare_routed_topic.return_value = None
     runtime = GatewayRuntime(
         config=SystemGatewayConfig(),
         global_bus=bus,
+        context_provider=provider,
         runtime_events=RuntimeEventPublisher(events),
         llm_service=llm_service,
         llm_params=DEFAULT_LLM_PARAMS,
@@ -192,33 +216,3 @@ async def test_runtime_uses_topic_router_and_llm_resolver() -> None:
     ]
     assert len(capability_events) == 1
     assert capability_events[0].data["error"] is None
-
-
-@pytest.mark.asyncio
-async def test_runtime_falls_back_to_conservative_result_on_analysis_error() -> None:
-    bus = GlobalSystemBus()
-    llm_service = ScriptedLLMService(
-        '{"target_topic":"NEW_TOPIC","reason":"无匹配话题"}',
-        '{"intent_type":"RAG","rewritten_query":"  "}',
-    )
-
-    async def list_active_topics(**_kwargs):
-        return ()
-
-    bus.register(PatchouliRoutes.TOPIC_LIST_ACTIVE, list_active_topics)
-    runtime = GatewayRuntime(
-        config=SystemGatewayConfig(),
-        global_bus=bus,
-        llm_service=llm_service,
-        llm_params=DEFAULT_LLM_PARAMS,
-    )
-
-    result = await GatewayService(runtime).process(
-        "继续处理标准查询",
-        identity_scope=make_identity_scope(user_id="u1"),
-        ingress_mode=GatewayIngressMode.ACTIVE_CHAT,
-    )
-
-    assert result.kind == "decision"
-    assert result.decision.rewritten_query == "继续处理标准查询"
-    assert result.decision.retrieval_plan.mode == RetrievalMode.HYBRID

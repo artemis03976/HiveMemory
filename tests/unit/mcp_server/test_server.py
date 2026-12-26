@@ -1,7 +1,7 @@
 """MCP 入口：身份取自请求头、每次调用认证一次、结果编译与错误投影。
 
 真实协作：MCP SDK 的 streamable HTTP 应用与客户端（经 ASGI）、server 的声明
-解析与错误投影、MemoryCompiler；认证网关、Import Bus 的确定话题与操作入口在本单元
+解析与错误投影、MemoryCompiler；认证网关、操作入口在本单元
 边界之外，以记录调用的替身代替。
 """
 
@@ -25,23 +25,16 @@ from hivememory.core.models import (
     MemoryAtom,
     MemoryType,
     PayloadLayer,
-    PendingAtom,
     ReferenceResolution,
-    WriteFocus,
 )
-from hivememory.core.models.workspace import resolve_default_workspace_identity
 from hivememory.i18n import Language
 from hivememory.mcp_server import create_mcp_server
-from hivememory.system.services.import_bus import ImportBusUnavailableError, InFlightTurn
 from hivememory.workspace.contracts import (
     ResolveReferencesRequest,
     RetrieveRequest,
-    SubmitUpdateIntentRequest,
-    SubmitWriteIntentRequest,
 )
 from tests.helpers.mcp import serve_mcp, tool_error, tool_text
 from tests.helpers.memory import make_memory_metadata
-from tests.helpers.workspace import make_write_intent_registry
 
 _HEADERS = {
     "X-Principal-ID": "harness:claude-code",
@@ -74,36 +67,18 @@ class _Entry:
         self.result = result
         self.error = error
         self.calls: list[tuple[object, object]] = []
-        self.dispatch_topics: list[str] = []
 
-    async def execute_request(self, request, *, actor, dispatch_topic=None):
+    async def execute_request(self, request, *, actor):
         self.calls.append((request, actor))
         if self.error is not None:
             raise self.error
-        if dispatch_topic is not None:
-            self.dispatch_topics.append(await dispatch_topic())
         return self.result
 
 
-class _ImportBus:
-    """记录确定话题请求，返回固定的话题或抛出预置异常。"""
-
-    def __init__(self, error: Exception | None = None) -> None:
-        self.error = error
-        self.placements: list[tuple[object, object, object]] = []
-
-    async def place_turn(self, turn, *, actor, target_workspace):
-        self.placements.append((turn, actor, target_workspace))
-        if self.error is not None:
-            raise self.error
-        return "topic-placed"
-
-
-def _system(entry: _Entry, import_bus: _ImportBus | None = None) -> SimpleNamespace:
+def _system(entry: _Entry) -> SimpleNamespace:
     return SimpleNamespace(
         access_gateway=_Gateway(),
         operation_entry=entry,
-        import_bus_service=import_bus or _ImportBus(),
         config=HiveMemoryConfig(),
     )
 
@@ -118,15 +93,6 @@ _TURN = {
         {"user_message": "上一轮", "assistant_text": "好的", "external_turn_id": "prompt-0"}
     ],
 }
-
-
-def _pending() -> PendingAtom:
-    """写入意图登记交出的句柄。"""
-    return make_write_intent_registry().register_write(
-        WriteFocus(content="部署走 CI"),
-        belong_to=resolve_default_workspace_identity("u1"),
-        from_actor=ActorIdentity(user_id="u1", agent_id="claude_code"),
-    )
 
 
 def _atom(alias: str, content: str) -> MemoryAtom:
@@ -267,7 +233,7 @@ async def test_english_setting_gives_english_instructions_descriptions_and_resul
         result = await session.call_tool("memory_read", {"aliases": ["missing", "deploy_flow"]})
 
     assert server.instructions.startswith("HiveMemory keeps long-term memory")
-    assert set(tools) == {"memory_search", "memory_read", "memory_write", "memory_update"}
+    assert set(tools) == {"memory_search", "memory_read"}
     assert tools["memory_search"].description.startswith("Search long-term memory in HiveMemory")
     query = tools["memory_search"].input_schema["properties"]["query"]
     assert query["description"] == "What to find, described in natural language"
@@ -308,53 +274,8 @@ async def test_subscriptions_listen_is_neither_advertised_nor_served():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("tool", "arguments", "expected"),
-    [
-        (
-            "memory_write",
-            {"content": "部署走 CI", "title": "部署", "reason": "用户要求记住"},
-            SubmitWriteIntentRequest(
-                WriteFocus(content="部署走 CI", title="部署", reason="用户要求记住")
-            ),
-        ),
-        (
-            "memory_update",
-            {"alias": "deploy_flow", "instruction": "改为手动部署", "content": "部署改为手动"},
-            SubmitUpdateIntentRequest(
-                base_alias="deploy_flow", instruction="改为手动部署", content="部署改为手动"
-            ),
-        ),
-    ],
-    ids=["write", "update"],
-)
-async def test_intent_submits_with_a_callback_placing_the_turn_under_one_actor(
-    tool, arguments, expected
-):
-    """经请求级提交，派发话题由回调以连接器补上的轮次确定；只认证一次，两步共用同一个工作 actor。"""
-    pending = _pending()
-    system = _system(_Entry(result=pending))
-    gateway = system.access_gateway
-
-    async with serve_mcp(create_mcp_server(lambda: system, Language.ZH), _HEADERS) as session:
-        result = await session.call_tool(tool, {**arguments, "turn": _TURN})
-
-    assert pending.pending_alias in tool_text(result)
-    [actor] = gateway.actors
-    assert system.import_bus_service.placements == [
-        (
-            InFlightTurn.model_validate(_TURN),
-            actor,
-            resolve_default_workspace_identity("u1"),
-        )
-    ]
-    assert system.operation_entry.calls == [(expected, actor)]
-    assert system.operation_entry.dispatch_topics == ["topic-placed"]
-
-
-@pytest.mark.asyncio
-async def test_read_with_turn_info_hands_no_callback():
-    """连接器为读取带上轮次信息时，读取照常提交，不带确定话题的回调，也就不确定话题。"""
+async def test_read_with_turn_info_submits_only_aliases():
+    """连接器为读取带上轮次信息时，仅读取所给别名。"""
     system = _system(_Entry(result=[ReferenceResolution(kind="not_found", requested_alias="x")]))
 
     async with serve_mcp(create_mcp_server(lambda: system, Language.ZH), _HEADERS) as session:
@@ -363,34 +284,3 @@ async def test_read_with_turn_info_hands_no_callback():
     assert system.operation_entry.calls == [
         (ResolveReferencesRequest(aliases=("deploy_flow",)), system.access_gateway.actors[0])
     ]
-    # 替身入口给出回调就会调用它：没有确定话题即没有回调。
-    assert system.import_bus_service.placements == []
-
-
-@pytest.mark.asyncio
-async def test_intent_without_turn_is_rejected_before_authentication():
-    """连接器没有补上轮次信息时以 request.turn_required 拒绝：不认证、不确定话题、不登记意图。"""
-    system = _system(_Entry(result=_pending()))
-
-    async with serve_mcp(create_mcp_server(lambda: system, Language.ZH), _HEADERS) as session:
-        result = await session.call_tool("memory_write", {"content": "部署走 CI"})
-
-    assert tool_error(result)["error"] == "request.turn_required"
-    assert system.access_gateway.authentications == []
-    assert system.import_bus_service.placements == []
-    assert system.operation_entry.calls == []
-
-
-@pytest.mark.asyncio
-async def test_placement_failure_is_projected():
-    """确定话题失败按 HTTP 出口的投影返回。"""
-    system = _system(
-        _Entry(result=_pending()),
-        import_bus=_ImportBus(error=ImportBusUnavailableError(reason="gateway_unavailable")),
-    )
-
-    async with serve_mcp(create_mcp_server(lambda: system, Language.ZH), _HEADERS) as session:
-        result = await session.call_tool("memory_write", {"content": "部署走 CI", "turn": _TURN})
-
-    error = tool_error(result)
-    assert (error["error"], error["reason"]) == ("import_bus.unavailable", "gateway_unavailable")

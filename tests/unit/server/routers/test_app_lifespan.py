@@ -24,9 +24,6 @@ async def test_lifespan_starts_and_shuts_down_hivememory_system():
     mock_system = MagicMock()
     mock_system.start = AsyncMock()
     mock_system.config = MagicMock()
-    mock_system.readiness_service = MagicMock()
-    mock_system.readiness_service.warmup_models = AsyncMock()
-    mock_system.readiness_service.is_models_ready = AsyncMock(return_value=True)
     config = MagicMock()
 
     with (
@@ -48,15 +45,12 @@ async def test_lifespan_starts_and_shuts_down_hivememory_system():
             assert {tool.name for tool in tools.tools} == {
                 "memory_search",
                 "memory_read",
-                "memory_write",
-                "memory_update",
             }
 
         # 日志按同一份配置设置，系统也以这份配置装配，两种启动方式一致。
         configure_logging.assert_called_once_with(config.logging)
         init_system.assert_called_once_with(config)
         mock_system.start.assert_awaited_once()
-        mock_system.readiness_service.warmup_models.assert_awaited_once()
         shutdown_system.assert_awaited_once()
         shutdown_ws.assert_awaited_once_with()
 
@@ -78,8 +72,6 @@ async def test_lifespan_in_desktop_mode_keeps_desktop_credential_and_writes_no_f
     credential_path = tmp_path / "management.token"
     mock_system = MagicMock()
     mock_system.start = AsyncMock()
-    mock_system.readiness_service.warmup_models = AsyncMock()
-    mock_system.readiness_service.is_models_ready = AsyncMock(return_value=True)
     idle_mcp = SimpleNamespace(session_manager=SimpleNamespace(run=contextlib.nullcontext))
 
     with (
@@ -109,7 +101,6 @@ class _HostedSystem:
 
     def __init__(self) -> None:
         self.config = HiveMemoryConfig(logging={"websocket_enabled": True})
-        self.readiness_service = SimpleNamespace(warmup_models=self._work)
         self.plugin_service = SimpleNamespace(
             write_skill=self._write_skill, update_copied_plugins=self._work
         )
@@ -118,7 +109,7 @@ class _HostedSystem:
         self.skill_error: Exception | None = None
         self.stop_error: Exception | None = None
         self.working = 0
-        self.both_working = asyncio.Event()
+        self.plugin_working = asyncio.Event()
         self.lingers = False
         self.lingering = asyncio.Event()
         self.working_when_stopped: list[int] = []
@@ -138,8 +129,8 @@ class _HostedSystem:
     async def _work(self) -> None:
         """不会自己结束的后台任务；``lingers`` 时收到取消后还要一段时间才退出。"""
         self.working += 1
-        if self.working == 2:
-            self.both_working.set()
+        if self.working == 1:
+            self.plugin_working.set()
         try:
             await asyncio.Event().wait()
         finally:
@@ -171,7 +162,7 @@ def hosted(monkeypatch) -> _HostedSystem:
 
 
 def _desktop_app() -> FastAPI:
-    """桌面模式同时有预热与插件更新两个后台任务，也不读写凭据文件。"""
+    """桌面模式有插件更新后台任务，也不读写凭据文件。"""
     app = FastAPI()
     use_desktop_credential(app, "desktop-credential")
     return app
@@ -194,7 +185,7 @@ def _assert_released(system: _HostedSystem) -> None:
 @pytest.mark.parametrize("stop_error", [None, RuntimeError("stop failed")])
 @pytest.mark.asyncio
 async def test_exit_ends_background_work_before_stopping_the_system(hosted, stop_error):
-    """正常退出先结束仍在运行的预热与插件更新；停机报错照样解除引用，再把错误传给入口。"""
+    """正常退出先结束仍在运行的插件更新；停机报错照样解除引用，再把错误传给入口。"""
     hosted.stop_error = stop_error
     outcome = (
         pytest.raises(RuntimeError, match="stop failed") if stop_error else contextlib.nullcontext()
@@ -202,7 +193,7 @@ async def test_exit_ends_background_work_before_stopping_the_system(hosted, stop
 
     with outcome:
         async with app_module.lifespan(_desktop_app()):
-            await asyncio.wait_for(hosted.both_working.wait(), timeout=5)
+            await asyncio.wait_for(hosted.plugin_working.wait(), timeout=5)
             assert deps.get_system() is hosted
             assert len(_log_handlers()) == 1
 
@@ -229,7 +220,7 @@ async def test_interruption_releases_the_system_and_keeps_the_original_error(
         hosted.skill_error = OSError("disk full")
     else:
         hosted.blocked_step = fault.removesuffix("_cancelled")
-    reached = hosted.both_working if fault == "serving_cancelled" else hosted.blocked
+    reached = hosted.plugin_working if fault == "serving_cancelled" else hosted.blocked
 
     async def serve() -> None:
         async with app_module.lifespan(_desktop_app()):
@@ -258,7 +249,7 @@ async def test_exit_cancelled_while_waiting_for_background_work_still_stops_the_
 
     async def serve() -> None:
         async with app_module.lifespan(_desktop_app()):
-            await hosted.both_working.wait()
+            await hosted.plugin_working.wait()
             leave.set()
 
     running = asyncio.create_task(serve())

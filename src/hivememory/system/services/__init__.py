@@ -12,20 +12,17 @@ System 业务能力提供者
 依赖方向单向：`application/` → `services/`，反向不允许。
 
 当前能力：
-    - `import_bus`  Import Bus（外部 harness 一轮完整交互的串行导入、查重、
-      Gateway 路由与经 Patchouli 公开路由的提交）
+    - `import_bus`  外部轮次的材料解析、交互标识推导与会话串行控制。
 """
 
 from hivememory.system.services.import_bus import (
     ImportBusIngestor,
     ImportConversationKey,
     ImportedTurn,
-    ImportTurnResult,
 )
 
 __all__ = [
     "ImportBusIngestor",
     "ImportConversationKey",
-    "ImportTurnResult",
     "ImportedTurn",
 ]
