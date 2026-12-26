@@ -1,5 +1,5 @@
 /**
- * 记忆工具：把 HiveMemory MCP 端点声明的检索、读取、写入与更新注册为 pi 工具。
+ * 把 HiveMemory MCP 端点实际提供的记忆工具注册为 pi 工具。
  *
  * 工具名、说明与参数 schema 取自服务端的工具列表，扩展不另写一份；模型看到的
  * 工具名就是 HiveMemory 的工具名。每次调用经 MCP 端点转交 HiveMemory，结果的
@@ -18,14 +18,12 @@
 import { MEMORY_TOOLS, TURN_PARAM, needsTurn } from '../core/memory-tools.js'
 
 /**
- * 服务端工具列表中的四个记忆工具，转为 pi 工具定义；缺少任何一个时返回空列表，
- * 模型不会只看到一部分记忆工具。
+ * 仅注册服务端声明且连接器能识别的工具。回声表还能识别历史会话里的工具。
  *
  * `turnInfo(ctx)` 构造调用方所在一轮的轮次信息，不在一轮之中时抛出错误。
  */
 export function memoryToolDefinitions(serverTools, { client, turnInfo }) {
   const known = serverTools.filter(tool => Object.hasOwn(MEMORY_TOOLS, tool.name))
-  if (known.length !== Object.keys(MEMORY_TOOLS).length) return []
   return known.map(tool => toolDefinition(tool, { client, turnInfo }))
 }
 
