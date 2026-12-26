@@ -45,12 +45,8 @@ AUTHORIZER_ONLY_FILES = frozenset(
         "workspace/capability/actor/memory.py",
         "workspace/capability/operations.py",
         "workspace/capability/actor/agent_profiles.py",
-        "workspace/capability/root/interaction.py",
-        "workspace/capability/root/memory.py",
         "workspace/capability/root/agent_profiles.py",
-        "workspace/capability/root/topic.py",
         "workspace/capability/root/session.py",
-        "workspace/capability/root/memory_tasks.py",
         "workspace/capability/root/assets.py",
         "workspace/process/runner.py",
         "workspace/process/allocation.py",
@@ -139,11 +135,7 @@ def test_root_authorization_is_only_called_by_root_api_and_task_process():
         "workspace/capability/root/access.py",
         "workspace/capability/root/agent_profiles.py",
         "workspace/capability/root/assets.py",
-        "workspace/capability/root/interaction.py",
-        "workspace/capability/root/memory.py",
-        "workspace/capability/root/memory_tasks.py",
         "workspace/capability/root/session.py",
-        "workspace/capability/root/topic.py",
         "workspace/process/allocation.py",
         "workspace/process/runner.py",
         "workspace/process/service.py",
@@ -467,11 +459,7 @@ def test_capability_and_process_entries_take_identity_only_as_working_actor():
     from hivememory.workspace.capability.actor.memory import ActorMemoryService
     from hivememory.workspace.capability.root.agent_profiles import RootAgentProfileService
     from hivememory.workspace.capability.root.assets import RootWorkspaceAssetService
-    from hivememory.workspace.capability.root.interaction import RootInteractionService
-    from hivememory.workspace.capability.root.memory import RootMemoryService
-    from hivememory.workspace.capability.root.memory_tasks import RootMemoryTaskService
     from hivememory.workspace.capability.root.session import RootSessionService
-    from hivememory.workspace.capability.root.topic import RootTopicService
     from hivememory.workspace.process.service import TaskProcessService
 
     violations = []
@@ -480,11 +468,7 @@ def test_capability_and_process_entries_take_identity_only_as_working_actor():
         ActorAgentService,
         ActorMemoryService,
         RootAgentProfileService,
-        RootInteractionService,
-        RootMemoryService,
-        RootMemoryTaskService,
         RootSessionService,
-        RootTopicService,
         RootWorkspaceAssetService,
         TaskProcessService,
     ):

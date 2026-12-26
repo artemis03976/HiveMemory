@@ -39,7 +39,6 @@ from hivememory.infrastructure.attachments.errors import (
     EmptyAttachmentError,
     InvalidAttachmentNameError,
 )
-from hivememory.patchouli.contracts.errors import TopicBusyError, TopicSettleAdmissionError
 from hivememory.server.error_handlers import install_error_handlers, project_error
 from hivememory.system.model_registry import DuplicateModelIdError
 from hivememory.system.provider_registry import ProviderNotFoundError
@@ -82,8 +81,6 @@ from hivememory.workspace.contracts.errors import (
         (ModelNotFoundError, 404, "model.not_found"),
         (DuplicateModelIdError, 409, "model.duplicate_id"),
         (ProviderNotFoundError, 404, "provider.not_found"),
-        (TopicBusyError, 409, "patchouli.topic.busy"),
-        (TopicSettleAdmissionError, 503, "patchouli.topic.settle_rejected"),
         (AssetNotFoundError, 404, "workspace.asset.not_found"),
         (AssetExpiredError, 410, "workspace.asset.expired"),
         (AssetNotReadyError, 409, "workspace.asset.not_ready"),
@@ -142,7 +139,6 @@ def test_domain_errors_keep_http_categories_without_diagnostics(error_type, stat
         ),
         (AssetOperationConflictError(details={"reason": "store_closed"}), 503, "store_closed"),
         (ImportBusUnavailableError(reason="gateway_unavailable"), 503, "gateway_unavailable"),
-        (ImportBusUnavailableError(reason="queue_unavailable"), 503, "queue_unavailable"),
         (ImportBusUnavailableError(reason="shutting_down"), 503, "shutting_down"),
         (OperationDeniedError(details={"reason": "actor_not_admitted"}), 403, "actor_not_admitted"),
         (

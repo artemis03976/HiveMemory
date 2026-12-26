@@ -4,20 +4,15 @@
     - 一次导入接收 harness 一轮已经结束的交互的完整记录，不跨请求累积；
       用户消息由服务端写成序号为 0 的事件，其后的事件序号严格递增。回复
       正文不单独上传，由事件中的助手正文得到。
-    - 在途轮次是仍在进行的一轮：只有外部标识、本轮用户消息与之前几轮，供
-      写入时为这一轮确定话题。完整记录在它之上加入事件与结局，同名字段的校验
-      规则因此相同，两者推导出同一个交互标识。
+    - 在途轮次与完整轮次共用外部标识、用户消息与上文的校验规则。
     - 事件与 ``TurnEvent`` 同形，请求校验阶段执行同样的字段规则与一轮的
       不变量（包括响应序号的全有或全无与单调不减），违反时整轮拒绝。
       ``verb`` 标记对 HiveMemory 能力的调用：外部
-      harness 经 HiveMemory 的 MCP 工具检索、读取、写入与更新，导入因此接受
-      ``SEARCH``、``READ``、``WRITE`` 与 ``UPDATE``，读取与更新必须给出作用
-      对象；其他外部工具只带 ``tool_name``。导入不认识 MCP 工具的参数结构，
-      参数由连接器归一化。
+      harness 的历史记录中可能包含检索、读取、写入与更新。读取与更新必须给出作用
+      对象，其他外部工具只带工具名和参数。参数由连接器归一化。
     - 事件不接受 ``produced_aliases``：写入与更新返回的 pending alias 只留在
       工具结果中。
-    - ``recent_turns`` 只供 Gateway 路由，不进入交互载荷；最近一轮带外部标识
-      时，服务端查出它实际所在的话题，供话题路由失败时续接。
+    - 上文只供理解当前请求，不进入交互载荷。
     - 交互标识由认证结果与外部标识推导，同一轮重发时不变，不同调用来源、
       actor 或外部来源的同名轮次不会撞号。
 """
@@ -131,7 +126,7 @@ class ImportedRecentTurn(BaseModel):
         default=None,
         min_length=1,
         max_length=256,
-        description="该轮在 harness 中的标识；最近一轮带上它时，服务端查出它所在的话题，供话题路由失败时续接",
+        description="该轮在 harness 中的标识",
     )
 
     model_config = ConfigDict(extra="forbid", frozen=True)
@@ -140,8 +135,7 @@ class ImportedRecentTurn(BaseModel):
 class InFlightTurn(BaseModel):
     """harness 中仍在进行的一轮：外部标识、本轮用户消息与之前几轮。
 
-    写入与更新在交互进行中提交，以它为这一轮确定话题；字段与轮次结束时导入
-    的同名字段相同，推导出同一个交互标识，回流时据此沿用已确定的话题。
+    在途和完整轮次使用同一组外部标识。
     """
 
     source: str = Field(
@@ -220,23 +214,6 @@ class ImportConversationKey:
         )
 
 
-ImportTurnStatus = Literal["accepted", "duplicate", "skipped"]
-
-
-@dataclass(frozen=True)
-class ImportTurnResult:
-    """一次导入的结果：接纳、重复或因没有输出而跳过。
-
-    ``topic_id`` 原样取自交互提交的结局：这一轮已经应用时是它实际所在的话题，不论是这次
-    提交的还是此前已接纳的；跳过的轮次没有提交，此前接纳的结局超出提交队列的保留窗口时
-    也查不到，两者都为空。
-    """
-
-    status: ImportTurnStatus
-    interaction_id: str
-    topic_id: str | None = None
-
-
 def derive_import_interaction_id(
     *,
     principal_id: str,
@@ -271,8 +248,6 @@ def derive_import_interaction_id(
 __all__ = [
     "IMPORT_INTERACTION_PREFIX",
     "ImportConversationKey",
-    "ImportTurnResult",
-    "ImportTurnStatus",
     "ImportedEventKind",
     "ImportedRecentTurn",
     "ImportedTurn",
