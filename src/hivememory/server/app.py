@@ -33,21 +33,17 @@ from hivememory.server.management_credential import (
     is_desktop_mode,
     load_management_credential,
 )
-from hivememory.server.models.common import HealthResponse, ReadinessResponse
+from hivememory.server.models.common import HealthResponse
 from hivememory.server.routers.access import router as access_router
 from hivememory.server.routers.agents import router as agents_router
 from hivememory.server.routers.chat import router as chat_router
 from hivememory.server.routers.config import router as config_router
-from hivememory.server.routers.import_bus import router as import_bus_router
 from hivememory.server.routers.logs import router as logs_router
-from hivememory.server.routers.memories import router as memories_router
-from hivememory.server.routers.memory_tasks import router as memory_tasks_router
 from hivememory.server.routers.models import router as models_router
 from hivememory.server.routers.plugins import router as plugins_router
 from hivememory.server.routers.providers import router as providers_router
 from hivememory.server.routers.runtime_events import router as runtime_events_router
 from hivememory.server.routers.sessions import router as sessions_router
-from hivememory.server.routers.topics import router as topics_router
 from hivememory.server.routers.workspace_assets import router as workspace_assets_router
 
 if TYPE_CHECKING:
@@ -55,16 +51,8 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-# MCP 入口：外部 harness 经插件声明的 MCP server 检索、读取、写入与更新记忆。
+# MCP 入口：外部 harness 经插件声明的 MCP server 检索与读取记忆。
 # 门面在每次工具调用时取得，因此可以在模块导入时先于系统装配构造。
-
-
-async def _warm_up_models(system: "HiveMemorySystem") -> None:
-    """预热推理模型；失败只记录日志，不影响服务。"""
-    try:
-        await system.readiness_service.warmup_models()
-    except Exception:
-        logger.exception("推理模型预热失败: reason=model_warmup_failed")
 
 
 async def _update_copied_plugins(system: "HiveMemorySystem") -> None:
@@ -132,8 +120,6 @@ async def lifespan(app: FastAPI):
 
             init_websocket_log_broadcasting(system.config)
 
-            # 推理模型在后台预热，不阻塞服务启动。
-            background.append(asyncio.create_task(_warm_up_models(system)))
             # 安装版覆盖安装之后，插件目录随程序换成新版本；复制安装的插件要重新安装才能
             # 读到。开发方式的 checkout 由开发者自己更新，不在启动时改动 harness。
             if is_desktop_mode(app):
@@ -201,19 +187,6 @@ async def health():
     return HealthResponse(status="ok", version=__version__)
 
 
-# 就绪检查 (Readiness) — 推理模型是否就绪；空闲卸载后仍为就绪，不代表模型此刻在内存中
-@app.get("/health/ready")
-async def readiness():
-    system = get_system()
-    readiness_state = await system.readiness_service.readiness()
-    if readiness_state["models_ready"]:
-        return ReadinessResponse(status="ready", models_ready=True)
-    return JSONResponse(
-        status_code=503,
-        content=readiness_state,
-    )
-
-
 # 注册路由
 app.include_router(access_router, prefix="/api/v1")
 app.include_router(plugins_router, prefix="/api/v1")
@@ -221,14 +194,10 @@ app.include_router(agents_router, prefix="/api/v1")
 app.include_router(chat_router, prefix="/api/v1")
 app.include_router(sessions_router, prefix="/api/v1")
 app.include_router(config_router, prefix="/api/v1")
-app.include_router(import_bus_router, prefix="/api/v1")
 app.include_router(logs_router, prefix="/api/v1")
-app.include_router(memories_router, prefix="/api/v1")
-app.include_router(memory_tasks_router, prefix="/api/v1")
 app.include_router(models_router, prefix="/api/v1")
 app.include_router(providers_router, prefix="/api/v1")
 app.include_router(runtime_events_router, prefix="/api/v1")
-app.include_router(topics_router, prefix="/api/v1")
 app.include_router(workspace_assets_router, prefix="/api/v1")
 
 

@@ -28,7 +28,7 @@ from hivememory.server.deps import (
 )
 from hivememory.server.error_handlers import APIError, install_error_handlers
 from hivememory.server.routers.chat import router as chat_router
-from hivememory.server.routers.topics import router as topics_router
+from hivememory.server.routers.sessions import router as sessions_router
 from tests.helpers.workspace import (
     make_access_composition,
     make_actor_access_record,
@@ -355,20 +355,20 @@ class TestRequestActorResolvedOncePerRequest:
         app = FastAPI()
 
         install_error_handlers(app)
-        app.include_router(topics_router, prefix="/api/v1")
+        app.include_router(sessions_router, prefix="/api/v1")
 
         class ActorCapturingStub:
-            async def list_active_topics(self, *, target_workspace, actor):
+            def list_sessions(self, *, target_workspace, actor):
                 captured.append(SimpleNamespace(target_workspace=target_workspace, actor=actor))
                 return []
 
-        app.dependency_overrides[deps.get_root_topic_service] = lambda: ActorCapturingStub()
+        app.dependency_overrides[deps.get_root_session_service] = lambda: ActorCapturingStub()
 
         overrides, _ = make_server_access_overrides(users=["u1"])
         app.dependency_overrides.update(overrides)
 
         client = TestClient(app)
-        client.get("/api/v1/topics", headers={"x-user-id": "u1"})
+        client.get("/api/v1/sessions", headers={"x-user-id": "u1"})
 
         assert len(captured) == 1
         assert captured[0].target_workspace.owner_user_id == "u1"
