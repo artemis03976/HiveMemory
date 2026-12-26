@@ -6,7 +6,6 @@ from datetime import timedelta
 from pathlib import Path
 
 from hivememory.agent_runtime.frame import RuntimeScope
-from hivememory.components.bus.global_bus import GlobalSystemBus
 from hivememory.components.events.bus import NullRuntimeEventSink
 from hivememory.components.events.publisher import RuntimeEventPublisher
 from hivememory.config.workspace import WorkspaceWriteIntentsConfig
@@ -35,7 +34,6 @@ from hivememory.workspace.authentication import (
     WorkspaceAuthenticator,
 )
 from hivememory.workspace.authorization import WorkspaceOperationAuthorizer
-from hivememory.workspace.capability.root.topic import RootTopicService
 from hivememory.workspace.contracts import ExecutionThread
 from hivememory.workspace.process.events import TaskProcessEventEmitter
 from hivememory.workspace.process.table import ProcessPhase, ProcessRecord, ProcessTable
@@ -175,7 +173,6 @@ class AccessTestComposition:
             self.process_table,
             admission=self.gateway,
             authorizer=self.authorizer,
-            topics=RootTopicService(GlobalSystemBus(), operation_authorizer=self.authorizer),
         )
 
     def register_main_thread(
@@ -213,7 +210,6 @@ class AccessTestComposition:
             ),
             trace_id="test",
         )
-        task.working_set.dispatch_topic_id = "test-topic"
         task.record.enter_phase(ProcessPhase.ACTOR)
         self.process_table.register(task)
         return self.threads.derive_main(task, profile or AgentProfile(agent_id=agent_id))

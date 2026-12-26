@@ -1,12 +1,7 @@
 """任务进程执行器 — 所有进程共用的四阶段编排骨架。
 
-骨架依次驱动 Gateway 分析 → PREPARE（派生主线程、预检索、已有话题的确认与
-CPU 分配）→ Actor 执行 → 有输出时封口交互记录并提交，对子系统的调用经 root
-API、操作入口或全局总线的公开路由完成，Actor 执行经组合根注入的 CPU 端口
-（``workspace.contracts`` 的 :class:`CPUPort`）完成。骨架运行在进程自己的
-task 中，只把类型化的阶段产出写入进程的输出通道（见 ``workspace.process.outputs``）：
-CPU 逐项推送交互事件，订阅通道的流式交付逐条转交。进入 Gateway 之前，骨架
-先请求 Patchouli 在后台预取推理模型。
+Gateway 分析输入，PREPARE 分配 CPU，Actor 返回的输出在 FINALIZE 写入会话。
+会话与话题时间线分别确认，只有会话落地不能报告交互已经交付。
 
 执行器跨进程共享、不持有任何进程的状态：它只持有编排依赖，每次运行与
 关闭都以 :class:`TaskProcess` 为参数，进程的全部状态（进程记录、任务参数、
@@ -24,32 +19,23 @@ from dataclasses import dataclass
 from typing import Any
 
 from hivememory.components.bus.global_bus import GlobalSystemBus
-from hivememory.components.cancellation import join_shielded
 from hivememory.components.trace_context import (
     reset_trace_context,
     set_trace_context,
 )
-from hivememory.core.errors import OperationDeniedError, ThreadEndedError, WorkspaceDomainError
+from hivememory.core.errors import WorkspaceDomainError
 from hivememory.core.models import (
     IdentityScope,
-    MemoryAtom,
     final_assistant_message,
 )
 from hivememory.core.protocol.gateway import (
-    GatewayDecision,
     GatewayIngressMode,
     GatewaySessionTurn,
-    RetrievalMode,
 )
-from hivememory.core.protocol.models import ConversationTurn, InteractionPayload
+from hivememory.core.protocol.models import ConversationTurn
 from hivememory.core.protocol.sealing import seal_interaction
 from hivememory.gateway.contracts import GatewayPublicRoutes
-from hivememory.patchouli.contracts import PatchouliRoutes
-from hivememory.patchouli.contracts.errors import InteractionAdmissionUnavailableError
-from hivememory.patchouli.contracts.interaction_submission import InteractionSubmitResult
 from hivememory.workspace.authorization import WorkspaceOperationAuthorizer
-from hivememory.workspace.capability.root.interaction import RootInteractionService
-from hivememory.workspace.capability.root.memory import RootMemoryService
 from hivememory.workspace.contracts import (
     CPUExecutionResult,
     CPUExecutionStatus,
@@ -57,7 +43,6 @@ from hivememory.workspace.contracts import (
     CPUPort,
 )
 from hivememory.workspace.contracts.errors import ActiveInteractionFinalizationError
-from hivememory.workspace.contracts.operations import OperationEntry, RetrieveRequest
 from hivememory.workspace.contracts.threads import ExecutionThread
 from hivememory.workspace.process.allocation import CPUAllocator
 from hivememory.workspace.process.command_terminal import command_terminal
@@ -84,8 +69,6 @@ from hivememory.workspace.process.threads import ProcessThreads
 from hivememory.workspace.sessions import ConversationSessionService
 
 logger = logging.getLogger(__name__)
-
-_NEW_TOPIC = "NEW_TOPIC"
 
 
 class _ProcessCancelled(Exception):  # noqa: N818 - 设计要求使用私有领域分支名
@@ -164,12 +147,7 @@ class TaskProcessRunner:
     以进程为参数、都运行在进程 task 中，执行器自身不保存任何进程的状态。
     执行器与 ``CPUAllocator`` 由组合根构建并注入注册入口。
 
-    阶段调用按“谁在执行”授权：Gateway、Profile、附件、存储健康、话题确认与
-    交互提交是系统级操作，以进程记录的系统 root 工作 actor 执行，Gateway 由
-    执行器在调用前 root 授权，其余经 root API 在方法入口授权；预检索是执行者的
-    actor 操作，经操作入口以主线程提交，由 actor API 授权，检索按执行者的可见性
-    进行，检索命中随检索记录。交互中的 Agent（执行者）作为参与者显式交给提交。
-    scope 只交给紧随的阶段调用，不进入 CPU 输入清单。
+    Gateway、Profile 与附件使用系统 root 授权。工作 actor 和 scope 不进入 CPU 输入清单。
     """
 
     def __init__(
@@ -181,9 +159,6 @@ class TaskProcessRunner:
         allocator: CPUAllocator,
         operation_authorizer: WorkspaceOperationAuthorizer,
         threads: ProcessThreads,
-        operations: OperationEntry,
-        interactions: RootInteractionService,
-        memories: RootMemoryService,
         gateway_request_timeout_ms: int = 8000,
         gateway_session_turn_limit: int = 3,
     ) -> None:
@@ -193,9 +168,6 @@ class TaskProcessRunner:
         self._allocator = allocator
         self._authorizer = operation_authorizer
         self._threads = threads
-        self._operations = operations
-        self._interactions = interactions
-        self._memories = memories
         self._gateway_request_timeout_ms = gateway_request_timeout_ms
         self._gateway_session_turn_limit = gateway_session_turn_limit
 
@@ -258,7 +230,6 @@ class TaskProcessRunner:
         # Gateway 面对的话题属于 Workspace，与 Agent 无关：由系统以 root
         # 授权执行，执行者是否持有 READ 不影响这次系统编排。
         gateway_scope = self._root_scope(process)
-        await self._prefetch_models()
         gateway_result = await _run_interruptible(
             record,
             ProcessPhase.GATEWAY,
@@ -285,9 +256,9 @@ class TaskProcessRunner:
             events.command_completed(record, command_id=command_result.command_id)
             return CommandCompleted(command_result)
 
-        # ---- PREPARE：不可中断，进入 Actor 前统一检查 stop ----
-        thread, memories, manifest = await self._prepare(process, gateway_result.decision)
-        await process.outputs.send(InputsAllocated(memories=memories))
+        # ---- PREPARE：在 Profile 读取后和进入 Actor 之前检查 stop ----
+        thread, manifest = await self._prepare(process)
+        await process.outputs.send(InputsAllocated(memories=()))
 
         # ---- Actor 执行：可被 stop 中断；交互事件经输出通道逐条转交 ----
         execution_result = await self._run_actor(process, manifest, thread)
@@ -297,73 +268,41 @@ class TaskProcessRunner:
             raise _ProcessCancelled(
                 record.phase, record.stop_reason or CLIENT_DISCONNECTED_STOP_REASON
             )
-        topic_id: str | None = None
         if execution_result.has_output:
-            topic_id = await self._seal_and_submit(process, execution_result)
+            self._save_turn(process, execution_result)
+            await process.outputs.send(Finalizing())
+            # 会话原文已经保存，但尚无交互接收方。不能将 CPU 的成功当成交付成功。
+            raise ActiveInteractionFinalizationError(
+                interaction_id=record.process_id,
+                stage="interaction_admission",
+                reason="admission_unavailable",
+            )
 
         self._mark_execution_terminal(process, execution_result)
         if execution_result.status is CPUExecutionStatus.CANCELLED:
             return RunCancelled(
                 reason=record.stop_reason or "user_requested",
                 execution_result=execution_result,
-                topic_id=topic_id,
             )
         if execution_result.status is CPUExecutionStatus.FAILED:
-            return RunFailed(execution_result, topic_id=topic_id)
-        return RunCompleted(execution_result=execution_result, topic_id=topic_id)
+            return RunFailed(execution_result)
+        return RunCompleted(execution_result=execution_result)
 
-    async def _prefetch_models(self) -> None:
-        """在 Gateway 之前请求 Patchouli 在后台加载推理模型，让加载与 Gateway 的 LLM 调用并行。
-
-        在 Gateway 的 root 授权之后发出，准入已失效的进程不触发加载。路由只开始加载、立即返回；
-        Gateway 判定不需要检索时模型同样会加载，由空闲卸载回收。预取失败只记录日志，
-        不影响任务进程。
-        """
-        try:
-            await self._bus.request(PatchouliRoutes.PREFETCH_MODELS)
-        except Exception as exc:
-            logger.warning("推理模型预取请求失败，任务进程照常继续: %s", exc)
-
-    async def _prepare(
-        self,
-        process: TaskProcess,
-        decision: GatewayDecision,
-    ) -> tuple[ExecutionThread, tuple[MemoryAtom, ...], CPUInputManifest]:
-        """PREPARE：解析 Profile、派生主线程、预检索、确认已有话题、读取存储健康、列出可用 agent 与 CPU 分配。
-
-        Profile 解析与附件租借是用户的选择，由 CPUAllocator 在副作用前以系统的
-        root 工作 actor 授权。主线程在 Profile 解析之后派生，预检索与已有话题的
-        确认都以它提交：停止被接受后主线程随之结束，两者都以 ``ThreadEndedError``
-        被拒绝，在此按 PREPARE 阶段的取消收口。Gateway 指向新话题时这里不建立
-        话题，话题在第一次写入或交互应用时才建立。阶段内其余时刻收到的停止
-        在进入 Actor 之前统一检查。
-        """
+    async def _prepare(self, process: TaskProcess) -> tuple[ExecutionThread, CPUInputManifest]:
+        """读取执行图纸、派生主线程并准备附件。进入 Actor 前再次确认未收到停止请求。"""
         record = process.record
         request = process.request
         working_set = process.working_set
         record.enter_phase(ProcessPhase.PREPARE)
-        working_set.gateway_decision = decision
         # 加载哪份图纸取自认证得到的执行者，不取自请求输入。
         agent_profile = await self._allocator.resolve_agent_profile(
             agent_id=record.actor.actor.agent_id,
             system_actor=record.system_actor,
             target_workspace=request.target_workspace,
         )
+        if record.outcome is ProcessOutcome.STOP_REQUESTED:
+            raise _ProcessCancelled(ProcessPhase.PREPARE, record.stop_reason or "user_requested")
         thread = self._threads.derive_main(process, agent_profile)
-        try:
-            memories = await self._pre_retrieve(process, decision, thread)
-            if decision.target_topic_id != _NEW_TOPIC:
-                # 已有话题：确认它存在并刷新驻留，派发话题从 Actor 开始即可用。
-                await self._threads.dispatch_topic(thread.handle)
-        except ThreadEndedError:
-            raise _ProcessCancelled(
-                ProcessPhase.PREPARE, record.stop_reason or "user_requested"
-            ) from None
-        storage_available = await self._memories.storage_available(
-            target_workspace=request.target_workspace,
-            actor=record.system_actor,
-        )
-
         # 可用 agent 列表：已启用且能通过 CALL 准入的 agent，每轮重新读取，
         # Profile 文件的改动因此在下一轮生效。
         available_agents = self._threads.admitted_profiles(
@@ -382,8 +321,8 @@ class TaskProcessRunner:
             user_message=request.message,
             agent_profile=agent_profile,
             available_agents=available_agents,
-            memories=memories,
-            storage_available=storage_available,
+            memories=(),
+            storage_available=False,
             selections=list(request.attachments),
             session_history=session.turns,
             compaction_checkpoint=session.compaction_checkpoint,
@@ -391,39 +330,9 @@ class TaskProcessRunner:
             target_workspace=request.target_workspace,
         )
 
-        # 取消检查：只在进入 Actor 之前检查一次。PREPARE 期间收到的 stop 请求
-        # 都在此生效，已取得的租借由关闭流程释放。
         if record.outcome is ProcessOutcome.STOP_REQUESTED:
             raise _ProcessCancelled(ProcessPhase.PREPARE, record.stop_reason or "user_requested")
-        return thread, memories, manifest
-
-    async def _pre_retrieve(
-        self,
-        process: TaskProcess,
-        decision: GatewayDecision,
-        thread: ExecutionThread,
-    ) -> tuple[MemoryAtom, ...]:
-        """预检索：执行者的 actor 操作，按 Gateway 的检索计划经操作入口以主线程提交。
-
-        请求关闭了记忆检索或检索计划为跳过时不检索；检索条数由检索器配置决定。检索与 Alice 的
-        SEARCH 走同一条路：actor API 以执行者授权 ``memory.search``，读取视图
-        逐条做归属校验与交付授权。执行者没有 ``memory.search`` 时授权以
-        ``operation_not_allowed`` 拒绝，这里把它译为不检索，对话照常进行；只译
-        这一种拒绝，准入失效等其他授权失败照常传播，进程按失败收口。
-        """
-        plan = decision.retrieval_plan
-        if not process.request.enable_memory_retrieval or plan.mode is RetrievalMode.SKIP:
-            return ()
-        retrieval = RetrieveRequest(
-            semantic_query=decision.rewritten_query,
-            keywords=tuple(decision.search_keywords),
-        )
-        try:
-            return tuple(await self._operations.execute(retrieval, thread=thread.handle))
-        except OperationDeniedError as error:
-            if error.details.get("reason") != "operation_not_allowed":
-                raise
-            return ()
+        return thread, manifest
 
     async def _run_actor(
         self, process: TaskProcess, manifest: CPUInputManifest, thread: ExecutionThread
@@ -468,7 +377,7 @@ class TaskProcessRunner:
                 raise
             return returned.result
         finally:
-            # 先结束全部线程，再接受检查点；两者都先于封口、提交与
+            # 先结束全部线程，再接受检查点；两者都先于封口、会话写回与
             # 终态交付，硬取消时先于重新抛出取消。
             self._threads.end_all(process)
             self._accept_checkpoint(process, returned.result)
@@ -476,19 +385,8 @@ class TaskProcessRunner:
         assert returned.result is not None
         return returned.result
 
-    async def _seal_and_submit(
-        self,
-        process: TaskProcess,
-        execution_result: CPUExecutionResult,
-    ) -> str | None:
-        """封口交互记录，进入 FINALIZE 后由进程持有的提交任务提交，返回实际所在的话题。
-
-        封口、进入 FINALIZE 与创建提交任务之间没有 await：提交任务在写入
-        ``Finalizing`` 之前创建，交付方一旦收到 finalizing，提交就已由进程
-        持有。交付方离开打断不了提交；提交以 ``join_shielded`` 等待，只有
-        硬取消会遇到它，而硬取消也要等提交结束，提交成功时照常记录 CPU 的
-        结局，再传播取消。
-        """
+    def _save_turn(self, process: TaskProcess, execution_result: CPUExecutionResult) -> None:
+        """封口并写入会话。进入 FINALIZE 到写入完成之间没有挂起点，断连不能撤回这一轮。"""
         record = process.record
         payload = seal_interaction(
             turn_events=execution_result.turn_events,
@@ -499,89 +397,19 @@ class TaskProcessRunner:
         )
         if not record.try_enter_finalizing():
             raise _ProcessCancelled(record.phase, record.stop_reason or "user_requested")
-        submission = asyncio.create_task(self._submit(process, payload))
         record.events.status(record)
-        await process.outputs.send(Finalizing())
-        try:
-            return await join_shielded(submission)
-        except asyncio.CancelledError:
-            if not submission.cancelled():
-                if submission.exception() is None:
-                    self._mark_execution_terminal(process, execution_result)
-                else:
-                    logger.warning(
-                        "硬取消期间交互提交失败: process_id=%s",
-                        record.process_id,
-                        exc_info=submission.exception(),
-                    )
-            raise
-
-    async def _submit(
-        self,
-        process: TaskProcess,
-        payload: InteractionPayload,
-    ) -> str | None:
-        """提交任务：经 root API 提交交互并等待应用，再写入会话。
-
-        先等正在进行的话题确定结束：有派发话题时提交到它，否则提交 Gateway 的
-        新话题决定，话题在交互应用时建立。交互提交是系统级操作，以系统的
-        root 工作 actor 执行；本轮的执行 Agent 作为参与者显式传递，记为交互的
-        发起者。会话原文与记忆提交相互独立：提交成败都写入会话，话题取交互
-        实际所在的话题，没有应用成功时为空；没有应用成功时随后以
-        ``ActiveInteractionFinalizationError`` 失败，进程按失败收口。
-        """
-        record = process.record
-        request = process.request
-        working_set = process.working_set
-        await working_set.settle_topic_determination()
-
-        decision = working_set.gateway_decision
-        assert decision is not None
-        topic: str | GatewayDecision = working_set.dispatch_topic_id or decision
-        result: InteractionSubmitResult | None = None
-        try:
-            result = await self._interactions.submit_interaction(
-                target_workspace=request.target_workspace,
-                participant=record.actor.actor,
-                payload=payload,
-                interaction_id=record.process_id,
-                origin="active_chat",
-                topic=topic,
-                actor=record.system_actor,
-            )
-        except InteractionAdmissionUnavailableError as error:
-            raise ActiveInteractionFinalizationError(
-                interaction_id=record.process_id,
-                stage="interaction_admission",
-                reason=error.details.get("reason", "admission_unavailable"),
-            ) from error
-        finally:
-            applied_topic_id = (
-                result.topic_id if result is not None and result.state == "succeeded" else None
-            )
-            self._sessions.append(
-                request.target_workspace,
-                request.session_id,
-                process_id=record.process_id,
-                agent_id=record.labels.agent_id,
-                payload=payload,
-                topic_id=applied_topic_id,
-            )
-        if result.state != "succeeded":
-            # 不设时限的等待只会因队列停止而停在应用之前。
-            raise ActiveInteractionFinalizationError(
-                interaction_id=record.process_id,
-                stage="interaction_apply",
-                reason="queue_stopped" if result.state == "pending" else "apply_failed",
-                error_class=result.error_class,
-            )
-        if working_set.dispatch_topic_id is None and result.topic_id is not None:
-            record.events.bind_topic(result.topic_id)
-        return result.topic_id
+        self._sessions.append(
+            process.request.target_workspace,
+            process.request.session_id,
+            process_id=record.process_id,
+            agent_id=record.labels.agent_id,
+            payload=payload,
+            topic_id=None,
+        )
 
     @staticmethod
     def _mark_execution_terminal(process: TaskProcess, result: CPUExecutionResult) -> None:
-        """仅在提交完成后发布对应终态；进程已有终态时不重复发布。"""
+        """无输出时按 CPU 结局发布终态；进程已有终态时不重复发布。"""
         record = process.record
         if record.is_terminal:
             return
@@ -632,17 +460,7 @@ class TaskProcessRunner:
     # ========== 关闭流程 ==========
 
     async def close(self, process: TaskProcess) -> None:
-        """进程关闭：终态兜底、结束线程、释放租借、等待正在进行的话题确定。
-
-        只在进程 task 中执行：:meth:`run` 的收尾，或进程从未运行就被关闭时
-        由注册入口的进程 task 直接调用。终态兜底只在进程仍无终态时执行，即
-        硬取消与“从未运行就被关闭”两种情形。结束线程与租借释放都先于任何
-        await 同步执行：硬取消打断后续等待时，也不留下仍在运行的线程或
-        未释放的租借；线程正常由 Actor 阶段结束，这里只是兜底，重复结束是
-        空操作。进程注销由注册入口在本流程之后执行。工作集中的每项资源只
-        取出一次，本方法即使重复执行也不会重复释放。没有任何补偿：话题只在
-        写入或交互应用时建立，建立后没有接收交互的话题由空闲结算或 LRU 回收。
-        """
+        """补全终态、结束线程并释放租借。硬取消和从未运行的进程也走同一路径。"""
         record = process.record
         working_set = process.working_set
         if not record.is_terminal:
@@ -652,8 +470,6 @@ class TaskProcessRunner:
         self._threads.end_all(process)
         # 附件文本在 CPU 分配时已编译进清单，Actor 执行不再读取租借内容。
         self._allocator.release(working_set)
-        # 没有提交的结局（停止、无输出、丢弃）下，写入启动的话题确定可能仍在进行。
-        await working_set.settle_topic_determination()
 
 
 def _gateway_session_turn(turn: ConversationTurn) -> GatewaySessionTurn:

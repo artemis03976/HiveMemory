@@ -1,4 +1,4 @@
-"""CALL 子帧与真实 workspace 操作入口协作，验证被调用方的独立授权、记账与子线程的结束。"""
+"""CALL 子帧与真实 workspace 操作入口协作，验证被调用方的独立授权。"""
 
 from __future__ import annotations
 
@@ -10,8 +10,6 @@ from hivememory.agent_runtime.frame import (
     FrameExecutionResult,
     FrameExecutionStatus,
 )
-from hivememory.agent_runtime.mtp.context import MTPExecutionContext
-from hivememory.agent_runtime.mtp.runtime import KoakumaRuntime
 from hivememory.agent_runtime.runtime import build_agent_runtime
 from hivememory.alice.orchestration.call import CallContextProvider, CallCoordinator
 from hivememory.alice.orchestration.call.coordinator import DispatchCallee
@@ -23,7 +21,6 @@ from hivememory.config.memory_compiler import MemoryCompilerConfig
 from hivememory.core.access import WorkspaceOperation
 from hivememory.core.models import (
     OMNI_DOLL_PROFILE,
-    ActorIdentity,
     AgentProfile,
 )
 from hivememory.core.mtp import MTPCallRequest
@@ -98,85 +95,7 @@ async def test_callee_frame_uses_callee_verbs_without_call():
 
 
 @pytest.mark.asyncio
-async def test_callee_submits_with_own_thread_and_keeps_callee_as_intent_actor() -> None:
-    """真实子帧取得独立提交函数，WRITE 归被调用方且仍绑定同一进程，父帧可回读。"""
-    harness = OperationsHarness()
-    scope = make_runtime_scope(agent_id="parent", run_id="process-parent")
-    identity_scope = make_identity_scope(agent_id="parent")
-    submit_operation = await harness.submitter(identity_scope, "process-parent")
-    caller = ExecutionFrame(
-        execution_policy=FrameExecutionPolicy.from_verbs(
-            {"SEARCH", "READ", "RUN", "WRITE", "UPDATE", "CALL"}
-        ),
-        runtime_scope=scope,
-        agent_profile=OMNI_DOLL_PROFILE,
-        working_history=[{"role": "user", "content": "委托写入"}],
-        topic_id="topic-parent",
-        submit_operation=submit_operation,
-        language="zh",
-    )
-    config = AliceConfig()
-    runtime = build_agent_runtime(
-        runtime_config=config.runtime,
-        koakuma_config=config.koakuma,
-        memory_compiler_config=MemoryCompilerConfig(),
-        # CALL 准备不调用模型；替身没有预置结果，被调用即失败。
-        llm_service=ScriptedLLMService(),
-    )
-    coordinator = CallCoordinator(
-        runtime,
-        CallContextProvider(),
-        frame_factory=FrameFactory(),
-        koakuma_config=config.koakuma,
-    )
-    session = RunSession(agent_run_id=scope.run_id, process_id="process-1")
-    session.register_root_frame(caller)
-    suspension = FrameExecutionResult(
-        status=FrameExecutionStatus.SUSPENDED,
-        call_request=MTPCallRequest(target_alias="omni_doll", task="写入共享草稿"),
-        suspend_action_id="call-1",
-    )
-
-    transition = await coordinator.begin_call(
-        caller, suspension, session=session, run_output=NullAgentRunOutput()
-    )
-
-    assert isinstance(transition, DispatchCallee)
-    child = transition.frame
-    assert child.submit_operation is not caller.submit_operation
-    koakuma = KoakumaRuntime()
-    write = await koakuma.execute_mtp(
-        '⟪ WRITE | * | content="子帧创建的共享草稿" ⟫',
-        MTPExecutionContext(
-            execution_policy=FrameExecutionPolicy.from_verbs(
-                {"SEARCH", "READ", "RUN", "WRITE", "UPDATE", "CALL"}
-            ),
-            runtime_scope=child.runtime_scope,
-            submit_operation=child.submit_operation,
-            language="zh",
-        ),
-    )
-    assert write.response_status == "ack"
-    pending = harness.registry.get(write.pending_alias, identity_scope.workspace_identity)
-    assert pending.from_actor == ActorIdentity(user_id="test_user", agent_id="omni_doll")
-    assert pending.process_id == "process-parent"
-    read = await koakuma.execute_mtp(
-        f"⟪ READ | {write.pending_alias} | ⟫",
-        MTPExecutionContext(
-            execution_policy=FrameExecutionPolicy.from_verbs(
-                {"SEARCH", "READ", "RUN", "WRITE", "UPDATE", "CALL"}
-            ),
-            runtime_scope=scope,
-            submit_operation=caller.submit_operation,
-            language="zh",
-        ),
-    )
-    assert read.response_status == "success"
-    assert "子帧创建的共享草稿" in read.response_content
-
-
-@pytest.mark.asyncio
-async def test_child_reads_only_callee_private_memory_and_records_callee_citations():
+async def test_child_reads_only_callee_private_memory():
     """同一缓存中的 PRIVATE 原子仍按每次读取的子线程 actor 过滤。"""
     from hivememory.core.models import IndexLayer, MemoryAtom, MemoryType, PayloadLayer
     from hivememory.workspace.contracts import DeriveCallThreadRequest, ResolveReferencesRequest
@@ -199,10 +118,6 @@ async def test_child_reads_only_callee_private_memory_and_records_callee_citatio
         assert [item.kind for item in parent_reads] == ["atom", "not_found"]
         assert [item.kind for item in child_reads] == ["not_found", "atom"]
         assert child_reads[1].atom.payload.content == "omni_doll 的私有正文"
-        assert [item["identity_scope"].actor_identity.agent_id for item in harness.citations] == [
-            "parent",
-            "omni_doll",
-        ]
     finally:
         harness.close_process()
         harness.runtime.close()
@@ -234,14 +149,11 @@ async def test_callee_permissions_do_not_inherit_caller_read_and_cannot_recursiv
 
 
 @pytest.mark.asyncio
-async def test_completed_call_ends_child_thread_but_keeps_its_dispatched_write():
-    """CALL 收尾结束子线程：之后以子线程句柄提交按线程已结束拒绝，子线程已派发的写入保留。
-
-    调用方的主线程不受影响，仍可回读子线程登记的意图。
-    """
+async def test_completed_call_ends_child_thread_and_preserves_the_parent():
+    """CALL 完成时只结束子线程，调用者仍可继续读取。"""
     from hivememory.core.errors import ThreadEndedError
-    from hivememory.core.models import PendingAtomStatus, TurnEvent, WriteFocus
-    from hivememory.workspace.contracts import ResolveReferencesRequest, SubmitWriteIntentRequest
+    from hivememory.core.models import TurnEvent
+    from hivememory.workspace.contracts import ResolveReferencesRequest
 
     harness = OperationsHarness()
     scope = make_runtime_scope(agent_id="parent", run_id="process-ended-child")
@@ -279,7 +191,7 @@ async def test_completed_call_ends_child_thread_but_keeps_its_dispatched_write()
     session.register_root_frame(caller)
     suspension = FrameExecutionResult(
         status=FrameExecutionStatus.SUSPENDED,
-        call_request=MTPCallRequest(target_alias="omni_doll", task="写入后返回"),
+        call_request=MTPCallRequest(target_alias="omni_doll", task="读取后返回"),
         suspend_action_id="call-1",
     )
     try:
@@ -288,9 +200,8 @@ async def test_completed_call_ends_child_thread_but_keeps_its_dispatched_write()
         )
         assert isinstance(transition, DispatchCallee)
         child = transition.frame
-        pending = await child.submit_operation(
-            SubmitWriteIntentRequest(WriteFocus(content="子线程的写入"))
-        )
+        (initial,) = await child.submit_operation(ResolveReferencesRequest(("missing",)))
+        assert initial.kind == "not_found"
 
         await coordinator.complete_call(
             caller,
@@ -302,11 +213,9 @@ async def test_completed_call_ends_child_thread_but_keeps_its_dispatched_write()
         )
 
         with pytest.raises(ThreadEndedError):
-            await child.submit_operation(ResolveReferencesRequest((pending.pending_alias,)))
-        stored = harness.registry.get(pending.pending_alias, identity_scope.workspace_identity)
-        assert (stored.status, stored.thread_id) == (PendingAtomStatus.MATERIALIZING, "child-1")
-        (read,) = await caller.submit_operation(ResolveReferencesRequest((pending.pending_alias,)))
-        assert read.kind == "pending"
+            await child.submit_operation(ResolveReferencesRequest(("missing",)))
+        (read,) = await caller.submit_operation(ResolveReferencesRequest(("missing",)))
+        assert read.kind == "not_found"
     finally:
         harness.close_process(scope.run_id)
         harness.runtime.close()

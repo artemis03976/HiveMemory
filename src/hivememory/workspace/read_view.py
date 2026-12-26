@@ -1,14 +1,4 @@
-"""WorkspaceReadView：workspace 读取能力与派生缓存的进程内聚合。
-
-由 System 组合根装配并持有，延续 ``WorkspaceAssetStore`` 的既有归属事实。
-聚合写入意图登记、失效代次、原子缓存与记忆、Profile 两个读取器；L2 冷读端口由组合根注入。
-结算与 canonical 变更订阅由组合根在接受请求前装配，不导入 Patchouli 实现。
-
-独立工作：库不可达时 L1 命中与交付授权照常，L2 冷读显式失败，
-不以过期条目伪装新鲜成功。canonical 变更事件内联失效原子缓存并推进代次。
-Profile 不缓存：它是每次都直接读取的文件。
-写入意图登记在关闭时写盘，由组合根在订阅结算事件之前读回。
-"""
+"""Workspace 读取视图，持有本进程的读取缓存、写入意图登记与 Profile 读取器。"""
 
 from __future__ import annotations
 
@@ -19,7 +9,6 @@ from typing import TYPE_CHECKING
 
 from hivememory.workspace.cache.atom import AtomCache
 from hivememory.workspace.cache.epoch import WorkspaceEpochs
-from hivememory.workspace.cache.invalidation import CacheInvalidator
 from hivememory.workspace.intents import WriteIntentRegistry
 from hivememory.workspace.resolution.backing import CanonicalReadBackend
 from hivememory.workspace.resolution.guard import ColdReadGuard
@@ -27,7 +16,7 @@ from hivememory.workspace.resolution.memory import MemoryReader
 from hivememory.workspace.resolution.profile import ProfileResolver
 
 if TYPE_CHECKING:
-    from hivememory.components.bus.async_bus import AsyncSystemBus
+    from hivememory.workspace.capability.backing import BusCanonicalReadBackend
 
 logger = logging.getLogger(__name__)
 
@@ -38,7 +27,8 @@ class WorkspaceReadView:
     def __init__(
         self,
         *,
-        backing: CanonicalReadBackend,
+        backing: BusCanonicalReadBackend,
+        memory_backend: CanonicalReadBackend | None = None,
         atom_capacity: int,
         intent_record_file: Path,
         intent_retention: timedelta,
@@ -50,29 +40,22 @@ class WorkspaceReadView:
         self._intents = WriteIntentRegistry(
             record_file=intent_record_file, retention=intent_retention
         )
-        self._invalidator = CacheInvalidator(atom_cache=self._atom_cache, epochs=self._epochs)
         self._memory = MemoryReader(
             cache=self._atom_cache,
             guard=self._guard,
-            backing=backing,
+            backing=memory_backend,
             intents=self._intents,
         )
-        self._profiles = ProfileResolver(guard=self._guard, backing=backing)
+        self._profiles = ProfileResolver(
+            guard=self._guard,
+            get_agent_profile=backing.get_agent_profile,
+            list_agent_profiles=backing.list_agent_profiles,
+        )
 
     @property
     def intents(self) -> WriteIntentRegistry:
-        """写入意图的唯一状态登记，供能力层提交与任务进程收尾。"""
+        """写入意图的唯一状态登记，读取和重启恢复均使用同一份记录。"""
         return self._intents
-
-    def subscribe(self, bus: AsyncSystemBus) -> None:
-        """在接受请求前接上 canonical 失效与写入意图结算。"""
-        self._invalidator.subscribe(bus)
-        self._intents.subscribe(bus)
-
-    def unsubscribe(self) -> None:
-        """关闭时解除两个订阅，不回收已经登记的句柄。"""
-        self._invalidator.unsubscribe()
-        self._intents.unsubscribe()
 
     @property
     def memory(self) -> MemoryReader:
@@ -91,13 +74,10 @@ class WorkspaceReadView:
     def close(self) -> int:
         """停止新读，写盘写入意图登记并清理仅属于缓存的派生值，返回清理的原子条目数。
 
-        System 在 Patchouli 停止之后关闭读取视图：关闭过程中结算的写入意图先经事件
-        落到登记上，解除订阅之后再写盘。在途冷读的结果仍交还原调用方但不再回填；
-        不触碰 Session 或 canonical 数据。重复调用返回 ``0``。
+        在途冷读的结果仍交还原调用方但不再回填。重复关闭返回 0。
         """
         if self._guard.is_closed:
             return 0
-        self.unsubscribe()
         self._intents.save()
         self._guard.close()
         atoms = self._atom_cache.clear()

@@ -68,17 +68,6 @@ class _Scheduler:
         self.is_running = False
 
 
-class _ImportBus:
-    """提供 System 生命周期所需的最小 Import Bus 边界。"""
-
-    def __init__(self, calls: list[str]) -> None:
-        self._calls = calls
-
-    async def shutdown(self) -> dict[str, int]:
-        self._calls.append("import_bus")
-        return {"waited_requests": 0}
-
-
 class _LeaseHoldingSubsystem:
     """停止时真实持有并释放 READY representation lease 的消费者。
 
@@ -231,15 +220,10 @@ def _build_system(
     )
     services = _ServicesBundle(
         process=_Processes(),  # type: ignore[arg-type]
-        import_bus=_ImportBus(calls),  # type: ignore[arg-type]
         operation_entry=object(),  # type: ignore[arg-type]
-        root_memory=object(),  # type: ignore[arg-type]
-        root_memory_task=object(),  # type: ignore[arg-type]
         root_agent=object(),  # type: ignore[arg-type]
         root_session=object(),  # type: ignore[arg-type]
         root_access=MagicMock(),
-        root_topic=object(),  # type: ignore[arg-type]
-        readiness=object(),  # type: ignore[arg-type]
         root_workspace_assets=object(),  # type: ignore[arg-type]
         plugins=object(),  # type: ignore[arg-type]
     )
@@ -345,7 +329,7 @@ async def test_system_closes_store_only_after_all_asset_consumers_stop() -> None
     sink.events.clear()
     await system.stop()
 
-    assert calls == ["scheduler", "import_bus", "alice", "patchouli", "gateway"]
+    assert calls == ["scheduler", "alice", "patchouli", "gateway"]
     assert {name: subsystem.asset_id_seen_on_stop for name, subsystem in subsystems.items()} == {
         "gateway": handle.asset.asset_id,
         "patchouli": handle.asset.asset_id,
@@ -379,7 +363,7 @@ async def test_store_stays_readable_until_patchouli_has_stopped() -> None:
     with pytest.raises(RuntimeError, match="patchouli stop failed"):
         await system.stop()
 
-    assert calls == ["scheduler", "import_bus", "alice", "patchouli"]
+    assert calls == ["scheduler", "alice", "patchouli"]
     assert store.is_closed is False
     assert store.resolve_asset(workspace, handle.asset_ref).asset_id == handle.asset.asset_id
     assert [event.event_type for event in sink.events] == [
@@ -390,7 +374,7 @@ async def test_store_stays_readable_until_patchouli_has_stopped() -> None:
     subsystems["patchouli"].fail_on_stop = False
     await system.stop()
 
-    assert calls[4:] == ["patchouli", "gateway"]
+    assert calls[3:] == ["patchouli", "gateway"]
     assert store.is_closed is True
 
 
@@ -419,15 +403,10 @@ async def test_system_waits_for_lease_release_before_close_and_clear() -> None:
     )
     services = _ServicesBundle(
         process=_Processes(),  # type: ignore[arg-type]
-        import_bus=_ImportBus(calls),  # type: ignore[arg-type]
         operation_entry=object(),  # type: ignore[arg-type]
-        root_memory=object(),  # type: ignore[arg-type]
-        root_memory_task=object(),  # type: ignore[arg-type]
         root_agent=object(),  # type: ignore[arg-type]
         root_session=object(),  # type: ignore[arg-type]
         root_access=MagicMock(),
-        root_topic=object(),  # type: ignore[arg-type]
-        readiness=object(),  # type: ignore[arg-type]
         root_workspace_assets=object(),  # type: ignore[arg-type]
         plugins=object(),  # type: ignore[arg-type]
     )
@@ -458,7 +437,6 @@ async def test_system_waits_for_lease_release_before_close_and_clear() -> None:
     assert store.is_closed is True
     assert calls == [
         "scheduler",
-        "import_bus",
         "alice",
         "lease_consumer",
         "gateway",

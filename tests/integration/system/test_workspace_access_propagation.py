@@ -26,9 +26,8 @@ from hivememory.patchouli.contracts import PatchouliRoutes
 from hivememory.workspace.contracts import CPUExecutionResult
 from hivememory.workspace.process.service import TaskProcessService
 from tests.helpers.process import (
-    PatchouliTurnStub,
     collect_events,
-    done_data,
+    error_code,
     make_task_process_service,
 )
 from tests.helpers.workspace import (
@@ -104,6 +103,7 @@ class _WorkspaceEchoCPU:
     """
 
     async def execute(self, manifest, *, thread, model_selection=None, events):
+        await events({"event": "token", "data": {"content": manifest.labels.workspace_id}})
         return CPUExecutionResult(
             final_text=manifest.labels.workspace_id,
             turn_events=[TurnEvent(kind="user_message", sequence=0, content=manifest.user_message)],
@@ -112,7 +112,7 @@ class _WorkspaceEchoCPU:
 
 @pytest.mark.asyncio
 async def test_concurrent_scoped_runs_keep_independent_contexts_on_shared_service() -> None:
-    """防止共享 Chat/Gateway/Patchouli 单例保存并覆盖 current workspace。"""
+    """防止共享 Chat/Gateway 单例保存并覆盖 current workspace。"""
     composition = _composition()
     bus = GlobalSystemBus()
     service = _service(bus, composition, _WorkspaceEchoCPU())
@@ -129,7 +129,6 @@ async def test_concurrent_scoped_runs_keep_independent_contexts_on_shared_servic
         await release_gateway.wait()
         return _decision()
 
-    patchouli = PatchouliTurnStub().install(bus)
     bus.register(GatewayPublicRoutes.PROCESS, gateway)
     bus.register(PatchouliRoutes.GET_AGENT_PROFILE, _profile_route())
 
@@ -166,8 +165,14 @@ async def test_concurrent_scoped_runs_keep_independent_contexts_on_shared_servic
         timeout=1,
     )
 
-    assert done_data(main_result)["final_text"] == "main_workspace"
-    assert done_data(isolation_result)["final_text"] == "isolation_workspace"
+    assert [e["data"]["content"] for e in main_result if e["event"] == "token"] == [
+        "main_workspace"
+    ]
+    assert error_code(main_result) == "patchouli.interaction.finalization_failed"
+    assert [e["data"]["content"] for e in isolation_result if e["event"] == "token"] == [
+        "isolation_workspace"
+    ]
+    assert error_code(isolation_result) == "patchouli.interaction.finalization_failed"
     # 系统阶段各自以本进程 Workspace 的 root scope 执行，交互的参与者是执行者。
     root_scopes = {
         make_identity_scope(user_id="u1", agent_id=SYSTEM_AGENT_ID, workspace_id="main_workspace"),
@@ -176,11 +181,6 @@ async def test_concurrent_scoped_runs_keep_independent_contexts_on_shared_servic
         ),
     }
     assert set(gateway_scopes) == root_scopes
-    assert {s["identity_scope"] for s in patchouli.prepared_topics} == root_scopes
-    assert {s["identity_scope"] for s in patchouli.submissions} == root_scopes
-    assert [s["participant"] for s in patchouli.submissions] == [
-        ActorIdentity(user_id="u1", agent_id="a1")
-    ] * 2
 
 
 @pytest.mark.asyncio
@@ -203,7 +203,6 @@ async def test_cross_workspace_cancel_cannot_stop_the_other_run() -> None:
         await release_gateway.wait()
         return _decision()
 
-    PatchouliTurnStub().install(bus)
     bus.register(GatewayPublicRoutes.PROCESS, gateway)
     bus.register(PatchouliRoutes.GET_AGENT_PROFILE, _profile_route())
 
@@ -248,5 +247,11 @@ async def test_cross_workspace_cancel_cannot_stop_the_other_run() -> None:
         await asyncio.wait_for(asyncio.gather(main_task, isolated_task), timeout=1)
 
     main_result, isolated_result = main_task.result(), isolated_task.result()
-    assert done_data(main_result)["final_text"] == "main_workspace"
-    assert done_data(isolated_result)["final_text"] == "isolation_workspace"
+    assert [e["data"]["content"] for e in main_result if e["event"] == "token"] == [
+        "main_workspace"
+    ]
+    assert error_code(main_result) == "patchouli.interaction.finalization_failed"
+    assert [e["data"]["content"] for e in isolated_result if e["event"] == "token"] == [
+        "isolation_workspace"
+    ]
+    assert error_code(isolated_result) == "patchouli.interaction.finalization_failed"

@@ -306,8 +306,6 @@ def test_actor_dispatch_does_not_unpack_requests_into_handlers():
     assert {
         ast.unparse(key): ast.unparse(value) for key, value in zip(dispatch.keys, dispatch.values)
     } == {
-        "SubmitWriteIntentRequest": "memory.submit_write_intent",
-        "SubmitUpdateIntentRequest": "memory.submit_update_intent",
         "ResolveReferencesRequest": "memory.resolve_references",
         "ResolveRunTargetRequest": "memory.resolve_run_target",
         "RetrieveRequest": "memory.retrieve",

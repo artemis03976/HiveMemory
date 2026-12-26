@@ -15,7 +15,6 @@ from hivememory.infrastructure.websocket_manager import WebSocketConnectionManag
 from hivememory.server.error_handlers import APIError
 from hivememory.system import HiveMemorySystem
 from hivememory.system.access import HTTP_ADAPTER, SystemActorAccessRegistry
-from hivememory.system.application.import_bus_service import ImportBusService
 from hivememory.system.model_registry import ModelRegistry
 from hivememory.system.plugins import PluginInstallationService
 from hivememory.system.provider_registry import ProviderRegistry
@@ -23,10 +22,7 @@ from hivememory.workspace.authentication import ActorAuthenticationGateway
 from hivememory.workspace.capability.root.access import RootAccessService
 from hivememory.workspace.capability.root.agent_profiles import RootAgentProfileService
 from hivememory.workspace.capability.root.assets import RootWorkspaceAssetService
-from hivememory.workspace.capability.root.memory import RootMemoryService
-from hivememory.workspace.capability.root.memory_tasks import RootMemoryTaskService
 from hivememory.workspace.capability.root.session import RootSessionService
-from hivememory.workspace.capability.root.topic import RootTopicService
 from hivememory.workspace.process.service import TaskProcessService
 
 logger = logging.getLogger(__name__)
@@ -65,24 +61,9 @@ def get_system() -> HiveMemorySystem:
     return _system
 
 
-def get_root_memory_service() -> RootMemoryService:
-    """FastAPI Depends 注入 — 从门面获取 root 记忆管理 API。"""
-    return get_system().root_memory_service
-
-
-def get_root_memory_task_service() -> RootMemoryTaskService:
-    """FastAPI Depends 注入 — 从门面获取 root 记忆任务管理 API。"""
-    return get_system().root_memory_task_service
-
-
 def get_process_service() -> TaskProcessService:
     """FastAPI Depends 注入 — 获取任务进程编排服务。"""
     return get_system().process_service
-
-
-def get_import_bus_service() -> ImportBusService:
-    """FastAPI Depends 注入 — 获取 Import Bus 应用服务。"""
-    return get_system().import_bus_service
 
 
 def get_import_request_limit() -> int:
@@ -113,11 +94,6 @@ def get_principal_registry() -> SystemActorAccessRegistry:
 def get_plugin_service() -> PluginInstallationService:
     """FastAPI Depends 注入 — 获取插件服务（外部 harness 插件的安装与卸载）。"""
     return get_system().plugin_service
-
-
-def get_root_topic_service() -> RootTopicService:
-    """FastAPI Depends 注入 — 从门面获取 root 话题管理 API。"""
-    return get_system().root_topic_service
 
 
 def get_root_workspace_asset_service() -> RootWorkspaceAssetService:

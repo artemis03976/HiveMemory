@@ -242,10 +242,8 @@ class TaskProcessService:
         """停止全部进程，等待进程 task 结束，超时后硬取消；返回前全部进程已关闭。
 
         从未运行的进程直接关闭；已启动的进程以 ``system_shutdown`` 请求停止。
-        系统关闭不是用户的停止，已产生的部分输出不写入会话、不提交；已进入
-        finalize 的进程拒绝停止，照常等待提交完成。超过
-        ``shutdown_wait_seconds`` 仍未结束的进程 task 被取消并等待结束：进程
-        照常在自己的 task 中收尾，finalize 中的提交仍要等它结束。会话设施
+        进入 FINALIZE 前的系统关闭丢弃本轮输出，进入后拒绝停止，保留已写回的会话。
+        超过 ``shutdown_wait_seconds`` 仍未结束的进程 task 被取消并等待收尾。会话设施
         只能在本方法之后清空。
         """
         tasks: list[asyncio.Task[None]] = []

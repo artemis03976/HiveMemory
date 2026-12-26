@@ -1,8 +1,7 @@
 """workspace 操作入口：actor API 唯一的调用方。
 
 执行线程的提交以线程句柄经线程表判定线程存活后分派，并提交线程的生命周期
-动作；不建进程的外部入口以入口认证得到的工作 actor 提交检索、读取、写入与
-更新。每一次 actor 操作在结束时发一个 ``actor.operation`` 事件。
+动作；不建进程的外部入口以入口认证得到的工作 actor 提交检索与读取。每一次 actor 操作在结束时发一个 ``actor.operation`` 事件。
 """
 
 from __future__ import annotations
@@ -13,8 +12,9 @@ from typing import Any, cast
 
 from hivememory.components.events.publisher import RuntimeEventPublisher
 from hivememory.core.access import WorkingActor, WorkspaceOperation
+from hivememory.core.errors import ResourceUnavailableError
 from hivememory.workspace.capability.actor.agent_profiles import ActorAgentService
-from hivememory.workspace.capability.actor.memory import ActorMemoryService, DispatchTopic
+from hivememory.workspace.capability.actor.memory import ActorMemoryService
 from hivememory.workspace.capability.operation_events import (
     ActorOperationEventEmitter,
     operation_of,
@@ -30,13 +30,6 @@ from hivememory.workspace.contracts.operations import (
 )
 from hivememory.workspace.contracts.threads import ExecutionThread, ThreadHandle
 from hivememory.workspace.thread_ports import ExecutionThreadTable
-
-# 写入与更新登记意图后要以派发话题派发：线程提交向线程表取得进程的派发话题，
-# 请求级提交调用入口给出的回调确定话题；读取只在读当前话题时确定话题，其余
-# 请求不涉及话题。
-_INTENT_REQUESTS: frozenset[type[OperationRequest[Any]]] = frozenset(
-    {SubmitWriteIntentRequest, SubmitUpdateIntentRequest}
-)
 
 
 class WorkspaceOperationEntry:
@@ -58,35 +51,33 @@ class WorkspaceOperationEntry:
     ) -> None:
         self._threads = threads
         self._agent = agent
+        self._memory = memory
         self._events = ActorOperationEventEmitter(runtime_events)
         # 泛型结果由公开契约约束；异构表只在此擦除类型，直接指向 actor 方法。
         self._handlers: dict[type[OperationRequest[Any]], Callable[..., Awaitable[Any]]] = {
-            SubmitWriteIntentRequest: memory.submit_write_intent,
-            SubmitUpdateIntentRequest: memory.submit_update_intent,
             ResolveReferencesRequest: memory.resolve_references,
             ResolveRunTargetRequest: memory.resolve_run_target,
             RetrieveRequest: memory.retrieve,
         }
 
     async def execute[R](self, request: OperationRequest[R], *, thread: ThreadHandle) -> R:
-        """线程存活才分派；写入的登记前复查与派发由 actor API 负责。
-
-        线程提交的全部 actor 操作在此共用线程表的同一个存活判定：线程已结束、
-        进程已收到停止或已经关闭时以 ``ThreadEndedError`` 拒绝，句柄不是登记的
-        那一个以 ``ScopeRequiredError`` 拒绝，拒绝时没有任何副作用。解析得到的
-        工作 actor 交给 actor API 授权；写入与更新另带句柄，供登记前的同步段
-        再解析一次线程。
-        """
+        """先核对句柄和进程存活，再以解析出的工作 actor 执行。"""
         resolved = self._threads.resolve(thread)
         actor = resolved.actor
-        request_type = type(request)
-        handler = self._handlers.get(request_type)
-        if handler is None:
-            raise TypeError(f"Unsupported operation request: {request_type.__name__}")
-        if request_type in _INTENT_REQUESTS:
-            run = partial(handler, request, actor=actor, thread=thread)
-        else:
-            run = partial(handler, request, actor=actor)
+        handler = self._handlers.get(type(request))
+        if handler is None and type(request) not in (
+            SubmitWriteIntentRequest,
+            SubmitUpdateIntentRequest,
+        ):
+            raise TypeError(f"Unsupported operation request: {type(request).__name__}")
+
+        async def run() -> Any:
+            if handler is None:
+                # 执行线程可以提交协议内的操作。未装配的能力也要先检查调用权限。
+                self._memory._authorize(actor, operation_of(request))
+                raise ResourceUnavailableError(details={"reason": "backing_unreachable"})
+            return await handler(request, actor=actor)
+
         result = await self._events.observe(
             operation_of(request),
             request,
@@ -102,31 +93,11 @@ class WorkspaceOperationEntry:
         request: OperationRequest[R],
         *,
         actor: WorkingActor,
-        dispatch_topic: DispatchTopic | None = None,
     ) -> R:
-        """以入口认证得到的工作 actor 提交检索、读取、写入或更新，与线程提交共用同一分派表。
-
-        ``dispatch_topic`` 是为这一轮确定话题的回调，actor API 在授权之后才调用它，
-        被拒的请求因此不会确定话题：写入与更新必须给出，以它确定派发话题；检索与
-        读取不得给出。其余请求类型、或回调与请求类型不符时，在分派前以
-        ``TypeError`` 拒绝，没有副作用：外部
-        入口只按这些规则构造请求，不符即是接线缺陷。工作 actor 只是入口调用链内
-        的局部值，不另做存活判定。
-        """
-        request_type = type(request)
-        if request_type in (RetrieveRequest, ResolveReferencesRequest):
-            if dispatch_topic is not None:
-                raise TypeError(f"{request_type.__name__} does not take a dispatch topic")
-            run = partial(self._handlers[request_type], request, actor=actor)
-        elif request_type in _INTENT_REQUESTS:
-            if dispatch_topic is None:
-                raise TypeError(f"{request_type.__name__} requires a dispatch topic")
-            run = partial(
-                self._handlers[request_type], request, actor=actor, dispatch_topic=dispatch_topic
-            )
-        else:
-            # RUN 的执行发生在执行单元的环境中，CALL 只属于执行线程。
-            raise TypeError(f"Unsupported request-level operation: {request_type.__name__}")
+        """不建进程的入口只能执行已装配的读取和检索。"""
+        if type(request) not in (RetrieveRequest, ResolveReferencesRequest):
+            raise TypeError(f"Unsupported request-level operation: {type(request).__name__}")
+        run = partial(self._handlers[type(request)], request, actor=actor)
         result = await self._events.observe(
             operation_of(request), request, run, actor=actor, entry="request"
         )

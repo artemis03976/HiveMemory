@@ -13,9 +13,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from uuid import uuid4
 
-from hivememory.components.bus.async_bus import AsyncSystemBus
 from hivememory.config.files import UnreadableFileError, take_json_items, write_json_items
-from hivememory.core.contracts.events import GlobalEvents
 from hivememory.core.models import ActorIdentity, WorkspaceIdentity
 from hivememory.core.models.pending import (
     PendingAtom,
@@ -67,7 +65,6 @@ class WriteIntentRegistry:
         self._now = now
         self._atoms: dict[str, PendingAtom] = {}
         self._intent_ids: set[str] = set()
-        self._bus: AsyncSystemBus | None = None
 
     @property
     def record_file(self) -> Path:
@@ -148,7 +145,7 @@ class WriteIntentRegistry:
             atom.status = PendingAtomStatus.FAILED
 
     def load(self) -> None:
-        """读回上次正常关闭时写盘的登记并删除文件，必须在订阅结算事件之前调用。
+        """读回上次正常关闭时写盘的登记并删除文件，在装配完成时调用。
 
         读回后立即删除文件：进程崩溃时这段时间的句柄随之丢失，与关闭时保存的生成工作
         一同丢失，下次启动不会读回一份过时的登记。满保留期的句柄不读回。文件读不回或
@@ -180,7 +177,7 @@ class WriteIntentRegistry:
         logger.info("已读回写入句柄登记: read=%d, kept=%d", len(atoms), len(self._atoms))
 
     def save(self) -> None:
-        """把保留期内的登记写盘，供下次启动读回；在解除结算订阅之后调用。
+        """把保留期内的登记写盘，供下次启动读回。
 
         登记为空时不写文件。写盘失败只记日志：关闭照常继续，这些句柄在下次启动后
         按已过期交付。
@@ -213,27 +210,6 @@ class WriteIntentRegistry:
         expired = [alias for alias, atom in self._atoms.items() if atom.created_at <= cutoff]
         for alias in expired:
             self._intent_ids.discard(self._atoms.pop(alias).intent_id)
-
-    def subscribe(self, bus: AsyncSystemBus) -> None:
-        """订阅既有结算事件；重复装配幂等，切换总线时先取消旧订阅。"""
-        if self._bus is bus:
-            return
-        self.unsubscribe()
-        self._bus = bus
-        bus.subscribe(GlobalEvents.PENDING_ATOM_SETTLED, self.on_settled)
-        bus.subscribe(GlobalEvents.PENDING_ATOM_MERGED, self.on_merged)
-        bus.subscribe(GlobalEvents.PENDING_ATOM_FAILED, self.on_failed)
-        bus.subscribe(GlobalEvents.PENDING_ATOM_CANCELLED, self.on_cancelled)
-
-    def unsubscribe(self) -> None:
-        """解除订阅，不删除已经登记或结算的句柄。"""
-        if self._bus is None:
-            return
-        self._bus.unsubscribe(GlobalEvents.PENDING_ATOM_SETTLED, self.on_settled)
-        self._bus.unsubscribe(GlobalEvents.PENDING_ATOM_MERGED, self.on_merged)
-        self._bus.unsubscribe(GlobalEvents.PENDING_ATOM_FAILED, self.on_failed)
-        self._bus.unsubscribe(GlobalEvents.PENDING_ATOM_CANCELLED, self.on_cancelled)
-        self._bus = None
 
     async def on_settled(self, *, settlement: PendingAtomSettlement) -> None:
         """严格匹配 intent_id；过时或重复的结算不逆转既有终态。"""

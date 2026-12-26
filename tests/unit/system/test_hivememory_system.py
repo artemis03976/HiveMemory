@@ -11,7 +11,6 @@ from hivememory.components.events.publisher import RuntimeEventPublisher
 from hivememory.components.scheduler.global_scheduler import GlobalMaintenanceScheduler
 from hivememory.config.workspace import WorkspaceSessionConfig
 from hivememory.core.contracts.runtime_events import RuntimeEventType
-from hivememory.system.application.readiness_service import SystemReadinessService
 from hivememory.system.assembler import (
     _RegistriesBundle,
     _RuntimeBundle,
@@ -21,12 +20,9 @@ from hivememory.system.assembler import (
 from hivememory.system.system import HiveMemorySystem
 from hivememory.workspace.assets.store import InMemoryWorkspaceAssetStore
 from hivememory.workspace.authentication import ActorAuthenticationGateway
-from hivememory.workspace.capability.root.topic import RootTopicService
 from hivememory.workspace.process import TaskProcessService
 from hivememory.workspace.sessions import ConversationSessionService
 from tests.helpers.workspace import (
-    make_access_composition,
-    make_actor_access_record,
     make_workspace_read_view,
 )
 
@@ -36,9 +32,7 @@ def mock_patchouli():
     p = MagicMock()
     p.name = "patchouli"
     p.runtime = MagicMock()
-    p.runtime.is_models_ready.return_value = True
-    p.runtime.warmup_models = AsyncMock()
-    p.health = AsyncMock(return_value={"status": "ok", "models_ready": True})
+    p.health = AsyncMock(return_value={"status": "ok"})
     p.start = AsyncMock()
     p.stop = AsyncMock()
     p.runtime.storage = MagicMock()
@@ -68,22 +62,8 @@ def system(mock_patchouli, recorded_events):
     gateway.stop = AsyncMock()
     gateway.health = AsyncMock(return_value={"status": "ok"})
     process_service = MagicMock(spec=TaskProcessService)
-    import_bus_service = MagicMock()
-    import_bus_service.shutdown = AsyncMock(return_value={"waited_requests": 0})
-    memory_service = MagicMock()
-    memory_task_service = MagicMock()
     agent_service = MagicMock()
     runtime_events = recorded_events
-    # 访问控制组合：Topic 能力服务的操作授权经共享操作授权者完成；
-    # 门面的认证网关以替身注入。
-    access_composition = make_access_composition(
-        [make_actor_access_record(owner_user_id="u1", agent_id="system")]
-    )
-    topic_service = RootTopicService(
-        global_bus=global_bus,
-        operation_authorizer=access_composition.authorizer,
-    )
-    readiness_service = MagicMock(spec=SystemReadinessService)
 
     runtime = _RuntimeBundle(
         global_bus=global_bus,
@@ -105,15 +85,10 @@ def system(mock_patchouli, recorded_events):
     )
     services = _ServicesBundle(
         process=process_service,
-        import_bus=import_bus_service,
         operation_entry=MagicMock(),
-        root_memory=memory_service,
-        root_memory_task=memory_task_service,
         root_agent=agent_service,
         root_session=object(),  # type: ignore[arg-type]
         root_access=MagicMock(),
-        root_topic=topic_service,
-        readiness=readiness_service,
         root_workspace_assets=MagicMock(),
         plugins=MagicMock(),
     )
@@ -140,7 +115,6 @@ def _record_stops(system) -> list[str]:
         await stop_scheduler()
 
     system._scheduler.stop = record_scheduler
-    system._import_bus_service.shutdown.side_effect = lambda: stopped.append("import_bus")
     system._process_service.shutdown.side_effect = lambda: stopped.append("process_service")
     system._alice.stop.side_effect = lambda: stopped.append("alice")
     system._patchouli.stop.side_effect = lambda: stopped.append("patchouli")
@@ -208,14 +182,14 @@ class TestHiveMemorySystem:
         with pytest.raises(RuntimeError, match="boom"):
             await system.start()
 
-        assert stopped == ["import_bus", "process_service", "alice", "patchouli", "gateway"]
+        assert stopped == ["process_service", "alice", "patchouli", "gateway"]
         system._access_gateway.close.assert_called_once_with()
         assert system.workspace_read_view.is_closed is True
         assert system._workspace_asset_store.is_closed is True
 
         # 已经收尾的实例再停止一次不重复释放，也不能重新启动。
         await system.stop()
-        assert len(stopped) == 5
+        assert len(stopped) == 4
         with pytest.raises(RuntimeError, match="重启必须重新装配"):
             await system.start()
 
@@ -259,7 +233,7 @@ class TestHiveMemorySystem:
         with pytest.raises(asyncio.CancelledError):
             await starting
 
-        assert stopped == ["import_bus", "process_service", "alice", "patchouli", "gateway"]
+        assert stopped == ["process_service", "alice", "patchouli", "gateway"]
         assert system._workspace_asset_store.is_closed is True
         failed = recorded_events.events[-1]
         assert failed.event_type == RuntimeEventType.SYSTEM_START_FAILED
@@ -278,7 +252,7 @@ class TestHiveMemorySystem:
         with pytest.raises(RuntimeError, match="boom"):
             await system.start()
 
-        assert stopped == ["import_bus", "process_service", "patchouli", "gateway"]
+        assert stopped == ["process_service", "patchouli", "gateway"]
         assert system._workspace_asset_store.is_closed is True
         assert "系统停止步骤失败: step=alice.stop" in caplog.text
 
@@ -289,8 +263,6 @@ class TestHiveMemorySystem:
         async def scheduler_stop_side_effect():
             calls.append("stop_scheduler")
 
-        async def import_bus_shutdown_side_effect():
-            calls.append("import_bus_shutdown")
             return {"waited_requests": 0}
 
         async def stop_subsystem_side_effect():
@@ -300,14 +272,13 @@ class TestHiveMemorySystem:
         system._scheduler.start = MagicMock()
         system._scheduler.stop = AsyncMock(side_effect=scheduler_stop_side_effect)
         system._patchouli.stop = AsyncMock(side_effect=stop_subsystem_side_effect)
-        system._import_bus_service.shutdown.side_effect = import_bus_shutdown_side_effect
 
         await system.start()
 
         await system.stop()
 
         # 顺序契约：scheduler 停止 → 等待在途导入 → 子系统停止
-        assert calls == ["stop_scheduler", "import_bus_shutdown", "stop"]
+        assert calls == ["stop_scheduler", "stop"]
 
     @pytest.mark.asyncio
     async def test_stop_emits_system_lifecycle_events(self, system, recorded_events):
@@ -329,7 +300,6 @@ class TestHiveMemorySystem:
         assert stopped.data["completed_steps"] == [
             "access_gateway.close",
             "scheduler.stop",
-            "import_bus.shutdown",
             "process_service.shutdown",
             "sessions.close_and_clear",
             "alice.stop",
@@ -340,7 +310,6 @@ class TestHiveMemorySystem:
         ]
         assert system.workspace_read_view.is_closed is True
         assert stopped.data["scheduler_stopped"] is True
-        assert stopped.data["import_bus_shutdown"] == {"waited_requests": 0}
         assert isinstance(stopped.data["duration_ms"], float)
 
     @pytest.mark.asyncio
@@ -360,7 +329,6 @@ class TestHiveMemorySystem:
         assert stopped.data["already_stopped"] is True
         assert stopped.data["completed_steps"] == [
             "access_gateway.close",
-            "import_bus.shutdown",
             "process_service.shutdown",
             "sessions.close_and_clear",
             "workspace_read_view.close",
@@ -368,7 +336,6 @@ class TestHiveMemorySystem:
         ]
         assert system.workspace_read_view.is_closed is True
         assert stopped.data["scheduler_stopped"] is False
-        assert stopped.data["import_bus_shutdown"] == {"waited_requests": 0}
         system._alice.stop.assert_not_called()
         system._patchouli.stop.assert_not_called()
         system._scheduler.stop.assert_not_called()
@@ -406,7 +373,6 @@ class TestHiveMemorySystem:
         assert failed.data["completed_steps"] == [
             "access_gateway.close",
             "scheduler.stop",
-            "import_bus.shutdown",
             "process_service.shutdown",
             "sessions.close_and_clear",
             "patchouli.stop",
@@ -416,14 +382,12 @@ class TestHiveMemorySystem:
         ]
         assert failed.data["failed_step"] == "alice.stop"
         assert failed.data["scheduler_stopped"] is True
-        assert failed.data["import_bus_shutdown"] == {"waited_requests": 0}
         assert failed.data["error_class"] == "RuntimeError"
         assert "stop boom" not in failed.model_dump_json()
 
     @pytest.mark.parametrize(
         ("component", "stop", "failed_step"),
         [
-            ("_import_bus_service", "shutdown", "import_bus.shutdown"),
             ("_process_service", "shutdown", "process_service.shutdown"),
             ("_patchouli", "stop", "patchouli.stop"),
         ],
@@ -481,6 +445,5 @@ class TestHiveMemorySystem:
             h = await system.health()
             assert h["status"] == "ok"
             assert "subsystems" in h
-            assert h["models_ready"] is True
         finally:
             await system.stop()

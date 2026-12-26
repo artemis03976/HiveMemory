@@ -26,7 +26,7 @@ class ProcessStarted:
 
 @dataclass(frozen=True, slots=True)
 class InputsAllocated:
-    """CPU 分配成功且进入 Actor 前未被停止；引用投影取自预检索的结果。"""
+    """CPU 分配成功，向交付方报告实际随输入提供的记忆引用。"""
 
     memories: tuple[MemoryAtom, ...]
 
@@ -40,7 +40,7 @@ class ActorEvent:
 
 @dataclass(frozen=True, slots=True)
 class Finalizing:
-    """Actor 已产生输出，进程已进入 finalize，开始提交交互（此后拒绝取消）。"""
+    """Actor 已产生输出，进程已进入 finalize，从此拒绝停止，保留本轮会话原文。"""
 
 
 @dataclass(frozen=True, slots=True)
@@ -52,10 +52,9 @@ class CommandCompleted:
 
 @dataclass(frozen=True, slots=True)
 class RunCompleted:
-    """终态：Actor 完成且交互已提交并应用；``topic_id`` 是交互实际所在的话题。"""
+    """终态：Actor 已完成，无待交付的输出。"""
 
     execution_result: CPUExecutionResult
-    topic_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -64,7 +63,6 @@ class RunCancelled:
 
     reason: str
     execution_result: CPUExecutionResult | None = None
-    topic_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -72,7 +70,6 @@ class RunFailed:
     """终态：Actor 自行报告失败。"""
 
     execution_result: CPUExecutionResult
-    topic_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -207,23 +204,17 @@ def stream_events(
                         "status": "completed",
                         "stopped": False,
                         "reason": None,
-                        **({"topic_id": output.topic_id} if output.topic_id else {}),
                     },
                 }
             ]
         case RunCancelled(reason=reason, execution_result=execution_result):
             base = _done_result_fields(execution_result) if execution_result is not None else {}
-            if output.topic_id:
-                base["topic_id"] = output.topic_id
             return [_stopped_done(process_id, base, status="cancelled", reason=reason)]
         case RunFailed(execution_result=execution_result):
             return [
                 _stopped_done(
                     process_id,
-                    {
-                        **_done_result_fields(execution_result),
-                        **({"topic_id": output.topic_id} if output.topic_id else {}),
-                    },
+                    _done_result_fields(execution_result),
                     status="failed",
                     reason="agent_run_failed",
                 )

@@ -1,5 +1,7 @@
 """会话、进程 CPU 分配、Alice 提示词与 Gateway 输入边界的协作。"""
 
+from unittest.mock import AsyncMock
+
 import pytest
 
 from hivememory.alice.context.view import SessionContextView
@@ -18,6 +20,7 @@ from hivememory.core.protocol.gateway import (
     GatewayIngressMode,
     GatewaySessionTurn,
 )
+from hivememory.gateway.context import CandidateTopics, GatewayContextProvider
 from hivememory.gateway.contracts import GatewayPublicRoutes
 from hivememory.gateway.runtime import GatewayRuntime
 from hivememory.gateway.service import GatewayService
@@ -26,7 +29,7 @@ from hivememory.workspace.sessions import ConversationSessionService
 from tests.helpers.chat_handoff import make_gateway_decision
 from tests.helpers.cpu import ScriptedCPU, make_cpu_result
 from tests.helpers.llm import DEFAULT_LLM_PARAMS, ScriptedLLMService
-from tests.helpers.process import PatchouliTurnStub, collect_events, make_task_process_service
+from tests.helpers.process import collect_events, make_task_process_service
 from tests.helpers.sessions import make_compaction_checkpoint
 from tests.helpers.workspace import (
     make_access_composition,
@@ -36,7 +39,7 @@ from tests.helpers.workspace import (
 
 
 @pytest.mark.asyncio
-async def test_interleaved_sessions_share_topic_but_not_cpu_or_gateway_history():
+async def test_interleaved_sessions_keep_separate_cpu_and_gateway_history():
     """同 Topic 的另一会话不能污染历史，Alice 全量保留，Gateway 只取配置的最近轮次。
 
     交给 Gateway 的轮次带各自所在的话题，话题路由失败时据此续接上一轮。
@@ -56,7 +59,6 @@ async def test_interleaved_sessions_share_topic_but_not_cpu_or_gateway_history()
     async def profile(agent_id, **kwargs):
         return OMNI_DOLL_PROFILE
 
-    PatchouliTurnStub().install(bus)
     bus.register(GatewayPublicRoutes.PROCESS, gateway)
     bus.register(PatchouliRoutes.GET_AGENT_PROFILE, profile)
     cpu = ScriptedCPU(result=make_cpu_result(final_text="回复"))
@@ -99,7 +101,7 @@ async def test_interleaved_sessions_share_topic_but_not_cpu_or_gateway_history()
         "A6",
     ]
     assert [t.user_message for t in gateway_history[-1]] == ["A5", "A6"]
-    assert [t.topic_id for t in gateway_history[-1]] == ["shared-topic", "shared-topic"]
+    assert [t.topic_id for t in gateway_history[-1]] == [None, None]
     assert gateway_history[2] == ()
     messages = SessionContextView(
         instructions=manifest.instructions,
@@ -122,7 +124,7 @@ async def test_interleaved_sessions_share_topic_but_not_cpu_or_gateway_history()
         "A6",
         "A7",
     ]
-    assert manifest.topic_id == "shared-topic"
+    assert manifest.topic_id is None
     assert manifest.compaction_checkpoint.reduced_through == "p1"
 
 
@@ -143,7 +145,6 @@ async def test_gateway_receives_session_turns_as_user_message_and_last_assistant
     async def profile(agent_id, **kwargs):
         return OMNI_DOLL_PROFILE
 
-    PatchouliTurnStub().install(bus)
     bus.register(GatewayPublicRoutes.PROCESS, gateway)
     bus.register(PatchouliRoutes.GET_AGENT_PROFILE, profile)
     reply = [
@@ -190,14 +191,9 @@ async def test_gateway_routes_and_rewrites_with_session_history_without_exportin
         workspace_identity=scope.workspace_identity,
     )
 
-    async def topics(**kwargs):
-        return (topic,)
-
-    async def get_topic(*args, **kwargs):
-        return None
-
-    bus.register(PatchouliRoutes.TOPIC_LIST_ACTIVE, topics)
-    bus.register(PatchouliRoutes.TOPIC_GET_DATA, get_topic)
+    provider = AsyncMock(spec=GatewayContextProvider)
+    provider.prepare_candidate_topics.return_value = CandidateTopics(topic_snapshots=(topic,))
+    provider.prepare_routed_topic.return_value = None
     llm = ScriptedLLMService(
         '{"intent":"open","target_topic":"topic-1"}',
         '{"intent_type":"RAG","rewritten_query":"Docker 容器如何重启","search_keywords":["Docker"]}',
@@ -206,6 +202,7 @@ async def test_gateway_routes_and_rewrites_with_session_history_without_exportin
         GatewayRuntime(
             config=SystemGatewayConfig(),
             global_bus=bus,
+            context_provider=provider,
             llm_service=llm,
             llm_params=DEFAULT_LLM_PARAMS,
         )

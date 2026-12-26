@@ -49,8 +49,6 @@ from hivememory.system.access import (
     SystemActorAccessRegistry,
     SystemPrincipalAuthenticator,
 )
-from hivememory.system.application.import_bus_service import ImportBusService
-from hivememory.system.application.readiness_service import SystemReadinessService
 from hivememory.system.model_registry import ModelRegistry
 from hivememory.system.plugins import (
     INTEGRATIONS_DIR,
@@ -59,7 +57,6 @@ from hivememory.system.plugins import (
     hook_python_executable,
 )
 from hivememory.system.provider_registry import ProviderRegistry
-from hivememory.system.services.import_bus import ImportBusIngestor
 from hivememory.workspace.assets.parse_service import AttachmentParseService
 from hivememory.workspace.assets.store import InMemoryWorkspaceAssetStore
 from hivememory.workspace.authentication import ActorAuthenticationGateway, WorkspaceAuthenticator
@@ -71,11 +68,7 @@ from hivememory.workspace.capability.operations import WorkspaceOperationEntry
 from hivememory.workspace.capability.root.access import RootAccessService
 from hivememory.workspace.capability.root.agent_profiles import RootAgentProfileService
 from hivememory.workspace.capability.root.assets import RootWorkspaceAssetService
-from hivememory.workspace.capability.root.interaction import RootInteractionService
-from hivememory.workspace.capability.root.memory import RootMemoryService
-from hivememory.workspace.capability.root.memory_tasks import RootMemoryTaskService
 from hivememory.workspace.capability.root.session import RootSessionService
-from hivememory.workspace.capability.root.topic import RootTopicService
 from hivememory.workspace.process.allocation import CPUAllocator
 from hivememory.workspace.process.runner import TaskProcessRunner
 from hivememory.workspace.process.service import TaskProcessService
@@ -137,17 +130,10 @@ class _AccessControlBundle:
 
 @dataclass
 class _ProcessFacilitiesBundle:
-    """任务进程的共享设施：进程表、进程线程管理与它确定话题所用的 root 话题 API。
-
-    进程表同时交给注册入口与线程管理；线程管理在能力层之前构建，作为执行
-    线程的唯一入口（解析、取得派发话题、CALL 子线程的派生与结束）注入操作入口
-    与 actor API。root 话题 API 只依赖全局总线与操作授权者，随线程管理一起
-    构建，之后同一实例再交给 HTTP 管理路由与 Import Bus。
-    """
+    """进程表由注册入口与线程管理共享。操作入口通过线程管理解析当前执行者。"""
 
     process_table: ProcessTable
     process_threads: ProcessThreads
-    root_topic: RootTopicService
 
 
 @dataclass
@@ -175,15 +161,10 @@ class _ServicesBundle:
     """
 
     process: TaskProcessService
-    import_bus: ImportBusService
     operation_entry: WorkspaceOperationEntry
-    root_memory: RootMemoryService
-    root_memory_task: RootMemoryTaskService
     root_agent: RootAgentProfileService
-    root_topic: RootTopicService
     root_session: RootSessionService
     root_access: RootAccessService
-    readiness: SystemReadinessService
     root_workspace_assets: RootWorkspaceAssetService
     plugins: PluginInstallationService
 
@@ -218,7 +199,7 @@ class SystemAssembler:
         registries = self._build_registries()
         llm = self._build_llm(registries)
         access_control = self._build_access_control()
-        processes = self._build_process_facilities(runtime, access_control)
+        processes = self._build_process_facilities(access_control)
         capabilities = self._build_capabilities(runtime, access_control, processes)
         subsystems = self._build_subsystems(runtime, registries, llm, capabilities)
         services = self._build_services(
@@ -234,25 +215,9 @@ class SystemAssembler:
             subsystems=subsystems,
             services=services,
         )
-        self._take_over_write_intents(runtime)
+        # 读回会取走登记文件，放在最后，避免构造中途失败时丢失已有的写入意图。
+        runtime.workspace_read_view.intents.load()
         return system
-
-    @staticmethod
-    def _take_over_write_intents(runtime: _RuntimeBundle) -> None:
-        """读回上次关闭时写盘的写入意图登记，再订阅失效与结算事件。
-
-        读回会删除登记文件，因此放在装配的最后：之前任何一步构造失败，文件都原样留给
-        下一次装配。构造期间没有子系统启动，不会产生结算；调用方拿到系统时订阅已经
-        生效，Patchouli 启动时恢复的生成工作结算，事件落到读回的句柄上。
-        """
-        read_view = runtime.workspace_read_view
-        try:
-            read_view.intents.load()
-            read_view.subscribe(runtime.global_bus)
-        except BaseException:
-            # 关闭会撤销已建立的订阅，并把已经读回的登记写回原文件。
-            read_view.close()
-            raise
 
     # ------------------------------------------------------------------
     # 层一：运行时基础设施
@@ -387,27 +352,17 @@ class SystemAssembler:
         )
 
     def _build_process_facilities(
-        self, runtime: _RuntimeBundle, access_control: _AccessControlBundle
+        self, access_control: _AccessControlBundle
     ) -> _ProcessFacilitiesBundle:
-        """进程线程管理经认证网关为子线程的被调用方做准入，经操作授权者读取操作快照，
-        经 root 话题 API 为进程这一轮确定话题。"""
+        """线程表记录执行业务的工作 actor，子线程经认证网关准入。"""
         process_table = ProcessTable()
-        # root 话题 API 同时供线程管理、HTTP 管理路由与 Import Bus 使用；路由一轮
-        # 外部交互的 Gateway 时限沿用 Gateway 配置。
-        root_topic = RootTopicService(
-            global_bus=runtime.global_bus,
-            operation_authorizer=access_control.operation_authorizer,
-            gateway_request_timeout_ms=self._config.gateway.workflow.default_request_timeout_ms,
-        )
         return _ProcessFacilitiesBundle(
             process_table=process_table,
             process_threads=ProcessThreads(
                 process_table,
                 admission=access_control.access_gateway,
                 authorizer=access_control.operation_authorizer,
-                topics=root_topic,
             ),
-            root_topic=root_topic,
         )
 
     # ------------------------------------------------------------------
@@ -422,10 +377,8 @@ class SystemAssembler:
     ) -> _CapabilitiesBundle:
         """能力服务仅依赖共享运行时，先于需要操作入口的 Alice 装配。"""
         memory = ActorMemoryService(
-            global_bus=runtime.global_bus,
             operation_authorizer=access_control.operation_authorizer,
             memory_reader=runtime.workspace_read_view.memory,
-            threads=processes.process_threads,
         )
         agent = ActorAgentService(
             operation_authorizer=access_control.operation_authorizer,
@@ -513,17 +466,6 @@ class SystemAssembler:
             memory_compiler_config=self._config.memory_compiler,
             attachment_compiler_config=self._config.attachment_compiler,
         )
-        # 交互提交与记忆管理的 root API 由任务进程与 Import Bus、HTTP 管理路由
-        # 共用；提交方法路由一轮外部交互时沿用 Gateway 的时限。
-        root_interaction = RootInteractionService(
-            runtime.global_bus,
-            operation_authorizer=access_control.operation_authorizer,
-            gateway_request_timeout_ms=self._config.gateway.workflow.default_request_timeout_ms,
-        )
-        root_memory = RootMemoryService(
-            global_bus=runtime.global_bus,
-            operation_authorizer=access_control.operation_authorizer,
-        )
         runner = TaskProcessRunner(
             runtime.global_bus,
             # Actor 执行经 CPU 端口完成：Alice 是当前唯一的 CPU，其端口实现
@@ -531,18 +473,13 @@ class SystemAssembler:
             cpu=subsystems.alice.cpu_port,
             sessions=runtime.sessions,
             allocator=allocator,
-            # Gateway 的 root 授权在执行器内、调用前执行；其余系统阶段经 root API。
+            # 执行器在调用 Gateway 前以系统身份授权。
             operation_authorizer=access_control.operation_authorizer,
             threads=processes.process_threads,
-            # 预检索是执行者的 actor 操作，经操作入口以主线程提交。
-            operations=capabilities.operations,
-            interactions=root_interaction,
-            memories=root_memory,
             gateway_request_timeout_ms=(self._config.gateway.workflow.default_request_timeout_ms),
             gateway_session_turn_limit=self._config.gateway.context_preparation.session_turn_limit,
         )
-        # 系统自身的调用来源：注册入口与 Import Bus 服务都以它认证系统的 root
-        # 工作 actor，执行系统阶段、确定话题与交互提交。
+        # 注册入口以系统自身的 principal 认证系统的 root 工作 actor。
         system_principal = CallerPrincipal(SYSTEM_PRINCIPAL_ID)
         process = TaskProcessService(
             runner,
@@ -558,39 +495,11 @@ class SystemAssembler:
             # chat.run.* 由任务进程的领域 emitter 投影，来源标签在 emitter 内统一。
             event_publisher=runtime.event_publisher,
         )
-        root_topic = processes.root_topic
-        # Import Bus 只认证系统自身：提交交互与为在途轮次确定话题都经 root API，
-        # 查重、路由与等待应用在 root 方法内完成，由它在方法入口授权；编排器
-        # 不持有 Patchouli 的提交队列。最近轮数沿用 Gateway 配置。
-        import_bus = ImportBusService(
-            ingestor=ImportBusIngestor(
-                interactions=root_interaction,
-                topics=root_topic,
-                gateway_session_turn_limit=(
-                    self._config.gateway.context_preparation.session_turn_limit
-                ),
-                apply_wait_seconds=self._config.import_bus.apply_wait_seconds,
-                runtime_events=runtime.event_publisher.scoped(
-                    subsystem="system",
-                    component="import_bus",
-                ),
-            ),
-            access_gateway=access_control.access_gateway,
-            system_principal=system_principal,
-            system_adapter=LOCAL_ADAPTER,
-        )
         # root API 独立于 actor 读取视图，只供保留的 system actor 管理资源。
         # 管理读取直接走资源所有者路由；actor 能力服务只经操作入口，不经门面。
         root_agent = RootAgentProfileService(
             global_bus=runtime.global_bus,
             operation_authorizer=access_control.operation_authorizer,
-        )
-        root_memory_task = RootMemoryTaskService(
-            global_bus=runtime.global_bus,
-            operation_authorizer=access_control.operation_authorizer,
-        )
-        readiness = SystemReadinessService(
-            global_bus=runtime.global_bus,
         )
         root_access = RootAccessService(
             access_control.workspace_registry,
@@ -611,17 +520,12 @@ class SystemAssembler:
 
         return _ServicesBundle(
             process=process,
-            import_bus=import_bus,
             operation_entry=capabilities.operations,
-            root_memory=root_memory,
-            root_memory_task=root_memory_task,
             root_agent=root_agent,
-            root_topic=root_topic,
             root_session=RootSessionService(
                 runtime.sessions, operation_authorizer=access_control.operation_authorizer
             ),
             root_access=root_access,
-            readiness=readiness,
             root_workspace_assets=root_workspace_assets,
             plugins=PluginInstallationService(
                 principal_registry=access_control.system_registry,

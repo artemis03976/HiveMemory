@@ -39,7 +39,6 @@ from hivememory.workspace.process.service import ProcessHandle
 from hivememory.workspace.process.table import ProcessTable
 from tests.helpers.cpu import ScriptedCPU, make_cpu_result
 from tests.helpers.process import (
-    PatchouliTurnStub,
     collect_events,
     done_data,
     error_code,
@@ -56,7 +55,6 @@ from tests.helpers.workspace import (
 _USER = "u1"
 _AGENT = "omni_doll"
 _TOPIC_ID = "topic-events"
-_CREATED_TOPIC_ID = "topic-created"
 
 
 def _actor() -> ActorIdentity:
@@ -95,16 +93,12 @@ async def _profile(agent_id, **_kwargs):
 
 
 def _turn_bus(target_topic_id: str = _TOPIC_ID, *, profile=_profile) -> GlobalSystemBus:
-    """Gateway 指向给定话题、Profile 默认返回内置图纸、Patchouli 一轮的路由由替身回答的总线。
-
-    交互应用时新话题建立为 ``_CREATED_TOPIC_ID``。
-    """
+    """仅替换 Gateway 和 Profile 路由。"""
     bus = GlobalSystemBus()
     bus.register(
         GatewayPublicRoutes.PROCESS, AsyncMock(return_value=_decision_outcome(target_topic_id))
     )
     bus.register(PatchouliRoutes.GET_AGENT_PROFILE, profile)
-    PatchouliTurnStub(new_topic_id=_CREATED_TOPIC_ID).install(bus)
     return bus
 
 
@@ -152,21 +146,9 @@ def _chat_events(sink: RecordingRuntimeEventSink) -> list[RuntimeEvent]:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("target_topic_id", "event_topics"),
-    [
-        pytest.param(_TOPIC_ID, [None, None, _TOPIC_ID, _TOPIC_ID, _TOPIC_ID], id="existing-topic"),
-        pytest.param("NEW_TOPIC", [None, None, None, None, _CREATED_TOPIC_ID], id="new-topic"),
-    ],
-)
-async def test_completed_stream_events_share_process_correlation_and_bind_topic(
-    target_topic_id: str, event_topics: list[str | None]
-) -> None:
-    """完成的流式进程：生命周期事件共享进程关联字段，话题确定之后的事件关联话题。
-
-    已有话题在 PREPARE 中确认，此后的事件都关联它；新话题且没有写入时，话题在交互
-    应用时才建立，只有终态事件关联它。
-    """
+@pytest.mark.parametrize("target_topic_id", [_TOPIC_ID, "NEW_TOPIC"])
+async def test_process_events_share_correlation_without_claiming_a_topic(target_topic_id):
+    """Gateway 决策不能作为交互已归属话题的凭据。"""
     bus = _turn_bus(target_topic_id)
     cpu = ScriptedCPU(result=make_cpu_result())
     sink = RecordingRuntimeEventSink()
@@ -181,9 +163,9 @@ async def test_completed_stream_events_share_process_correlation_and_bind_topic(
         (RuntimeEventType.CHAT_RUN_STATUS, "preparing"),
         (RuntimeEventType.CHAT_RUN_STATUS, "streaming"),
         (RuntimeEventType.CHAT_RUN_STATUS, "finalizing"),
-        (RuntimeEventType.CHAT_RUN_COMPLETED, "completed"),
+        (RuntimeEventType.CHAT_RUN_FAILED, "failed"),
     ]
-    assert [event.topic_id for event in events] == event_topics
+    assert all(event.topic_id is None for event in events)
     assert {
         (
             event.process_id,
@@ -207,7 +189,7 @@ async def test_completed_stream_events_share_process_correlation_and_bind_topic(
         )
     }
     assert events[0].trace_id.startswith("task-")
-    assert events[-1].data == {}
+    assert events[-1].reason == "patchouli.interaction.finalization_failed"
 
 
 @pytest.mark.asyncio
@@ -299,7 +281,7 @@ async def test_failed_event_carries_domain_error_code() -> None:
         "failed",
         "workspace.asset.not_ready",
         "workspace.asset.not_ready",
-        _TOPIC_ID,
+        None,
     )
 
 
@@ -462,7 +444,7 @@ class _RaisingSink(RecordingRuntimeEventSink):
 async def test_event_sink_failure_does_not_change_chat_result() -> None:
     """观测是 best-effort 旁路：sink 失败时进程仍按业务结果完成。"""
     bus = _turn_bus()
-    cpu = ScriptedCPU(result=make_cpu_result())
+    cpu = ScriptedCPU(result=make_cpu_result(final_text=""))
     service, composition = await _service(bus, RuntimeEventPublisher(_RaisingSink()), cpu=cpu)
     handle = await _register(composition, service, "问题", process_id="process-sink-failure")
 

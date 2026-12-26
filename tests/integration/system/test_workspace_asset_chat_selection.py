@@ -14,6 +14,7 @@ import pytest
 
 from hivememory.components.bus.global_bus import GlobalSystemBus
 from hivememory.config.attachments import AttachmentParserConfig
+from hivememory.config.workspace import WorkspaceSessionConfig
 from hivememory.core.errors import AssetRemovedError
 from hivememory.core.models import (
     OMNI_DOLL_PROFILE,
@@ -24,13 +25,12 @@ from hivememory.core.protocol.gateway import GatewayDecisionOutcome
 from hivememory.gateway.contracts import GatewayPublicRoutes
 from hivememory.patchouli.contracts import PatchouliRoutes
 from hivememory.workspace.assets.store import InMemoryWorkspaceAssetStore
+from hivememory.workspace.sessions import ConversationSessionService
 from tests.helpers.attachment_parsing import ChunkedSource, make_upload_access, make_upload_service
 from tests.helpers.chat_handoff import make_gateway_decision
 from tests.helpers.cpu import ScriptedCPU, make_cpu_result
 from tests.helpers.process import (
-    PatchouliTurnStub,
     collect_events,
-    done_data,
     error_code,
     make_task_process_service,
 )
@@ -53,13 +53,12 @@ async def _profile_route(*_args, **_kwargs):
     return OMNI_DOLL_PROFILE
 
 
-def _chat_bus() -> tuple[GlobalSystemBus, PatchouliTurnStub]:
-    """Gateway 与 Patchouli 公开路由的替身总线，返回总线与记录交互提交的替身。"""
+def _chat_bus() -> GlobalSystemBus:
+    """Gateway 与 Patchouli 公开路由的替身总线。"""
     bus = GlobalSystemBus()
-    patchouli = PatchouliTurnStub().install(bus)
     bus.register(PatchouliRoutes.GET_AGENT_PROFILE, _profile_route)
     bus.register(GatewayPublicRoutes.PROCESS, _gateway_route)
-    return bus, patchouli
+    return bus
 
 
 async def _upload(
@@ -83,12 +82,13 @@ async def _upload(
     )
 
 
-def _process_service(bus: GlobalSystemBus, composition, store, cpu: ScriptedCPU):
+def _process_service(bus: GlobalSystemBus, composition, store, cpu: ScriptedCPU, sessions=None):
     """注册入口与上传共享同一访问组合：认证与授权读取同一份访问登记。"""
     return make_task_process_service(
         bus,
         asset_reader=store,
         cpu=cpu,
+        sessions=sessions,
         access_gateway=composition.gateway,
         operation_authorizer=composition.authorizer,
     )
@@ -132,9 +132,10 @@ async def test_uploaded_ready_asset_can_be_selected_by_task_process() -> None:
         "ready",
     )
 
-    bus, patchouli = _chat_bus()
+    bus = _chat_bus()
+    sessions = ConversationSessionService(WorkspaceSessionConfig())
     service = _process_service(
-        bus, composition, store, ScriptedCPU(result=make_cpu_result(final_text="完成"))
+        bus, composition, store, ScriptedCPU(result=make_cpu_result(final_text="完成")), sessions
     )
     process = await service.register_process(
         adapter="local",
@@ -155,10 +156,10 @@ async def test_uploaded_ready_asset_can_be_selected_by_task_process() -> None:
     )
     events = await collect_events(service, process)
 
-    # 用户选择只作为 compiler input：实际使用顺序由编译产物冻结，经封口 payload 交给提交。
-    assert done_data(events)["status"] == "completed"
-    (submission,) = patchouli.submissions
-    assert list(submission["payload"].used_attachments) == [
+    # 用户选择只作为 compiler input：实际使用顺序由编译产物冻结，随封口后的原文写入会话。
+    assert error_code(events) == "patchouli.interaction.finalization_failed"
+    (turn,) = sessions.get(composition.default_workspace, process.session_id).turns
+    assert list(turn.payload.used_attachments) == [
         second.handle.asset_ref,
         first.handle.asset_ref,
     ]
@@ -188,7 +189,7 @@ async def test_removed_asset_rejects_selection_after_upload() -> None:
     )
     store.remove_asset(workspace, receipt.handle.asset_ref)
 
-    bus, _ = _chat_bus()
+    bus = _chat_bus()
     service = _process_service(
         bus, composition, store, ScriptedCPU(result=make_cpu_result(final_text="完成"))
     )

@@ -12,12 +12,14 @@ READ 指令执行链路测试
 """
 
 import asyncio
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
 
 from hivememory.agent_runtime.frame import FrameExecutionPolicy
 from hivememory.config.alice import KoakumaConfig
+from hivememory.core.errors import ResourceUnavailableError
 from hivememory.core.models import (
     IndexLayer,
     MemoryAtom,
@@ -59,10 +61,9 @@ def _make_memory(
 
 @pytest.fixture
 def koakuma() -> HarnessKoakumaRuntime:
-    from .conftest import make_koakuma_runtime, make_mock_bus
+    from .conftest import make_koakuma_runtime
 
-    bus = make_mock_bus()
-    return make_koakuma_runtime(bus, KoakumaConfig())
+    return make_koakuma_runtime(KoakumaConfig())
 
 
 def _execute_mtp(koakuma: HarnessKoakumaRuntime, text: str, context=None):
@@ -134,14 +135,8 @@ class TestReadAliasResolution:
 
         assert result.success
         assert "resolved content" in result.response_content
-        assert koakuma.harness.backing.bus._memory_citations == [
-            {"memory_id": mem.id, "source": "workspace.reference_read"}
-        ]
 
     def test_all_invalid(self, koakuma):
-        koakuma.harness.backing.bus._mock_storage.get_memory_by_alias.return_value = (
-            None  # L2 未命中
-        )
         result = _execute_mtp(koakuma, "⟪ READ | nonexistent_alias | ⟫")
 
         assert not result.success
@@ -149,15 +144,11 @@ class TestReadAliasResolution:
         assert (
             "Alias Not Found" in result.formatted_response or "未找到" in result.formatted_response
         )
-        assert koakuma.harness.backing.bus._memory_citations == []
 
     def test_mixed_valid_invalid(self, koakuma):
         """混合有效/无效别名"""
         mem = _make_memory(content="valid content", alias="good_alias")
         koakuma.memories[mem.get_alias()] = mem
-        koakuma.harness.backing.bus._mock_storage.get_memory_by_alias.return_value = (
-            None  # bad_alias 的 L2 未命中
-        )
 
         result = _execute_mtp(koakuma, "⟪ READ | [good_alias, bad_alias] | ⟫")
 
@@ -173,7 +164,6 @@ class TestReadAliasResolution:
         """混合读取中的局部 alias 未找到片段应作为 warning 按上下文语言渲染。"""
         mem = _make_memory(content="valid content", alias="good_alias")
         koakuma.memories[mem.get_alias()] = mem
-        koakuma.harness.backing.bus._mock_storage.get_memory_by_alias.return_value = None
         context = asyncio.run(
             koakuma.make_context(
                 execution_policy=FrameExecutionPolicy.from_verbs(
@@ -214,20 +204,6 @@ class TestReadAliasResolution:
         assert result.success
         assert "content A" in result.response_content
         assert "content B" in result.response_content
-        assert [item["memory_id"] for item in koakuma.harness.backing.bus._memory_citations] == [
-            mem1.id,
-            mem2.id,
-        ]
-
-    def test_citation_failure_keeps_success_response(self, koakuma):
-        mem = _make_memory(content="readable", alias="fact_cite_fail")
-        koakuma.memories[mem.get_alias()] = mem
-        koakuma.harness.backing.bus.unregister("patchouli.public.record_memory_citation")
-
-        result = _execute_mtp(koakuma, "⟪ READ | fact_cite_fail | ⟫")
-
-        assert result.success
-        assert "readable" in result.response_content
 
     def test_read_redirected_pending_alias(self, koakuma):
         pending = koakuma.registry.register_write(
@@ -263,9 +239,6 @@ class TestReadAliasResolution:
         assert "[fact_canonical]:" in result.response_content
         assert "canonical content" in result.response_content
         assert "fact_canonical" in result.response_content
-        assert koakuma.harness.backing.bus._memory_citations == [
-            {"memory_id": canonical.id, "source": "workspace.reference_read"}
-        ]
 
     def test_read_discarded_pending_alias(self, koakuma):
         pending = koakuma.registry.register_write(
@@ -346,9 +319,6 @@ class TestKoakumaReadE2E:
         assert "Doc B" in result.response_content
 
     def test_read_alias_not_found(self, koakuma):
-        koakuma.harness.backing.bus._mock_storage.get_memory_by_alias.return_value = (
-            None  # L2 未命中
-        )
         result = _execute_mtp(koakuma, "⟪ READ | unknown_alias | ⟫")
 
         assert not result.success
@@ -376,18 +346,6 @@ class TestKoakumaReadE2E:
         assert result is not None
         assert result.success
         assert "intercepted content" in result.response_content
-
-    def test_read_cache_hit_no_db_query(self, koakuma):
-        """缓存命中后不查数据库"""
-        mem = _make_memory(content="cached content", alias="fact_cached")
-        koakuma.memories[mem.get_alias()] = mem
-
-        result = _execute_mtp(koakuma, "⟪ READ | fact_cached | ⟫")
-
-        assert result.success
-        assert "cached content" in result.response_content
-        # 验证没有查 Qdrant
-        koakuma.harness.backing.bus._mock_storage.get_memory.assert_not_called()
 
 
 # ========== Test 4：Koakuma READ 校验 ==========
@@ -417,40 +375,32 @@ class TestKoakumaReadValidation:
 class TestReadL2Fallback:
     """READ 指令 L2 冷检索回退测试"""
 
-    def test_l2_fallback_hit(self, koakuma):
-        """L1 未命中但 L2 命中，READ 成功"""
-        mem = _make_memory(content="l2 content", alias="fact_from_l2")
-        # 不注册到缓存，让 L2 通过 storage.get_memory_by_alias 命中
-        koakuma.harness.backing.bus._mock_storage.get_memory_by_alias.return_value = mem
+    def test_unavailable_backing_returns_infra_error(self, koakuma):
+        koakuma.harness.backing.retrieve_by_aliases = AsyncMock(
+            side_effect=ResourceUnavailableError(details={"reason": "backing_unreachable"})
+        )
+        result = _execute_mtp(koakuma, "⟪ READ | missing | ⟫")
+        assert not result.success
+        assert result.response_content == ""
+        assert "mtp.system.service_unavailable" in result.formatted_response
 
-        result = _execute_mtp(koakuma, "⟪ READ | fact_from_l2 | ⟫")
+    def test_mixed_read_uses_cached_and_cold_aliases_in_request_order(self, koakuma):
+        koakuma.memories["alias_1"] = _make_memory(content="from cache", alias="alias_1")
+        first = _execute_mtp(koakuma, "⟪ READ | alias_1 | ⟫")
+        assert "from cache" in first.response_content
+        assert koakuma.harness.backing.reads == ["retrieve_by_aliases"]
 
+        koakuma.memories.clear()
+        koakuma.memories["alias_2"] = _make_memory(content="cold content", alias="alias_2")
+        result = _execute_mtp(koakuma, "⟪ READ | [alias_1, alias_2] | ⟫")
         assert result.success
-        assert "l2 content" in result.response_content
-        koakuma.harness.backing.bus._mock_storage.get_memory_by_alias.assert_called_once()
-
-    def test_l2_promotes_to_cache(self, koakuma):
-        """L2 命中后原子被缓存，第二次不再查 L2"""
-        mem = _make_memory(content="promoted content", alias="fact_promoted")
-        koakuma.harness.backing.bus._mock_storage.get_memory_by_alias.return_value = mem
-
-        # 第一次: 缓存 miss → L2 hit → 缓存
-        result1 = _execute_mtp(koakuma, "⟪ READ | fact_promoted | ⟫")
-        assert result1.success
-
-        # 重置 mock 计数
-        koakuma.harness.backing.bus._mock_storage.get_memory_by_alias.reset_mock()
-
-        # 第二次: 缓存应该命中 (已被缓存)
-        result2 = _execute_mtp(koakuma, "⟪ READ | fact_promoted | ⟫")
-        assert result2.success
-        assert "promoted content" in result2.response_content
-
-        # L2 不应被再次调用
+        assert result.response_content.index("from cache") < result.response_content.index(
+            "cold content"
+        )
+        assert koakuma.harness.backing.reads == ["retrieve_by_aliases"] * 2
 
     def test_l2_miss_returns_error(self, koakuma):
         """L1 和 L2 均未命中"""
-        koakuma.harness.backing.bus._mock_storage.get_memory_by_alias.return_value = None
 
         result = _execute_mtp(koakuma, "⟪ READ | totally_unknown | ⟫")
 
@@ -459,34 +409,6 @@ class TestReadL2Fallback:
         assert (
             "Alias Not Found" in result.formatted_response or "未找到" in result.formatted_response
         )
-
-    def test_l2_route_failure_returns_infra_error(self, koakuma):
-        koakuma.harness.backing.bus._mock_storage.get_memory_by_alias.side_effect = KeyError(
-            "AsyncSystemBus: route 'memory.retrieve_by_aliases' not registered"
-        )
-
-        result = _execute_mtp(koakuma, "⟪ READ | fact_from_l2 | ⟫")
-
-        assert not result.success
-        assert result.response_content == ""
-        assert "Service Unavailable" in result.formatted_response
-
-    def test_l2_mixed_list(self, koakuma):
-        """列表读取: 一个走缓存，一个走 L2"""
-        mem_cached = _make_memory(content="from cache", alias="alias_l1")
-        mem_l2 = _make_memory(content="from L2", alias="alias_l2")
-
-        # 缓存注册
-        koakuma.memories[mem_cached.get_alias()] = mem_cached
-
-        # L2 返回
-        koakuma.harness.backing.bus._mock_storage.get_memory_by_alias.return_value = mem_l2
-
-        result = _execute_mtp(koakuma, "⟪ READ | [alias_l1, alias_l2] | ⟫")
-
-        assert result.success
-        assert "from cache" in result.response_content
-        assert "from L2" in result.response_content
 
 
 # ========== Test 6：L0 Pending Scope 隔离 ==========
@@ -519,7 +441,6 @@ class TestReadPendingScopeIsolation:
             process_id=make_runtime_scope(workspace_id="isolation_workspace").run_id,
             thread_id="main",
         )
-        koakuma.harness.backing.bus._mock_storage.get_memory_by_alias.return_value = None
 
         result = _execute_mtp(
             koakuma,
@@ -537,10 +458,9 @@ class TestReadPendingScopeIsolation:
         assert result.success
         assert "写入句柄不存在或已过期" in result.response_content
         assert "cross workspace draft" not in result.formatted_response
-        assert koakuma.harness.backing.bus._memory_citations == []
 
     def test_read_settled_redirect_from_other_workspace_does_not_read_canonical(self, koakuma):
-        """跨 Workspace READ 已结算 redirect：按已过期交付，不触发 canonical 读取与 citation。"""
+        """跨 Workspace READ 已结算 redirect：按已过期交付，不触发 canonical 读取。"""
         pending = koakuma.registry.register_write(
             WriteFocus(content="pending content", title="Pending Note", reason=None),
             belong_to=make_identity_scope(workspace_id="isolation_workspace").workspace_identity,
@@ -579,4 +499,3 @@ class TestReadPendingScopeIsolation:
         assert "写入句柄不存在或已过期" in result.response_content
         assert "canonical content" not in result.formatted_response
         assert "[Alias Redirected]" not in result.formatted_response
-        assert koakuma.harness.backing.bus._memory_citations == []

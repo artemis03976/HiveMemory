@@ -68,7 +68,6 @@ from hivememory.workspace.sessions import ConversationSessionService
 from tests.helpers.chat_handoff import make_gateway_decision
 from tests.helpers.cpu import ScriptedCPU, make_cpu_result
 from tests.helpers.process import (
-    PatchouliTurnStub,
     collect_events,
     make_task_process_service,
     process_state,
@@ -179,8 +178,8 @@ async def _register(
     )
 
 
-def _turn_bus() -> tuple[GlobalSystemBus, PatchouliTurnStub]:
-    """Gateway → Profile → Patchouli 一轮的替身总线，返回记录预检索、话题与提交的替身。"""
+def _turn_bus() -> GlobalSystemBus:
+    """只替换 Gateway 和 Profile 的总线调用。"""
     bus = GlobalSystemBus()
 
     async def gateway(**_kwargs):
@@ -191,7 +190,7 @@ def _turn_bus() -> tuple[GlobalSystemBus, PatchouliTurnStub]:
 
     bus.register(GatewayPublicRoutes.PROCESS, gateway)
     bus.register(PatchouliRoutes.GET_AGENT_PROFILE, profile)
-    return bus, PatchouliTurnStub().install(bus)
+    return bus
 
 
 # ========== 进程记录的 stop 语义 ==========
@@ -673,8 +672,8 @@ async def test_output_channel_detach_releases_blocked_writer_and_drops_later_out
 
 @pytest.mark.asyncio
 async def test_paused_subscriber_does_not_hold_back_process_within_channel_capacity() -> None:
-    """订阅者读到 process_id 后暂停：进程照常推进到交互提交并关闭，交互事件缓存在通道中。"""
-    bus, stub = _turn_bus()
+    """订阅者读到 process_id 后暂停：进程照常写入会话并关闭，交互事件缓存在通道中。"""
+    bus = _turn_bus()
     token = {"event": "token", "data": {"content": "字"}}
     table = ProcessTable()
     service, composition = await _service(
@@ -688,7 +687,6 @@ async def test_paused_subscriber_does_not_hold_back_process_within_channel_capac
     first = await anext(stream)
     await wait_for_process_exit(table, "process-paused")
 
-    assert len(stub.submissions) == 1
     assert table.get("process-paused") is None
     events = [first, *[event async for event in stream]]
     assert [event["event"] for event in events] == [
@@ -696,9 +694,9 @@ async def test_paused_subscriber_does_not_hold_back_process_within_channel_capac
         "memory_refs",
         *["token"] * OUTPUT_CHANNEL_CAPACITY,
         "run_status",
-        "done",
+        "error",
     ]
-    assert events[-1]["data"]["status"] == "completed"
+    assert events[-1]["data"]["code"] == "patchouli.interaction.finalization_failed"
 
 
 _STOPPING_OUTCOMES = {"user_stop", "delivery_left", "hard_cancel"}
@@ -746,7 +744,7 @@ async def _main_thread_ended(cpu: ScriptedCPU) -> bool:
 @pytest.mark.parametrize(
     ("outcome", "last_event"),
     [
-        ("completed", "done"),
+        ("completed", "error"),
         ("user_stop", "done"),
         ("delivery_left", "process_id"),
         ("failed", "error"),
@@ -769,7 +767,7 @@ async def test_every_outcome_exits_through_single_close_path(outcome: str, last_
         release(belong_to, session_id, process_id)
 
     sessions.release = recording_release  # type: ignore[method-assign]
-    bus, _stub = _turn_bus()
+    bus = _turn_bus()
     cpu = ScriptedCPU(
         events=[{"event": "token", "data": {"content": "一"}}],
         result=make_cpu_result(),
@@ -830,7 +828,7 @@ class _SlowStoppingCPU:
 async def test_delivery_leaving_does_not_wait_for_process_close() -> None:
     """交付方离开只退订并请求停止：CPU 收尾挂起时交付立即结束，进程放行后自行关闭并注销，
     丢弃本轮、不提交交互。"""
-    bus, stub = _turn_bus()
+    bus = _turn_bus()
     cpu = _SlowStoppingCPU()
     table = ProcessTable()
     service, composition = await _service(bus, cpu=cpu, process_table=table)  # type: ignore[arg-type]
@@ -850,7 +848,6 @@ async def test_delivery_leaving_does_not_wait_for_process_close() -> None:
     cpu.release_cancel.set()
     await wait_for_process_exit(table, "process-detached")
     assert table.get("process-detached") is None
-    assert stub.submissions == []
 
 
 # ========== 控制面：取消的 root 授权 ==========

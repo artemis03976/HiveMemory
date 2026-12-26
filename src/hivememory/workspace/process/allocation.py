@@ -101,8 +101,7 @@ class CPUAllocator:
         推断。Profile 是用户的选择，全局而不属于任何 Workspace；每次解析都读取当前的
         Profile 文件，文件的改动在下一轮生效。
 
-        Profile 属于 CPU 分配，但在 PREPARE 开始时解析：主线程以它派生，预检索
-        与已有话题的确认都由主线程执行，缺少图纸的请求因此不会检索或刷新话题。
+        在派生主线程之前解析执行图纸。缺少图纸的请求不会取得附件租借或调用 CPU。
         """
         self._authorizer.authorize_root(system_actor, target_workspace)
         return await self._profile_reader.get(agent_id)
@@ -141,8 +140,8 @@ class CPUAllocator:
     ) -> CPUInputManifest:
         """取得附件租借并编译附件与记忆，组装输入清单。
 
-        ``memories`` 是预检索的结果，``storage_available`` 决定离线提示；清单的
-        话题取工作集已冻结的派发话题，Gateway 指向新话题时为空。Profile 已由
+        ``memories`` 是预检索的结果，``storage_available`` 决定离线提示；Gateway 的路由建议
+        不代表已确认的话题归属。Profile 已由
         :meth:`resolve_agent_profile` 提前解析，只用于编译人格段，图纸与操作
         快照随主线程交给 CPU，不进入清单。``available_agents`` 是本 Workspace
         有准入且已启用的 agent，编译为常驻提示词的可用 agent 列表，为空时
@@ -205,7 +204,7 @@ class CPUAllocator:
             language=prompt.language,
             instructions=prompt.instructions,
             turn_context=prompt.turn_context,
-            topic_id=working_set.dispatch_topic_id,
+            topic_id=None,
             session_history=session_history,
             compaction_checkpoint=compaction_checkpoint,
         )

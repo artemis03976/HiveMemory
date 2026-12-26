@@ -10,13 +10,6 @@ from hivememory.components.events.bus import NullRuntimeEventSink
 from hivememory.components.events.publisher import RuntimeEventPublisher
 from hivememory.components.scheduler.global_scheduler import GlobalMaintenanceScheduler
 from hivememory.config.workspace import WorkspaceSessionConfig
-from hivememory.core.contracts.events import GlobalEvents
-from hivememory.core.models import (
-    PendingAtomResolution,
-    PendingAtomSettlement,
-    PendingAtomStatus,
-    WriteFocus,
-)
 from hivememory.system.assembler import (
     _RegistriesBundle,
     _RuntimeBundle,
@@ -28,9 +21,7 @@ from hivememory.workspace.assets.store import InMemoryWorkspaceAssetStore
 from hivememory.workspace.authentication import ActorAuthenticationGateway
 from hivememory.workspace.sessions import ConversationSessionService
 from tests.helpers.workspace import (
-    make_identity_scope,
     make_workspace_read_view,
-    make_write_intent_registry,
 )
 
 
@@ -41,7 +32,7 @@ def mock_patchouli():
     patchouli.name = "patchouli"
     patchouli.start = AsyncMock()
     patchouli.stop = AsyncMock()
-    patchouli.health = AsyncMock(return_value={"status": "ok", "models_ready": True})
+    patchouli.health = AsyncMock(return_value={"status": "ok"})
     return patchouli
 
 
@@ -58,16 +49,8 @@ def scheduler():
 @pytest.fixture
 def system_factory(mock_patchouli, global_bus, scheduler):
     def _build(**kwargs):
-        import_bus_service = kwargs.pop(
-            "import_bus_service",
-            MagicMock(shutdown=AsyncMock(return_value={"waited_requests": 0})),
-        )
         process_service = kwargs.pop("process_service", MagicMock(shutdown=AsyncMock()))
-        memory_service = kwargs.pop("memory_service", MagicMock())
-        memory_task_service = kwargs.pop("memory_task_service", MagicMock())
         agent_service = kwargs.pop("agent_service", MagicMock())
-        topic_service = kwargs.pop("topic_service", MagicMock())
-        readiness_service = kwargs.pop("readiness_service", MagicMock())
         alice = kwargs.pop("alice", MagicMock())
         gateway = kwargs.pop("gateway", MagicMock())
         gateway.name = "gateway"
@@ -99,15 +82,10 @@ def system_factory(mock_patchouli, global_bus, scheduler):
         )
         services = _ServicesBundle(
             process=process_service,
-            import_bus=import_bus_service,
             operation_entry=MagicMock(),
-            root_memory=memory_service,
-            root_memory_task=memory_task_service,
             root_agent=agent_service,
             root_session=object(),  # type: ignore[arg-type]
             root_access=MagicMock(),
-            root_topic=topic_service,
-            readiness=readiness_service,
             root_workspace_assets=MagicMock(),
             plugins=MagicMock(),
         )
@@ -161,45 +139,6 @@ class TestHiveMemorySystemLifecycle:
         await system.stop()
 
         assert order == ["process_service.shutdown", "patchouli.stop"]
-
-    @pytest.mark.asyncio
-    async def test_write_settled_while_patchouli_stops_is_saved_settled(
-        self, system_factory, mock_patchouli, global_bus
-    ):
-        """关闭时正在写入的项在 Patchouli 停止期间结算：登记在此之后才写盘，下次启动读回结算后的句柄。"""
-        system = system_factory()
-        system.workspace_read_view.subscribe(global_bus)
-        scope = make_identity_scope()
-        pending = system.workspace_read_view.intents.register_write(
-            WriteFocus(content="写入正文"),
-            belong_to=scope.workspace_identity,
-            from_actor=scope.actor_identity,
-        )
-
-        async def settle_during_stop():
-            await global_bus.publish(
-                GlobalEvents.PENDING_ATOM_SETTLED,
-                settlement=PendingAtomSettlement(
-                    pending_alias=pending.pending_alias,
-                    intent_id=pending.intent_id,
-                    resolution=PendingAtomResolution.CREATED,
-                    canonical_alias="fact_written",
-                    canonical_uuid="uuid-written",
-                ),
-            )
-
-        mock_patchouli.stop = AsyncMock(side_effect=settle_during_stop)
-
-        await system.start()
-        await system.stop()
-
-        restored = make_write_intent_registry()
-        restored.load()
-        handle = restored.get(pending.pending_alias, scope.workspace_identity)
-        assert (handle.status, handle.settlement.canonical_alias) == (
-            PendingAtomStatus.SETTLED,
-            "fact_written",
-        )
 
     @pytest.mark.asyncio
     async def test_cancelled_stop_reports_the_cancellation_over_an_earlier_error(

@@ -1,17 +1,12 @@
 """workspace memory read 能力：canonical 引用的多级解析与交付授权。
 
-读取器归读取视图（``WorkspaceReadView``）持有。引用先按形态分派：以 ``topic:``
-开头的是话题句柄，经 backing 读出话题池中的话题，不查正式记忆；其余按记忆解析，
-顺序是：
+读取器归读取视图（``WorkspaceReadView``）持有，按以下顺序解析记忆引用。
 
 - L0 写入意图登记：在 Workspace 归属边界内交付 pending 与结算状态；登记中没有、
   也不是正式记忆 alias 的写入句柄（``draft_``/``rev_`` 开头）按已过期交付；
 - L1 ``AtomCache``：按原子自身 policy 对当前 Actor 授权，有效命中不回源；
 - L2 backing 冷读：受 Workspace 代次守护，代次未变才回填，库侧资源归属与
   policy 校验独立成立（纵深防御）。
-
-话题只有 Workspace 归属，没有 actor 读取策略：归属由 Patchouli 按 scope 的 Workspace
-复查，读取器不另设可见性规则。话题不经缓存，每次都读当前的话题。
 
 读取器不做检索排序、内容解释或任何写入；只缓存 Workspace 共享的完整
 原子，不缓存 Actor 不可见/缺失结果，也不缓存任何 Actor 的授权结论。
@@ -23,6 +18,7 @@ import logging
 from typing import Literal
 from uuid import UUID
 
+from hivememory.core.errors import ResourceUnavailableError
 from hivememory.core.memory_access import memory_belongs_to_workspace, memory_is_readable
 from hivememory.core.models import (
     IdentityScope,
@@ -53,13 +49,19 @@ class MemoryReader:
         *,
         cache: AtomCache,
         guard: ColdReadGuard,
-        backing: CanonicalReadBackend,
+        backing: CanonicalReadBackend | None,
         intents: WriteIntentRegistry,
     ) -> None:
         self._cache = cache
         self._guard = guard
         self._backing = backing
         self._intents = intents
+
+    def _require_backing(self) -> CanonicalReadBackend:
+        """只在需要回源时检查，缺少正式记忆库不能解释为资源不存在。"""
+        if self._backing is None:
+            raise ResourceUnavailableError(details={"reason": "backing_unreachable"})
+        return self._backing
 
     @property
     def intents(self) -> WriteIntentRegistry:
@@ -174,7 +176,7 @@ class MemoryReader:
 
         atom, fill = await self._guard.load(
             workspace,
-            lambda: self._backing.read(memory_id, scope=scope),
+            lambda: self._require_backing().read(memory_id, scope=scope),
         )
         if atom is None:
             # 缺失与不可见被合并为 None，不能据此写共享负缓存。
@@ -208,7 +210,7 @@ class MemoryReader:
         if misses:
             atoms, fill = await self._guard.load(
                 workspace,
-                lambda: self._backing.retrieve_by_aliases(misses, scope=scope),
+                lambda: self._require_backing().retrieve_by_aliases(misses, scope=scope),
             )
             pending = set(misses)
             for atom in atoms:
@@ -234,7 +236,7 @@ class MemoryReader:
         self._guard.ensure_open()
         atoms, fill = await self._guard.load(
             scope.workspace_identity,
-            lambda: self._backing.retrieve(request),
+            lambda: self._require_backing().retrieve(request),
             retry_on_stale=False,
         )
         delivered = []

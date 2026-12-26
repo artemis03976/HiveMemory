@@ -2,9 +2,8 @@
 
 执行线程是任务进程从 PREPARE 到 Actor 阶段的执行主体，回答“这一步是谁在
 执行”：它恰好属于一个进程，共享进程的资源（驻留 Workspace 与 principal 随
-执行者的工作 actor，派发话题在工作集中，会话属于会话服务），有自己的工作
-actor 与生命周期。主线程在 PREPARE 开始时派生，预检索由它以执行者的身份
-执行；进入 Actor 阶段后同一个主线程交给 CPU。每个进程以线程表（:class:`ProcessThreadTable`，即
+执行者的工作 actor，会话属于会话服务），有自己的工作 actor 与生命周期。
+主线程在 PREPARE 中派生，进入 Actor 阶段后交给 CPU。每个进程以线程表（:class:`ProcessThreadTable`，即
 ``TaskProcess.threads``）登记自己的全部线程；共享的 :class:`ProcessThreads`
 是派生、结束与解析的唯一入口，线程表与线程对象的写方法只由它调用。
 
@@ -13,31 +12,20 @@ actor 与生命周期。主线程在 PREPARE 开始时派生，预检索由它�
 线程已结束，停止路径不需要通知线程表；Actor 阶段结束时全部兜底结束（关闭
 流程再兜底一次）。存活只有一个判定：线程未结束，且进程仍在运行。
 
-派发话题是进程这一轮唯一的话题，只有写入用到。它由线程表在第一次需要时
-为这一轮确定：Gateway 指向已有话题时执行器在 PREPARE 以主线程取得，指向
-新话题时在第一次写入时建立。确定话题是系统级操作，经 root API 以进程记录
-的系统 root 工作 actor 执行，同一进程只进行一次。
-
-主线程与子线程以同一种线程描述交给 CPU：描述由线程表在派生时生成，观测
-标签取线程自己的身份，操作快照按该线程自己的工作 actor 读取。CPU 只拿到
-不透明的线程句柄，线程表按对象身份核对句柄，句柄与描述都不含工作 actor。
 """
 
 from __future__ import annotations
 
-import asyncio
 from collections.abc import Iterable
 from dataclasses import dataclass
 from enum import Enum
 from typing import TYPE_CHECKING
 
-from hivememory.components.cancellation import join_shielded
 from hivememory.core.access import SubActorAdmission, WorkingActor
 from hivememory.core.errors import AdmissionDeniedError, ScopeRequiredError, ThreadEndedError
 from hivememory.core.models import ExecutionLabels
 from hivememory.core.models.agent import AgentProfile
 from hivememory.workspace.authorization import WorkspaceOperationAuthorizer
-from hivememory.workspace.capability.root.topic import RootTopicService
 from hivememory.workspace.contracts.threads import ExecutionThread, ThreadDescriptor, ThreadHandle
 from hivememory.workspace.process.table import ProcessOutcome, ProcessTable
 from hivememory.workspace.thread_ports import ResolvedThread
@@ -129,14 +117,7 @@ class ProcessThreadTable:
 
 
 class ProcessThreads:
-    """共享线程管理器：派生、结束与解析执行线程，以及取得派发话题的唯一入口。
-
-    只持有进程表、子工作 actor 的准入端口、操作授权者与 root 话题 API，不保存
-    任何进程的状态，线程全部登记在所属进程的线程表中，派发话题与正在进行的
-    话题确定在进程的工作集中。它实现能力层的 ``ExecutionThreadTable`` 端口，
-    由组合根注入操作入口与 actor API；执行器经它派生主线程并在 Actor 阶段
-    收尾时结束全部线程。
-    """
+    """在所属进程中登记、解析与结束执行线程，按被调用方的身份为子线程做准入。"""
 
     def __init__(
         self,
@@ -144,17 +125,15 @@ class ProcessThreads:
         *,
         admission: SubActorAdmission,
         authorizer: WorkspaceOperationAuthorizer,
-        topics: RootTopicService,
     ) -> None:
         self._table = table
         self._admission = admission
         self._authorizer = authorizer
-        self._topics = topics
 
     def derive_main(self, process: TaskProcess, profile: AgentProfile) -> ExecutionThread:
         """PREPARE 开始时以进程的执行者与图纸派生并登记唯一主线程，返回执行线程。
 
-        预检索以这个主线程执行，进入 Actor 阶段后它交给 CPU。主线程的观测标签
+        进入 Actor 阶段后将主线程交给 CPU。主线程的观测标签
         是注册标签；操作快照按执行者读取，读取同时重新确认准入。读取失败时
         不登记，不留下任何状态。
         """
@@ -227,31 +206,6 @@ class ProcessThreads:
             actor=registered.actor,
         )
 
-    async def dispatch_topic(self, thread: ThreadHandle) -> str:
-        """取得进程这一轮的派发话题；还没有时为这一轮确定话题。
-
-        先做存活判定。派发话题已冻结时直接返回；否则加入正在进行的话题确定，
-        没有正在进行的（或上一次已失败）时启动一次。话题确定由进程持有，每个
-        调用方以 ``join_shielded`` 各自等待：一个写入被取消，不会取消话题确定，
-        也不影响其他线程的写入。确定失败时不冻结，错误交回等待它的调用方，
-        下一次调用重新确定。
-        """
-        process, _registered = self._resolve(thread)
-        working_set = process.working_set
-        if working_set.dispatch_topic_id is not None:
-            return working_set.dispatch_topic_id
-        determination = working_set.topic_determination
-        if determination is None or (
-            determination.done()
-            and (determination.cancelled() or determination.exception() is not None)
-        ):
-            determination = asyncio.create_task(
-                self._determine_topic(process),
-                name=f"process_topic_{process.record.process_id[:8]}",
-            )
-            working_set.topic_determination = determination
-        return await join_shielded(determination)
-
     def end_child(self, thread: ThreadHandle) -> None:
         """CPU 在 CALL 收尾时结束子线程：同步标记结束，不检查进程是否仍在运行。
 
@@ -270,27 +224,6 @@ class ProcessThreads:
         """结束进程的全部线程：Actor 阶段收尾与关闭兜底共用，同步且幂等。"""
         for thread in process.threads.snapshot():
             thread.mark_ended()
-
-    async def _determine_topic(self, process: TaskProcess) -> str:
-        """以进程记录的系统 root 工作 actor 按 Gateway 的决定确认或建立话题，并冻结。
-
-        确定话题是系统级操作，授权在 root API 的方法入口；成功后此后的运行
-        事件都关联这个话题。
-        """
-        working_set = process.working_set
-        decision = working_set.gateway_decision
-        if decision is None:
-            raise ScopeRequiredError("进程还没有 Gateway 决定，无法确定话题")
-        determined = await self._topics.determine_topic(
-            target_workspace=process.request.target_workspace,
-            interaction_id=process.record.process_id,
-            topic_source=decision,
-            user_message=process.request.message,
-            actor=process.record.system_actor,
-        )
-        working_set.dispatch_topic_id = determined.topic_id
-        process.record.events.bind_topic(determined.topic_id)
-        return determined.topic_id
 
     def _register(
         self,

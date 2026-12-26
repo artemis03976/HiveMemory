@@ -25,18 +25,13 @@ from hivememory.system.provider_registry import ProviderRegistry
 if TYPE_CHECKING:
     from hivememory.gateway import GatewaySystem
     from hivememory.system.access import SystemActorAccessRegistry
-    from hivememory.system.application.import_bus_service import ImportBusService
-    from hivememory.system.application.readiness_service import SystemReadinessService
     from hivememory.system.plugins import PluginInstallationService
     from hivememory.workspace.authentication import ActorAuthenticationGateway
     from hivememory.workspace.capability.operations import WorkspaceOperationEntry
     from hivememory.workspace.capability.root.access import RootAccessService
     from hivememory.workspace.capability.root.agent_profiles import RootAgentProfileService
     from hivememory.workspace.capability.root.assets import RootWorkspaceAssetService
-    from hivememory.workspace.capability.root.memory import RootMemoryService
-    from hivememory.workspace.capability.root.memory_tasks import RootMemoryTaskService
     from hivememory.workspace.capability.root.session import RootSessionService
-    from hivememory.workspace.capability.root.topic import RootTopicService
     from hivememory.workspace.process.service import TaskProcessService
     from hivememory.workspace.read_view import WorkspaceReadView
 
@@ -93,15 +88,10 @@ class HiveMemorySystem:
 
         # 应用服务
         self._process_service = services.process
-        self._import_bus_service = services.import_bus
         self._operation_entry = services.operation_entry
-        self._root_memory_service = services.root_memory
-        self._root_memory_task_service = services.root_memory_task
         self._root_agent_service = services.root_agent
-        self._root_topic_service = services.root_topic
         self._root_session_service = services.root_session
         self._root_access_service = services.root_access
-        self._readiness_service = services.readiness
         self._root_workspace_asset_service = services.root_workspace_assets
         self._plugin_service = services.plugins
 
@@ -123,7 +113,6 @@ class HiveMemorySystem:
         # 进入启动之前加入，步骤完成后移除。
         self._pending_stops = {
             "access_gateway.close",
-            "import_bus.shutdown",
             "process_service.shutdown",
             "sessions.close_and_clear",
             "workspace_read_view.close",
@@ -262,7 +251,6 @@ class HiveMemorySystem:
             "steps": steps,
             "completed_steps": list(completed),
             "scheduler_stopped": "scheduler.stop" in completed,
-            "import_bus_shutdown": completed.get("import_bus.shutdown"),
         }
         if not failures:
             self._emit_lifecycle_event(
@@ -295,21 +283,16 @@ class HiveMemorySystem:
     def _outstanding_stop_steps(self) -> list[_StopStep]:
         """按依赖顺序列出还没有完成的停止步骤，没有进入启动的组件不在其中。"""
         ordered = [
-            # 先关闭统一认证网关、拒绝新认证：新的请求与导入不再取得工作 actor，
+            # 先关闭统一认证网关、拒绝新认证：新的请求不再取得工作 actor，
             # 已有进程照常收尾；在途请求由随后各组件的关闭拒绝。
             _StopStep("access_gateway.close", self._access_gateway.close),
             _StopStep("scheduler.stop", self._scheduler.stop),
-            # 认证网关已关闭，新的导入请求以 503 拒绝；这里只等待在途导入，
-            # 已接纳的交互由 Patchouli 停止时排空提交队列。
-            _StopStep("import_bus.shutdown", self._import_bus_service.shutdown, guards_rest=True),
             _StopStep("process_service.shutdown", self._process_service.shutdown, guards_rest=True),
             _StopStep("sessions.close_and_clear", self._sessions.close_and_clear),
             _StopStep("alice.stop", self._alice.stop),
-            # Patchouli 停下之前仍可能结算写入意图、读取附件。
             _StopStep("patchouli.stop", self._patchouli.stop, guards_rest=True),
             _StopStep("gateway.stop", self._gateway.stop),
-            # 读取视图在 Patchouli 停止期间仍接收结算与失效，随后退订、保存登记并清理派生
-            # 缓存（不触碰 canonical）；附件工作集在全部消费者之后清理。
+            # 保存意图登记并清理缓存，附件工作集最后清理。
             _StopStep("workspace_read_view.close", self._workspace_read_view.close),
             _StopStep(
                 "workspace_asset_store.close_and_clear",
@@ -378,7 +361,6 @@ class HiveMemorySystem:
         return {
             "status": "ok" if self._started else "stopped",
             "subsystems": subsystem_health,
-            "models_ready": bool(subsystem_health[self._patchouli.name].get("models_ready")),
         }
 
     # ========== 应用服务入口 ==========
@@ -388,31 +370,13 @@ class HiveMemorySystem:
         return self._process_service
 
     @property
-    def import_bus_service(self) -> ImportBusService:
-        """Import Bus 服务：接收外部 harness 一轮完整交互记录，也为写入中的一轮确定话题。
-
-        导入路由使用前者；MCP 入口在写入与更新前使用后者。
-        """
-        return self._import_bus_service
-
-    @property
     def operation_entry(self) -> WorkspaceOperationEntry:
         """actor API 唯一的调用方：与 Alice 共用同一实例，门面只供 MCP 入口使用。
 
         MCP 入口以每次调用认证得到的工作 actor 经 ``execute_request`` 提交检索、
-        读取、写入与更新；门面不交出 actor API 本身。
+        读取；门面不交出 actor API 本身。
         """
         return self._operation_entry
-
-    @property
-    def root_memory_service(self) -> RootMemoryService:
-        """只供 root 调用的记忆管理 API，actor 操作经操作入口提交。"""
-        return self._root_memory_service
-
-    @property
-    def root_memory_task_service(self) -> RootMemoryTaskService:
-        """只供 root 调用的记忆任务管理 API。"""
-        return self._root_memory_task_service
 
     @property
     def root_agent_service(self) -> RootAgentProfileService:
@@ -438,15 +402,6 @@ class HiveMemorySystem:
     def plugin_service(self) -> PluginInstallationService:
         """插件服务：为支持的外部 harness 安装、卸载插件并维护它的接入。"""
         return self._plugin_service
-
-    @property
-    def root_topic_service(self) -> RootTopicService:
-        """只供 root 调用的话题管理 API。"""
-        return self._root_topic_service
-
-    @property
-    def readiness_service(self) -> SystemReadinessService:
-        return self._readiness_service
 
     @property
     def root_workspace_asset_service(self) -> RootWorkspaceAssetService:

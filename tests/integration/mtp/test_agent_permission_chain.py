@@ -51,35 +51,6 @@ async def test_prompt_and_runtime_reject_verbs_outside_frame_without_submission(
 
 
 @pytest.mark.asyncio
-async def test_shared_runtime_takes_verb_availability_from_frame_policy() -> None:
-    """同一个 runtime 不持有权限状态，只有换 frame 策略才改变动词可用性。"""
-    harness = OperationsHarness()
-    context = MTPExecutionContext(
-        runtime_scope=make_runtime_scope(),
-        execution_policy=FrameExecutionPolicy.from_verbs({"READ", "RUN"}),
-        submit_operation=await harness.submitter(make_identity_scope()),
-        language="zh",
-    )
-    runtime = KoakumaRuntime()
-    command = '⟪ WRITE | * | content="另一个 frame 的意图" ⟫'
-
-    denied = await runtime.execute_mtp(command, context)
-    granted = await runtime.execute_mtp(
-        command,
-        replace(
-            context, execution_policy=FrameExecutionPolicy.from_verbs({"READ", "RUN", "WRITE"})
-        ),
-    )
-
-    assert denied.response_status == "error"
-    assert 'code="mtp.permission.denied"' in denied.formatted_response
-    assert granted.response_status == "ack"
-    assert harness.registry.size == 1
-    pending = harness.registry.get(granted.pending_alias, make_identity_scope().workspace_identity)
-    assert pending.focus.content == "另一个 frame 的意图"
-
-
-@pytest.mark.asyncio
 async def test_system_tool_alias_requires_exact_registration_without_resource_submission() -> None:
     """系统工具不设 Agent 权限，但未注册的 sys_* 前缀不会当作系统工具或记忆执行。"""
     harness = OperationsHarness()
@@ -95,4 +66,30 @@ async def test_system_tool_alias_requires_exact_registration_without_resource_su
     assert result.response_status == "error"
     assert 'code="mtp.alias.not_found"' in result.formatted_response
     assert len(harness.backing.reads) == 0
-    assert harness.citations == []
+
+
+@pytest.mark.asyncio
+async def test_shared_runtime_takes_verb_availability_from_frame_policy() -> None:
+    """同一个 runtime 不持有权限状态，只有换 frame 策略才改变动词可用性。"""
+    harness = OperationsHarness()
+    context = MTPExecutionContext(
+        runtime_scope=make_runtime_scope(),
+        execution_policy=FrameExecutionPolicy.from_verbs({"READ", "RUN"}),
+        submit_operation=await harness.submitter(make_identity_scope()),
+        language="zh",
+    )
+    runtime = KoakumaRuntime()
+    command = '⟪ SEARCH | * | query="上下文" ⟫'
+
+    denied = await runtime.execute_mtp(command, context)
+    granted = await runtime.execute_mtp(
+        command,
+        replace(
+            context, execution_policy=FrameExecutionPolicy.from_verbs({"READ", "RUN", "SEARCH"})
+        ),
+    )
+
+    assert denied.response_status == "error"
+    assert 'code="mtp.permission.denied"' in denied.formatted_response
+    assert granted.response_status == "success"
+    assert harness.backing.reads == ["retrieve"]
