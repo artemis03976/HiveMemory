@@ -87,7 +87,7 @@ class WriteFocus(BaseModel):
     """WRITE 指令的 Agent 提交参数（纯 DTO，不含关联键）。
 
     关联键（pending_alias / intent_id / belong_to / from_actor）由 PendingAtom 持有，
-    通过 PendingAtomMaterializeTask 出境；Focus 只承载 Agent 提交的参数。
+    Focus 只承载 Agent 提交的参数。
     """
 
     content: str
@@ -100,7 +100,7 @@ class UpdateFocus(BaseModel):
     """UPDATE 指令的 Agent 提交参数（纯 DTO，不含关联键）。
 
     关联键（pending_alias / intent_id / belong_to / from_actor）由 PendingAtom 持有，
-    通过 PendingAtomMaterializeTask 出境；Focus 只承载 Agent 提交的参数，以及登记时
+    Focus 只承载 Agent 提交的参数，以及登记时
     读到的基础记忆坐标。``base_version`` 是登记时基础记忆的内容版本，只作记录：修订以
     执行时读到的版本为底计算编辑集，写回前基础的版本变了就把编辑集重放到当前版本上，
     不要求登记时的版本不变。
@@ -147,35 +147,12 @@ class PendingAtomSettlement(BaseModel):
 # ===========================================================================
 
 
-class PendingAtomMaterializeTask(BaseModel):
-    """跨子系统的不可变物化请求。
-
-    actor API 登记 WRITE/UPDATE 意图后立即提交，Patchouli 的意图提交服务从
-    ``MemoryIntent`` 构造本任务并交给生成队列；交互提交不派发写入。与
-    PendingAtomSettlement 构成请求/应答对偶。
-
-    字段下游流向（不相交）：
-        pending_alias / intent_id / source_verb → patchouli 组装 Settlement、分发 mode b/c
-        focus   → engine._process_mode_b/c 的提取/合并
-        belong_to / from_actor → 生成任务的资源归属与发起者，独立携带
-    """
-
-    pending_alias: str
-    intent_id: str
-    source_verb: Literal["WRITE", "UPDATE"]
-    belong_to: WorkspaceIdentity
-    from_actor: ActorIdentity
-    focus: WriteFocus | UpdateFocus
-    model_config = ConfigDict(frozen=True)
-
-
 class PendingAtom(BaseModel):
     """
     运行时待物化记忆句柄，即写入意图。
 
     ``PendingAtom`` 与 ``WriteIntentRegistry`` 所说的“写入意图”是同一概念：
-    前者是句柄的类型名，也用在 ``patchouli.events.pending_atom.*`` 结算
-    事件名中；后者是登记它的唯一状态机。
+    前者是句柄的类型名，后者负责登记与结算。
     不是正式 MemoryAtom，不承诺最终落库。
     同一 Workspace 的 Agent 可通过 pending_alias 回读。``process_id`` 与
     ``thread_id`` 记录发起写入的任务进程与执行线程，只作观测归因（同一进程
@@ -212,5 +189,4 @@ __all__ = [
     # 主体
     "PendingAtom",
     "PendingAtomSettlement",
-    "PendingAtomMaterializeTask",
 ]

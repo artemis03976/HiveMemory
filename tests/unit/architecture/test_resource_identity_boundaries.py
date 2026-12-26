@@ -75,8 +75,8 @@ def test_workspace_asset_owner_does_not_reference_identity_scope():
     assert violations == []
 
 
-def test_public_records_and_materialize_tasks_do_not_store_identity():
-    """公开记录与物化任务不能保存超出一次操作寿命的 scope 或工作 actor 字段。
+def test_public_records_and_pending_atoms_do_not_store_identity():
+    """公开记录与写入意图不能保存超出一次操作寿命的 scope 或工作 actor 字段。
 
     交互与意图只以 ``ActorIdentity`` 记录发起者；身份的持有位置限于任务进程
     记录与入口调用链。
@@ -89,9 +89,6 @@ def test_public_records_and_materialize_tasks_do_not_store_identity():
     for path in paths:
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
         classes = [node for node in ast.walk(tree) if isinstance(node, ast.ClassDef)]
-        if path.name == "pending.py":
-            classes = [node for node in classes if node.name == "PendingAtomMaterializeTask"]
-            assert [node.name for node in classes] == ["PendingAtomMaterializeTask"]
         for model in classes:
             for field in model.body:
                 if not isinstance(field, ast.AnnAssign) or not isinstance(field.target, ast.Name):
