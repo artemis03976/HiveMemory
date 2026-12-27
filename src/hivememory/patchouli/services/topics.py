@@ -1,4 +1,4 @@
-"""TopicFamiliar：把一轮交互写进它的话题，需要时先新开话题。"""
+"""TopicFamiliar：为一轮交互确定话题，或把封口的一轮写进它的话题。"""
 
 from __future__ import annotations
 
@@ -13,14 +13,28 @@ _SUMMARY_MAX_CHARS = 500
 
 
 class TopicFamiliar:
-    """执行调用方已经作出的话题选择，不判断一轮交互应该续接还是新开。
+    """把调用方已经作出的话题选择交给话题库，不判断一轮交互应该续接还是新开。
 
-    ``receive`` 从头到尾没有等待点：同一轮的两次并发交付依次执行，后一次看到的是前一次写成的
-    结果。
+    已经写成或登记过的一轮沿用原来的话题，这由话题库判断；这里只核对选择的写法、取新话题的摘要。
+    两个方法从头到尾都没有等待点：同一轮的两次并发请求依次执行，后一次看到的是前一次的结果。
     """
 
     def __init__(self, store: TopicStore) -> None:
         self._store = store
+
+    def determine_topic(
+        self,
+        *,
+        belong_to: WorkspaceIdentity,
+        requested_topic_id: str,
+        interaction_id: str,
+        summary: str = "",
+    ) -> str:
+        """在原文到达之前确定这一轮的话题，返回实际话题；``summary`` 是新开时用的请求节选。"""
+        _validate_target(requested_topic_id)
+        return self._store.register_interaction(
+            belong_to, interaction_id, requested_topic_id, summary[:_SUMMARY_MAX_CHARS]
+        )
 
     async def receive(
         self, *, belong_to: WorkspaceIdentity, requested_topic_id: str, interaction: Interaction
@@ -30,16 +44,15 @@ class TopicFamiliar:
         目标既不是规范的话题标识也不是 ``NEW_TOPIC`` 时，不可能有这个话题：与目标不存在一样以
         ``ResourceNotFoundError`` 拒绝，重交也不例外。
         """
-        if requested_topic_id == NEW_TOPIC:
-            record, appended = self._store.append_to_new_topic(
-                belong_to, interaction, summary=_initial_request(interaction)[:_SUMMARY_MAX_CHARS]
-            )
-        elif is_topic_id(requested_topic_id):
-            record, appended = self._store.append(belong_to, requested_topic_id, interaction)
-        else:
-            raise ResourceNotFoundError(
-                details={"resource": "topic", "topic_id": requested_topic_id}
-            )
+        _validate_target(requested_topic_id)
+        summary = (
+            _initial_request(interaction)[:_SUMMARY_MAX_CHARS]
+            if requested_topic_id == NEW_TOPIC
+            else ""
+        )
+        record, appended = self._store.append_interaction(
+            belong_to, interaction, requested_topic_id, summary
+        )
         return InteractionReceipt(
             interaction_id=record.interaction.interaction_id,
             topic_id=record.topic_id,
@@ -47,6 +60,11 @@ class TopicFamiliar:
             received_at=record.received_at,
             appended=appended,
         )
+
+
+def _validate_target(target: str) -> None:
+    if target != NEW_TOPIC and not is_topic_id(target):
+        raise ResourceNotFoundError(details={"resource": "topic", "topic_id": target})
 
 
 def _initial_request(interaction: Interaction) -> str:

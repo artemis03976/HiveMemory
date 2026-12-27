@@ -12,11 +12,11 @@ last_reviewed: 2026-12-26
 
 ## 实施中（`active`）
 
-当前没有。
+- [交互归属的统一确认与写回](./interaction-topic-assignment.md) | 独立生成话题标识，运行期间保管待写回归属，重启后按已写成的原文核对重交
 
 ## 已成型（`planned`）
 
-- [交互归属的统一确认与写回](./interaction-topic-assignment.md) | 独立生成话题标识，运行期间保管待写回归属，重启后按已写成的原文核对重交
+当前没有。
 
 ## 未成型（`draft`）
 

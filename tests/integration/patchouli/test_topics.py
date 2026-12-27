@@ -25,7 +25,7 @@ from hivememory.core.errors import (
     WorkspaceMismatchError,
 )
 from hivememory.core.models import IdentityScope, Interaction
-from hivememory.memory_library.topics import file_storage
+from hivememory.memory_library.topics import store as topic_store
 from hivememory.memory_library.topics.index import TopicIndex
 from hivememory.patchouli.contracts import NEW_TOPIC, InteractionReceipt, PatchouliRoutes
 from hivememory.patchouli.system import PatchouliSystem
@@ -89,7 +89,7 @@ def _files(root: Path) -> dict[str, bytes]:
 
 def _fail_first_turn(patch: pytest.MonkeyPatch) -> None:
     """建立话题的一行照常写入，下一行一个字节也没有写成。"""
-    write_line = file_storage.write_line
+    write_line = topic_store.write_line
     written = []
 
     def fail_second(file, line):
@@ -98,7 +98,7 @@ def _fail_first_turn(patch: pytest.MonkeyPatch) -> None:
         written.append(line)
         write_line(file, line)
 
-    patch.setattr(file_storage, "write_line", fail_second)
+    patch.setattr(topic_store, "write_line", fail_second)
 
 
 def _fail_index(patch: pytest.MonkeyPatch) -> None:
@@ -109,32 +109,58 @@ def _fail_index(patch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.mark.parametrize(
-    ("interrupt", "appended"),
-    [(_fail_first_turn, True), (_fail_index, False), (None, False)],
-    ids=["before-first-turn", "before-index", "receipt-lost"],
+    ("interrupt", "restart", "same_topic", "appended"),
+    [
+        (_fail_first_turn, False, True, True),
+        (_fail_first_turn, True, False, True),
+        (_fail_index, False, True, False),
+        (_fail_index, True, True, False),
+    ],
+    ids=[
+        "unwritten-same-run",
+        "unwritten-after-restart",
+        "written-same-run",
+        "written-after-restart",
+    ],
 )
-async def test_interrupted_new_topic_leaves_one_topic_and_one_turn(root, interrupt, appended):
-    """中断后重启，以同一标识再次要求新开：沿用同一个话题与它的建立时间，原文只有一轮。"""
-    interaction = make_interaction("i1", "帮我看看这个报错")
-    async with _running(root) as bus:
+async def test_interrupted_new_topic_is_retried_by_what_was_written(
+    root, interrupt, restart, same_topic, appended
+):
+    """新开话题之后写入中断，再次要求新开。
+
+    同一次运行内沿用原来的话题；同一实例停止再启动之后只认已经写成的原文，没有写成就另开一个，
+    原话题留空。两种情况下这一轮都只写成一份。
+    """
+    turn = make_interaction("i1", "帮我看看这个报错")
+    bus = GlobalSystemBus()
+    patchouli = PatchouliSystem(config=_config(root), global_bus=bus)
+    await patchouli.start()
+    try:
         with pytest.MonkeyPatch.context() as patch:
-            if interrupt is None:
-                await _deliver(bus, interaction)
-            else:
-                interrupt(patch)
-                with pytest.raises(StorageWriteError):
-                    await _deliver(bus, interaction)
-    [(topic_id, content)] = _files(root).items()
-    created = content.splitlines()[0]
+            interrupt(patch)
+            with pytest.raises(StorageWriteError):
+                await _deliver(bus, turn)
+        [first_topic] = _files(root)
+        if restart:
+            await patchouli.stop()
+            await patchouli.start()
 
-    async with _running(root) as bus:
-        receipt = await _deliver(bus, interaction)
+        receipt = await _deliver(bus, turn)
 
-    assert (receipt.topic_id, receipt.position, receipt.appended) == (topic_id, 1, appended)
-    [(_, content)] = _files(root).items()
-    first, turn = content.splitlines()
-    assert first == created
-    assert json.loads(turn)["interaction"]["turn_events"][0]["content"] == "帮我看看这个报错"
+        assert (receipt.topic_id == first_topic, receipt.position, receipt.appended) == (
+            same_topic,
+            1,
+            appended,
+        )
+        assert await _deliver(bus, turn) == replace(receipt, appended=False)
+        files = _files(root)
+        assert first_topic in files and len(files) == (1 if same_topic else 2)
+        lines = [
+            json.loads(line) for content in files.values() for line in content.splitlines()[1:]
+        ]
+        assert [line["interaction"]["interaction_id"] for line in lines] == ["i1"]
+    finally:
+        await patchouli.stop()
 
 
 async def test_concurrent_delivery_of_one_turn_appends_once(root):

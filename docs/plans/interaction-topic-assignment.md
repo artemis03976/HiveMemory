@@ -1,6 +1,6 @@
 ---
 title: 交互归属的统一确认与写回
-status: planned
+status: active
 owner: patchouli
 scope: interaction-topic-assignment
 code_paths:
@@ -628,3 +628,26 @@ async def interruptions(tmp_path):
 - [书库](../../tests/unit/memory_library/test_library.py)用 `create_topic` 建立空题，重开后用 `get_topic` 读回，核对装配和开闭。同步修订话题包说明和受影响的导入，运行包分层测试与静态检查。检查原入口仍只接收封口原文，关掉图纸库也能单独完成上述交付。
 
 **回退与收尾。** 本阶段可整体回退。JSONL 与索引格式不变，已写成的记录仍可读，未写成的登记随闭馆丢失。实施后独立验证、自审、提交并等待 owner 验收。验收后按实际结果更新话题库具体实现、归属、建题、[错误](../contracts/error-model.md)和重交边界，核销 ADR-0005 的实现偏差。同步 ADR-0004、ADR-0013 和幂等规范中受影响的调用示例，复核 Idea 中临时归属的分工与旧文件链接，按 [Plans](./README.md) 收尾。
+
+## 7. 实施与收尾记录
+
+从 `197f80d5` 开始，在 `feat/interaction-topic-assignment` 分支上实施。
+
+### 阶段一（已实现并验证，等待 owner 验收）
+
+话题库合并为一个具体的 `TopicStore`，移除 `TopicStoragePort` 与 `file_storage.py`，交付第 2.1 节的六项操作。使魔新增 `determine_topic`，`receive` 的签名不变。`NEW_TOPIC` 的唯一定义移到 `core.constants`，原契约模块导出同一个值。书库直接构造话题库，装配、门面、公开 API 与公开路由不变。
+
+实施时确定的细节：
+
+- 文件、索引、恢复与停用的逻辑原样迁入，只移除旧端口的 `read_topic`、`read_interaction`、`last_position`、`insert_topic` 和 `insert_interaction`。补读时遇到首行没有写完的文件，注释改为“原样留在目录”，与第 5 节一致。
+- `TopicConflictError` 的说明去掉 `initial_metadata_differs`（`core/errors/resources.py`）。局部路由 `TOPIC_RECEIVE` 的说明补上已确定话题的一轮写进原来的话题。
+- 话题库测试承担建题与取题、登记、追加与重交、索引提交失败后的认定和跨 Workspace 隔离。原文件测试中“整行写完后失败再重交”和“恢复持续失败”两组随之迁入。文件测试保留原文往返、索引重建、半行恢复、停用和目录独占，需要固定标识的样例在开馆前直接写下首行。删除只适用于旧端口的规范标识与任意位置用例。建题中断拆成完整首行与半行两组，另以固定的 `uuid4` 验证打开期间出现的同名文件不被覆盖。集成测试按第 5 节的四种组合替换依赖派生标识的中断用例。
+
+验证：
+
+- 离线快速集 `pytest tests/unit tests/integration -m "not live_llm and not e2e and not slow and not real_infra" -n auto --cov=hivememory` 通过 2536 项，跳过 1 项，覆盖率 95%。ruff、black 与 mypy（`src` 与 `scripts/typecheck_bus_routes.py`）通过。
+- 在源码副本中逐个植入 7 处缺陷：忽略登记、追加出错时不保留目标、跳过归属核对、建题覆盖已有文件、闭馆不清空登记、登记不认已有归属、重交不比较内容，均被测试发现。
+- 用一次性脚本统计第 6.1 节各路径的交互索引、话题索引、首行与本轮原文读取次数，15 条路径全部与表中一致。脚本未提交，生产代码没有统计。
+- 未运行 `real_infra`、`live_llm` 与 `e2e`。
+
+提前确认的整条链只有测试调用，包括 `determine_topic`、`register_interaction`、`topic_of`、`get_topic` 与 `create_topic`。生产路径上，登记表只在追加时存储出错才会写入。各事实文档、ADR 与契约的更新留到整份计划收尾。

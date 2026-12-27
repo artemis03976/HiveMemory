@@ -1,6 +1,7 @@
-"""FileTopicStorage：原文与索引的往返、写入中断后的恢复，以及原文异常时只停用受影响的话题。
+"""TopicStore 的文件与索引：原文与索引的往返、写入中断后的恢复，以及原文异常时只停用受影响的话题。
 
-经 MemoryLibrary 开闭，使用临时目录中的真实文件与 SQLite；关闭后重新打开代表进程重启。
+经 MemoryLibrary 开闭，使用临时目录中的真实文件与 SQLite；关闭后重新打开代表进程重启。需要固定
+话题标识的样例在开馆之前直接写下话题文件。
 """
 
 from __future__ import annotations
@@ -10,16 +11,21 @@ import sqlite3
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
+from uuid import UUID
 
 import pytest
 
 from hivememory.config.patchouli import MemoryLibraryConfig, TopicStorageConfig
-from hivememory.core.errors import StorageOfflineError, StorageReadError, StorageWriteError
+from hivememory.core.errors import (
+    ResourceNotFoundError,
+    StorageOfflineError,
+    StorageReadError,
+    StorageWriteError,
+    TopicConflictError,
+)
 from hivememory.memory_library.library import MemoryLibrary
-from hivememory.memory_library.topics import file_storage
-from hivememory.memory_library.topics.file_storage import FileTopicStorage
-from hivememory.memory_library.topics.index import TopicIndex
-from hivememory.memory_library.topics.models import TopicInteraction
+from hivememory.memory_library.topics import store as topic_store
+from hivememory.memory_library.topics.models import Topic, TopicInteraction
 from hivememory.memory_library.topics.records import encode_record
 from hivememory.memory_library.topics.store import TopicStore
 from tests.helpers.topics import (
@@ -54,23 +60,35 @@ async def _opened(root: Path) -> AsyncIterator[TopicStore]:
         await library.close()
 
 
+def _seed(root: Path, *topics: Topic) -> None:
+    """开馆之前直接写下这些话题的首行。"""
+    root.mkdir(parents=True, exist_ok=True)
+    for topic in topics:
+        _file(root, topic.topic_id).write_bytes(encode_record(topic))
+
+
 async def _populate(root: Path) -> dict[str, TopicInteraction]:
     """话题 A 有 a1、a2 两轮，话题 B 有 b1 一轮，交错写入；返回首次写成的记录。"""
+    _seed(root, make_topic(TOPIC_A, topic_summary="看看报错"), make_topic(TOPIC_B))
     records = {}
     async with _opened(root) as store:
-        store.create(make_topic(TOPIC_A, topic_summary="看看报错"))
-        store.create(make_topic(TOPIC_B))
         for topic_id, interaction in [
             (TOPIC_A, make_interaction("a1")),
             (TOPIC_B, make_interaction("b1")),
             (TOPIC_A, make_background_interaction("a2")),
         ]:
-            records[interaction.interaction_id], _ = store.append(HERE, topic_id, interaction)
+            records[interaction.interaction_id], _ = store.append_interaction(
+                HERE, interaction, topic_id
+            )
     return records
 
 
 def _file(root: Path, topic_id: str) -> Path:
     return root / f"{topic_id}.jsonl"
+
+
+def _topic_files(root: Path) -> list[str]:
+    return sorted(path.stem for path in root.glob("*.jsonl"))
 
 
 def _line(topic_id: str, position: int, interaction_id: str) -> bytes:
@@ -103,10 +121,11 @@ def _reason(operation) -> str:
 
 
 def _assert_disabled(store: TopicStore, topic_id: str, reason: str) -> None:
-    """取得、追加与重复建立都报告同一个原因。"""
-    assert _reason(lambda: store.get(HERE, topic_id)) == reason
-    assert _reason(lambda: store.append(HERE, topic_id, make_interaction("new"))) == reason
-    assert _reason(lambda: store.create(make_topic(topic_id))) == reason
+    """取得、登记与追加都报告同一个原因。"""
+    assert _reason(lambda: store.get_topic(HERE, topic_id)) == reason
+    assert _reason(lambda: store.register_interaction(HERE, "new", topic_id)) == reason
+    turn = make_interaction("new")
+    assert _reason(lambda: store.append_interaction(HERE, turn, topic_id)) == reason
 
 
 # ---- 往返 ----
@@ -115,10 +134,10 @@ def _assert_disabled(store: TopicStore, topic_id: str, reason: str) -> None:
 @pytest.mark.parametrize("summary", ["", "帮我看看这个报错"])
 async def test_topic_without_turns_survives_reopening(root, summary):
     async with _opened(root) as store:
-        topic = store.create(make_topic(topic_summary=summary))
+        topic = store.create_topic(HERE, summary=summary)
 
     async with _opened(root) as store:
-        assert store.get(HERE, TOPIC_A) == topic
+        assert store.get_topic(HERE, topic.topic_id) == topic
 
 
 async def test_turns_are_read_back_unchanged_after_reopening(root):
@@ -126,8 +145,8 @@ async def test_turns_are_read_back_unchanged_after_reopening(root):
     records = await _populate(root)
 
     async with _opened(root) as store:
-        assert {key: store.lookup(HERE, key) for key in records} == records
-        following, _ = store.append(HERE, TOPIC_A, make_interaction("a3"))
+        assert {key: store.get_interaction(HERE, key) for key in records} == records
+        following, _ = store.append_interaction(HERE, make_interaction("a3"), TOPIC_A)
     assert following.position == 3
 
 
@@ -148,66 +167,34 @@ async def test_each_file_is_a_complete_topic_and_restores_the_index(root):
 
     (root / "index.db").unlink()
     async with _opened(root) as store:
-        assert store.get(HERE, TOPIC_A) == make_topic(TOPIC_A, topic_summary="看看报错")
-        assert {key: store.lookup(HERE, key) for key in records} == records
-        following, _ = store.append(HERE, TOPIC_A, make_interaction("a3"))
+        assert store.get_topic(HERE, TOPIC_A) == make_topic(TOPIC_A, topic_summary="看看报错")
+        assert {key: store.get_interaction(HERE, key) for key in records} == records
+        following, _ = store.append_interaction(HERE, make_interaction("a3"), TOPIC_A)
     assert following.position == 3
 
 
-@pytest.mark.parametrize("topic_id", ["../escape", "a\\b", TOPIC_A.upper(), "NEW_TOPIC"])
-async def test_only_canonical_identifiers_become_files(root, topic_id):
+async def test_redelivery_and_conflict_leave_the_files_unchanged(root):
+    """原文只经同一个追加入口写下：重交与内容冲突都不改变文件，下一轮接在末位之后。"""
+    await _populate(root)
+    before = {topic_id: _file(root, topic_id).read_bytes() for topic_id in (TOPIC_A, TOPIC_B)}
+
     async with _opened(root) as store:
-        with pytest.raises(ValueError, match="canonical"):
-            store.create(make_topic(topic_id))
-        assert store.get(HERE, topic_id) is None
-
-    assert list(root.parent.rglob("*.jsonl")) == []
-
-
-@pytest.mark.parametrize(
-    ("position", "interaction_id"), [(2, "a1"), (1, "a2"), (3, "a2")], ids=["turn", "used", "gap"]
-)
-async def test_storage_appends_only_a_new_turn_at_the_next_position(root, position, interaction_id):
-    """已经占用的交互标识、已用过的位置与跳过的位置都拒绝，文件不变。"""
-    storage = FileTopicStorage(root)
-    storage.open()
-    storage.insert_topic(make_topic())
-    storage.insert_interaction(
-        TopicInteraction(
-            topic_id=TOPIC_A, position=1, received_at=1.0, interaction=make_interaction("a1")
-        )
-    )
-    before = _file(root, TOPIC_A).read_bytes()
-
-    with pytest.raises(ValueError):
-        storage.insert_interaction(
-            TopicInteraction(
-                topic_id=TOPIC_A,
-                position=position,
-                received_at=2.0,
-                interaction=make_interaction(interaction_id),
-            )
-        )
-
-    assert _file(root, TOPIC_A).read_bytes() == before
-    storage.close()
+        store.append_interaction(HERE, make_interaction("a1"), TOPIC_B)
+        with pytest.raises(TopicConflictError):
+            store.append_interaction(HERE, make_interaction("a1", "换了一个问题"), TOPIC_A)
+        assert {topic_id: _file(root, topic_id).read_bytes() for topic_id in before} == before
+        record, _ = store.append_interaction(HERE, make_interaction("a3"), TOPIC_A)
+    assert record.position == 3
 
 
 # ---- 写入中断 ----
-
-
-def _fail_index_commit(patch: pytest.MonkeyPatch) -> None:
-    def fail(*args):
-        raise sqlite3.OperationalError("disk I/O error")
-
-    patch.setattr(TopicIndex, "add_interaction", fail)
 
 
 def _fail_sync(patch: pytest.MonkeyPatch) -> None:
     def fail(descriptor):
         raise OSError("sync failed")
 
-    patch.setattr(file_storage.os, "fsync", fail)
+    patch.setattr(topic_store.os, "fsync", fail)
 
 
 def _write_half(patch: pytest.MonkeyPatch) -> None:
@@ -215,96 +202,72 @@ def _write_half(patch: pytest.MonkeyPatch) -> None:
         file.write(line[: len(line) // 2])
         raise OSError("disk full")
 
-    patch.setattr(file_storage, "write_line", fail)
-
-
-@pytest.mark.parametrize("restart", [False, True], ids=["same-process", "after-restart"])
-@pytest.mark.parametrize(
-    ("interrupt", "stage"), [(_fail_sync, "sync"), (_fail_index_commit, "index")]
-)
-async def test_turn_already_on_disk_is_found_after_a_failed_write(root, interrupt, stage, restart):
-    """整行写完之后失败，调用方只知道结果不明；改投另一个话题重交，得到的仍是首次的位置。"""
-    turn = make_interaction("i1")
-    async with _opened(root) as store:
-        store.create(make_topic(TOPIC_A))
-        store.create(make_topic(TOPIC_B))
-        with pytest.MonkeyPatch.context() as patch:
-            interrupt(patch)
-            with pytest.raises(StorageWriteError) as caught:
-                store.append(HERE, TOPIC_A, turn)
-        assert caught.value.details["stage"] == stage
-        if not restart:
-            record, appended = store.append(HERE, TOPIC_B, turn)
-    if restart:
-        async with _opened(root) as store:
-            record, appended = store.append(HERE, TOPIC_B, turn)
-
-    assert (record.topic_id, record.position, appended) == (TOPIC_A, 1, False)
-    assert len(_file(root, TOPIC_A).read_bytes().splitlines()) == 2
-    assert len(_file(root, TOPIC_B).read_bytes().splitlines()) == 1
+    patch.setattr(topic_store, "write_line", fail)
 
 
 @pytest.mark.parametrize("restart", [False, True], ids=["same-process", "after-restart"])
 async def test_half_written_turn_was_never_received(root, restart):
     """没有写完的半行被截掉，同一轮重交时重新写在原来的位置。"""
+    _seed(root, make_topic(TOPIC_A))
     async with _opened(root) as store:
-        store.create(make_topic(TOPIC_A))
         before = _file(root, TOPIC_A).read_bytes()
         with pytest.MonkeyPatch.context() as patch:
             _write_half(patch)
             with pytest.raises(StorageWriteError) as caught:
-                store.append(HERE, TOPIC_A, make_interaction("i1"))
+                store.append_interaction(HERE, make_interaction("i1"), TOPIC_A)
         assert caught.value.details["stage"] == "append"
         assert len(_file(root, TOPIC_A).read_bytes()) > len(before)
         if not restart:
-            assert store.lookup(HERE, "i1") is None
+            assert store.get_interaction(HERE, "i1") is None
     async with _opened(root) as store:
         assert _file(root, TOPIC_A).read_bytes() == before
-        record, appended = store.append(HERE, TOPIC_A, make_interaction("i1"))
+        record, appended = store.append_interaction(HERE, make_interaction("i1"), TOPIC_A)
 
     assert (record.position, appended) == (1, True)
 
 
 @pytest.mark.parametrize("restart", [False, True], ids=["same-process", "after-restart"])
-@pytest.mark.parametrize(
-    ("interrupt", "kept_created_at"),
-    [(_fail_sync, 100.0), (_write_half, 900.0)],
-    ids=["whole-line", "half-line"],
-)
-async def test_interrupted_create_can_be_repeated(root, interrupt, kept_created_at, restart):
-    """建立行已经写完时沿用首次的建立时间；只写了一部分时话题没有建成，由重试重新建立。"""
+async def test_whole_creation_line_becomes_an_empty_topic(root, restart):
+    """建立行已经写完、同步失败：恢复后可见这个空话题；再次建立另起一个，不沿用它。"""
     async with _opened(root) as store:
-        with pytest.MonkeyPatch.context() as patch:
-            interrupt(patch)
-            with pytest.raises(StorageWriteError):
-                store.create(make_topic(created_at=100.0))
-        if not restart:
-            topic = store.create(make_topic(created_at=900.0))
-    if restart:
-        async with _opened(root) as store:
-            topic = store.create(make_topic(created_at=900.0))
-
-    assert topic == make_topic(created_at=kept_created_at)
-    async with _opened(root) as store:
-        assert store.get(HERE, TOPIC_A) == topic
-
-
-async def test_nothing_is_answered_until_recovery_succeeds(root):
-    """恢复仍然失败时，连无关交互的查找也报告故障，不凭旧索引回答从未收下；故障消除后继续恢复。"""
-    async with _opened(root) as store:
-        store.create(make_topic(TOPIC_A))
         with pytest.MonkeyPatch.context() as patch:
             _fail_sync(patch)
             with pytest.raises(StorageWriteError):
-                store.append(HERE, TOPIC_A, make_interaction("i1"))
-            for interaction_id in ("i1", "unrelated"):
-                with pytest.raises(StorageReadError) as caught:
-                    store.lookup(HERE, interaction_id)
-                assert caught.value.details["stage"] == "recover"
+                store.create_topic(HERE, summary="看看报错")
+        [left] = _topic_files(root)
+        if not restart:
+            again = store.create_topic(HERE)
+    if restart:
+        async with _opened(root) as store:
+            again = store.create_topic(HERE)
 
-        assert store.lookup(HERE, "unrelated") is None
-        found = store.lookup(HERE, "i1")
-    assert found is not None and (found.topic_id, found.position) == (TOPIC_A, 1)
+    async with _opened(root) as store:
+        assert store.get_topic(HERE, left).topic_summary == "看看报错"
+        assert store.get_topic(HERE, again.topic_id) == again
+    assert again.topic_id != left
+
+
+@pytest.mark.parametrize("restart", [False, True], ids=["same-process", "after-restart"])
+async def test_half_creation_line_never_becomes_a_topic(root, restart):
+    """建立行只写了一部分：这个文件不成为话题，原样留在目录；再次建立另起一个。"""
+    async with _opened(root) as store:
+        with pytest.MonkeyPatch.context() as patch:
+            _write_half(patch)
+            with pytest.raises(StorageWriteError):
+                store.create_topic(HERE)
+        [left] = _topic_files(root)
+        partial = _file(root, left).read_bytes()
+        if not restart:
+            again = store.create_topic(HERE)
+    if restart:
+        async with _opened(root) as store:
+            again = store.create_topic(HERE)
+
+    async with _opened(root) as store:
+        with pytest.raises(ResourceNotFoundError):
+            store.get_topic(HERE, left)
+        assert store.get_topic(HERE, again.topic_id) == again
+    assert _file(root, left).read_bytes() == partial
 
 
 # ---- 开库只比较长度，用到时才核对内容 ----
@@ -318,10 +281,10 @@ async def test_clean_reopening_opens_no_topic_file(root, monkeypatch):
         opened.append(Path(file).name)
         return open(file, *args, **kwargs)
 
-    monkeypatch.setattr(file_storage, "open", recording_open, raising=False)
+    monkeypatch.setattr(topic_store, "open", recording_open, raising=False)
     async with _opened(root) as store:
         assert [name for name in opened if name.endswith(".jsonl")] == []
-        store.get(HERE, TOPIC_B)
+        store.get_topic(HERE, TOPIC_B)
     assert [name for name in opened if name.endswith(".jsonl")] == [f"{TOPIC_B}.jsonl"]
 
 
@@ -332,9 +295,9 @@ async def test_lagging_index_reads_only_the_new_lines(root):
     _replace(_file(root, TOPIC_A), b'"interaction_id":"a1"', b'"interaction_id":"x1"')
 
     async with _opened(root) as store:
-        recovered = store.lookup(HERE, "a3")
+        recovered = store.get_interaction(HERE, "a3")
         assert recovered is not None and recovered.position == 3
-        assert _reason(lambda: store.lookup(HERE, "a1")) == "index_mismatch"
+        assert _reason(lambda: store.get_interaction(HERE, "a1")) == "index_mismatch"
 
 
 @pytest.mark.parametrize(
@@ -354,9 +317,10 @@ async def test_replaced_last_turn_is_noticed_before_the_first_append(root, old, 
     replaced = path.read_bytes()
 
     async with _opened(root) as store:
-        assert _reason(lambda: store.append(HERE, TOPIC_A, make_interaction("a3"))) == reason
+        turn = make_interaction("a3")
+        assert _reason(lambda: store.append_interaction(HERE, turn, TOPIC_A)) == reason
         _assert_disabled(store, TOPIC_A, reason)
-        assert store.lookup(HERE, "b1") is not None
+        assert store.get_interaction(HERE, "b1") is not None
     assert path.read_bytes() == replaced
 
 
@@ -365,7 +329,7 @@ async def test_replaced_owner_is_noticed_when_the_topic_is_read(root):
     _replace(_file(root, TOPIC_A), b'"owner_user_id":"test_user"', b'"owner_user_id":"best_user"')
 
     async with _opened(root) as store:
-        assert _reason(lambda: store.get(HERE, TOPIC_A)) == "index_mismatch"
+        assert _reason(lambda: store.get_topic(HERE, TOPIC_A)) == "index_mismatch"
 
 
 async def test_append_is_refused_when_the_file_grew_while_open(root):
@@ -373,11 +337,10 @@ async def test_append_is_refused_when_the_file_grew_while_open(root):
     await _populate(root)
     async with _opened(root) as store:
         _append_bytes(_file(root, TOPIC_A), _line(TOPIC_A, 3, "a3"))
+        turn = make_interaction("a4")
 
-        assert (
-            _reason(lambda: store.append(HERE, TOPIC_A, make_interaction("a4"))) == "file_changed"
-        )
-        record, _ = store.append(HERE, TOPIC_A, make_interaction("a4"))
+        assert _reason(lambda: store.append_interaction(HERE, turn, TOPIC_A)) == "file_changed"
+        record, _ = store.append_interaction(HERE, turn, TOPIC_A)
     assert record.position == 4
 
 
@@ -409,8 +372,9 @@ async def test_unacceptable_line_is_kept_and_disables_its_topic(root, line, reas
     for position in (2, 3):
         async with _opened(root) as store:
             _assert_disabled(store, TOPIC_A, reason)
-            assert _reason(lambda: store.lookup(HERE, "a1")) == reason
-            record, _ = store.append(HERE, TOPIC_B, make_interaction(f"b{position}"))
+            assert _reason(lambda: store.get_interaction(HERE, "a1")) == reason
+            turn = make_interaction(f"b{position}")
+            record, _ = store.append_interaction(HERE, turn, TOPIC_B)
             assert record.position == position
     assert path.read_bytes() == kept
 
@@ -425,15 +389,22 @@ async def test_unacceptable_line_is_kept_and_disables_its_topic(root, line, reas
     ids=["broken", "other-topic", "without-creation"],
 )
 async def test_file_without_a_valid_first_line_is_never_overwritten(root, content, reason):
-    """开馆前已有的文件与打开期间才出现的文件都一样，建立话题之前先核对。"""
     root.mkdir(parents=True)
     _file(root, TOPIC_A).write_bytes(content)
 
     async with _opened(root) as store:
         _assert_disabled(store, TOPIC_A, reason)
-        _file(root, TOPIC_C).write_bytes(b"{broken}\n")
-        assert _reason(lambda: store.create(make_topic(TOPIC_C))) == "invalid_record"
     assert _file(root, TOPIC_A).read_bytes() == content
+
+
+async def test_new_topic_never_takes_over_an_existing_file(root, monkeypatch):
+    """建立话题只新建文件：打开期间才出现的同名文件不被覆盖，这次建立报告写入失败。"""
+    async with _opened(root) as store:
+        _file(root, TOPIC_C).write_bytes(b"{broken}\n")
+        monkeypatch.setattr(topic_store, "uuid4", lambda: UUID(TOPIC_C))
+
+        with pytest.raises(StorageWriteError):
+            store.create_topic(HERE)
     assert _file(root, TOPIC_C).read_bytes() == b"{broken}\n"
 
 
@@ -453,14 +424,14 @@ async def test_lost_text_disables_the_topic_until_the_file_is_restored(root, rea
         assert len(logged) == 1 and TOPIC_A in logged[0] and reason in logged[0]
         _assert_disabled(store, TOPIC_A, reason)
         with pytest.raises(StorageReadError) as caught:
-            store.lookup(HERE, "a1")
+            store.get_interaction(HERE, "a1")
         assert caught.value.details == {"resource": "topic", "reason": reason}
-        store.append(HERE, TOPIC_B, make_interaction("b2"))
+        store.append_interaction(HERE, make_interaction("b2"), TOPIC_B)
 
     path.write_bytes(original)
     async with _opened(root) as store:
-        assert store.lookup(HERE, "a2") == records["a2"]
-        following, _ = store.append(HERE, TOPIC_A, make_interaction("a3"))
+        assert store.get_interaction(HERE, "a2") == records["a2"]
+        following, _ = store.append_interaction(HERE, make_interaction("a3"), TOPIC_A)
     assert following.position == 3
 
 
@@ -471,9 +442,10 @@ async def test_removing_the_index_accepts_only_the_remaining_files(root):
     (root / "index.db").unlink()
 
     async with _opened(root) as store:
-        assert store.get(HERE, TOPIC_A) is None
-        assert store.lookup(HERE, "a1") is None
-        assert store.lookup(HERE, "b1") == records["b1"]
+        with pytest.raises(ResourceNotFoundError):
+            store.get_topic(HERE, TOPIC_A)
+        assert store.get_interaction(HERE, "a1") is None
+        assert store.get_interaction(HERE, "b1") == records["b1"]
 
 
 async def test_turn_claimed_by_two_files_belongs_to_neither(root):
@@ -484,13 +456,16 @@ async def test_turn_claimed_by_two_files_belongs_to_neither(root):
 
     for _ in range(2):
         async with _opened(root) as store:
-            store.create(make_topic(TOPIC_C))
+            other = store.create_topic(HERE).topic_id
             _assert_disabled(store, TOPIC_A, "interaction_conflict")
             _assert_disabled(store, TOPIC_B, "interaction_conflict")
             # a2 与 b3 排在冲突的一轮之后，同样已经收下，不能回答为从未收下。
             for interaction_id in ("a1", "a2", "b3"):
                 turn = make_interaction(interaction_id)
-                assert _reason(lambda: store.append(HERE, TOPIC_C, turn)) == "interaction_conflict"
+                assert (
+                    _reason(lambda: store.append_interaction(HERE, turn, other))
+                    == "interaction_conflict"
+                )
 
 
 async def test_indexed_turn_keeps_its_topic_when_another_file_claims_it(root):
@@ -498,8 +473,8 @@ async def test_indexed_turn_keeps_its_topic_when_another_file_claims_it(root):
     _append_bytes(_file(root, TOPIC_B), _line(TOPIC_B, 2, "a1"))
 
     async with _opened(root) as store:
-        assert store.lookup(HERE, "a1") == records["a1"]
-        store.append(HERE, TOPIC_A, make_interaction("a3"))
+        assert store.get_interaction(HERE, "a1") == records["a1"]
+        store.append_interaction(HERE, make_interaction("a3"), TOPIC_A)
         _assert_disabled(store, TOPIC_B, "interaction_conflict")
 
 
@@ -531,7 +506,7 @@ async def test_unusable_index_is_rebuilt_from_the_files(root, damage):
     damage(root / "index.db")
 
     async with _opened(root) as store:
-        assert {key: store.lookup(HERE, key) for key in records} == records
+        assert {key: store.get_interaction(HERE, key) for key in records} == records
 
 
 async def test_interrupted_rebuild_leaves_no_partial_index(root, monkeypatch):
@@ -547,7 +522,7 @@ async def test_interrupted_rebuild_leaves_no_partial_index(root, monkeypatch):
     assert not (root / "index.db").exists()
 
     async with _opened(root) as store:
-        assert {key: store.lookup(HERE, key) for key in records} == records
+        assert {key: store.get_interaction(HERE, key) for key in records} == records
 
 
 async def test_index_in_use_is_not_rebuilt(root):
@@ -566,7 +541,7 @@ async def test_index_in_use_is_not_rebuilt(root):
 
     holder.close()
     async with _opened(root) as store:
-        assert store.lookup(HERE, "a1") == records["a1"]
+        assert store.get_interaction(HERE, "a1") == records["a1"]
 
 
 # ---- 独占与开闭 ----
@@ -578,10 +553,10 @@ async def test_directory_belongs_to_one_library_at_a_time(root):
         with pytest.raises(StorageOfflineError):
             async with _opened(root):
                 pass
-        topic = store.create(make_topic())
+        topic = store.create_topic(HERE)
 
     async with _opened(root) as store:
-        assert store.get(HERE, TOPIC_A) == topic
+        assert store.get_topic(HERE, topic.topic_id) == topic
 
 
 async def test_closed_library_answers_nothing(root):
@@ -590,10 +565,10 @@ async def test_closed_library_answers_nothing(root):
     store = library.add_topics()
 
     with pytest.raises(StorageOfflineError):
-        store.lookup(HERE, "i1")
+        store.get_interaction(HERE, "i1")
     await library.open()
-    store.create(make_topic())
+    topic = store.create_topic(HERE)
     await library.close()
     await library.close()
     with pytest.raises(StorageOfflineError):
-        store.get(HERE, TOPIC_A)
+        store.get_topic(HERE, topic.topic_id)
