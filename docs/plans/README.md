@@ -16,7 +16,7 @@ last_reviewed: 2026-12-27
 
 ## 已成型（`planned`）
 
-当前没有。
+- [短期记忆库与中期记忆库的存储恢复](./short-and-mid-term-memory-storage.md) | 按配置独立或组合装配，读写进展与正式记忆，单独撤下或重建中期索引
 
 ## 未成型（`draft`）
 

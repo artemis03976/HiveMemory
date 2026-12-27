@@ -42,16 +42,16 @@ last_reviewed: 2026-12-27
 
 **已有基础。** 独立实例与宿主共用 `PatchouliSystem`，空装配可以启停。[Profile 管理与解析](./patchouli/README.md#当前实现)和[整轮接收](./patchouli/README.md#接收一轮交互)可独立启用，默认关闭。Profile 预设如何分发、发布时是否默认启用仍待决定。[话题原文](./patchouli/memory-library.md#16-话题库每个话题一份完整的原文)足以重建索引，重启重交可核对首次结果。话题标识独立生成，话题库能在原文到达前登记一轮的归属，整轮交付不必先登记。chat 和 Import Bus 尚未接入，记忆检索与写入未恢复。日常实例仍从主线打包。
 
-**眼下看同一份原文怎样供历史回查和记忆加工取用。** 提前登记、整轮交付与重交已经复用[话题库](./patchouli/memory-library.md#16-话题库每个话题一份完整的原文)的同一组读写：话题库合并为一个具体的实现，每次调用只定位一次。若组合时必须为每个使用方改写底层，就先复核封装。
+**下一步恢复[短期记忆库与中期记忆库的存储](./plans/short-and-mid-term-memory-storage.md)。** 短期和中期像图纸与话题一样分别按配置装配。先用话题库已经交付的整轮写进展，再验证只开中期记录库就能读写正式记忆，最后接回可选的向量索引。用独立实例和完整宿主核对同一配置。若组合时必须为每个使用方改写底层，就先复核封装。
 
 话题池和宿主接入可以等。接入时再结合 Controller 与 Plugin 的真实调用确定公开路由。引入话题池时，用[换出后写回](./ideas/topic-system.md#73-用一轮交互检验组件边界)检验归属与近期访问能否分开。
 
-原型的[最小架构](./ideas/patchouli-minimal-architecture.md)与[话题系统](./ideas/topic-system.md)设计已经迁入。旧时间线曾在主线实施（PR #286），重建分支已撤销该实现。原有时间线、拆分旧短期库和持续保存三份计划已[退出实施目录](./archive/plans/README.md#v082-之后版本未定)。各层记忆的设计仍待复核。
+原型的[最小架构](./ideas/patchouli-minimal-architecture.md)、[话题系统](./ideas/topic-system.md)和[分层存储设计](./ideas/memory-three-tier-architecture.md#34-短期库与中期库分别保存什么)已经迁入。旧时间线曾在主线实施（PR #286），重建分支已撤销该实现。原有时间线、拆分旧短期库和持续保存三份计划已[退出实施目录](./archive/plans/README.md#v082-之后版本未定)。
 
 **另有两项需要做的工作。**
 
 - 正常运行、Lab 实验与自动化测试共用同一套生产实现。[Lab 工具的重建](./plans/lab-tools-on-production-implementation.md)（草稿）等被观察的能力重新建立后再推进。届时还要复核[试验实例](../src/hivememory_lab/instance.py)对 Qdrant 和旧配置段的依赖。空装配、Agent Profile 与接收交互可直接通过生产入口验证。
-- 记忆系统分层，各层可以按配置开关。原型线上已有一份草稿，尚未迁入这条分支。
+- 分层开关已纳入本次存储计划。原型草稿中暂停记忆加工、接续已接纳的任务与调用方感知可用能力的问题，等相关业务恢复时再处理。
 
 #### 重建之前登记的工作
 
