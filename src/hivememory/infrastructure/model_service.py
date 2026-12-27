@@ -8,6 +8,9 @@
 加载、推理与卸载都在服务自己的推理线程中逐个执行：推理进行中不会卸载，加载与卸载互不
 重叠，都由同一个线程保证，不另加锁。预取在后台开始加载、不等待结果，让加载不落在请求
 的关键路径上。
+
+同一个服务可以同时被几个使用者共用，各自用 ``acquire`` 登记、用 ``release`` 归还。最后一个
+使用者归还时才关闭推理线程，一个使用者退出不会取消其他使用者排队中的调用。
 """
 
 import asyncio
@@ -99,6 +102,7 @@ class SingletonModelService[M](ABC):
         self._in_flight = 0
         self._last_used = self._clock()
         self._prefetch_task: asyncio.Task[None] | None = None
+        self._users = 0
 
         self._initialized = True
 
@@ -164,6 +168,16 @@ class SingletonModelService[M](ABC):
             return False
         await self._inference.run(self._unload)
         return True
+
+    def acquire(self) -> None:
+        """登记一个使用者，必须在事件循环线程中调用，与 ``release`` 成对。"""
+        self._users += 1
+
+    async def release(self) -> None:
+        """归还一个使用者的登记；最后一个使用者归还时关闭推理线程。"""
+        self._users -= 1
+        if self._users == 0:
+            await self.close()
 
     async def close(self) -> None:
         """取消在途的预取，等待在途调用结束并释放推理线程。

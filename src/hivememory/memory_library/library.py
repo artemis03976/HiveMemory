@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
-from contextlib import ExitStack
+from contextlib import AsyncExitStack
 
-from hivememory.config.patchouli import MemoryLibraryConfig
+from hivememory.config.patchouli import MemoryLibraryConfig, QdrantConfig
+from hivememory.config.shared import EmbeddingConfig
 from hivememory.memory_library.agent_profiles.file_storage import FileAgentProfileStorage
 from hivememory.memory_library.agent_profiles.store import AgentProfileStore
 from hivememory.memory_library.mid_term.store import MidTermMemoryStore
@@ -62,11 +63,24 @@ class MemoryLibrary:
         self._short_term = ShortTermMemoryStore(self._config.short_term.db_path)
         return self._short_term
 
-    def add_mid_term(self) -> MidTermMemoryStore:
-        """添加中期记录库，数据库在配置给出的位置；这里不访问它，开馆之后才能读写。"""
+    def add_mid_term(
+        self, *, qdrant: QdrantConfig | None = None, embedding: EmbeddingConfig | None = None
+    ) -> MidTermMemoryStore:
+        """添加中期记录库，数据库在配置给出的位置；这里不访问它，开馆之后才能读写。
+
+        同时给出 Qdrant 与嵌入配置时装配检索索引；只给一项是装配错误。
+        """
         if self._mid_term is not None or self._opened:
             raise RuntimeError("中期记录库只能在开馆之前添加一次")
-        self._mid_term = MidTermMemoryStore(self._config.mid_term.db_path)
+        if (qdrant is None) != (embedding is None):
+            raise ValueError("中期检索索引需要同时给出 Qdrant 与嵌入配置")
+        index = None
+        if qdrant is not None and embedding is not None:
+            # 只在选中时导入索引实现，不装配索引的书库不加载向量检索的依赖。
+            from hivememory.memory_library.mid_term.index import QdrantIndex
+
+            index = QdrantIndex(qdrant, embedding)
+        self._mid_term = MidTermMemoryStore(self._config.mid_term.db_path, index=index)
         return self._mid_term
 
     async def open(self) -> None:
@@ -86,10 +100,13 @@ class MemoryLibrary:
         """
         try:
             # 按开馆顺序登记，退出时逆序调用；前一个出错，其余的仍会调用。
-            with ExitStack() as closing:
-                for store in (self._topics, self._short_term, self._mid_term):
-                    if store is not None:
-                        closing.callback(store.close)
+            async with AsyncExitStack() as closing:
+                if self._topics is not None:
+                    closing.callback(self._topics.close)
+                if self._short_term is not None:
+                    closing.callback(self._short_term.close)
+                if self._mid_term is not None:
+                    closing.push_async_callback(self._mid_term.close)
         finally:
             self._opened = False
 

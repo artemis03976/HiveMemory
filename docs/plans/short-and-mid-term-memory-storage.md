@@ -781,7 +781,7 @@ finally:
 - 用一次性 SQL 跟踪核对第 6 节：追加在事务内查一次末条、插入一行；单条与正数区间各一次查询；两个负端点共用一次末条查询；批量覆盖一次查询；空输入不访问数据库。跟踪脚本未提交。
 - 未运行 `real_infra`、`live_llm` 与 `e2e`。
 
-### 阶段二（已实现并验证，等待 owner 验收）
+### 阶段二（已验收）
 
 交付具体的 `MidTermMemoryStore`：按标识或正式别名读取、`list_memories` 与 `count`，`create`、`revise`、`patch_payload`、`delete` 与 `commit_merge`。记录保存在一个 SQLite 文件里，每行是完整的 `MemoryAtom` 与由它写出的筛选列，手动删除另记在 `deleted_memories`。新增 `patchouli.mid_term.enabled`（默认关闭）与 `patchouli.memory_library.mid_term.db_path`，随附配置同步，位置配置按路径拒绝把记录库放进话题目录或与进展库共用一个文件。书库新增 `add_mid_term`，开馆时最后打开记录库，闭馆逆序关闭，`empty` 计入记录库。Runtime 按开关添加记录库，不挂载路由。`MemoryAtom.id` 的说明改为在整个实例内唯一。没有索引，也没有提交后同步的调用。
 
@@ -803,3 +803,25 @@ finally:
 - 在源码中逐个植入 23 处缺陷，均被测试发现：别名在各 Workspace 之间也唯一、游标包含上一页末条、先截页再判断可读、修订不核对版本、用旧底稿整条写回、同内容仍推进版本、修订不推进衰减基准、手动删除不留记录、合并不核对被吸收项的版本、定位与删除不限 Workspace、创建不核对 Workspace、读取与计数不按策略、排除类型失效、接受保留前缀、局部更新后筛选列过期、格式检查不看 `application_id`、闭馆漏掉记录库、开馆不打开记录库、Runtime 不添加记录库、两个库共用文件、记录库放进话题目录。共用的 SQLite 模块另植入 7 处，只用它自己的测试也都能发现：格式检查不看 `application_id` 或版本、沿用已有别人的表、失败时提交而不回滚、读写与位置不可用时不转换为存储错误。
 - 用一次性 SQL 跟踪核对第 6 节：标识、别名、列表与计数各一次查询；新增一次插入；修订与局部更新在事务内取一行、写回一行，同内容的修订不写；手动删除是一次条件删除加一条删除记录，未命中只有条件删除；合并是条件删除、取一次保留项与一次写回，同一事务。跟踪脚本未提交。
 - 未运行 `real_infra`、`live_llm` 与 `e2e`。
+
+### 阶段三（已实现并验证，等待 owner 验收）
+
+交付中期检索索引：`patchouli.mid_term.index_enabled`（默认关闭，随附配置同步）；`PatchouliSystem` 与 `PatchouliRuntime` 接受可选的 `embedding`，宿主从 `shared.embedding.default` 补上；`MemoryLibrary.add_mid_term(qdrant=..., embedding=...)` 只给一项时报装配错误，只在选中时导入索引实现。`QdrantIndex` 在 `memory_library/mid_term/index.py`，负责点的投影与签名、对齐、删除、召回与集合的认领核对。`MidTermMemoryStore` 在每次写入提交之后同步受影响的点，提供 `search` 与 `reconcile`，开馆时盘点一次。Qdrant 客户端的构建与故障归类在 `infrastructure/qdrant.py`，BGE-M3 稠密编码在 `infrastructure/embedding.py`，模型服务新增 `acquire` 与 `release`。
+
+实施时确定的细节与偏差：
+
+- 按阶段二的验收意见，通用的技术部分放在基础设施层：Qdrant 客户端与调用边界的故障归类、BGE-M3 服务。嵌入服务只编码稠密向量；原型中把稀疏原文原样传回的分支删去，索引直接把 BM25 文档交给 Qdrant。客户端连接独立服务时把 `Document(model="qdrant/bm25")` 原样发给服务端计算（Qdrant 1.15.3 起）。
+- 索引的已知故障不另设错误类：Qdrant 的连接、传输与响应失败，以及模型加载与编码失败，都报告为 `StorageOfflineError`，`details.resource` 分别为 `qdrant`、`embedding`；搜索在未装配或未盘点时为 `mid_term_index`。记录库只在索引操作外围捕获它，SQLite 的失败是读写错误，照常传播。
+- 认领时先确认集合不存在，再记下认领，然后由核对步骤新建集合。建集合失败时下次按同一认领新建，不会留下认领不了的集合；新建与集合丢失后重建走同一条路径。认领记在记录库的 `index_bindings` 表中，格式版本仍为 1（记录库尚未发布过）。
+- 同步遇到中断或意外失败时同样标记索引未就绪再传出原因，计划示例只写了取消；理由相同，点的状态不明，等盘点补齐。
+- 搜索拒绝标签与时间范围条件，页大小须为正。回取时按记录核对类型、排除类型与置信度，再按本次读者判断；来源不随修订与局部更新改变，不再核对。混合召回的稠密与稀疏预取各取 `limit` 条，按 RRF 融合；原型的分数阈值没有调用方，没有恢复。
+- 新增时同步库自己的一份深拷贝。向量签名包含稠密模型标识、BM25 模型名与两份编译文本，投影签名覆盖投影本身。
+- 书库闭馆改用 `AsyncExitStack`，记录库的 `close` 随索引改为异步。
+- 离线测试用 Qdrant 客户端的内存模式代替独立服务，用确定性编码代替 BGE-M3 与 BM25。内存模式要在本地下载 BM25 模型，所以索引把 BM25 文档的构造放在模块函数 `_sparse` 中，测试替换它与 `BGEM3EmbeddingService.encode`；其余的签名、投影、认领、过滤与融合都是真实代码。
+
+验证：
+
+- 离线快速集 `pytest tests/unit tests/integration -m "not live_llm and not e2e and not slow and not real_infra" -n auto --cov=hivememory` 通过 2671 项，跳过 1 项，覆盖率 95%；`memory_library/mid_term/index.py` 98%，`store.py` 99%。未覆盖的是真实模型的加载与编码、真实客户端的构建、BM25 文档的构造与两处使用顺序守卫。ruff、black 与 mypy（`src` 与 `scripts/typecheck_bus_routes.py`）通过。
+- 在源码中逐个植入 28 处缺陷，27 处被测试发现，剩下一处是等价变体：预过滤只去掉 `workspace_id` 条件时，`workspace_key` 与它相同，仍然按 Workspace 隔离；三个归属条件都去掉时被发现。其余包括：总是重新编码、不改投影、签名不含模型、接受别的库的点、接管未认领的集合、预过滤不按策略或排除类型、混合召回只用稠密预取、模型故障外泄、搜索不复核读者或记录条件、同步不看就绪、同步失败或中断后仍就绪、盘点不删孤点或全部重写、局部更新与修订不同步、删除与合并留下点、不保存认领、开馆不盘点、开馆时索引故障外泄、一个使用者归还就关闭模型服务、接受不完整的索引配置、Runtime 不装配索引、宿主不传嵌入配置。
+- 用一次性跟踪核对第 6 节：新增一次插入、一次写点；修订改标题时取一次签名并重新编码写点，只改正文时只取签名；改策略取签名后只改投影；只改访问次数不访问索引；搜索一次召回、一次批量回取；删除一次删点；合并删点并取一次保留项的签名；新集合不扫描；无变化重开只扫描一次签名，不写不编码。跟踪脚本未提交。
+- 新增 `tests/integration/memory_library/mid_term/test_index.py`（`real_infra`）：在临时集合上验证服务端 BM25 召回、集合删除后按记录重建；真实 BGE-M3 编码另需 `HIVEMEMORY_TEST_MODEL_CACHE`。开发实例的 Qdrant（6343）与日常实例（6333）都没有运行，未执行。未运行 `live_llm` 与 `e2e`。

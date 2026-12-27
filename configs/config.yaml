@@ -122,6 +122,9 @@ patchouli:
   # 已有记忆留在原处；改动后重启生效。
   mid_term:
     enabled: false
+    # 为记录库装配 Qdrant 检索索引（patchouli.storage 给出地址，嵌入模型见 shared.embedding）。
+    # 撤下索引不影响记录；重新启用时按全部记录盘点。
+    index_enabled: false
 
   # 书库中每个库的位置；只填位置不会启用对应的业务。
   memory_library:

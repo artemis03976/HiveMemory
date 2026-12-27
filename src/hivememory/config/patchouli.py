@@ -55,6 +55,9 @@ class MidTermConfig(BaseModel):
 
     # 是否装配中期记录库，重启后生效。关闭时不访问它的数据库，已有记忆留在原处。
     enabled: bool = Field(default=False)
+    # 是否为记录库装配 Qdrant 检索索引，只在 enabled 时生效。撤下时不连接 Qdrant、不加载嵌入模型，
+    # 记录照常读写；重新启用时按全部记录盘点，期间写入的记忆也能搜到。
+    index_enabled: bool = Field(default=False)
 
     model_config = ConfigDict(extra="forbid")
 

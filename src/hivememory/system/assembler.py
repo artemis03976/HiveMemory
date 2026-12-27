@@ -417,6 +417,7 @@ class SystemAssembler:
         patchouli = PatchouliSystem(
             config=self._config.patchouli,
             global_bus=runtime.global_bus,
+            embedding=self._config.shared.embedding.default,
         )
 
         alice = AliceSystem(
