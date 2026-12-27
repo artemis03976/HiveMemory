@@ -26,12 +26,14 @@ related_docs:
   - docs/system/configuration.md
   - docs/system/import-bus.md
   - docs/governance/security/identity-and-execution-safety.md
-last_reviewed: 2026-11-12
+last_reviewed: 2026-12-26
 ---
 
 # 认证与访问登记
 
-本文说明 actor 如何进入 Workspace：两类访问登记、统一认证网关编排的两阶段认证，以及认证得到的工作 actor。四个访问阶段的总览与第 3 阶段的操作授权见[身份与授权](./identity-and-authorization.md#2-访问边界两阶段认证与两阶段授权)。
+认证回答两个问题。调用来源能否代表声明的用户和 Agent？这个使用者能否进入目标 Workspace？认证通过后，入口取得工作 actor。图纸只说明 Agent 如何运行，见 [ADR-0007](../architecture/decisions/0007-agent-and-actor-identity.md)。
+
+准入后，Workspace 对每次操作授权，负责资源的业务系统在交付时核对归属与可见性。例如，Agent 获准进入某个 Workspace，不代表它就能读取其中每条记忆。取舍见 [ADR-0008](../architecture/decisions/0008-resource-access-and-authorization.md)，流程见[身份与授权](./identity-and-authorization.md#2-访问边界两阶段认证与两阶段授权)。下文中的整轮导入流程保留自[重建前](../patchouli/README.md#当前实现)。
 
 ## 1. 两阶段认证
 
@@ -177,4 +179,5 @@ last_reviewed: 2026-11-12
 
 - 认证：[`workspace/authentication.py`](../../src/hivememory/workspace/authentication.py)（认证网关与 `WorkspaceAuthenticator`）、[`system/access/`](../../src/hivememory/system/access/)（接入登记、Principal authentication、adapter 标识与系统自身的 principal）、[`core/access.py`](../../src/hivememory/core/access.py)（工作 actor、调用来源身份与端口）；
 - 登记：[`workspace/registry.py`](../../src/hivememory/workspace/registry.py)、[`config/access.py`](../../src/hivememory/config/access.py)；运行时管理：[`server/routers/access.py`](../../src/hivememory/server/routers/access.py)、[`workspace/capability/root/access.py`](../../src/hivememory/workspace/capability/root/access.py)；请求的工作 actor：[`server/deps.py`](../../src/hivememory/server/deps.py)；
-- 测试：[`tests/unit/workspace/test_access.py`](../../tests/unit/workspace/test_access.py)、[`tests/unit/workspace/test_registry.py`](../../tests/unit/workspace/test_registry.py)、[`tests/unit/system/access/test_gateway.py`](../../tests/unit/system/access/test_gateway.py)（认证结果、拒绝原因与子工作 actor 的准入）、[`test_process_threads.py`](../../tests/integration/workspace/test_process_threads.py)（子线程沿用主工作 actor 的来源与驻留 Workspace、被调用方准入）、[`test_registration_configuration.py`](../../tests/integration/workspace/test_registration_configuration.py)（旧 operation 与 `system` 白名单的装载失败）、[`test_published_registration_chain.py`](../../tests/integration/workspace/test_published_registration_chain.py)（随仓库发布的登记文件驱动的 HTTP 链路）、[`tests/unit/system/access/test_registry.py`](../../tests/unit/system/access/test_registry.py)（adapter 类别与凭据的装载校验、凭据来源与优先级、外部来源的运行时编辑与写回）、[`test_import_bus.py`](../../tests/unit/server/routers/test_import_bus.py)（导入以请求声明的 principal、凭据与具体 Agent 认证，缺少声明、凭据不对、未准入与网关关闭的拒绝）、[`test_import_bus_submission.py`](../../tests/integration/system/test_import_bus_submission.py)（系统自身的 principal 未登记时导入被拒）、[`test_mcp_memory_access.py`](../../tests/integration/system/test_mcp_memory_access.py)（MCP 入口经真实网关的凭据核对、借用 server principal 的拒绝，以及运行时登记的来源与凭据轮换）、[`test_import_turns.py`](../../tests/e2e/system/test_import_turns.py)（白名单为空的 Agent 经 HTTP 导入一轮交互）、[`tests/unit/workspace/capability/root/test_access.py`](../../tests/unit/workspace/capability/root/test_access.py)（访问记录的 root 授权、`system` 记录不可编辑与编辑即时生效）、[`tests/unit/server/routers/test_access.py`](../../tests/unit/server/routers/test_access.py)（凭据明文只在登记与轮换时返回、两类记录的路径）。
+- 访问登记和准入见[`tests/unit/workspace/test_access.py`](../../tests/unit/workspace/test_access.py)、[`tests/unit/workspace/test_registry.py`](../../tests/unit/workspace/test_registry.py)、[`tests/unit/system/access/test_gateway.py`](../../tests/unit/system/access/test_gateway.py)（认证结果、拒绝原因与子工作 actor 的准入）、[`test_process_threads.py`](../../tests/integration/workspace/test_process_threads.py)（子线程沿用主工作 actor 的来源与驻留 Workspace、被调用方准入）、[`test_registration_configuration.py`](../../tests/integration/workspace/test_registration_configuration.py)（旧 operation 与 `system` 白名单的装载失败）、[`test_published_registration_chain.py`](../../tests/integration/workspace/test_published_registration_chain.py)（随仓库发布的登记文件驱动的 HTTP 链路）、[`tests/unit/system/access/test_registry.py`](../../tests/unit/system/access/test_registry.py)（adapter 类别与凭据的装载校验、凭据来源与优先级、外部来源的运行时编辑与写回）。
+- [外部轮次的参与者与系统身份](../../tests/unit/server/routers/test_import_bus.py)、[MCP 的独立请求与认证](../../tests/integration/system/test_mcp_memory_access.py)。

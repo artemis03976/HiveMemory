@@ -13,7 +13,7 @@ related_contracts:
   - docs/contracts/routes-and-events.md
   - docs/contracts/mtp.md
   - docs/contracts/mcp.md
-last_reviewed: 2026-12-13
+last_reviewed: 2026-12-26
 ---
 
 # HiveMemory 项目总览
@@ -219,11 +219,13 @@ Gateway 把原始入口消息投影为命令终态或稳定 `GatewayDecision`。
 
 ### 7.2 Patchouli
 
-Patchouli 拥有长期记忆、话题、Agent Profile、检索、感知、生成、生命周期和记忆任务。它为主动 chat 与 Import Bus 提供同一条交互提交队列（提交并等待应用）与话题的确认、建立，MTP 所需的长期记忆能力也由它通过公开路由提供。
+话题、记忆和来源资料属于各自的 [Workspace](./workspace/README.md)，管理这些资源的系统属于 Patchouli。Patchouli 负责接收交互、组织话题、生成和检索记忆、维护版本与来源。全局 Agent 图纸也由 Patchouli 管理，按 Agent 标识解析。
 
-代码入口：`src/hivememory/patchouli/system.py`、`runtime/`、`application/`、`services/`、`control/`、`memory_library/`，以及由它拥有的 `src/hivememory/engines/{perception,generation,retrieval,lifecycle,artifacts,memory_compiler}/`。
+[当前重建分支](./patchouli/README.md#当前实现)已接入图纸管理与解析、按指定话题接收交互。主动对话与外部导入尚未接通交互交付，正式记忆的检索和写入也尚未恢复。
 
-当前设计入口：[Patchouli 总览](./patchouli/README.md)、[MemoryLibrary](./patchouli/memory-library.md)、[Artifacts](./patchouli/artifacts.md)、[感知](./patchouli/perception.md)、[短期记忆](./architecture/short-term-memory.md)、[生成](./patchouli/generation.md)、[检索](./patchouli/retrieval.md)、[生命周期](./patchouli/lifecycle.md)与 [MemoryCompiler](./patchouli/memory-compiler.md)。
+当前代码见 [Patchouli 宿主](../src/hivememory/patchouli/system.py)、[业务装配](../src/hivememory/patchouli/runtime.py)与[书库](../src/hivememory/memory_library/library.py)。
+
+各领域的设计资料见 [MemoryLibrary](./patchouli/memory-library.md)、[Artifacts](./patchouli/artifacts.md)、[感知](./patchouli/perception.md)、[短期记忆](./architecture/short-term-memory.md)、[生成](./patchouli/generation.md)、[检索](./patchouli/retrieval.md)、[生命周期](./patchouli/lifecycle.md)与 [MemoryCompiler](./patchouli/memory-compiler.md)。
 
 ### 7.3 Alice
 

@@ -21,12 +21,14 @@ related_contracts:
 related_docs:
   - docs/workspace/README.md
   - docs/system/import-bus.md
-last_reviewed: 2026-12-25
+last_reviewed: 2026-12-26
 ---
 
 # System 组合根与生命周期
 
 `HiveMemorySystem` 是进程内顶层宿主与入口使用的门面。它把 Gateway、Patchouli、Alice、workspace 设施、应用服务和共享运行时放到同一条可推理的生命周期里，但不替任何子系统执行领域工作。
+
+[Patchouli 正在重建](../patchouli/README.md#当前实现)。下文装配图和启停顺序中涉及整轮导入、预检索、话题确定、交互提交和记忆结算订阅的部分保留自拆除前的基线。当前装配见 [`SystemAssembler`](../../src/hivememory/system/assembler.py)。
 
 这个边界是项目从旧对象图中抽离出来的关键结果。若 HTTP router 或某个子系统自己装配依赖，就会出现多套总线、不同的取消状态和不一致的启停顺序；若 System 进一步拥有记忆算法、Gateway workflow 或 Agent loop，又会重新成为一个无法替换的全能总管。因此 System 只拥有组合关系、进程级状态与系统级能力，并位于依赖图顶点：它可以导入任何下层包完成装配，而除入口外没有包导入它。组件需要的配置由 System 从根配置（`config.app`）中取出对应配置段注入，组件不持有根配置。
 
@@ -86,9 +88,11 @@ HiveMemorySystem.build(config)
 - `RuntimeEventBus`：启用时保存有界观测事件和订阅队列；
 - `NullRuntimeEventSink`：观测关闭时的无副作用替代实现；
 - `InMemoryWorkspaceAssetStore`：workspace 的进程内 WorkspaceAsset working set，保存当前资产、representation、opaque ref 和 lease；不按 Workspace 复制实例，由组合根创建并在关闭时最后清理；
-- `WorkspaceReadView`：共享写入意图登记与读取视图（完整原子缓存、失效代次，以及记忆与 Profile 两个读取器；Profile 不缓存），L2 冷读经 `GlobalSystemBus` 调用 Patchouli backing 路由；Alice 全部资源读取（含 SEARCH、CALL Profile）经 actor API 使用该视图，CPU 分配的 Profile 解析与列出在 root 授权后直接使用该视图的 `ProfileResolver`。canonical 变更与三种写入意图结算事件在装配的最后才订阅，早于任何子系统启动（第 1.5 节）。
+- `WorkspaceReadView` 提供 Workspace 的写入意图登记、原子读取缓存和读取器。图纸读取器通过全局总线请求 Patchouli 解析图纸，每次读取都重新请求。
 
-写入意图登记、完整引用解析与原子读取缓存由 workspace 唯一持有；Alice 不持有自己的资源缓存或 resolver。CPUAllocator 只依赖 Profile 读取协议，runner、操作入口与 actor API 只经 `ProcessThreads` 派生、解析与结束线程，不导入认证一侧；任务进程只导入能力层中的 root API，能力层不导入任务进程；CPU 驱动把不透明的线程句柄绑定为操作提交函数。WorkspaceAsset 命令端口由上传应用服务直接持有，附件上传不经过全局总线。
+组合根把同一个图纸读取器注入 `CPUAllocator` 和 `ActorAgentService`。前者在系统阶段授权后为主线程准备图纸，后者检查调用方的 `agent.call` 权限后读取被调用方的图纸。两条路径共用读取器，授权仍分别执行。Alice 经操作入口发起请求，不直接调用读取器。分工见 [ADR-0009](../architecture/decisions/0009-workspace-capabilities-and-resource-operations.md)。
+
+任务进程经 `ProcessThreads` 管理执行线程，操作入口通过线程端口解析句柄。CPU 驱动把句柄绑定为操作提交函数。上传应用服务直接持有 `WorkspaceAssetStore` 命令端口，附件上传不经过全局总线。
 
 观测设施和业务总线在装配阶段就分开，是为了让 RuntimeEvent 的失败不会阻塞一次正常业务调用。
 
@@ -122,7 +126,7 @@ System 只创建一个 `LiteLLMService`，它是 `infrastructure.llm.base.BaseLL
 
 ### 1.4 Subsystem bundle
 
-三个子系统以平级宿主装配：
+Gateway、Patchouli 和 Alice 由 System 平级装配。System 协调它们的启停，业务如何装配由各子系统决定。例如，话题系统属于 Patchouli，启用话题库也由 Patchouli 的业务配置决定。即使没有启用任何业务，书库也能独立开闭。见 [ADR-0004](../architecture/decisions/0004-memory-library-custody-criteria-and-independence-contract.md)。
 
 | 子系统 | System 负责的部分 | 子系统自己负责的部分 |
 |:---|:---|:---|
@@ -130,7 +134,7 @@ System 只创建一个 `LiteLLMService`，它是 `infrastructure.llm.base.BaseLL
 | Patchouli | 注入 `patchouli` 配置段与全局总线 | 按配置装配各项业务、书库的开闭与健康状态；目前有 Agent Profile 与接收交互两项业务，默认都关闭（[Patchouli](../patchouli/README.md#当前实现)） |
 | Alice | 注入 `alice` / `memory_compiler` 配置段、共享 LLM 服务、全局总线、模型解析端口（`ModelRegistry` 实现 `ModelResolver`）、操作入口（`WorkspaceOperationEntry` 实现 `OperationEntry`）和观测 sink | Agent run、frame、MTP 生成与执行、工具与 ACK alias 集合 |
 
-System 不通过这些宿主的具体 Runtime 互相串联；跨边界链路由服务（chat 编排、Import Bus、能力层）通过 `GlobalSystemBus` 发起。
+子系统之间通过 `GlobalSystemBus` 调用公开路由。任务进程从组合根取得 Alice 的 CPU 端口，执行者通过 Workspace 的操作入口发起请求。
 
 ### 1.5 写入意图在装配的最后接管
 
