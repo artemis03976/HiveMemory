@@ -1,6 +1,6 @@
-"""MidTermMemoryStore：正式记忆的身份与归属、按读者交付的读取、内容修订与局部更新、休眠与复活、删除与合并。
+"""MidTermMemoryStore：正式记忆的身份与归属、按读者交付的读取、内容修订与局部更新、删除与合并。
 
-使用临时目录中的真实 SQLite，不配置向量服务。手动删除记录与归档时间没有读取方法，直接查看数据库文件。
+使用临时目录中的真实 SQLite，不配置向量服务。手动删除记录没有读取方法，直接查看数据库文件。
 """
 
 from __future__ import annotations
@@ -129,13 +129,6 @@ def _deleted_rows(db_path: Path) -> list[tuple]:
         ).fetchall()
 
 
-def _state_of(db_path: Path, memory_id: UUID) -> tuple:
-    with sqlite3.connect(db_path) as conn:
-        return conn.execute(
-            "SELECT state, archived_at FROM memories WHERE memory_id = ?", (str(memory_id),)
-        ).fetchone()
-
-
 # ---- 身份与归属 ----
 
 
@@ -162,7 +155,6 @@ _FROM_ELSEWHERE: dict[str, Callable[[MidTermMemoryStore, MemoryAtom], Any]] = {
     "patch": lambda mid, atom: mid.patch_payload(
         ELSEWHERE, atom.id, {"meta.lifecycle.access_count": 9}
     ),
-    "archive": lambda mid, atom: mid.archive(ELSEWHERE, atom.id),
 }
 
 
@@ -363,7 +355,7 @@ async def test_revision_replaces_the_content_and_keeps_everything_else(mid, cloc
 
 @pytest.mark.asyncio
 async def test_policy_changes_and_revisions_interleave_without_undoing_each_other(mid, clock):
-    """从第 1 版改写时，期间只改过的策略保留；内容已经改过的旧底稿被拒绝；休眠的记忆修订后仍然休眠。"""
+    """从第 1 版改写时，期间只改过的策略保留；内容已经改过的旧底稿被拒绝。"""
     read = await mid.create(HERE, _memory())
     await mid.patch_payload(HERE, read.id, {"meta.access_policy": PRIVATE_TO_READER})
 
@@ -373,13 +365,6 @@ async def test_policy_changes_and_revisions_interleave_without_undoing_each_othe
     with pytest.raises(MemoryUpdateBaseChangedError):
         await mid.revise(HERE, read, index=read.index, content="基于第一版的另一种改法")
     assert mid.get(HERE, read.id, actor=READER) == second
-
-    await mid.archive(HERE, read.id)
-    third = await mid.revise(HERE, second, index=read.index, content="休眠时的第三版")
-    assert mid.get(HERE, read.id, actor=READER) is None
-    revived = await mid.revive(HERE, read.id)
-    assert (revived.payload.content, revived.meta.version) == ("休眠时的第三版", third.meta.version)
-    assert revived.meta.access_policy == PRIVATE_TO_READER
 
 
 @pytest.mark.asyncio
@@ -415,66 +400,16 @@ async def test_patch_refuses_what_it_cannot_change(mid, changes):
     assert mid.get(HERE, created.id, actor=READER) == created
 
 
-# ---- 休眠与复活 ----
-
-
-@pytest.mark.asyncio
-async def test_archiving_releases_the_alias_and_reviving_into_a_taken_alias_fails(
-    mid, clock, db_path
-):
-    """休眠后按标识和别名都读不到，别名可以被另一条取得；复活撞名时仍然休眠，也不记下复活事件。"""
-    memory = await mid.create(HERE, _memory(alias="eval_cache"))
-    archived_at = clock.advance()
-    await mid.archive(HERE, memory.id)
-
-    assert mid.get(HERE, memory.id, actor=READER) is None
-    assert mid.get(HERE, "eval_cache", actor=READER) is None
-    assert _state_of(db_path, memory.id) == ("dormant", archived_at.isoformat())
-    with pytest.raises(ResourceNotFoundError):
-        await mid.patch_payload(HERE, memory.id, {"meta.lifecycle.access_count": 1})
-
-    taker = await mid.create(HERE, _memory("接手的", alias="eval_cache"))
-    with pytest.raises(MemoryAliasConflictError):
-        await mid.revive(HERE, memory.id)
-    assert _state_of(db_path, memory.id)[0] == "dormant"
-
-    await mid.archive(HERE, taker.id)
-    revived_at = clock.advance()
-    revived = await mid.revive(HERE, memory.id)
-
-    assert [(event.event_type, event.at) for event in revived.payload.artifacts.events] == [
-        (MemoryEventType.ARCHIVED, archived_at),
-        (MemoryEventType.REVIVED, revived_at),
-    ]
-    assert revived.meta.version == memory.meta.version
-    assert _state_of(db_path, memory.id) == ("active", None)
-    assert mid.get(HERE, "eval_cache", actor=READER) == revived
-
-
-@pytest.mark.asyncio
-async def test_state_changes_need_the_opposite_state(mid):
-    memory = await mid.create(HERE, _memory())
-
-    with pytest.raises(ResourceNotFoundError):
-        await mid.revive(HERE, memory.id)
-    await mid.archive(HERE, memory.id)
-    with pytest.raises(ResourceNotFoundError):
-        await mid.archive(HERE, memory.id)
-
-
 # ---- 删除与合并 ----
 
 
 @pytest.mark.asyncio
 async def test_manual_delete_leaves_a_record_and_a_miss_leaves_none(mid, clock, db_path):
     memory = await mid.create(HERE, _memory(alias="eval_cache"))
-    dormant = await mid.create(HERE, _memory("休眠的"))
-    await mid.archive(HERE, dormant.id)
     deleted_at = clock.advance()
 
     assert await mid.delete(HERE, memory.id) is True
     assert await mid.delete(HERE, memory.id) is False
-    assert await mid.delete(HERE, dormant.id) is False
 
     assert mid.get(HERE, memory.id, actor=READER) is None
     assert _deleted_rows(db_path) == [
@@ -508,10 +443,6 @@ async def _keep_is_deleted(mid, keep, drop):
     await mid.delete(HERE, keep.id)
 
 
-async def _keep_is_dormant(mid, keep, drop):
-    await mid.archive(HERE, keep.id)
-
-
 async def _keep_is_revised(mid, keep, drop):
     await mid.revise(HERE, keep, index=keep.index, content="合并之前改过")
 
@@ -526,7 +457,6 @@ async def _target_alias_is_taken(mid, keep, drop):
         (_drop_is_deleted, MemoryMergeAbortedError, "memory_missing"),
         (_drop_is_revised, MemoryMergeAbortedError, "version_changed"),
         (_keep_is_deleted, ResourceNotFoundError, None),
-        (_keep_is_dormant, ResourceNotFoundError, None),
         (_keep_is_revised, MemoryUpdateBaseChangedError, None),
         (_target_alias_is_taken, MemoryAliasConflictError, "alias_occupied"),
     ],
@@ -534,7 +464,6 @@ async def _target_alias_is_taken(mid, keep, drop):
         "absorbed-gone",
         "absorbed-changed",
         "kept-gone",
-        "kept-dormant",
         "kept-changed",
         "alias-held-by-a-third",
     ],

@@ -1,9 +1,8 @@
 """MidTermMemoryStore：正式记忆的当前记录。
 
-一个 SQLite 文件保存每条记忆的完整 ``MemoryAtom``、活跃或休眠状态与归档时间，以及手动删除的记录。
-查询用到的列（归属、别名、类型、置信度、读取策略、版本）在同一次写入中由同一个原子写出，不单独
-修改。记忆标识在全库唯一；正式别名只在所属 Workspace 的活跃记忆中唯一，休眠即释放。占用由数据库的
-唯一约束在写入时裁定，不先查后写。
+一个 SQLite 文件保存每条记忆的完整 ``MemoryAtom``，以及手动删除的记录。查询用到的列（归属、
+别名、类型、置信度、读取策略、版本）在同一次写入中由同一个原子写出，不单独修改。记忆标识在全库
+唯一，正式别名在所属 Workspace 内唯一，占用由数据库的唯一约束在写入时裁定，不先查后写。
 
 读取都限定在给出的 Workspace 内，读取策略在交付时按本次读者判断一次，不可见与不存在同样不交付。
 写入在一个事务内定位当前行、核对前提并写回，交付写下的值。每个操作都在一次调用内完成，中间不让出
@@ -36,8 +35,6 @@ from hivememory.core.models import (
     IndexLayer,
     MemoryAccessPolicy,
     MemoryAtom,
-    MemoryEventLog,
-    MemoryEventType,
     WorkspaceIdentity,
 )
 from hivememory.core.models.query import QueryFilters
@@ -59,8 +56,6 @@ _SCHEMA = (
         owner_user_id TEXT NOT NULL,
         workspace_key TEXT NOT NULL,
         workspace_id TEXT NOT NULL,
-        state TEXT NOT NULL CHECK (state IN ('active', 'dormant')),
-        archived_at TEXT,
         alias TEXT,
         memory_type TEXT NOT NULL,
         confidence_score REAL NOT NULL,
@@ -71,11 +66,8 @@ _SCHEMA = (
         payload_json TEXT NOT NULL
     ) WITHOUT ROWID
     """,
-    """
-    CREATE UNIQUE INDEX active_alias
-        ON memories (owner_user_id, workspace_id, alias)
-        WHERE state = 'active' AND alias IS NOT NULL
-    """,
+    # 没有正式别名的记忆写 NULL，不受这条约束限制。
+    "CREATE UNIQUE INDEX memory_alias ON memories (owner_user_id, workspace_id, alias)",
     """
     CREATE TABLE deleted_memories (
         owner_user_id TEXT NOT NULL,
@@ -127,7 +119,7 @@ _PATCHABLE_PATHS = frozenset(
 
 
 class MidTermMemoryStore:
-    """正式记忆的读取、创建、修订、局部更新、休眠与复活、删除与合并。"""
+    """正式记忆的读取、创建、修订、局部更新、删除与合并。"""
 
     def __init__(self, db_path: str | Path, *, clock: Callable[[], datetime] = utc_now) -> None:
         self._path = Path(db_path)
@@ -157,10 +149,10 @@ class MidTermMemoryStore:
     def get(
         self, workspace: WorkspaceIdentity, key: UUID | str, *, actor: ActorIdentity
     ) -> MemoryAtom | None:
-        """按标识或正式别名取得一条活跃记忆；没有、已休眠或这位读者不可见时返回 ``None``。"""
+        """按标识或正式别名取得一条记忆；没有或这位读者不可见时返回 ``None``。"""
         where, value = ("memory_id = ?", str(key)) if isinstance(key, UUID) else ("alias = ?", key)
         with reading(self._connection(), _RESOURCE) as conn:
-            rows = _active_rows(conn, workspace, f"{_POLICY_COLUMNS}, payload_json", where, [value])
+            rows = _rows(conn, workspace, f"{_POLICY_COLUMNS}, payload_json", where, [value])
             return next(_readable(rows, actor), None)
 
     def list_memories(
@@ -172,7 +164,7 @@ class MidTermMemoryStore:
         after: UUID | None,
         limit: int,
     ) -> tuple[list[MemoryAtom], UUID | None]:
-        """按标识的顺序取得一页这位读者可见的活跃记忆，以及下一页从哪个标识之后开始。
+        """按标识的顺序取得一页这位读者可见的记忆，以及下一页从哪个标识之后开始。
 
         下一页的位置是本页最后一条的标识，取完时为 ``None``。只支持按类型、排除类型与最低置信度
         过滤，其余条件以 ``ValueError`` 拒绝。两次调用之间有写入时不承诺同一份快照。
@@ -181,7 +173,7 @@ class MidTermMemoryStore:
             raise ValueError("page size must be positive")
         where, params = _listing(filters, after)
         with reading(self._connection(), _RESOURCE) as conn:
-            rows = _active_rows(conn, workspace, f"{_POLICY_COLUMNS}, payload_json", where, params)
+            rows = _rows(conn, workspace, f"{_POLICY_COLUMNS}, payload_json", where, params)
             # 只为判断是否还有下一页多看一条。
             found = list(islice(_readable(rows, actor), limit + 1))
         page = found[:limit]
@@ -190,10 +182,10 @@ class MidTermMemoryStore:
     def count(
         self, workspace: WorkspaceIdentity, filters: QueryFilters, *, actor: ActorIdentity
     ) -> int:
-        """与 ``list_memories`` 同样条件下这位读者可见的活跃记忆有几条；只读取读取策略。"""
+        """与 ``list_memories`` 同样条件下这位读者可见的记忆有几条；只读取读取策略。"""
         where, params = _listing(filters, None)
         with reading(self._connection(), _RESOURCE) as conn:
-            rows = _active_rows(conn, workspace, _POLICY_COLUMNS, where, params)
+            rows = _rows(conn, workspace, _POLICY_COLUMNS, where, params)
             return sum(access_policy_permits(_policy(*row), actor) for row in rows)
 
     # ---- 写入 ----
@@ -202,8 +194,7 @@ class MidTermMemoryStore:
         """保存一条新记忆，返回写下的值。
 
         原子必须属于 ``workspace``，内容版本为 1。标识已被使用时以 ``ValueError`` 拒绝，正式别名被
-        同一 Workspace 的其他活跃记忆占用或使用保留前缀时以 ``MemoryAliasConflictError`` 拒绝，都不
-        写入。
+        同一 Workspace 的其他记忆占用或使用保留前缀时以 ``MemoryAliasConflictError`` 拒绝，都不写入。
         """
         if atom.workspace_identity != workspace:
             raise WorkspaceMismatchError(details={"resource": "memory"})
@@ -213,8 +204,8 @@ class MidTermMemoryStore:
             _write(
                 conn,
                 f"INSERT INTO memories (memory_id, owner_user_id, workspace_key, workspace_id, "
-                f"state, {', '.join(_DERIVED_COLUMNS)}) "
-                f"VALUES (?, ?, ?, ?, 'active', {', '.join('?' for _ in _DERIVED_COLUMNS)})",
+                f"{', '.join(_DERIVED_COLUMNS)}) "
+                f"VALUES (?, ?, ?, ?, {', '.join('?' for _ in _DERIVED_COLUMNS)})",
                 (str(atom.id), *_owner(workspace), *_columns(atom)),
                 atom,
             )
@@ -227,7 +218,7 @@ class MidTermMemoryStore:
 
         ``base`` 只提供此前读到的标识与内容版本。当前记录的内容版本已经不同时以
         ``MemoryUpdateBaseChangedError`` 拒绝；只改过读取策略等其他字段时照常修订并保留它们。内容
-        相同就原样返回、不推进版本。休眠的记忆修订后仍然休眠。
+        相同就原样返回、不推进版本。
         """
         with writing(self._connection(), _RESOURCE) as conn:
             return _revise(conn, workspace, base, index, content, self._clock())
@@ -235,7 +226,7 @@ class MidTermMemoryStore:
     async def patch_payload(
         self, workspace: WorkspaceIdentity, memory_id: UUID, changes: Mapping[str, Any]
     ) -> MemoryAtom:
-        """替换一条活跃记忆的生命周期动态字段或读取策略，返回写下的值。
+        """替换一条记忆的生命周期动态字段或读取策略，返回写下的值。
 
         ``changes`` 是字段路径到完整替换值的映射。空的更新、不允许的路径或不合规的值以
         ``ValueError`` 拒绝；不推进内容版本，也不改正文、别名或身份。
@@ -246,29 +237,13 @@ class MidTermMemoryStore:
         if unknown:
             raise ValueError(f"fields that cannot be patched: {sorted(unknown)}")
         with writing(self._connection(), _RESOURCE) as conn:
-            current = _current(conn, workspace, memory_id, state="active")
+            current = _current(conn, workspace, memory_id)
             return _replace(conn, _patched(current, changes))
 
-    async def archive(self, workspace: WorkspaceIdentity, memory_id: UUID) -> None:
-        """活跃记忆转为休眠，释放它的正式别名，并记下归档事件。"""
-        with writing(self._connection(), _RESOURCE) as conn:
-            current = _current(conn, workspace, memory_id, state="active")
-            _set_state(conn, current, "dormant", self._clock())
-
-    async def revive(self, workspace: WorkspaceIdentity, memory_id: UUID) -> MemoryAtom:
-        """休眠记忆转回活跃，返回写下的值。
-
-        期间正式别名被另一条活跃记忆取得时以 ``MemoryAliasConflictError`` 拒绝，仍然休眠，也不记下
-        复活事件。
-        """
-        with writing(self._connection(), _RESOURCE) as conn:
-            current = _current(conn, workspace, memory_id, state="dormant")
-            return _set_state(conn, current, "active", self._clock())
-
     async def delete(self, workspace: WorkspaceIdentity, memory_id: UUID) -> bool:
-        """手动删除一条活跃记忆，同时留下删除记录；没有这条活跃记忆时返回 ``False``。"""
+        """手动删除一条记忆，同时留下删除记录；没有这条记忆时返回 ``False``。"""
         with writing(self._connection(), _RESOURCE) as conn:
-            removed = _delete_active(conn, workspace, memory_id)
+            removed = _delete(conn, workspace, memory_id)
             if removed is None:
                 return False
             conn.execute(
@@ -298,20 +273,19 @@ class MidTermMemoryStore:
     ) -> MemoryAtom:
         """把 ``drop`` 并入 ``keep``：删除被吸收的一条，按给出的内容修订保留的一条，同一事务提交。
 
-        被吸收的一条已不是活跃记录时以 ``MemoryMergeAbortedError``（``memory_missing``）拒绝，内容
-        版本已变时为 ``version_changed``。保留的一条按 ``revise`` 的条件核对并以同样的错误拒绝，且
-        必须仍然活跃。任一不满足时两条都不变。被吸收的一条不留删除记录，保留的一条可以接过它的
-        正式别名。
+        被吸收的一条已不存在时以 ``MemoryMergeAbortedError``（``memory_missing``）拒绝，内容版本已变
+        时为 ``version_changed``。保留的一条按 ``revise`` 的条件核对并以同样的错误拒绝。任一不满足时
+        两条都不变。被吸收的一条不留删除记录，保留的一条可以接过它的正式别名。
         """
         if keep.id == drop.id:
             raise ValueError("cannot merge a memory into itself")
         with writing(self._connection(), _RESOURCE) as conn:
-            removed = _delete_active(conn, workspace, drop.id)
+            removed = _delete(conn, workspace, drop.id)
             if removed is None or removed.meta.version != drop.meta.version:
                 # 在事务内抛出，删除随之回滚。
                 reason = "memory_missing" if removed is None else "version_changed"
                 raise MemoryMergeAbortedError(details={"reason": reason, "memory_id": str(drop.id)})
-            return _revise(conn, workspace, keep, index, content, self._clock(), state="active")
+            return _revise(conn, workspace, keep, index, content, self._clock())
 
     # ---- 内部 ----
 
@@ -321,18 +295,17 @@ class MidTermMemoryStore:
         return self._conn
 
 
-def _active_rows(
+def _rows(
     conn: sqlite3.Connection,
     workspace: WorkspaceIdentity,
     columns: str,
     where: str,
     params: list[object],
 ) -> sqlite3.Cursor:
-    """一条查询取得本 Workspace 内满足条件的活跃记录，按标识排序，逐行读出。"""
+    """一条查询取得本 Workspace 内满足条件的记录，按标识排序，逐行读出。"""
     condition = f" AND {where}" if where else ""
     return conn.execute(
-        f"SELECT {columns} FROM memories WHERE {_OWNER_WHERE} AND state = 'active'{condition} "
-        "ORDER BY memory_id",
+        f"SELECT {columns} FROM memories WHERE {_OWNER_WHERE}{condition} ORDER BY memory_id",
         (*_owner(workspace), *params),
     )
 
@@ -365,20 +338,12 @@ def _listing(filters: QueryFilters, after: UUID | None) -> tuple[str, list[objec
     return " AND ".join(clauses), params
 
 
-def _current(
-    conn: sqlite3.Connection,
-    workspace: WorkspaceIdentity,
-    memory_id: UUID,
-    *,
-    state: str | None = None,
-) -> MemoryAtom:
-    """在本次事务中定位本 Workspace 的这一条，可以限定前态；没有时以 ``ResourceNotFoundError`` 停止。"""
-    sql = f"SELECT payload_json FROM memories WHERE {_OWNER_WHERE} AND memory_id = ?"
-    params: list[object] = [*_owner(workspace), str(memory_id)]
-    if state is not None:
-        sql += " AND state = ?"
-        params.append(state)
-    row = conn.execute(sql, params).fetchone()
+def _current(conn: sqlite3.Connection, workspace: WorkspaceIdentity, memory_id: UUID) -> MemoryAtom:
+    """在本次事务中定位本 Workspace 的这一条；没有时以 ``ResourceNotFoundError`` 停止。"""
+    row = conn.execute(
+        f"SELECT payload_json FROM memories WHERE {_OWNER_WHERE} AND memory_id = ?",
+        (*_owner(workspace), str(memory_id)),
+    ).fetchone()
     if row is None:
         raise ResourceNotFoundError(details={"resource": "memory", "memory_id": str(memory_id)})
     return MemoryAtom.model_validate_json(row[0])
@@ -391,11 +356,9 @@ def _revise(
     index: IndexLayer,
     content: str,
     now: datetime,
-    *,
-    state: str | None = None,
 ) -> MemoryAtom:
     """取当前行核对内容版本，有变化时在它上面替换索引内容与正文；身份、策略、来源与事件原样保留。"""
-    current = _current(conn, workspace, base.id, state=state)
+    current = _current(conn, workspace, base.id)
     if current.meta.version != base.meta.version:
         raise MemoryUpdateBaseChangedError(
             details={"memory_id": str(base.id), "base_version": base.meta.version}
@@ -426,7 +389,7 @@ def _patched(current: MemoryAtom, changes: Mapping[str, Any]) -> MemoryAtom:
 
 
 def _replace(conn: sqlite3.Connection, atom: MemoryAtom) -> MemoryAtom:
-    """改写本次事务中已经定位的这一条；状态与归档时间不变。"""
+    """改写本次事务中已经定位的这一条。"""
     assignments = ", ".join(f"{column} = ?" for column in _DERIVED_COLUMNS)
     _write(
         conn,
@@ -437,35 +400,12 @@ def _replace(conn: sqlite3.Connection, atom: MemoryAtom) -> MemoryAtom:
     return atom
 
 
-def _set_state(
-    conn: sqlite3.Connection, current: MemoryAtom, state: str, now: datetime
-) -> MemoryAtom:
-    """切换活跃与休眠，同一次写入记下归档或复活事件；复活时清除归档时间。"""
-    changed = current.model_copy(deep=True)
-    event = MemoryEventType.ARCHIVED if state == "dormant" else MemoryEventType.REVIVED
-    changed.payload.artifacts.events.append(MemoryEventLog(event_type=event, at=now))
-    assignments = ", ".join(f"{column} = ?" for column in _DERIVED_COLUMNS)
-    _write(
-        conn,
-        f"UPDATE memories SET state = ?, archived_at = ?, {assignments} WHERE memory_id = ?",
-        (
-            state,
-            now.isoformat() if state == "dormant" else None,
-            *_columns(changed),
-            str(changed.id),
-        ),
-        changed,
-    )
-    return changed
-
-
-def _delete_active(
+def _delete(
     conn: sqlite3.Connection, workspace: WorkspaceIdentity, memory_id: UUID
 ) -> MemoryAtom | None:
-    """删除本 Workspace 的这一条活跃记录，返回删掉的原子；没有命中时为 ``None``。"""
+    """删除本 Workspace 的这一条，返回删掉的原子；没有命中时为 ``None``。"""
     row = conn.execute(
-        f"DELETE FROM memories WHERE {_OWNER_WHERE} AND memory_id = ? AND state = 'active' "
-        "RETURNING payload_json",
+        f"DELETE FROM memories WHERE {_OWNER_WHERE} AND memory_id = ? RETURNING payload_json",
         (*_owner(workspace), str(memory_id)),
     ).fetchone()
     return None if row is None else MemoryAtom.model_validate_json(row[0])
