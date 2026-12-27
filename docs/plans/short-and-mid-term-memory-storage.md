@@ -805,7 +805,7 @@ finally:
 
 实施时确定的细节与偏差：
 
-- 进展库与记录库共用 `memory_library/sqlite_database.py` 中的打开、格式检查与读写事务，进展库的这部分代码移到这里，行为不变。
+- 进展库与记录库共用 `infrastructure/sqlite_database.py` 中的打开、格式检查与读写事务，进展库的这部分代码移到这里，行为不变。格式检查、事务与错误转换的测试随之迁入 `tests/unit/infrastructure/test_sqlite_database.py`；记录库保留一条打开进展库文件被拒绝的测试，守护两个库的标记不同。
 - 两个库的格式版本都是 1，只看 `user_version` 时记录库会把进展库的文件当作自己的，到读写时才报错。为此每个库在文件头记下自己的 `application_id`，打开时与 `user_version` 一起核对。阶段一建出的进展库文件因此不再被接受，这样的文件只在测试中出现过。
 - 标识的唯一约束直接用 `memory_id` 作主键，与第 4.1 节的唯一索引等价。正式别名的唯一索引按计划建在 `(owner_user_id, workspace_id, alias)` 上，只约束活跃记录。
 - 读取是同步方法；`open` 与各项写入按计划的签名写成 `async`，阶段三在其中接上同步，调用方不变。`close` 与其他库一样是同步的。
@@ -816,7 +816,7 @@ finally:
 
 验证：
 
-- 离线快速集 `pytest tests/unit tests/integration -m "not live_llm and not e2e and not slow and not real_infra" -n auto --cov=hivememory` 通过 2628 项，跳过 1 项，覆盖率 95%；记录库 99%，书库 100%，共用的 SQLite 模块 93%（未覆盖的是操作系统与 SQLite 故障的转换）。ruff、black 与 mypy（`src` 与 `scripts/typecheck_bus_routes.py`）通过。
-- 在源码中逐个植入 24 处缺陷，均被测试发现：休眠不释放别名、游标包含上一页末条、先截页再判断可读、修订不核对版本、用旧底稿整条写回、同内容仍推进版本、修订不推进衰减基准、复活不清除归档时间、删除能删到休眠记录、手动删除不留记录、合并不核对被吸收项的版本、定位不限 Workspace、创建不核对 Workspace、读取与计数不按策略、排除类型失效、接受保留前缀、局部更新后筛选列过期、格式检查不看 `application_id`、闭馆漏掉记录库、开馆不打开记录库、Runtime 不添加记录库、两个库共用文件、记录库放进话题目录。
+- 离线快速集 `pytest tests/unit tests/integration -m "not live_llm and not e2e and not slow and not real_infra" -n auto --cov=hivememory` 通过 2634 项，跳过 1 项，覆盖率 95%；记录库 99%，书库与共用的 SQLite 模块 100%。ruff、black 与 mypy（`src` 与 `scripts/typecheck_bus_routes.py`）通过。
+- 在源码中逐个植入 24 处缺陷，均被测试发现：休眠不释放别名、游标包含上一页末条、先截页再判断可读、修订不核对版本、用旧底稿整条写回、同内容仍推进版本、修订不推进衰减基准、复活不清除归档时间、删除能删到休眠记录、手动删除不留记录、合并不核对被吸收项的版本、定位不限 Workspace、创建不核对 Workspace、读取与计数不按策略、排除类型失效、接受保留前缀、局部更新后筛选列过期、格式检查不看 `application_id`、闭馆漏掉记录库、开馆不打开记录库、Runtime 不添加记录库、两个库共用文件、记录库放进话题目录。共用的 SQLite 模块另植入 7 处，只用它自己的测试也都能发现：格式检查不看 `application_id` 或版本、沿用已有别人的表、失败时提交而不回滚、读写与位置不可用时不转换为存储错误。
 - 用一次性 SQL 跟踪核对第 6 节：标识、别名、列表与计数各一次查询；新增一次插入；修订、局部更新与状态切换在事务内取一行、写回一行，同内容的修订不写；手动删除是一次条件删除加一条删除记录，未命中只有条件删除；合并是条件删除、取一次保留项与一次写回，同一事务。跟踪脚本未提交。
 - 未运行 `real_infra`、`live_llm` 与 `e2e`。

@@ -5,7 +5,6 @@
 
 from __future__ import annotations
 
-import sqlite3
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -221,40 +220,6 @@ def test_progress_belongs_to_the_workspace_that_wrote_it(topics, short):
 
 
 # ---- 开闭 ----
-
-
-def _foreign_database(path: Path) -> None:
-    connection = sqlite3.connect(path)
-    connection.execute("CREATE TABLE progress_entries (topic_id TEXT, entry_number INTEGER)")
-    connection.commit()
-    connection.close()
-
-
-def _newer_database(path: Path) -> None:
-    connection = sqlite3.connect(path)
-    connection.execute("PRAGMA user_version = 99")
-    connection.close()
-
-
-@pytest.mark.parametrize(
-    "prepare",
-    [
-        lambda path: path.write_bytes(b"not a database" * 100),
-        _foreign_database,
-        _newer_database,
-    ],
-    ids=["not-a-database", "unknown-tables", "other-version"],
-)
-def test_a_database_it_does_not_recognize_is_not_opened(db_path, prepare):
-    """不是数据库、表不是它建的或格式版本不同时都拒绝打开，原文件不变。"""
-    db_path.parent.mkdir(parents=True)
-    prepare(db_path)
-    before = db_path.read_bytes()
-
-    with pytest.raises(StorageOfflineError):
-        ShortTermMemoryStore(db_path).open()
-
-    assert db_path.read_bytes() == before
 
 
 def test_closed_store_answers_nothing(db_path, topics):

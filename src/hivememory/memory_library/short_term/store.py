@@ -17,8 +17,8 @@ from pathlib import Path
 
 from hivememory.core.errors import StorageOfflineError, TopicConflictError, WorkspaceMismatchError
 from hivememory.core.models import WorkspaceIdentity
+from hivememory.infrastructure.sqlite_database import open_database, reading, writing
 from hivememory.memory_library.short_term.models import ProgressEntry
-from hivememory.memory_library.sqlite_database import open_database, reading, writing
 from hivememory.memory_library.topics.models import TopicInteraction
 
 _RESOURCE = "short_term"

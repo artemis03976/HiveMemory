@@ -41,7 +41,7 @@ from hivememory.core.models import (
     WorkspaceIdentity,
 )
 from hivememory.core.models.query import QueryFilters
-from hivememory.memory_library.sqlite_database import open_database, reading, writing
+from hivememory.infrastructure.sqlite_database import open_database, reading, writing
 from hivememory.utils.time import utc_now
 
 _RESOURCE = "mid_term"
