@@ -1,0 +1,4 @@
+interface:
+  display_name: "HiveMemory 独立架构审查"
+  short_description: "独立审查 HiveMemory 设计与实现中的职责边界和能力复用"
+  default_prompt: "请用 $review-architecture 独立审查当前方案或改动，依据相关 ADR 和治理规范，沿调用链核实架构承诺并报告有证据的问题。"

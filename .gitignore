@@ -105,6 +105,8 @@ Desktop.ini
 !.agents/skills/enforce-test-design/**
 !.agents/skills/enforce-documentation-governance/
 !.agents/skills/enforce-documentation-governance/**
+!.agents/skills/review-architecture/
+!.agents/skills/review-architecture/**
 
 # project files
 .hivememory
