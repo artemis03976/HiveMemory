@@ -25,7 +25,8 @@ related_docs:
   - docs/governance/baselines/librarian-cost-and-model-usage-observation-2026-12-09.md
   - docs/todo/query-understanding-prefix-cache.md
   - docs/todo/update-base-version-and-base-changed-hint.md
-last_reviewed: 2026-12-14
+  - docs/ideas/memory-write-side.md
+last_reviewed: 2026-12-27
 ---
 
 # 记忆核心：v0.8.2 之后的候选演进切片
@@ -35,6 +36,8 @@ last_reviewed: 2026-12-14
 本文承接[三层架构、同构代谢与工作态驱动](./memory-three-tier-architecture.md)，说明哪些问题可以分别验证、各自依赖什么证据。切片编号方便引用，近期优先顺序只在 [ROADMAP](../ROADMAP.md#近期工作) 维护。
 
 一个切片可以包含多项独立工作。owner 选定其中一项要解决的问题后，按 [Plans 规则](../plans/README.md#从问题到草稿)提取草稿。其余问题仍是候选，具体方案的取舍可以在草稿中完成。
+
+这里的切片 0、1 记录旧系统已做过的评测和存储改造。重建分支能用哪些库，另见[短期库与中期库的原型对照](./memory-three-tier-architecture.md#34-短期库与中期库分别保存什么)。
 
 ## 1. 拆分原则
 
@@ -50,9 +53,9 @@ last_reviewed: 2026-12-14
 | 切片 | 核心目标 | 主要依赖 | 设计与证据 |
 | :--- | :--- | :--- | :--- |
 | 切片 0 | 补齐馆长（编辑集版）的 HaluMem 复测、MERIT 评测与日常花费基线（已完成） | 无（仅基于现状运行） | [HaluMem 复测](../evaluation/halumem-2026-12-09.md)、[MERIT 评测](../evaluation/merit-2026-12-11.md)、[馆长花费基线](../governance/baselines/librarian-cost-and-model-usage-observation-2026-12-09.md) |
-| 切片 1 | 引入 SQLite 记录系统底座，Qdrant 退化为可重建热索引，冷热归档状态化（已实施） | 无 | 当前设计见 [MemoryLibrary 与存储层](../patchouli/memory-library.md#12-中期记录系统与派生索引)（`storage-form` 已关闭） |
+| 切片 1 | SQLite 保存中期记录，Qdrant 提供可重建的热索引，冷热用记录状态表达 | 无 | [旧系统已实施，重建尚未装配](./memory-three-tier-architecture.md#34-短期库与中期库分别保存什么) |
 | 切片 2 | 话题退役后找回进展，在记忆版本与历史交互之间双向回查 | 切片 1 | [读取链路](./memory-read-side.md#4-切片-2-如何接通短期与中期候选)、[原始资料保存](./PatchouliPageFoldingRawEvidenceDesign.md) |
-| 切片 3 | 补齐馆长生产缺口并评估替代 `one_shot`，对齐主动写入与被动结算 | 切片 0 | 解开 [写入链路计划](../plans/memory-flow-write-path.md) 的 `path-meet` |
+| 切片 3 | 补齐馆长生产缺口并评估替代 `one_shot`，对齐主动写入与被动结算 | 切片 0 | [写入链路](./memory-write-side.md#6-两条写入路径在哪里汇合)和[原有草稿](../plans/memory-flow-write-path.md) |
 | 切片 4 | 让维护能区分选读、采纳与纠错，利用修订、删除与取代记录 | 切片 1、3 | [置信度](./memory-confidence.md)、[记忆的维护与演化](./memory-maintenance.md)、[读取反馈](./memory-read-side.md#6-怎样从读取中学习候选) |
 | 切片 5 | 验证结合当前工作选择和交付记忆是否改善行动 | 生产检索的对照数据，按需使用切片 2 的来源或切片 4 的反馈 | [读取链路](./memory-read-side.md#5-从线索到交付候选) |
 | 切片 6 | 从相关中期记忆提炼长期原则，验证工作态驱动在 controller / Alice 中的作用 | 切片 4、5 及长程数据 | [三层架构 Idea](./memory-three-tier-architecture.md) |
@@ -61,21 +64,22 @@ last_reviewed: 2026-12-14
 
 ### 切片 0：馆长写入主线的基线摸底（已完成）
 
-- **解决什么问题**：当前默认沉淀仍是已冻结的 `one_shot`，许多登记的痛点（被动提取膨胀、dense top-1 误合并、折叠复杂度）都来自旧机制；而新机制“馆长 + 编辑集修订”合入后，需要补齐 HaluMem 复测、真实使用行为评测与日常花费基线。
+- **解决什么问题**：评测时默认沉淀仍是已冻结的 `one_shot`，许多登记的痛点（被动提取膨胀、dense top-1 误合并、折叠复杂度）都来自旧机制；而新机制“馆长 + 编辑集修订”合入后，需要补齐 HaluMem 复测、真实使用行为评测与日常花费基线。
 - **已完成产出**：
   - 编辑集版馆长的 HaluMem 复测（[2026-12-09 报告](../evaluation/halumem-2026-12-09.md)）；
   - 接入 MERIT 观察 agent 在低难度任务中主动使用记忆的行为基线（[2026-12-11 报告](../evaluation/merit-2026-12-11.md)）；
   - 日常实例馆长步数、前缀缓存命中与费用统计（[馆长花费基线](../governance/baselines/librarian-cost-and-model-usage-observation-2026-12-09.md)）。
 - 这些基线可用于比较馆长的质量与花费。MERIT 的[读取方式](../evaluation/merit-2026-12-11.md#2-被测代码数据与设置)不能回答工作中途回查原文能否改善行动。
 
-### 切片 1：事务型记录系统底座与冷热状态化（已实施）
+### 切片 1：事务型记录系统底座与冷热状态化（旧基线）
 
-- **落地**：`storage-form` 已关闭（存储与索引彻底分离：SQLite 记录系统为真相，Qdrant 退化为可随时重建的派生热检索索引），本切片已经实施，当前设计见 [MemoryLibrary 与存储层](../patchouli/memory-library.md#12-中期记录系统与派生索引)第 1.2、1.3 与 3 节。
-- [合并的单次事务](../patchouli/generation.md#41-合并任务)覆盖保留记忆的写回与被吸收记忆的删除。一次结算的多项改动怎样提交见切片 3，如何使用显式删除记录见切片 4。
+旧系统用 SQLite 保存正式记录，以 Qdrant 为可重建的热检索索引。原先关于存储形式的选择（`storage-form`）由此结束。[当时的存储层](../patchouli/memory-library.md#12-中期记录系统与派生索引)记录了精确读取、按状态归档与索引对账的依据。
+
+[合并的单次事务](../patchouli/generation.md#41-合并任务)覆盖保留记忆的写回与被吸收记忆的删除。一次结算的多项改动怎样提交见切片 3，如何使用显式删除记录见切片 4。
 
 ### 切片 2：短期与中期的关联及历史回查
 
-[话题退役](../architecture/short-term-memory.md#46-退役与删除)会让进展目录从前台消失。上次停下的位置未必值得写成中期知识。反过来，已经写成记忆的决定即使有段引用，读者也很难从决定回到当时的原话。
+旧系统的[话题退役](../architecture/short-term-memory.md#46-退役与删除)会让进展目录从前台消失。上次停下的位置未必值得写成中期知识。反过来，已经写成记忆的决定即使有段引用，读者也很难从决定回到当时的原话。
 
 **候选范围**
 
