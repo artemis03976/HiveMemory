@@ -21,7 +21,7 @@ related_docs:
   - docs/workspace/execution-threads.md
   - docs/ideas/external-actor-registration-and-runtime-access.md
   - docs/ideas/execution-environment.md
-  - docs/architecture/decisions/0002-unique-identities-and-minimal-concurrency.md
+  - docs/governance/data-model/identifiers.md
 last_reviewed: 2026-10-28
 ---
 
@@ -65,7 +65,7 @@ last_reviewed: 2026-10-28
 | 非流式交付：`run_process(stream=False)` 的重载、`_deliver_once`、`NonStreamingResult`、`NonStreamingAgentOutcome`、`NonStreamingCommandOutcome`、`non_streaming_result` | `process/outputs.py`、`process/service.py` | 无。`POST /chat` 只用流式交付；[项目总览](../../PROJECT.md)已注明它“当前只供测试驱动” | 35 处调用，13 个文件，含 `tests/helpers/registered_chat.py` |
 | 按句柄取消：`cancel_process(ProcessHandle)` 的重载 | `process/service.py` | 无。断连经 `_detach` 直接请求停止；`POST /chat/stop` 用 `process_id` 加请求级 context | 22 处，5 个文件 |
 | 诊断查询：`ActorAuthenticationGateway.describe_context` → `WorkspaceAuthenticator.describe` → `AccessGrantSummary` | `authentication.py`、`process/service.py` | 只有一处：按 `process_id` 取消、进程不存在或不可控时，给 `chat.run.cancel_requested` 补上请求方的 `workspace_id` 观测标签 | 34 处，11 个文件，多数用来断言 context 已撤销 |
-| 注册时对重复 `process_id` 的预检 | `process/service.py` 的 `register_process` | 无实际作用。server 以 uuid4 生成 `process_id`，生产中不会重复，进程表登记本身也拒绝重复。[ADR-0002](../../architecture/decisions/0002-unique-identities-and-minimal-concurrency.md) 不为随机碰撞建立专门的业务分支 | 1 个回滚测试 |
+| 注册时对重复 `process_id` 的预检 | `process/service.py` 的 `register_process` | 无实际作用。server 以 uuid4 生成 `process_id`，生产中不会重复，进程表登记本身也拒绝重复。[标识与引用](../../governance/data-model/identifiers.md) 不为随机碰撞建立专门的业务分支 | 1 个回滚测试 |
 
 ## 4. 可合并（D）
 

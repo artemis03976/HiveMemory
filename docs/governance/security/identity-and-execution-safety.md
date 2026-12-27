@@ -24,14 +24,14 @@ related_docs:
   - docs/alice/orchestration.md
   - docs/archive/todo/mtp-cache-scope-revalidation.md
   - docs/archive/todo/workspace-asset-ownership-identity-split.md
-last_reviewed: 2026-11-26
+last_reviewed: 2026-12-26
 ---
 
 # 身份隔离与执行安全治理
 
-HiveMemory 已建立 Workspace 归属、MemoryVisibility、MTP permission、Agent Profile 和 MemoryLibrary 可见性边界，workspace 原子缓存已接入 canonical 变更失效，Alice 全部资源操作已经过线程句柄绑定的能力入口，CALL 子线程以被调用方的工作 actor 独立授权并随 CALL 返回结束，每个操作以真正执行它的身份授权（Agent 的 actor 操作或系统的 root 操作），交互中的 Agent 作为参与者显式传递；PendingAtom 的耐久隔离、“谁能调用谁”的委派策略、前端身份状态与 RUN 执行安全仍有缺口。`IdentityScope` 由 `ActorIdentity` 与 `WorkspaceIdentity` 组成，表达一次操作的发起者与目标 Workspace；它只沿该操作的公开调用链传播。Patchouli 在公开边界拆为 `belong_to` 与 `from_actor`，内部、交互记录和后台任务分开携带归属与必要的发起者。来源记录不参与资源授权。
+HiveMemory 按 Workspace 隔离记忆、话题等资源，正式记忆另有读取策略。Agent Profile 由整个实例共用。权限检查要覆盖发起操作与交付资源两个时点，尤其是 CALL 切换执行者、从共享缓存返回正文和系统代为提交交互的场景。
 
-这不是单纯的登录页面工作，也不是给每个 handler 再加一个 `if user_id`。它需要统一回答：一次请求、一次 Agent run、一个 PendingAtom、一个 Profile、一个 MemoryAtom 和一段可执行资产分别属于谁；哪个组件拥有最终授权权；缓存、子帧、重试和后台任务如何继承或缩小权限。
+[工作身份](../../architecture/decisions/0007-agent-and-actor-identity.md)与[逐次授权](../../architecture/decisions/0008-resource-access-and-authorization.md)说明这些检查依据谁的身份。这里关注哪些路径可能绕过检查。PendingAtom 的耐久隔离、委派对象限制、前端身份状态与 RUN 执行安全仍有缺口。
 
 ## 1. 当前问题证据
 
@@ -54,9 +54,9 @@ HiveMemory 已建立 Workspace 归属、MemoryVisibility、MTP permission、Agen
 ### 2.1 目标
 
 1. 按寿命区分工作 actor、单次操作的 `IdentityScope`、资源归属与后台任务发起者，建立跨边界传播和权限缩小规则；
-2. 所有 Memory、Profile、PendingAtom、Artifact 和执行资产的读取/写入都由实际所有者重验归属与适用的资源 policy；
+2. 由管护方核对 Memory、PendingAtom、Artifact 和执行资产的归属及适用的访问策略。
 3. 使 cache key、frame、cancel、task 和 retry 不会因共享组件的复用而跨用户或 Workspace 共享未验证的可变授权状态；
-4. 区分“未指定 Profile”“指定 Profile 不存在”“Profile 无权访问”“Profile 已失效”四种结果；
+4. 区分未指定图纸、指定图纸解析失败、调用方无权 CALL 和被调用方未获准进入 Workspace。
 5. 为 MTP RUN 建立可信资产、能力白名单、资源限制、取消和审计边界；
 6. 让前端身份状态与后端认证/授权契约对齐，同时明确前端不是安全边界；
 7. 为并发、越权、缓存污染、CALL 深度和执行资产逃逸提供测试与故障样本。
@@ -99,13 +99,13 @@ WorkspaceAsset 的 Store、解析服务与资产端口只接收资产归属，`I
 
 Cache 命中、MTP READ/RUN、PendingAtom resolution、Artifact ref 读取、MemoryLibrary archive/revive 和 background retry 都必须由最终状态所有者重新验证资源归属与适用的 policy。Patchouli 公开入口从 `IdentityScope` 拆出这两项输入，内部读取以 `from_actor` 为可见性主体；owner-management 只跳过 actor 可见性，不跳过 Workspace 归属。上游检查不能替代下游检查，因为请求可能跨越重试、队列和子系统边界。
 
-生成后台任务的 `from_actor` 是执行该操作的发起者，不是记忆来源字段。WRITE/UPDATE 保留提交者，SETTLE 的各个触发（手动沉淀并退役、话题扫描中的沉淀、池满腾位置与重启后重新发起的退役沉淀）都由 `system_actor_for_workspace` 构造 `system` actor。`system` 不能成为 PRIVATE target 且无 team，因此查重只看得到 PUBLIC，不把结算内容并入相似的 PRIVATE/TEAM 记忆。四触发与真实生成链证据见 [SETTLE 集成回归](../../../tests/integration/patchouli/test_settlement_identity.py)。
+生成任务保留的发起者与记忆来源需要分开。拆除前的 SETTLE 由 `system` 发起，即使原文来自某个 Agent，也不能借用该 Agent 的身份查重并合入它的私有记忆。这个例子可在提交 `1350ccb5` 的 `tests/integration/patchouli/test_settlement_identity.py` 中复查。
 
 ### 3.3 缓存不承载授权
 
 通用共享基础设施不自动按 Workspace 分区；缓存值必须在命中后由最终资源 owner 或 resolver 以调用方的归属和发起者重验。workspace 持有 canonical 原子与 alias 索引的派生缓存，Profile 每次直接读取文件、不缓存；Alice 不保存资源读取缓存。分区消除错误命中与无效覆盖，但**不能替代命中后的 ownership/actor policy 重验**。workspace 在 canonical 提交尝试后依次失效原子、旧 alias 并推进 Workspace 代次，在途点读跨代次时重读一次，仍变化则报资源不可用，不回填旧值；语义检索跨代次仍交付已授权结果，但不预热缓存。失败结果不进入缓存。调用方取得独立副本，不能修改缓存内授权事实。
 
-PendingAtom 的全 Workspace 回读只适用于意图：解析到结算后的 canonical 时再次执行当前 actor policy；目标不可读时不交付正文、canonical alias/UUID，也不交付含 UPDATE 基础坐标的 Pending 副本。UPDATE 意图的回读跟随基础原子的可读性，基础不可读时在任何状态下都与不存在相同。UPDATE 只接受可读的正式 atom，不接受 pending 或结算 redirect。MTP READ、RUN、SEARCH、WRITE、UPDATE 与 CALL 的目标 Profile/共享引用全部经操作请求进入 actor API，各自检查对应的 actor 操作。READ 与 RUN 的引用记录由 actor API 为已交付的正式原子自动执行（含缓存命中），失败只记日志，取消正常传播；UPDATE 基础解析不记录。Alice 与 agent_runtime 不导入 `IdentityScope`，也不请求 Patchouli 路由。权限、redirect 防泄露与副本隔离证据见[引用解析测试](../../../tests/unit/workspace/resolution/test_memory_reader.py)和[意图/缓存集成回归](../../../tests/integration/workspace/test_intent_registry_and_read_cache.py)。
+PendingAtom 的全 Workspace 回读只适用于意图：解析到结算后的 canonical 时再次执行当前 actor policy；目标不可读时不交付正文、canonical alias/UUID，也不交付含 UPDATE 基础坐标的 Pending 副本。UPDATE 意图的回读跟随基础原子的可读性，基础不可读时在任何状态下都与不存在相同。UPDATE 只接受可读的正式 atom，不接受 pending 或结算 redirect。MTP READ、RUN、SEARCH、WRITE、UPDATE 与 CALL 的目标 Profile/共享引用全部经操作请求进入 actor API，各自检查对应的 actor 操作。READ 与 RUN 的引用记录由 actor API 为已交付的正式原子自动执行（含缓存命中），失败只记日志，取消正常传播；UPDATE 基础解析不记录。Alice 与 agent_runtime 不导入 `IdentityScope`，也不请求 Patchouli 路由。权限、重定向与副本隔离见[引用解析测试](../../../tests/unit/workspace/resolution/test_memory_reader.py)和[写入意图登记测试](../../../tests/unit/workspace/intents/test_registry.py)。
 
 ### 3.4 可执行资产是更高风险能力
 
@@ -133,16 +133,16 @@ MTP RUN 应将“可读取的 Memory”与“可执行的 Memory”分开：
 1. 已完成（2026-10-07）：PendingAtom registry 与引用解析归 workspace，按 Workspace 硬边界回读，不再按整个执行 scope 相等判断。Pending 第一版在全 Workspace 开放（UPDATE 意图跟随基础原子的可读性，2026-10-09），canonical redirect 重新校验资源 policy；旧 scope 校验背景见 [MTP cache scope revalidation 历史记录](../../archive/todo/mtp-cache-scope-revalidation.md)；
 2. 已完成（2026-10-07）：workspace 原子和 Profile 派生缓存按源坐标分区、命中重验、保存/读取副本，canonical 变更事件失效派生项并推进 Workspace 代次；CALL 目标 Profile 于 2026-10-09 纳入同一读取视图与 canonical 失效链；2026-11-18 起 Profile 改为每次直接读取的文件，Profile 派生缓存随之删除。编译上下文等其余共享组件不因 Workspace 自动拆分；
 3. 已完成（身份第二批）：MemoryLibrary、Artifact 与 lifecycle 内部按归属传递，涉及 actor 可见性的读取另外接收发起者；后台任务独立保存归属与发起者，架构测试限制 Patchouli 内部和五个引擎包使用 `IdentityScope`。跨重启恢复仍由可靠性治理处理，资产 Store 与端口的归属拆分已于 2026-11-06 完成（[归档计划](../../archive/plans/workspace-asset-ownership-split.md)）；
-4. 已完成（2026-11-10）：显式选择的自定义 Profile 缺失或不可见统一为 `ResourceNotFoundError`，已找到但类型或配置不适用为 `ProfileResolutionError`，都不回退 Omni-Doll（2026-11-18 起 Profile 没有可见性与类型，缺失即 `ResourceNotFoundError`，`ProfileResolutionError` 只剩文件不合格与已停用两种原因）；只有未指定 alias 或明确选择内置图纸时使用 Omni-Doll，chat 必须给出具体 Agent。权限拒绝统一为 `OperationDeniedError`，以受约束的 reason 区分。CALL 把这几类失败转为各自的 MTP 类别，chat 按 Workspace 领域错误收口并给出稳定错误码（[错误模型](../../contracts/error-model.md)）。证据见 [Profile 解析测试](../../../tests/unit/patchouli/services/test_profile_resolution.py)、[CALL 响应测试](../../../tests/unit/alice/orchestration/call/test_response.py)与[任务进程事件测试](../../../tests/unit/workspace/process/test_process_events.py)；
+4. 已完成（2026-11-10）：显式选择的自定义 Profile 缺失或不可见统一为 `ResourceNotFoundError`，已找到但类型或配置不适用为 `ProfileResolutionError`，都不回退 Omni-Doll（2026-11-18 起 Profile 没有可见性与类型，缺失即 `ResourceNotFoundError`，`ProfileResolutionError` 只剩文件不合格与已停用两种原因）；只有未指定 alias 或明确选择内置图纸时使用 Omni-Doll，chat 必须给出具体 Agent。权限拒绝统一为 `OperationDeniedError`，以受约束的 reason 区分。CALL 把这几类失败转为各自的 MTP 类别，chat 按 Workspace 领域错误收口并给出稳定错误码（[错误模型](../../contracts/error-model.md)）。证据见 [Profile 解析测试](../../../tests/unit/patchouli/services/test_agent_profiles.py)、[CALL 响应测试](../../../tests/unit/alice/orchestration/call/test_response.py)与[任务进程事件测试](../../../tests/unit/workspace/process/test_process_events.py)；
 5. 已完成（2026-11-10）：`actor.operation` 的拒绝与 `chat.run.failed` 以错误码为原因，错误带受约束的 reason 时另带 `data.error_reason`；事件不带异常正文、请求内容与错误 details 的其余字段（[事件契约](../../contracts/routes-and-events.md#44-失败与降级观测)第 4.4 节）。证据见[操作请求集成测试](../../../tests/integration/workspace/test_operation_requests.py)与[任务进程事件测试](../../../tests/unit/workspace/process/test_process_events.py)。
 
-Alice 操作请求与过渡执行身份删除的实现证据见[操作请求集成测试](../../../tests/integration/workspace/test_operation_requests.py)、[CALL Profile 集成测试](../../../tests/integration/alice/orchestration/call/test_profile_requests.py)、[访问边界测试](../../../tests/unit/architecture/test_access_boundaries.py)与 [HTTP 系统 E2E](../../../tests/e2e/system/)。实施历史保留于 [v0.7.0 Alice 能力迁移归档计划](../../archive/plans/v0.7.0-alice-capability-migration.md)。
+Alice 操作请求与过渡执行身份删除的实现证据见[操作请求集成测试](../../../tests/integration/workspace/test_operation_requests.py)、[CALL 子线程权限测试](../../../tests/integration/alice/orchestration/call/test_operation_requests.py)与[访问边界测试](../../../tests/unit/architecture/test_access_boundaries.py)。实施历史保留于 [v0.7.0 Alice 能力迁移归档计划](../../archive/plans/v0.7.0-alice-capability-migration.md)。
 
 外部 harness 的接入身份（2026-10-29）：外部 principal 以接入凭据证明，`allow_system_actor` 限定能声明 `system` 的来源，Claude Code 的对话回流与 MCP 记忆访问共用 `harness:claude-code` 的接入登记。证据见[网关测试](../../../tests/unit/system/access/test_gateway.py)、[接入登记测试](../../../tests/unit/system/access/test_registry.py)与 [MCP 集成测试](../../../tests/integration/system/test_mcp_memory_access.py)；实施历史见[记忆访问归档计划](../../archive/plans/v0.7.1-memory-access-mcp.md)。
 
-能力层分为 root API 与 actor API（2026-10-10）：管理能力不再是可登记给 actor 的 operation，actor 操作对齐 MTP 的六项动词，任务进程的阶段调用不再借用 actor 操作。证据见 [root 授权集成测试](../../../tests/integration/workspace/test_root_api_authorization.py)、[chat 操作白名单 HTTP E2E](../../../tests/e2e/system/test_chat_operation_whitelist.py) 与[访问边界测试](../../../tests/unit/architecture/test_access_boundaries.py)；实施历史见[能力层分层归档计划](../../archive/plans/v0.7.0-capability-surface-split.md)。
+能力层分为 root API 与 actor API（2026-10-10）：管理能力不再是可登记给 actor 的 operation，actor 操作对齐 MTP 的六项动词，任务进程的阶段调用不再借用 actor 操作。证据见 [root 授权集成测试](../../../tests/integration/workspace/test_root_api_authorization.py)、[操作白名单集成测试](../../../tests/integration/workspace/test_operation_requests.py)与[访问边界测试](../../../tests/unit/architecture/test_access_boundaries.py)；实施历史见[能力层分层归档计划](../../archive/plans/v0.7.0-capability-surface-split.md)。
 
-统一身份授权入口（2026-11-06）：认证得到工作 actor，取代按运行类型分化的访问 context；授权只有 `authorize_agent` 与 `authorize_root` 两个方法，任务进程的系统阶段、导入与交互提交由系统自身的 principal 认证的 `system` 执行，取消同样以 root 授权，交互中的 Agent 作为参与者显式传递；Profile 与附件不再受执行 Agent 的可见性约束。证据见[授权者单元测试](../../../tests/unit/workspace/test_access.py)、[线程表集成测试](../../../tests/integration/workspace/test_process_threads.py)、[Import Bus 提交集成测试](../../../tests/integration/system/test_import_bus_submission.py)与[访问边界测试](../../../tests/unit/architecture/test_access_boundaries.py)；实施历史见[统一身份授权入口归档计划](../../archive/plans/unified-identity-authorization-entry.md)。
+统一身份授权入口（2026-11-06）：认证得到工作 actor，取代按运行类型分化的访问 context；授权只有 `authorize_agent` 与 `authorize_root` 两个方法，任务进程的系统阶段、导入与交互提交由系统自身的 principal 认证的 `system` 执行，取消同样以 root 授权，交互中的 Agent 作为参与者显式传递；Profile 与附件不再受执行 Agent 的可见性约束。证据见[授权者单元测试](../../../tests/unit/workspace/test_access.py)、[线程表集成测试](../../../tests/integration/workspace/test_process_threads.py)、[导入参与者与系统身份测试](../../../tests/unit/server/routers/test_import_bus.py)与[访问边界测试](../../../tests/unit/architecture/test_access_boundaries.py)；实施历史见[统一身份授权入口归档计划](../../archive/plans/unified-identity-authorization-entry.md)。
 
 交互提交收束（2026-11-06）：任务进程的预检索以主线程经操作入口提交，`authorize_agent` 只剩 actor API 一个调用位置，预检索结果经读取视图逐条做归属校验与交付授权；交互提交与为一轮确定话题各收束为 root API 的一个方法，任务进程与 Import Bus 共用，一轮导入只做一次 root 授权；写入先授权、再确定话题，经 MCP 被拒的写入不再路由、建立话题或触发 LRU 结算。证据见[访问边界测试](../../../tests/unit/architecture/test_access_boundaries.py)、[root 授权集成测试](../../../tests/integration/workspace/test_root_api_authorization.py)、[操作请求集成测试](../../../tests/integration/workspace/test_operation_requests.py)与 [MCP 集成测试](../../../tests/integration/system/test_mcp_memory_access.py)；实施历史见[交互提交收束归档计划](../../archive/plans/interaction-submission-and-topic-on-demand.md)。
 
@@ -172,11 +172,11 @@ Alice 操作请求与过渡执行身份删除的实现证据见[操作请求集�
 
 ## 5. 治理成熟度目标
 
-- 任意 Memory/Artifact/Profile/PendingAtom alias 命中都经过实际归属和适用的可见性校验；L0/L1/L2 已具备 owner/resolver 重验，Patchouli 内部不保存或重新组装操作 scope；
-- 两个并发用户使用相同 alias、topic 或 Profile 名称不会读取对方状态；
+- Memory、Artifact 或 PendingAtom 的别名命中仍须核对资源归属及适用的可见性。Patchouli 内部不保存或重新组装操作 scope。
+- 不同 Workspace 中并发使用相同的记忆别名或话题标题，不能读到对方的资源。解析同一份全局图纸时，各自的准入和操作许可仍要独立检查。
 - 子 Agent、后台 retry 和恢复任务不会扩大或错误继承身份权限；
 - FrameScheduler 已删除，cancel、budget、frame registry 与 CALL record 按 run 隔离，并发 CALL/cancel/恢复测试稳定通过；workspace 派生缓存与 Pending registry 的 Workspace 硬边界、权限拒绝和并发回填已有回归，子线程独立身份与 durable ledger 仍按本治理主题验证；
-- 指定 Profile 失败不会静默加载全权限 Omni-Doll；未指定 Profile 的 fallback 仍有明确且可观察语义；
+- 指定图纸解析失败时不回退到内置图纸。未指定图纸时，内置图纸也不提供额外权限。
 - MTP RUN 在未满足可信资产和硬限制时拒绝执行或明确降级，不能把 prompt 当安全边界；
 - 前端身份切换不会留下旧用户的请求、缓存、stream 或页面状态；
 - 越权、缓存污染、重试跨用户、CALL 深度和执行逃逸均有回归测试；

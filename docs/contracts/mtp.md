@@ -15,7 +15,7 @@ related_contracts:
   - docs/contracts/routes-and-events.md
 related_docs:
   - docs/workspace/README.md
-last_reviewed: 2026-12-01
+last_reviewed: 2026-12-26
 ---
 
 # Memory Tool Protocol (MTP)
@@ -24,9 +24,9 @@ MTP 是 Alice Agent 在生成循环中调用记忆、系统工具和子 Agent �
 
 预检索适合提供一个低成本起点，却无法预知推理过程中出现的所有信息需求。一个 Agent 可能先读到摘要，随后才知道需要哪条原始证据；也可能在执行中形成值得长期保留的新事实，或需要把子任务委派给另一个 Agent。MTP 把这些动作放进生成循环，使记忆从静态上下文变成受权限和生命周期约束的可调用能力。
 
-选择文本协议，是因为它可以直接出现在模型输出中，不绑定某一家模型供应商的 function calling 形态，也便于在消息历史中保留调用与响应。代价是文本可能不完整、参数可能含糊，且模型发出的指令不能天然视为可信调用。因此 parser 只负责把文本解析为结构化请求，KoakumaRuntime 仍必须执行 Profile 权限、类型、取消和错误约束，资源身份与操作授权由 workspace 处理；MTP 不是绕过 Runtime 的自由格式命令通道。
+模型可以直接在输出中写出文本协议，消息历史也能保留调用与响应。但文本可能不完整，指令本身不能证明调用者有权操作。parser 解析结构，运行时检查当前帧允许的动词、类型和取消状态。Workspace 对资源操作逐次授权，Agent Profile 不赋权。
 
-本文只描述当前 parser、runtime、formatter 和测试已经支持的行为。协议的理念不应被写成尚未实现的安全保证或自主能力。
+**重建范围。** [Patchouli 当前实现](../patchouli/README.md#当前实现)尚未接通正式记忆后端。下文涉及记忆回源、话题读取、引用与命中记录、写入派发与结算的完整流程保留自拆除前的契约。
 
 ## 1. 协议语法
 
@@ -113,9 +113,9 @@ READ 列表是协议中显式支持的批量读取，而不是多命令特例。
 1. `sys_*` 工具走 syscall 注册表中注册的 syscall；未注册的 `sys_*` alias 直接返回 `mtp.alias.not_found`，不转为记忆解析；
 2. 其他 alias 经 PendingAtom/正式记忆解析；解析到的记忆一律不可运行。
 
-系统工具不设 Agent 权限，所有已注册的 `sys_*` 对所有 Agent 可用，在 Alice 本地执行、不提交操作请求。记忆目标仍通过 `ResolveRunTargetRequest` 读取，要求 actor 操作 `memory.run`（不要求 `memory.read`），没有 `memory.run` 时由 actor API 拒绝；pending 和 terminal alias 照旧给出各自的提示。解析到的记忆，包括 redirect 指向的正式记忆，都以 `mtp.argument.invalid`（`mtp.run.memory_not_runnable`）拒绝：提示写明当前不支持运行记忆、RUN 只执行系统工具，需要执行其中的代码时用 READ 取得后自行运行。拒绝不构成一次使用，不记录 citation；系统 syscall 不读取正式原子，同样不计数。话题句柄解析到话题时同样拒绝，以 `mtp.argument.invalid`（`mtp.run.topic_not_runnable`）提示话题只能 READ。
+命中已注册的 `sys_*` 时，Alice 在本地执行，不提交 Workspace 操作。记忆别名经 `ResolveRunTargetRequest` 解析，要求 `memory.run`，不要求 `memory.read`。解析到记忆时以 `mtp.argument.invalid`（`mtp.run.memory_not_runnable`）拒绝，不记录引用。授权、解析或回源失败时，返回相应错误。
 
-不运行记忆的理由：能否运行是某一份内容相对某个环境的性质，不是类型的，而记忆上没有这项判定；生成链写下的是知识，不产出可执行物，以前按类型放行的代码记忆基本运行不了。六项 actor 操作与 MTP 动词的对应、`memory.run` 的访问登记都保留，可运行的判定出现时只需放开这一处拒绝。
+可读正文不能确定执行目标、版本和适用环境。即使有 RUN 许可，也缺少本次执行所需的依据。见 [ADR-0001](../architecture/decisions/0001-memory-as-a-tool-and-mtp-run-boundary.md)。
 
 `sys_python_repl` 等系统工具通过本地执行器运行，尚无可作为安全边界的强隔离沙箱、进程级资源限制和真取消。不得把 RUN 描述为安全执行不受信任代码的能力：权限白名单只约束可见的调用面，不能替代操作系统级沙箱、资源限制和可信来源审查。
 
@@ -243,7 +243,7 @@ Formatter 把 handler、MemoryCompiler、i18n 和 CALL 提供的动态值都视�
 修改 MTP 时，应检查以下问题：
 
 1. 新能力是帮助 Agent 发现、检查、使用、创建、修订或委派，还是把任意内部 API 暴露成了协议动词？
-2. parser 是否只解析结构，Runtime 是否保留 Profile 权限、类型与取消检查，workspace 是否保留逐次操作授权和资源身份边界？
+2. parser 是否只解析结构，运行时是否检查帧允许的动词、类型与取消状态，Workspace 是否保留逐次操作授权和资源身份边界？
 3. alias 是否仍由运行时解析，还是模型或 handler 开始把可读名称直接当成正式记忆 id？
 4. WRITE/UPDATE 的 `ack` 或 PendingAtom 是否被调用方、UI 或 Agent 文案描述为已经持久化成功？
 5. 写入意图是否仍在操作内实时派发、不依赖交互提交，失败和取消是否既不撤回已接纳的写入，也不默认污染长期记忆？
@@ -255,8 +255,8 @@ Formatter 把 handler、MemoryCompiler、i18n 和 CALL 提供的动态值都视�
 ## 8. 验证入口
 
 - parser / filter：`tests/unit/core/mtp/`（含列表目标混列记忆 alias 与话题句柄）；
-- verb 链路：`tests/integration/mtp/`（含 RUN 拒绝话题句柄）；操作入口、引用计数与线程结束边界：`tests/integration/workspace/test_operation_requests.py`、`test_reference_citations.py`；
-- HTTP 单轮 SEARCH/READ/WRITE/CALL 与真实记忆结算：`tests/e2e/system/test_chat_mtp_operations.py`；
+- [动词与资源操作](../../tests/integration/mtp/test_process_operations.py)、[RUN 分派](../../tests/integration/mtp/test_run_chain.py)与[线程和请求入口](../../tests/integration/workspace/test_operation_requests.py)。
+- [有输出时保存会话并报告交付失败](../../tests/integration/workspace/test_session_completion.py)。
 - alias / PendingAtom：`tests/unit/workspace/intents/test_registry.py`、`tests/unit/workspace/resolution/test_memory_reader.py` 与 `tests/integration/workspace/test_intent_registry_and_read_cache.py`；
 - CALL：`tests/unit/core/mtp/test_call_response_formatting.py`、Alice RunExecutor/CallContextProvider/CallCoordinator 测试；
 - syscall：`tests/unit/agent_runtime/tools/`；

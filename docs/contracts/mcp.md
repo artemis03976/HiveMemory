@@ -30,14 +30,14 @@ related_docs:
   - docs/workspace/authentication.md
   - docs/workspace/read-view-and-write-intents.md
   - docs/system/import-bus.md
-last_reviewed: 2026-12-23
+last_reviewed: 2026-12-26
 ---
 
 # MCP 记忆访问
 
-外部 harness（当前为 Claude Code、DeepSeek Harness、Codex 与 pi）经 HiveMemory 的 MCP 端点检索、读取、写入与更新记忆。它与 [MTP](./mtp.md) 并列：MTP 是 Alice 在生成循环中使用的文本协议，MCP 是外部 harness 使用的工具协议。两者都是**操作适配器**：把协议调用解析为固定类型的操作请求，经 workspace 的单一操作入口进入 actor API，不直接调用能力层，也不自行判定身份或权限。记忆能力属于 actor API，不为哪一种协议独占；写入与更新经两种协议进入的是同一组 actor 操作、同一条生成链路。
+外部 harness 通过 MCP 发起资源操作。它和 Alice 的 [MTP](./mtp.md) 各自解析协议、呈现结果，共用 [Workspace 的操作入口](../architecture/decisions/0009-workspace-capabilities-and-resource-operations.md)。外部环境驱动自己的任务，HiveMemory 无需为它创建任务进程或执行线程。每次工具调用取得的工作 actor 限于这次请求，由 actor API 逐次授权。
 
-plugin 模式下，外部 harness 的任务对 HiveMemory 不可见，没有任务进程，也就没有执行线程。每次工具调用因此只认证一次，得到一个**工作 actor**，它只是本次调用内的局部值，actor API 按 Workspace 访问登记逐次授权。写入与更新需要一个派发话题：线程提交向线程表取得进程这一轮的派发话题，请求级提交没有线程，入口给出一个回调，由 Import Bus 在写入时为这一轮确定话题（第 4 节）；读 `topic:current`（这个会话这一轮所在的话题）同样经这个回调确定话题。RUN 的执行发生在执行单元的环境中，CALL 只属于 Alice，端点不提供这两项。
+**重建分支只注册 `memory_search` 和 `memory_read`。** [入口](../../src/hivememory/mcp_server/server.py)已接入 Workspace，正式记忆回源尚不可用。下文涉及写入、更新、`topic:current`、Import Bus 回调和正式记忆后端的流程，保留自拆除前的契约。整轮回流与主动调用的分工见 [ADR-0011](../architecture/decisions/0011-native-and-external-integration.md)。
 
 ## 1. 端点与传输
 
@@ -69,6 +69,8 @@ plugin 模式下，外部 harness 的任务对 HiveMemory 不可见，没有任�
 4. 把工具调用归一为操作请求，以门面取得的操作入口的 `execute_request` 提交。写入与更新另给出确定话题的回调：它以同一个工作 actor 经门面取得的 Import Bus 服务为这一轮确定话题（第 4 节），actor API 授权通过（更新另需读到基础记忆）之后才调用它。读取带着轮次信息时也给出这个回调，actor API 授权之后只在引用含 `topic:current` 时调用它；没有轮次信息的读取不带回调，照常提交。工作 actor 不离开本次调用，调用返回即不再被引用。
 
 ## 3. 工具
+
+当前 `memory_search` 提交查询，`memory_read` 只提交别名列表。两者都不确定话题，也不记录引用或检索命中。下面保留重建前的完整工具表与话题规则。
 
 | 工具 | 参数 | 归一为 | 授权 | 结果 |
 |:---|:---|:---|:---|:---|
@@ -190,6 +192,6 @@ Claude Code 改变命名规则时识别会静默失效，回声恢复，表现�
 ## 9. 代码与测试入口
 
 - 入口包：`src/hivememory/mcp_server/server.py`（服务、工具、错误投影与日志）；接入：`src/hivememory/server/app.py`（路由与 lifespan）；声明解析：`src/hivememory/server/deps.py`；错误投影：`src/hivememory/server/error_handlers.py`。
-- 操作入口：`src/hivememory/workspace/capability/operations.py`；确定话题：`src/hivememory/system/application/import_bus_service.py` 与 `src/hivememory/system/services/import_bus/ingestor.py`；编译：`src/hivememory/engines/memory_compiler/`。
+- [请求级提交](../../src/hivememory/workspace/capability/operations.py)与[逐次资源授权](../../src/hivememory/workspace/capability/actor/memory.py)。
 - 插件声明：`integrations/hivememory/.mcp.json`、`integrations/hivememory/hooks/hooks.json`；轮次信息：`integrations/hivememory/connector/claude_code/hooks.py`；回声标记：`integrations/hivememory/connector/claude_code/reader.py`；Codex 的声明：`integrations/hivememory/codex.mcp.json`、`integrations/hivememory/hooks/codex.json`，轮次信息与回声标记：`integrations/hivememory/connector/codex/`；dsh 插件的工具注册与轮次信息：`integrations/hivememory/node/dsh/tools.js`，回声标记：`integrations/hivememory/node/dsh/turns.js`、`integrations/hivememory/node/core/memory-tools.js`；pi 扩展的工具注册：`integrations/hivememory/node/pi/tools.js`，轮次信息与回声标记：`integrations/hivememory/node/pi/turns.js`、`integrations/hivememory/node/core/memory-tools.js`。
-- 测试：`tests/unit/mcp_server/`（身份取自请求头、一次调用认证一次、写入与更新以确定话题的回调提交、读取带轮次信息时交出回调与不带时不交、缺少轮次信息与确定话题失败、`topic:current` 未解析时的说明与全部未解析时的错误、错误投影、结果编译、不提供订阅）；`tests/integration/system/test_mcp_memory_access.py`（真实认证授权与操作入口下的检索、读取、拒绝，每次工具调用认证一次、写入时确定话题由系统认证执行，被拒的写入与未获准的 `topic:current` 读取不确定话题，以及写入后读到在途句柄、结算后重定向、回流落在写入派发的话题；读 `topic:current` 读出这一轮所在话题的索引、回流沿用这个话题；一次读取混读话题的索引、条目与记忆，只有记忆记录引用）；`tests/integration/workspace/test_operation_requests.py`（请求级写入与更新、回调与请求类型不符时的拒绝、更新在基础冷读之后与登记之前确定话题、请求级读取 `topic:current` 在读取之前确定话题、被拒的请求不确定话题）；`tests/unit/server/routers/test_app_lifespan.py`（`/mcp` 路由与会话管理器接线）；`tests/unit/architecture/test_access_boundaries.py`（调用面守护）；`tests/unit/connectors/`（Claude Code 与 Codex 的 `PreToolUse` 轮次信息，读取只在读 `topic:current` 时补上，回声标记与清单一致性，Claude Code 压缩之后的 `SessionStart` 只注入指针、不发网络请求，dsh 插件、pi 扩展与本 server 的工具名、参数一致）；`integrations/hivememory/node/test/`（dsh 插件与 pi 扩展的工具注册、写入与读当前话题的轮次信息与回声标记，`npm test`）。
+- [工具声明、请求认证、结果与错误投影](../../tests/unit/mcp_server/test_server.py)和[独立请求、授权与缓存交付](../../tests/integration/system/test_mcp_memory_access.py)。

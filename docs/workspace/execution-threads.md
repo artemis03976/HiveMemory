@@ -20,16 +20,18 @@ related_docs:
   - docs/workspace/authentication.md
   - docs/workspace/capability.md
   - docs/alice/orchestration.md
-last_reviewed: 2026-12-01
+last_reviewed: 2026-12-26
 ---
 
 # 执行线程
 
-执行线程是任务进程从 PREPARE 到 Actor 阶段的执行主体，回答“这一步是谁在执行”。主线程在 PREPARE 开始时派生，先以执行者的身份提交预检索，进入 Actor 阶段后交给 CPU；CALL 由主线程派生子线程；两者以同一种执行线程交给 CPU，线程记录各自持有一个工作 actor，CPU 只拿到不透明的线程句柄。工作 actor 的角色与子工作 actor 的准入见[认证与访问登记](./authentication.md#4-工作-actor-的角色与持有位置)；进程如何进入与结束 Actor 阶段见[任务进程](./task-process.md#7-actor-阶段)。
+一次任务可以先由 `writer` 起草，再经 CALL 委派 `reviewer` 检查。两个 Agent 共用任务进程和驻留的 Workspace，各自以自己的身份发起操作。切换执行者不会改变所访问资源的归属。委派的身份边界见 [ADR-0007](../architecture/decisions/0007-agent-and-actor-identity.md)，任务进程与执行单元的分工见 [ADR-0010](../architecture/decisions/0010-task-process-and-replaceable-executors.md)。
+
+主线程在 PREPARE 中派生，子线程随 CALL 派生。线程记录持有工作 actor，CPU 取得线程描述和不透明的句柄。被调用方怎样准入见[认证与访问登记](./authentication.md#4-工作-actor-的角色与持有位置)。下文涉及预检索、写入派发与确定话题的流程沿用[拆除前的基线](../patchouli/README.md#当前实现)。
 
 ## 1. 执行线程是什么
 
-执行线程恰好属于一个进程，共享进程的资源（驻留 Workspace 与 principal 随执行者的工作 actor，派发话题在工作集中，会话属于会话服务），有自己的身份（线程记录中的工作 actor）、能力（操作快照）与生命周期；CPU 在内部把它对应到自己的执行上下文（Alice 的帧）。
+执行线程只属于一个进程。主、子线程沿用相同的调用来源、用户和驻留 Workspace，各有自己的工作身份、操作快照和生命周期。Alice 在自己的执行环境中把它们对应到不同的帧。
 
 | 对象 | 内容 | 持有者 |
 |:---|:---|:---|
@@ -51,7 +53,7 @@ last_reviewed: 2026-12-01
 
 线程表只登记派生成功的线程：派生的各步（子线程的被调用方准入、读取操作快照、创建句柄）全部成功后，登记是最后一步，失败时不留下任何状态，也不消耗编号。子线程标识按派生顺序分配（`child-1`、`child-2`……），不会与主线程的 `main` 重名；已结束的线程留在表中直到进程关闭，标识不复用。线程表不登记进程的资源、CPU 一侧的执行状态（帧与提交函数归 CPU 驱动）或写入意图（意图只以 `thread_id` 归因）。线程表随进程创建，主线程在 PREPARE 开始时登记，子线程在 Actor 阶段内登记，随进程一起丢弃。
 
-`ProcessThreads`（`workspace/process/threads.py`）是派生、结束、解析与取得派发话题的唯一入口：`derive_main(process, profile)`、`derive_child`、`resolve`、`dispatch_topic`、`end_child`、`end_all`。线程表与线程对象的写方法只由它调用；执行器、CPU 分配与能力层都不直接读写线程表。它经 `core.access` 的 `SubActorAdmission` 端口为子线程的被调用方做准入（组合根注入认证网关），经操作授权者读取操作快照，经 root 话题 API 为进程这一轮确定话题；能力层通过组合根注入的线程端口 `ExecutionThreadTable` 使用它，因此不导入任务进程，任务进程在能力层中也只导入 root API。
+`ProcessThreads`（`workspace/process/threads.py`）负责 `derive_main`、`derive_child`、`resolve`、`end_child` 和 `end_all`。它经 `SubActorAdmission` 端口为被调用方做准入，经操作授权者读取操作快照。能力层通过组合根注入的 `ExecutionThreadTable` 端口使用它，无须导入任务进程。
 
 ## 3. 生命周期与唯一的存活判定
 
@@ -99,7 +101,7 @@ PREPARE 开始时，执行器把刚解析的图纸交给 `ProcessThreads.derive_
 
 ### 6.3 子线程以被调用方身份运行
 
-每个 actor 请求按被调用方的白名单检查，`IdentityScope` 的发起者是被调用方，资源 owner 按被调用方的可见性过滤；写入意图的 `from_actor` 是被调用方、`thread_id` 是子线程，进程关联不变，在操作内立即派发到与主线程相同的话题。调用方持有 `agent.call` 即可让被调用方读取它自己的 PRIVATE 记忆，并经 CALL 的返回值交给调用方；这是委派的本义，闸门是 `agent.call` 与被调用方的准入。子 frame 的结果只影响 reply 与 alias 回填，不取消已提交的写入。
+子线程提交请求时，操作入口先核对句柄，再按被调用方的访问登记授权。若读取记忆，读取视图也按被调用方的身份核对可见性。调用方的 `agent.call` 只允许发起委派，不能代替被调用方的 `memory.read`。调用方能收到子帧交回的结果，不能借用子线程的身份继续读取。
 
 ## 7. Actor 阶段结束与停止
 
@@ -111,6 +113,8 @@ WRITE/UPDATE 由入口带着句柄交给 actor API，依次：以线程的工作
 
 ## 8. 派发话题
 
+以下为重建前的设计。当前[线程端口](../../src/hivememory/workspace/thread_ports.py)不提供派发话题，话题系统仍可独立接收交互。
+
 派发话题是进程这一轮唯一的话题，保存在工作集（`ProcessWorkingSet.dispatch_topic_id`）中，主线程与 CALL 子线程共享，请求与 CPU 不能指定派发目标。只有写入用到它：`resolve` 不涉及派发话题，写入经线程表的 `dispatch_topic(thread)` 取得——先做存活判定，派发话题已冻结时直接返回，否则加入正在进行的话题确定（没有、或上一次已失败时启动一次），等待它的结果。
 
 话题确定由进程持有，任务保存在工作集中：线程表以进程记录的系统 root 工作 actor 调用 root API 的“为一轮确定话题”（`RootTopicService.determine_topic`），传入工作集保存的 Gateway 决定，指向已有话题时确认它并刷新驻留，指向新话题时建立它；Gateway 的决定不带原始消息，线程表同时交出进程请求的消息，作为新话题命名之前的摘要。确定话题是系统级操作，授权在 root API 的方法入口；线程表只判定存活与取得派发话题，不授权。成功时冻结派发话题，此后的 `chat.run.*` 事件带这个话题；失败时不冻结，错误交回等待它的写入，下一次写入重新确定，一次暂时的失败不会让整轮无法写入。每个写入以 `join_shielded` 各自等待：一个写入被取消，不会取消话题确定，也不影响其他线程的写入；并发的写入只确定一次。
@@ -121,11 +125,11 @@ Gateway 指向已有话题时，执行器在 PREPARE 以主线程调用同一个
 
 - 子线程不能再 CALL，没有“谁能调用谁”的细粒度策略（[能力层](./capability.md#9-已知限制)）；
 - 外部 harness 的子线程随外部 Actor 接入一并考虑，见[外部 Actor Idea](../ideas/external-actor-registration-and-runtime-access.md#e-5-外部执行单元的执行线程) E-5；
-- 操作快照在派生时读取一次；白名单的运行时编辑尚不存在，引入后需要处理快照与即时检查之间的差异。
+- 操作快照反映派生时的权限，后续更改访问登记不会重建线程。每次操作仍由 Workspace 按当前登记授权。
 
 ## 10. 代码与测试入口
 
 - [`workspace/process/threads.py`](../../src/hivememory/workspace/process/threads.py)（线程表与 `ProcessThreads`）、[`workspace/thread_ports.py`](../../src/hivememory/workspace/thread_ports.py)（线程端口与解析结果）、[`workspace/contracts/threads.py`](../../src/hivememory/workspace/contracts/threads.py)（线程描述、线程句柄与执行线程）、[`workspace/contracts/operations.py`](../../src/hivememory/workspace/contracts/operations.py)（入口与提交函数协议）、[`WorkspaceOperationEntry`](../../src/hivememory/workspace/capability/operations.py)；
-- 测试：[`test_process_threads.py`](../../tests/integration/workspace/test_process_threads.py)（线程表的登记与标识、唯一的存活判定含进程已关闭并同样作用于取得派发话题、解析不要求派发话题、并发取得派发话题只以 system 确定一次、一个等待者取消不影响确定、确定失败交回并由下一次重试、标识相同的另一个句柄被拒、只有主线程能派生、派生失败不留登记、子线程沿用主工作 actor 的来源与驻留 Workspace、子线程结束与兜底结束、线程描述的标签与快照、Actor 阶段结束后提交仍以 system 执行）、[`test_process_intents.py`](../../tests/integration/workspace/test_process_intents.py)（主线程与子线程共用一个话题、只有写入确定话题、确定话题期间停止时不登记）、[`test_chat_mtp_operations.py`](../../tests/e2e/system/test_chat_mtp_operations.py)（CALL 子线程按被调用方授权与写入归属）。
+- [线程派生、存活与结束](../../tests/integration/workspace/test_process_threads.py)、[操作请求与线程检查](../../tests/integration/workspace/test_operation_requests.py)、[CALL 子线程的权限隔离](../../tests/integration/alice/orchestration/call/test_operation_requests.py)。
 
 背景与演进见已归档的[执行线程 Idea](../archive/ideas/execution-thread-definition.md)与[执行线程正式定义计划](../archive/plans/v0.7.0-execution-thread-definition.md)（历史记录）。

@@ -14,14 +14,16 @@ related_contracts:
   - docs/architecture/boundaries.md
 related_docs:
   - docs/workspace/README.md
-last_reviewed: 2026-12-11
+last_reviewed: 2026-12-26
 ---
 
 # Alice
 
 Alice 是 HiveMemory 的 Agent 执行与多智能体编排子系统。若说 Gateway 决定一次输入应如何进入系统，Patchouli 决定哪些内容能够成为长期知识，那么 Alice 负责把已经准备好的本轮上下文变成行动：装载人偶图纸，驱动模型生成，在协议边界上调用记忆与工具，必要时派生一个瞬态子 Agent，最后交回结构化的运行结果。
 
-“爱丽丝·玛格特罗依德”与“人偶使”的隐喻强调的不是一个无所不知的超级 Agent，而是控制面与执行单元的分离。人偶图纸可以决定人格与模型，访问登记决定操作权限，单 Agent Runtime 可以把一帧运行到收敛，Koakuma 可以解释 MTP 指令；Alice 自己维护的是谁在运行、何时挂起、何时派生、如何回填，以及本轮临时状态在什么边界上结束。
+图纸决定人设和模型，Workspace 的访问登记决定使用者能发起哪些操作。Alice 管理帧的执行、挂起、委派与结果回填。更换执行单元或发起 CALL，都不会改变话题和记忆所属的 Workspace。详见 [Agent 与工作身份](../architecture/decisions/0007-agent-and-actor-identity.md)。
+
+[Patchouli 正在重建](../patchouli/README.md#当前实现)。下文涉及预检索、正式记忆回源、写入结算和交互提交的完整流程保留自拆除前的基线。
 
 ## 1. 设计定位
 
@@ -37,7 +39,7 @@ Alice 当前拥有：
 - 经所属线程的提交函数 `submit_operation` 提交资源操作请求、消费中立结果与记录本帧收到的 ACK alias；CALL 收尾时经子线程的提交函数结束子线程；
 - 单一流式执行的 Agent run（交付由任务进程负责），以及 `agent.run.*` RuntimeEvent；
 
-这里的“拥有”主要指运行时语义，而不是所有代码都必须位于 `alice/`。chat 任务类型的编排与进程控制也不在 Alice：任务进程表与 `TaskProcessService` 位于 `workspace.process`，经公开路由调用 Gateway 与 Patchouli、经 CPU 端口调用 Alice，不参与 Agent loop。`agent_runtime/` 是 Alice 消费的单 Agent 执行层，`AgentProfile` 与 `PendingAtom` 等跨边界模型位于 `core`，CPU 端口、输入清单与执行结果位于 `workspace.contracts`，中立提示词编译与片段渲染位于 `prompts`，根帧布局与 CALL 子帧组装归 Alice。Alice 决定这些部件如何组成一次 run，但不能因此取得长期记忆、入口决策或顶层 chat 用例的所有权。
+Workspace 的任务进程经 CPU 端口将材料和执行线程交给 Alice。Alice 通过 `agent_runtime` 驱动模型循环，组装根帧和 CALL 子帧，交回事件、输出与执行结局。进程负责停止、会话写回和资源释放。这一分工让其他执行单元也能复用同一套任务管理，见 [ADR-0010](../architecture/decisions/0010-task-process-and-replaceable-executors.md)。
 
 ### 1.2 Alice 不拥有什么
 
@@ -51,7 +53,7 @@ Alice 不负责：
 - 把 `WRITE` / `UPDATE` ACK 当作正式记忆落库成功；
 - 为不受信任代码提供强安全沙箱。
 
-chat 任务进程编排（`workspace.process`）拥有完整 chat 顺序和取消控制；Gateway 拥有入口解释；Patchouli 拥有 Profile 与 MemoryAtom 的持久化事实。Alice 通过 CPU 端口、公共模型与 `workspace.contracts.OperationSubmitter` 交接；资源请求由 `WorkspaceOperationEntry` 经线程表判定 CPU 附上的线程存活后分派，写入意图登记、完整引用解析、原子读取缓存与 Profile 读取属于 workspace。完整边界见[系统边界](../architecture/boundaries.md)与[子系统公共契约](../contracts/subsystem-contracts.md)。
+话题和记忆属于相应的 Workspace，话题系统和记忆系统属于 Patchouli。Alice 通过绑定到线程的 `OperationSubmitter` 请求资源操作。`WorkspaceOperationEntry` 核对线程是否存活，按实际执行者分派请求。引用解析、读取缓存和意图登记由 Workspace 管理，见 [ADR-0009](../architecture/decisions/0009-workspace-capabilities-and-resource-operations.md) 和[系统边界](../architecture/boundaries.md)。
 
 ## 2. Alice 与 AgentRuntime 为什么是两层
 

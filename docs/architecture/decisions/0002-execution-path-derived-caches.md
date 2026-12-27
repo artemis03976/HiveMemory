@@ -1,5 +1,5 @@
 ---
-title: ADR-0004 Execution-Path Derived Cache Ownership and Keying
+title: ADR-0002 Execution-Path Derived Cache Ownership and Keying
 status: deprecated
 owner: project
 scope: execution-path-derived-cache-ownership-and-workspace-keying
@@ -9,7 +9,7 @@ applies_to: v0.6.2-client-cache-baseline
 last_reviewed: 2026-09-27
 ---
 
-# ADR-0004：执行路径派生缓存的所有权与键控
+# ADR-0002：执行路径派生缓存的所有权与键控
 
 > **已失效（2026-09-27）**：owner 判定本文所讨论问题的形式已完全改变，本 ADR 失效且没有替代 ADR，不再作为任何设计依据；缓存的当前归属与键控以 [Workspace](../../workspace/README.md)、[System 组合根与生命周期](../../system/composition.md)与 [Alice](../../alice/README.md) 的事实描述为准。正文保留 2026-09-13 的决定与理由，仅供追溯。
 

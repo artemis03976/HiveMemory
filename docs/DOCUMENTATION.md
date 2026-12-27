@@ -3,7 +3,7 @@ title: HiveMemory Documentation Governance
 status: current
 owner: project
 scope: documentation-governance-and-maintenance
-last_reviewed: 2026-12-13
+last_reviewed: 2026-12-26
 ---
 
 # HiveMemory 文档治理与维护规范
@@ -84,13 +84,13 @@ last_reviewed: 2026-12-13
 改变系统行为的开发分支，收尾时检查是否改变了子系统职责或所有权，数据流、状态机或生命周期，公开路由、事件、协议、配置或错误语义，主要能力，可观测性与运维方式，或使某份当前文档、代码注释与示例失效。任一项为是，就在同一个 PR 的最终收尾中更新对应当前文档（实现、测试、验收和代码审查完成之前不提前执行），并且：
 
 1. 把计划中已经落地的设计合并进它所属的机制文档，不另建一份并行的“新设计”。这个机制还没有机制文档时，新写一份，并删除被它取代的模块文档段落。收尾只更新受影响的机制文档与代码中的 docstring；其他文档对这个机制只有一两句说明，不为了一致而逐份同步细节；
-2. 把仍有长期价值的决策提炼为 ADR；
+2. 将具有长期价值的项目架构决定提炼为 ADR，可复用的工程原则归入 Governance。
 3. 更新 `PROJECT.md`、子系统 README 与 `ROADMAP.md` 中受影响的链接或状态，检查相关帮助文档与配置示例。用本次结果核对下一项工作的前提，按需调整近期顺序，处理指向本计划的依赖。
 4. 确认验收测试已并入归属层的测试文件，没有以计划命名的测试文件，也没有只守护旧契约的测试；
 5. 确认实施期间写下的代码注释与 docstring 不引用计划或其他文档（第 11.2 节）；
 6. 最后删除已完成的计划：实施记录中只解释当时怎样做到的部分写进这个收尾提交的说明，并在归档索引登记一行（第 10 节）。
 
-文档更新是设计变更完成定义的一部分，不是 PR 之后的可选清理；治理型工作收尾时另外回写治理主题的成熟度。
+文档更新随设计变更一起完成。治理主题如有存量缺口或成熟度记录，收尾时按实际结果更新。
 
 ## 3. 文档层级与职责
 
@@ -104,13 +104,13 @@ last_reviewed: 2026-12-13
 | Product & Evidence | 为谁解决什么问题、怎样验证价值 | `applications/`（产品规格与用户场景）、`evaluation/`（记忆评测与每次评测的读数） |
 | Help | 如何安装、配置、使用和排障 | `help/` |
 | Roadmap | 当前最值得验证什么、接下来先考虑哪几项、何时调整顺序 | `ROADMAP.md` |
-| Governance | 跨版本必须达到哪些质量门槛、当前成熟度和工作包是什么 | `governance/` |
+| Governance | 设计、实现和评审遵循哪些工程原则与质量标准 | `governance/` |
 | Baseline | 某项治理判断建立在哪个时间点的调查证据上 | `governance/baselines/` |
 | Research | 外部 Memory、Agent 系统及相关技术如何设计、哪些经验可供借鉴 | `research/` |
 | Plan | 已决定解决哪个问题、预期交付什么、设计还缺哪些决定 | `plans/` |
 | Idea | 哪些问题值得探索、有什么依据、哪些假设仍需验证 | `ideas/` |
 | Todo | 哪些小范围缺陷或技术债需要处理 | `todo/` |
-| Decision | 为什么形成某项长期有效的重要设计选择 | `architecture/decisions/` |
+| Decision | HiveMemory 选择了哪种架构，为什么舍弃其他可行设计 | `architecture/decisions/` |
 | Archive | 哪些设计与 Idea 已经失效或被替代；此前归档的计划与 Todo | `archive/` |
 
 ## 4. 核心入口文档
@@ -153,7 +153,7 @@ last_reviewed: 2026-12-13
 |:---|:---|
 | `draft` | 正在编写，尚未成为正式依据；用于计划时表示未成型 |
 | `current` | 当前生效的规范性设计或帮助文档 |
-| `governance` | 跨版本持续维护的工程质量目标、成熟度与工作包 |
+| `governance` | 跨版本生效的工程规范与质量标准 |
 | `baseline` | 已冻结的 point-in-time 调研证据，不持续追随实现更新 |
 | `planned` | 计划已成型，尚未开始实施 |
 | `active` | 对应工作正在实施 |
@@ -241,7 +241,7 @@ last_reviewed: YYYY-MM-DD     # 最近一次按代码核对的日期
 
 ### 8.1 Governance 与 Baselines
 
-跨版本的工程质量主题（`governance`）与冻结的调查快照（`baseline`），创建与维护规则见 [Governance](governance/README.md)。治理文档不描述某个版本的实施方案，不替代当前设计或公共契约，列出工作包不构成路线图承诺；基线冻结，不随实现改写。
+跨版本使用的工程原则与质量标准写入 [Governance](governance/README.md)，说明适用条件和如何判断，容易误用时给出正反例。存量缺口、成熟度或改进方向按需记录，与当前要求分开。具体交付留给 Plan。调查快照（`baseline`）按日期冻结，不随实现改写。
 
 ### 8.2 Research
 
@@ -265,7 +265,7 @@ HiveMemory 自己的评测：一份评测总览，按治理主题的写法维护
 
 ## 9. 架构决策记录（ADR）
 
-ADR 保存已经做出、具有长期解释价值的架构决策，编写与状态规则见 [ADR 索引](architecture/decisions/README.md)。ADR 不得以活动计划为依据；当前设计文档可以链接 ADR 解释“为什么”，但仍应独立说明“现在是什么”。
+ADR 保存 HiveMemory 已经做出的架构选择及其长期理由，例如资产归属和子系统分工。说明项目目标如何导向这项选择、其他方案的得失，区分有记录的历史与今天补充的论证。编写与状态规则见 [ADR 编写指引](architecture/decisions/README.md#编写规则)。ADR 不以活动计划为依据。事实文档可以引用决定解释理由，仍应独立说明当前机制。
 
 ## 10. 删除、归档与索引
 

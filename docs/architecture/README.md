@@ -3,7 +3,7 @@ title: Architecture
 status: current
 owner: system
 scope: architecture-index
-last_reviewed: 2026-10-21
+last_reviewed: 2026-12-26
 ---
 
 # Architecture
@@ -24,5 +24,5 @@ last_reviewed: 2026-10-21
 - [跨子系统契约](../contracts/README.md)
 - [项目总览](../PROJECT.md)
 - [开发路线图](../ROADMAP.md)
-- [数据模型可变性治理](../governance/data-model/mutability.md)
+- [工程规范](../governance/README.md#工程规范)涵盖组件设计、数据模型、交付和可靠性等通用问题。
 - [历史架构](../archive/legacy-architecture/README.md)

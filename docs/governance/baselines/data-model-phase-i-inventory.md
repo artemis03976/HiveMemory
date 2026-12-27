@@ -19,7 +19,6 @@ related_docs:
   - docs/governance/baselines/idempotency-i0-operations-inventory.md
   - docs/archive/plans/v0.6.1-local-work-queue-runtime.md
   - docs/architecture/data-model.md
-  - docs/architecture/decisions/0001-data-model-mutability-and-boundary-projection.md
 last_reviewed: 2026-08-16
 snapshot_at: 2026-08-12
 ---

@@ -22,12 +22,14 @@ related_docs:
   - docs/system/import-bus.md
   - docs/architecture/data-model.md
   - docs/governance/security/identity-and-execution-safety.md
-last_reviewed: 2026-12-25
+last_reviewed: 2026-12-26
 ---
 
 # 身份与授权
 
 本文说明 workspace 的身份坐标、四阶段访问模型中的授权部分、各层持有的身份数据，以及资源归属如何在操作、记录与后台任务之间交接。第 1、2 阶段（认证）的登记、工作 actor 与认证网关见[认证与访问登记](./authentication.md)；授权在哪些调用面上发生见[能力层](./capability.md)。
+
+相关决定分别解释[资源归属](../architecture/decisions/0006-resource-ownership-and-workspace.md)、[Agent 与工作身份](../architecture/decisions/0007-agent-and-actor-identity.md)和[操作授权与资源可见性](../architecture/decisions/0008-resource-access-and-authorization.md)。
 
 ## 1. 身份坐标
 
@@ -64,13 +66,13 @@ Workspace 的访问控制分四个阶段。前两个阶段在 actor 进入 Works
 | 1 Principal 认证 | 调用来源是否已登记、能否经这个 adapter 代表这个 actor | System 接入登记：`core.access.PrincipalAuthenticator` 端口，由 `system/access/` 的 `SystemPrincipalAuthenticator` 实现 | 已验证的 `ActorIdentity` |
 | 2 Workspace 认证 | 这个 actor 能否进入 Workspace W | `WorkspaceAuthenticator`（`workspace/authentication.py`） | 工作 actor：经哪个来源、以哪个 actor 驻留在 W |
 | 3 操作授权 | 这次操作（执行者 → 目标 Workspace T）是否被允许 | `WorkspaceOperationAuthorizer`（`workspace/authorization.py`），在授权点调用 | `IdentityScope(actor, T)` |
-| 4 资源授权 | 目标资源是否允许这次操作 | 资源 owner（Patchouli 等） | 允许，或按不可见处理 |
+| 4 资源授权 | 目标资源是否允许这次操作 | 管理该资源的业务系统，如 Patchouli 的话题系统 | 允许，或按不可见处理 |
 
 前两个阶段由唯一对外的认证入口 `ActorAuthenticationGateway` 编排（[认证与访问登记](./authentication.md)）。拆成四个阶段，是因为它们由不同的所有者负责，产出不同形态的身份数据：
 
 - **接入登记与准入登记分属两个配置所有者**：哪个调用来源可以经哪些 adapter 接入是 System 的配置；哪个 actor 可以进入哪个 Workspace、能执行哪些 operation 是 Workspace 的配置（[认证与访问登记](./authentication.md#2-两类访问登记)）。所有者不同，但调用方只面对一个认证入口。
 - **驻留 Workspace 与操作目标是两件事**：actor 进入 Workspace 时确定的是它驻留在哪里；每次操作时确定的是这次操作作用于哪个 Workspace。例如 coder 在 WA 中运行，想去 WB 查找资源：这次操作的发起者是 coder，目标是 WB，与 coder 驻留在 WA 无关。因此第 2 阶段的产出（工作 actor）与第 3 阶段的产出（`IdentityScope`）由一个 actor 和一个 Workspace 组成，含义却不同，不能互相代替。W0 的简化：第 3 阶段只接受目标等于驻留 Workspace，跨 Workspace 的授权模型尚不存在。
-- **执行者与参与者是两件事**：每个操作以真正执行它的身份授权（第 4 节）。交互提交、确定话题、Profile 与附件由系统执行，交互中的 Agent 只是参与者，作为数据显式交给资源 owner，记为交互的发起者（`from_actor`）。如果让参与者兼任执行者，系统级操作就只能以 Agent 的身份授权：用户为一轮对话选择的 Profile 与附件会受 Agent 的可见性约束，Agent 也会获得提交交互的能力。
+- **区分操作者与交互参与者。** 例如，系统提交交互时以 `system` 授权。交互本身记录实际参与的用户和 Agent。即使参与者在这个 Workspace 的操作白名单为空，系统仍可提交这轮记录。
 - 资源状态、输入有效性、版本冲突等仍是正常领域处理，不是第五层授权。
 
 ## 3. 身份数据的形态与流向
@@ -79,11 +81,11 @@ Workspace 的访问控制分四个阶段。前两个阶段在 actor 进入 Works
 |:---|:---|:---|:---|:---|
 | `ActorIdentity` | 谁将要执行接下来的任务 | 认证前只是声明；第 1 阶段通过后成为已验证的身份 | 长期 | 任何地方 |
 | 工作 actor（`WorkingActor`） | 这个 actor 经由哪个来源接入、驻留在哪个 Workspace | 第 2 阶段通过时，或子线程准入时 | 与持有它的进程记录、线程记录或入口调用链相同 | 进程记录、线程记录、入口与 Import Bus 的调用链，以及授权点 |
-| `IdentityScope` | 这一次操作由谁执行、作用于哪个 Workspace | 每次操作授权时组装 | 只在这一次操作的调用链内 | 授权点、资源 owner 的公共边界与 Gateway |
+| `IdentityScope` | 这一次操作由谁执行、作用于哪个 Workspace | 每次操作授权时组装 | 只在这一次操作的调用链内 | 授权点、业务系统的公开入口与 Gateway |
 | `belong_to: WorkspaceIdentity` | 资源、记录或任务属于哪个 Workspace | 公共边界拆分，或资源创建时写入 | 随资源、记录或任务保存 | Patchouli 内部、引擎、存储及领域载体 |
 | `from_actor: ActorIdentity` 与来源记录 | 操作或生成由谁发起、哪些 Agent 贡献内容 | 公共边界拆分或显式的参与者，或生成链明确构造 | 随记录或需要它的任务保存 | 领域调用与来源记录；不代替资源归属 |
 
-资源被创建时，归属取自操作的目标 Workspace，来源取自操作的发起者（交互提交时是显式的参与者）；此后归属与来源就是独立的数据。资源 owner 先比对目标 Workspace 与资源归属，再按 policy 判断发起者是否可见，资源的来源字段不参与授权（第 5 节）。
+资源归属取自创建时的目标 Workspace，来源记录保留发起者或交互的参与者。业务系统先核对资源所属的 Workspace，再按可见性策略判断发起者能否访问。来源记录不参与授权（第 5 节）。
 
 各层持有的身份数据：
 
@@ -103,10 +105,10 @@ Workspace 的访问控制分四个阶段。前两个阶段在 actor 进入 Works
 必须持续成立的不变量：
 
 1. 第 3 阶段之前不存在 `IdentityScope`：入口在认证前只持有 actor 声明与请求进入的 Workspace。
-2. 工作 actor 只由认证一侧构造，只出现在进程记录、线程记录、入口与 Import Bus 的调用链和授权点；不进入资源 owner、Gateway、引擎或存储，不进入 CPU 可见的对象，不写入任何记录、事件、交互记录或 DTO。
+2. 工作 actor 只由认证一侧构造，只出现在进程记录、线程记录、入口与 Import Bus 的调用链和授权点；不进入管理资源的业务系统、Gateway、引擎或存储，不进入 CPU 可见的对象，不写入任何记录、事件、交互记录或 DTO。
 3. 交互记录与后台任务独立保存资源归属和需要的发起者，不保存操作 scope 或工作 actor。
 4. 授权点只接收工作 actor 与目标 Workspace，`IdentityScope` 只由操作授权者组装，不由调用方另行传入；公共 route 接收 scope，Patchouli 公共边界以下只接收拆分后的归属与发起者。
-5. 资源 owner 先校验目标 Workspace 等于资源归属，再按资源 policy 检查发起者；管理视角也不跳过 Workspace 硬边界，资源来源不能充当权限依据。归属检查常以分区键或查询预过滤的形式完成、看似多余，但缓存与资产索引是进程级共享设施，存储的预过滤也不是授权事实，因此不能省略。
+5. 业务系统先核对目标 Workspace 与资源归属，再检查发起者的可见性。管理读取也要核对归属。即使查询已按 Workspace 过滤，交付时仍要检查，因为同一资源也可能从进程共享的缓存或资产索引中取得。
 6. 授权规则不是身份类型的约束：“actor 用户等于 Workspace owner”属于第 2、3 阶段，`IdentityScope` 不校验它。
 
 不变量 2、4 由架构测试守护：认证与授权模块只允许 workspace、System（组合根与 Import Bus 服务）与 server 导入；能力层、任务进程的执行器、CPU 分配与进程线程管理不导入认证一侧，子工作 actor 的准入只由进程线程管理调用；`WorkingActor(...)` 只在认证一侧构造，`IdentityScope(...)` 只在授权者中构造；Alice、agent_runtime、Patchouli、Gateway 与引擎不引用工作 actor；能力层、任务进程与 Import Bus 服务的公共方法不接收调用方组装的 `IdentityScope`，显式的目标 Workspace 必须与工作 actor 配对出现。身份拆分边界测试另限定 Patchouli 的 scope 引用只能出现在公共 handler，五个引擎、资产 Store 与资产端口不引用 scope，记录/任务模型不保留 scope 或工作 actor。
@@ -138,7 +140,7 @@ Workspace 的访问控制分四个阶段。前两个阶段在 actor 进入 Works
 各项归属的理由：
 
 - **取消**是用户下达的指令，不是 Agent 的操作。拒绝（请求方驻留在其他 Workspace、不是 `system`）与进程不存在一样返回 `not_found`，不泄露进程是否存在。
-- **Profile 与附件**是用户为这一轮作出的选择，对用户可见，而不是对 Agent 可见，不能以 Agent 的身份执行。Profile 按管理语义读取，只检查 Workspace 归属：加载哪份图纸取自认证得到的执行者，指向其他 Agent 的 PRIVATE 图纸也能被它自己的进程加载（[读取视图与写入意图](./read-view-and-write-intents.md)）。CALL 解析被调用方的图纸是调用方自己的 actor 操作，仍按调用方的可见性。
+- **主线程图纸与附件**由任务进程经 root 授权加载。附件取自当前 Workspace，图纸按认证得到的 Agent 身份全局解析。CALL 另由调用方经 `agent.call` 授权后解析目标图纸，被调用方还须单独通过 Workspace 准入，见[执行线程](./execution-threads.md)。
 - **Gateway 与确定话题**面对的话题属于 Workspace，与 Agent 无关：第一次写入时建立话题，是系统为这一轮执行的，不以写入者的身份进行。
 - **预检索**要按执行者的可见性返回记忆，因此是执行者的 actor 操作，以主线程经操作入口提交，与 Alice 的 SEARCH 走同一条路；执行者没有 `memory.search` 时不检索，对话照常进行。
 - **交互提交**是系统级操作，Agent 不能拥有这项能力。三个来源都在这一范畴：chat 的提交、plugin 模式的导入，以及将来的历史对话导入；前两者经同一个 root 方法提交。交互中的 Agent 作为参与者显式传给 Patchouli。导入不检查白名单：白名单为空、只登记了准入的 Agent 也能导入；外部 harness 不能声明 `system`，管的是边界上的声明，与系统执行交互提交无关。
@@ -151,15 +153,17 @@ Workspace 的访问控制分四个阶段。前两个阶段在 actor 进入 Works
 
 ### 5.1 Workspace-owned 资源
 
-Workspace 资源的最终寻址同时包含 WorkspaceIdentity 和资源 ID。复合键承载的是归属校验，而不是允许每个 Workspace 重新定义一套局部 ID：
+**话题、记忆和来源资料属于各自的 Workspace，管理这些资源的系统属于 Patchouli。** 会话和附件也属于各自的 Workspace，管理它们的服务在 `workspace` 包内。寻址时用资源标识找到对象，用 `WorkspaceIdentity` 核对归属。下表列出各类资源的寻址方式和负责的业务系统。
 
-| 资源 | 当前寻址结构 | 主要所有者 |
+| 资源 | 寻址方式 | 负责的业务系统 |
 |:---|:---|:---|
-| ConversationSession | `WorkspaceIdentity + session_id`，管理入口先做 root 授权 | workspace `ConversationSessionService`（[会话资源](./sessions.md)） |
-| Topic | 公共边界为 `IdentityScope + topic_id`；内部为 `belong_to + topic_id`（存储按全局 `topic_id` 存放，读写时核对归属） | Patchouli `TopicFamiliar` / `TopicStore` |
-| Memory | `WorkspaceMemoryKey(workspace_identity, memory_id)` | Patchouli `MidTermMemoryStore` / 长期存储 |
-| Artifact | `WorkspaceArtifactKey(workspace_identity, artifact_id)`；`ArtifactRef` 同时带 WorkspaceIdentity | Patchouli `ArtifactStore` 及其适配器 |
-| WorkspaceAsset | `WorkspaceAssetKey(workspace_identity, asset_id)`；外部使用当前 Store 的 opaque `WorkspaceAssetRef` | workspace 持有的 `WorkspaceAssetStore`（[WorkspaceAsset](./assets.md)） |
+| ConversationSession | `WorkspaceIdentity + session_id`，管理入口先做 root 授权 | Workspace 的会话服务 `ConversationSessionService`（[会话资源](./sessions.md)） |
+| Topic | 公开入口接收 `IdentityScope + topic_id`，内部使用 `belong_to + topic_id` | Patchouli 的话题系统（`TopicFamiliar`、`TopicStore`） |
+| Memory | `WorkspaceMemoryKey(workspace_identity, memory_id)` | Patchouli 的记忆系统 |
+| Artifact | `WorkspaceArtifactKey(workspace_identity, artifact_id)`，`ArtifactRef` 也带有 `WorkspaceIdentity` | Patchouli 的来源资料管理系统 |
+| WorkspaceAsset | `WorkspaceAssetKey(workspace_identity, asset_id)`，对外提供不透明的 `WorkspaceAssetRef` | Workspace 的[附件工作集](./assets.md)（`WorkspaceAssetStore`） |
+
+[重建分支](../patchouli/README.md#当前实现)目前保留 Memory 和 Artifact 的寻址模型，相应存储和读写流程尚未恢复。下文涉及记忆写入、结算和管理读取的流程沿用拆除前的基线。
 
 `topic_id` 在领域上是全局唯一身份。新话题的标识由话题库生成，两个 Workspace 可以使用相同标题，但不能把同一个 `topic_id` 作为两个合法 Topic 并存。公共调用方以 `IdentityScope + topic_id` 访问，Patchouli 内部只传 `belong_to + topic_id`；[话题库](../patchouli/memory-library.md#16-话题库每个话题一份完整的原文)由全部 Workspace 共用，归属只写在话题上，交互经所在的话题继承归属。交付内容、比较重交或追加之前都先核对归属：话题或交互属于另一个 Workspace 时以 `WorkspaceMismatchError` 拒绝，错误里不带它所在的话题与位置。
 
@@ -184,7 +188,7 @@ work queue、ordering/idempotency key、task/run registry、scheduler、runtime 
        chat：注册入口认证执行者与系统的 root 工作 actor，存进进程记录
        管理操作、取消、导入与 MCP 工具调用：入口认证，得到请求的工作 actor
   -> 授权点：第 3 阶段，以执行者组装 IdentityScope（authorize_agent / authorize_root）
-  -> public route / 资源 owner 公共边界（接收 IdentityScope，交互提交另收显式的参与者）
+  -> public route / 业务系统的公开入口（接收 IdentityScope，交互提交另收显式的参与者）
   -> Patchouli 拆为 belong_to / from_actor，内部独立传递
   -> 在 Workspace-owned 资源边界校验归属与 actor policy
 ```
@@ -201,13 +205,13 @@ MCP 工具调用同样是 Agent action：MCP 入口以 (user, `X-Agent-ID` 中�
 
 Interaction codec 为 v9，generation codec 的 `schema_version` 为字符串 `"1.1"`，分别完整编码归属与发起者；当前队列是进程内队列，未注册旧 codec。Work Queue 只运输编码后的 payload 和执行状态，不解释 Workspace 领域模型。retry 从 payload 分别恢复身份与领域 ID，再到真正的 Workspace-owned resource 边界执行检查；它不重跑默认 resolver、不读取进程当前 Workspace，也不重新组装 scope。任务 list/get/cancel 以 task 的 `belong_to` 检查目标 Workspace，越域与不存在统一按 not found 处理。
 
-手动、idle、LRU 与 shutdown 结算都由 coordinator 创建 SETTLE 生成任务，发起者统一为 `system_actor_for_workspace(belong_to)`（Workspace owner 用户、保留的 `system`、无 Team）。参与内容的 Agent 只进入贡献者集合；结算查重按这个 system actor 的普通读取规则只看到本 Workspace 的 PUBLIC 记忆。WRITE/UPDATE 则保留提交 Agent 的可见性与来源。这是 `system` 的第二种用法：非主动路径的发起者只经资源 owner 的普通可见性规则读取，从不经过 root API，与 `system` 作为 root 分属不同入口。队列的状态机和重试策略见[运行时机制：总线、调度器与 Work Queue](../components/runtime-and-bus.md)。
+手动、idle、LRU 与 shutdown 结算都由 coordinator 创建 SETTLE 生成任务，发起者统一为 `system_actor_for_workspace(belong_to)`（Workspace owner 用户、保留的 `system`、无 Team）。参与内容的 Agent 只进入贡献者集合；结算查重按这个 system actor 的普通读取规则只看到本 Workspace 的 PUBLIC 记忆。WRITE/UPDATE 则保留提交 Agent 的可见性与来源。这是 `system` 的第二种用法：非主动路径的发起者只经记忆系统的普通可见性规则读取，从不经过 root API，与 `system` 作为 root 分属不同入口。队列的状态机和重试策略见[运行时机制：总线、调度器与 Work Queue](../components/runtime-and-bus.md)。
 
 ## 7. 拒绝语义
 
 四个阶段的失败以稳定错误类型与 reason 区分：第 1、2 阶段的失败是 `AdmissionDeniedError`，第 3 阶段的失败是 `OperationDeniedError`，其中准入记录在授权时已被禁用或删除的 reason 是 `actor_not_admitted`。线程已结束是生命周期拒绝，以 `ThreadEndedError` 区分：线程已结束、进程已收到停止或已经关闭时，actor 请求与 CALL 派生得到它；登记的不是这一个线程句柄、子线程试图派生或 CPU 结束主线程，属于接线缺陷，以 `ScopeRequiredError` 拒绝（[执行线程](./execution-threads.md#3-生命周期与唯一的存活判定)）。reason、错误码与 HTTP 映射的完整表格只维护在[错误模型](../contracts/error-model.md)第 4.4 节。访问错误必须沿 System/application 以原语义传播，不能被通用 `RuntimeError` 捕获包装成服务不可用。
 
-会话和写入意图的异常定义由 `workspace.contracts.errors` 拥有；访问、共享资源与线程结束类型仍在 `core.errors`。读取视图的缺失/不可见为中立资源失败，Profile 类型与配置失败消费 Patchouli 的公共错误。CALL 的共享引用需要 READ，授权拒绝不能静默跳过。线程结束有稳定 code，Agent 出口明确提示停止操作；共同呈现与兼容规则见[错误模型](../contracts/error-model.md)。
+会话和写入意图的异常定义由 `workspace.contracts.errors` 拥有；访问、共享资源与线程结束类型仍在 `core.errors`。读取视图的缺失/不可见为中立资源失败，图纸缺失时报 `ResourceNotFoundError`，已停用或文件不合格时报 `ProfileResolutionError`。CALL 的共享引用需要 READ，授权拒绝不能静默跳过。线程结束有稳定 code，Agent 出口明确提示停止操作；共同呈现与兼容规则见[错误模型](../contracts/error-model.md)。
 
 ## 8. 已知限制
 
@@ -223,4 +227,6 @@ Interaction codec 为 v9，generation codec 的 `schema_version` 为字符串 `"
 - 模型：[`identity.py`](../../src/hivememory/core/models/identity.py)、[`workspace.py`](../../src/hivememory/core/models/workspace.py)、[`core/access.py`](../../src/hivememory/core/access.py)（操作目录、工作 actor、调用来源身份与端口）；
 - 授权：[`workspace/authorization.py`](../../src/hivememory/workspace/authorization.py)；任务进程的 Gateway、Profile、附件与取消的授权：[`workspace/process/`](../../src/hivememory/workspace/process/)；交互提交与确定话题的 root 授权：[`workspace/capability/root/`](../../src/hivememory/workspace/capability/root/)；导入与确定话题的系统认证：[`import_bus_service.py`](../../src/hivememory/system/application/import_bus_service.py)；声明解析与请求的工作 actor：[`server/deps.py`](../../src/hivememory/server/deps.py)；
 - 资源边界：[`topic.py`](../../src/hivememory/core/models/topic.py)、[`memory.py`](../../src/hivememory/core/models/memory.py)、[`artifact.py`](../../src/hivememory/core/models/artifact.py)、[`TopicStore`](../../src/hivememory/memory_library/topics/store.py)、[`TopicPublicApi`](../../src/hivememory/patchouli/application/topics.py)；
-- 测试：[`tests/unit/workspace/test_access.py`](../../tests/unit/workspace/test_access.py)、[`tests/unit/architecture/test_access_boundaries.py`](../../tests/unit/architecture/test_access_boundaries.py)、[`test_identity_resolution.py`](../../tests/unit/server/routers/test_identity_resolution.py)、[`test_import_bus.py`](../../tests/unit/server/routers/test_import_bus.py)（导入的声明、准入与 `system` 拒绝）、[`test_import_bus_submission.py`](../../tests/integration/system/test_import_bus_submission.py)（交互的发起者是参与者，目标不是参与者驻留的 Workspace 时被拒）、[`test_chat_run_control_contract.py`](../../tests/unit/workspace/process/test_chat_run_control_contract.py)（注册的两次认证与取消的 root 授权）、[`test_gateway_chat_flow.py`](../../tests/unit/workspace/process/test_gateway_chat_flow.py)（系统阶段以 root scope 执行、预检索经操作入口按执行者授权）、[`test_mcp_memory_access.py`](../../tests/integration/system/test_mcp_memory_access.py)（被拒的写入不确定话题）、[`tests/unit/core/models/test_workspace.py`](../../tests/unit/core/models/test_workspace.py)、[`test_application_access_boundary.py`](../../tests/integration/workspace/test_application_access_boundary.py)、[`test_workspace_access_propagation.py`](../../tests/integration/system/test_workspace_access_propagation.py)、[`test_memory_workspace_isolation.py`](../../tests/integration/patchouli/test_memory_workspace_isolation.py)、[`test_topic_access_chain.py`](../../tests/integration/patchouli/test_topic_access_chain.py)。
+- 身份与操作授权见[声明解析](../../tests/unit/server/routers/test_identity_resolution.py)、[访问登记与授权](../../tests/unit/workspace/test_access.py)、[root 操作](../../tests/integration/workspace/test_root_api_authorization.py)和[访问边界](../../tests/unit/architecture/test_access_boundaries.py)测试。
+- 执行身份见[线程派生](../../tests/integration/workspace/test_process_threads.py)、[CALL 权限隔离](../../tests/integration/alice/orchestration/call/test_operation_requests.py)、[导入参与者与系统身份](../../tests/unit/server/routers/test_import_bus.py)和[跨 Workspace 并发与取消](../../tests/integration/system/test_workspace_access_propagation.py)测试。
+- 资源交付见[记忆归属与可见性](../../tests/unit/core/test_memory_access.py)、[接收交互的系统授权](../../tests/unit/patchouli/application/test_topics.py)和[话题与交互归属](../../tests/unit/memory_library/topics/test_store.py)测试。
