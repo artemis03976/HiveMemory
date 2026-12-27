@@ -10,7 +10,7 @@ related_docs:
   - docs/governance/data-model/identifiers.md
   - docs/governance/reliability/communication-and-delivery.md
   - docs/governance/reliability/durability-and-recovery.md
-last_reviewed: 2026-12-26
+last_reviewed: 2026-12-27
 ---
 
 # 幂等、重试与并发保护
@@ -27,12 +27,12 @@ last_reviewed: 2026-12-26
 
 ```python
 # 反例
-record = store.lookup(workspace, interaction.interaction_id)
+record = store.get_interaction(workspace, interaction.interaction_id)
 if record is None:
-    record, _ = store.append(workspace, topic_id, interaction)
+    record, _ = store.append_interaction(workspace, interaction, topic_id)
 
 # 正例
-record, appended = store.append(workspace, topic_id, interaction)
+record, appended = store.append_interaction(workspace, interaction, topic_id)
 ```
 
 幂等要求重复执行后业务状态和对外副作用与执行一次等价。返回值可以反映本次尝试的差异，例如重交时 `appended` 为 `False`。需要重现首次结果时，保留足以查回它的事实。

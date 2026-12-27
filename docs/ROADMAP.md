@@ -10,7 +10,7 @@ updates:
   - docs/ideas/
   - docs/todo/
   - docs/archive/plans/
-last_reviewed: 2026-12-26
+last_reviewed: 2026-12-27
 ---
 
 # HiveMemory 开发路线图
@@ -40,9 +40,9 @@ last_reviewed: 2026-12-26
 
 **本阶段在 `dev/patchouli-rebuild` 上优先验证 Patchouli 的架构。** 第一次原型已冻结在 `prototype/memory-redesign-1`。话题和短期记忆各自能运行，组合时书库却要借话题线程才能开馆。这次从数据及其读写语义出发，让相邻领域逐步用上已有能力，再从实际组合中确定对外接口。可以先做几个领域各自的一小部分，无须等一个系统全部完成。
 
-**已有基础。** 独立实例与宿主共用 `PatchouliSystem`，空装配可以启停。[Profile 管理与解析](./patchouli/README.md#当前实现)和[整轮接收](./patchouli/README.md#接收一轮交互)可独立启用，默认关闭。Profile 预设如何分发、发布时是否默认启用仍待决定。[话题原文](./patchouli/memory-library.md#16-话题库每个话题一份完整的原文)足以重建索引，重启重交可核对首次结果。chat 和 Import Bus 尚未接入，记忆检索与写入未恢复。日常实例仍从主线打包。
+**已有基础。** 独立实例与宿主共用 `PatchouliSystem`，空装配可以启停。[Profile 管理与解析](./patchouli/README.md#当前实现)和[整轮接收](./patchouli/README.md#接收一轮交互)可独立启用，默认关闭。Profile 预设如何分发、发布时是否默认启用仍待决定。[话题原文](./patchouli/memory-library.md#16-话题库每个话题一份完整的原文)足以重建索引，重启重交可核对首次结果。话题标识独立生成，话题库能在原文到达前登记一轮的归属，整轮交付不必先登记。chat 和 Import Bus 尚未接入，记忆检索与写入未恢复。日常实例仍从主线打包。
 
-**眼下先看话题读写能否被直接复用。** [交互归属的统一确认与写回](./plans/interaction-topic-assignment.md)正在实施（`active`）。先用提前进入、整轮交付和重交对照现有读写，查明哪些判断和读取重复了。再看同一份原文怎样供历史回查和记忆加工取用。若组合时必须为每个使用方改写底层，就先复核封装。
+**眼下看同一份原文怎样供历史回查和记忆加工取用。** 提前登记、整轮交付与重交已经复用[话题库](./patchouli/memory-library.md#16-话题库每个话题一份完整的原文)的同一组读写：话题库合并为一个具体的实现，每次调用只定位一次。若组合时必须为每个使用方改写底层，就先复核封装。
 
 话题池和宿主接入可以等。接入时再结合 Controller 与 Plugin 的真实调用确定公开路由。引入话题池时，用[换出后写回](./ideas/topic-system.md#73-用一轮交互检验组件边界)检验归属与近期访问能否分开。
 

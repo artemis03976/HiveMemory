@@ -20,7 +20,7 @@ related_docs:
   - docs/architecture/boundaries.md
 related_inventories:
   - docs/governance/baselines/data-model-phase-i-inventory.md
-last_reviewed: 2026-12-26
+last_reviewed: 2026-12-27
 ---
 
 # 数据模型与可变性边界
@@ -215,7 +215,7 @@ Memory 持久化契约已收敛到 schema `"2.1"`（codec 只解码 `"2.1"`，fa
 - **不知道的就保持未知。** 来源没有给出起止时间时为空，不用接收时间补上，也没有名为 `system` 的参与者。
 - **只含能原样写成 JSON 的值。** 工具参数里出现日期等 Python 对象时，构造就失败，不等到写入才发现。
 
-位置与接收时间放在 `TopicInteraction`，不放进 `Interaction`，因为它们是收下时才确定的。重交时比较的是两份 `Interaction` 是否相等，话题、位置与接收时间都不参与。话题不内嵌历史，有几轮由时间线得出。
+位置与接收时间放在 `TopicInteraction`，不放进 `Interaction`，因为它们是收下时才确定的。重交时比较的是两份 `Interaction` 是否相等，话题、位置与接收时间都不参与。话题不内嵌历史，有几轮由时间线得出。`topic_id` 由话题库在建立话题时独立生成，不从交互标识推出；原文到达之前登记的归属没有对应的模型，只在话题库开馆期间保存在内存里。
 
 三个模型都已冻结并拒绝未知字段，同时决定了话题文件的保存格式，修改字段或校验规则前要先看[话题库](../patchouli/memory-library.md#16-话题库每个话题一份完整的原文)的规则。目前对话与 Import Bus 仍构造 `InteractionPayload`，还没有生产调用方构造 `Interaction`（[接收一轮交互](../patchouli/README.md#接收一轮交互)）。
 

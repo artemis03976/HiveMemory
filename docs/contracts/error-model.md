@@ -31,7 +31,7 @@ related_contracts:
 related_docs:
   - docs/workspace/README.md
   - docs/system/import-bus.md
-last_reviewed: 2026-12-25
+last_reviewed: 2026-12-27
 ---
 
 # 跨边界错误模型
@@ -222,7 +222,7 @@ Workspace 错误在资源所有者、访问边界或身份交接边界产生，�
 |:---|:---|
 | `workspace.scope_required` | 缺少完整 `IdentityScope`，或执行线程的接线缺陷（登记的不是这一个线程句柄、子线程试图派生、CPU 结束主线程） |
 | `workspace.mismatch` | 资源与请求 Workspace 不一致，例如同一 `interaction_id` 的交互已由另一个 Workspace 提交，话题属于另一个 Workspace，或 Artifact、记忆生成任务的归属与请求的 Workspace 不符 |
-| `workspace.topic.conflict` | 话题库中同一标识已经保存了不同的内容（`TopicConflictError`）：`details.reason` 为 `interaction_differs` 时，重交的一轮与首次收下的不同；为 `initial_metadata_differs` 时，单独建立话题的标题或摘要与首次不同，公开路由不会得到它。原记录都不变 |
+| `workspace.topic.conflict` | 话题库中同一交互标识已经保存了不同的内容（`TopicConflictError`，`details.reason` 为 `interaction_differs`）：重交的一轮与首次收下的不同，原记录不变 |
 | `workspace.admission_denied` | 统一认证网关的接入/准入拒绝（`details.reason` 区分阶段：`unknown_principal`、`adapter_mismatch`、`invalid_credential`、`actor_not_allowed_for_principal`、`agent_not_allowed_for_principal`、`system_actor_not_allowed`、`actor_not_owner`、`actor_not_admitted`、`authentication_gateway_closed`） |
 | `workspace.operation_denied` | 第 3 阶段授权失败（`details.reason` 区分：`actor_not_admitted`、`target_workspace_not_resident`、`target_owner_mismatch`、`operation_not_allowed`、`root_required`） |
 | `workspace.resource.not_found` | 当前 Workspace 作用域内不存在目标资源 |
