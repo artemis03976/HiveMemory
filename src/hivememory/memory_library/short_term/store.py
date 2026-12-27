@@ -5,31 +5,29 @@ Workspace。没有进展的话题没有行，不另设话题表或进度表。�
 写下第一条时给出的 Workspace，之后的读写都先核对它，不符时拒绝，不当作没有进展。
 
 每个操作都在一次同步调用内完成，中间不让出事件循环。追加在写事务里先读末条再插入，两次追加同一
-末端只有一次成功。打开失败报告为 ``StorageOfflineError``，读取失败为 ``StorageReadError``，写入
-失败为 ``StorageWriteError``，都不当作没有进展。
+末端只有一次成功。打开、读写失败照常报告存储错误，不当作没有进展。
 """
 
 from __future__ import annotations
 
 import sqlite3
 import time
-from collections.abc import Callable, Collection, Iterator, Sequence
-from contextlib import contextmanager
+from collections.abc import Callable, Collection, Sequence
 from pathlib import Path
 
-from hivememory.core.errors import (
-    StorageOfflineError,
-    StorageReadError,
-    StorageWriteError,
-    TopicConflictError,
-    WorkspaceMismatchError,
-)
+from hivememory.core.errors import StorageOfflineError, TopicConflictError, WorkspaceMismatchError
 from hivememory.core.models import WorkspaceIdentity
 from hivememory.memory_library.short_term.models import ProgressEntry
+from hivememory.memory_library.sqlite_database import open_database, reading, writing
 from hivememory.memory_library.topics.models import TopicInteraction
+
+_RESOURCE = "short_term"
 
 # 进展库的格式版本，记在数据库的 user_version 中。认不出的数据库不打开，也不改写。
 _FORMAT_VERSION = 1
+
+# 文件头里认出这是进展库的标记（ASCII "HMst"）。
+_APPLICATION_ID = 0x484D7374
 
 _SCHEMA = """
 CREATE TABLE progress_entries (
@@ -86,18 +84,13 @@ class ShortTermMemoryStore:
 
     def open(self) -> None:
         """打开数据库；新文件建好表，认不出的数据库拒绝打开。失败时不留下已经取得的连接。"""
-        try:
-            self._path.parent.mkdir(parents=True, exist_ok=True)
-            # 同一个数据库只由这里打开，遇到占用立即报告，不在事件循环上等锁。
-            conn = sqlite3.connect(self._path, isolation_level=None, timeout=0)
-        except (OSError, sqlite3.Error) as exc:
-            raise StorageOfflineError(details={"resource": "short_term", "stage": "open"}) from exc
-        try:
-            _prepare(conn)
-        except BaseException:
-            conn.close()
-            raise
-        self._conn = conn
+        self._conn = open_database(
+            self._path,
+            schema=(_SCHEMA,),
+            application_id=_APPLICATION_ID,
+            version=_FORMAT_VERSION,
+            resource=_RESOURCE,
+        )
 
     def close(self) -> None:
         """释放连接；没有打开或已经关闭时直接返回。"""
@@ -129,7 +122,7 @@ class ShortTermMemoryStore:
             if row.topic_id != topic_id or row.position != position:
                 raise ValueError("progress material must be consecutive turns of one topic")
 
-        with self._writing() as conn:
+        with writing(self._connection(), _RESOURCE) as conn:
             # 取得写入权之后再看末条：写作期间别人可能已经接上了同一末端。
             tail = _tails(conn, workspace, [topic_id]).get(topic_id)
             number, covered = (0, 0) if tail is None else tail
@@ -189,7 +182,7 @@ class ShortTermMemoryStore:
         """各话题的进展已经覆盖到的位置；还没有进展的话题为 0，不能据此断言话题不存在。"""
         if not topic_ids:
             return {}
-        with self._reading() as conn:
+        with reading(self._connection(), _RESOURCE) as conn:
             tails = _tails(conn, workspace, topic_ids)
         return {topic_id: tails[topic_id][1] if topic_id in tails else 0 for topic_id in topic_ids}
 
@@ -204,7 +197,7 @@ class ShortTermMemoryStore:
     ) -> tuple[ProgressEntry, ...]:
         if first == 0 or last == 0:
             raise ValueError("entry numbers start at 1; count back from the last entry with -1")
-        with self._reading() as conn:
+        with reading(self._connection(), _RESOURCE) as conn:
             if (first is not None and first < 0) or (last is not None and last < 0):
                 # 两个负端点共用这一次读到的末条编号。
                 tail = _tails(conn, workspace, [topic_id]).get(topic_id)
@@ -230,54 +223,8 @@ class ShortTermMemoryStore:
 
     def _connection(self) -> sqlite3.Connection:
         if self._conn is None:
-            raise StorageOfflineError(details={"resource": "short_term", "reason": "not_open"})
+            raise StorageOfflineError(details={"resource": _RESOURCE, "reason": "not_open"})
         return self._conn
-
-    @contextmanager
-    def _reading(self) -> Iterator[sqlite3.Connection]:
-        conn = self._connection()
-        try:
-            yield conn
-        except sqlite3.Error as exc:
-            raise StorageReadError(details={"resource": "short_term", "stage": "read"}) from exc
-
-    @contextmanager
-    def _writing(self) -> Iterator[sqlite3.Connection]:
-        """一个写事务：正常结束才提交，其余情况都回滚，原样传出原因。"""
-        conn = self._connection()
-        try:
-            conn.execute("BEGIN IMMEDIATE")
-            try:
-                yield conn
-                conn.execute("COMMIT")
-            except BaseException:
-                if conn.in_transaction:
-                    conn.execute("ROLLBACK")
-                raise
-        except sqlite3.Error as exc:
-            raise StorageWriteError(details={"resource": "short_term", "stage": "write"}) from exc
-
-
-def _prepare(conn: sqlite3.Connection) -> None:
-    """新数据库建表并记下格式版本；已有的数据库只接受同一版本。"""
-    try:
-        (version,) = conn.execute("PRAGMA user_version").fetchone()
-        if version == 0:
-            (tables,) = conn.execute(
-                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table'"
-            ).fetchone()
-            if tables == 0:
-                conn.execute("BEGIN IMMEDIATE")
-                conn.execute(_SCHEMA)
-                conn.execute(f"PRAGMA user_version = {_FORMAT_VERSION}")
-                conn.execute("COMMIT")
-                return
-        if version != _FORMAT_VERSION:
-            raise StorageOfflineError(
-                details={"resource": "short_term", "reason": "unknown_format", "version": version}
-            )
-    except sqlite3.Error as exc:
-        raise StorageOfflineError(details={"resource": "short_term", "stage": "open"}) from exc
 
 
 def _tails(

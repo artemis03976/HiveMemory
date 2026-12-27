@@ -32,9 +32,11 @@ class PatchouliRuntime:
             self.public_routes += self._assemble_agent_profiles()
         if config.topics.enabled:
             self.public_routes += self._assemble_topics()
+        # 进展库与记录库只由书库持有并开闭，不挂载路由。
         if config.short_term.enabled:
-            # 进展库只由书库持有并开闭，不挂载路由。
             self.memory_library.add_short_term()
+        if config.mid_term.enabled:
+            self.memory_library.add_mid_term()
 
     def _assemble_agent_profiles(self) -> tuple[RouteBinding, ...]:
         """装配图纸库、使魔与公开 API，返回要开放的公开路由。"""

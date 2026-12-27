@@ -50,6 +50,15 @@ class ShortTermConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+class MidTermConfig(BaseModel):
+    """中期记忆：正式记忆的记录。"""
+
+    # 是否装配中期记录库，重启后生效。关闭时不访问它的数据库，已有记忆留在原处。
+    enabled: bool = Field(default=False)
+
+    model_config = ConfigDict(extra="forbid")
+
+
 class AgentProfileStorageConfig(BaseModel):
     # 每份图纸是目录下的 <agent_id>.md；相对路径按工作目录（数据根）解析。
     root_dir: str = Field(default=".hivememory/agent_profiles")
@@ -71,23 +80,35 @@ class ShortTermStorageConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+class MidTermStorageConfig(BaseModel):
+    # 记录库是一个 SQLite 文件，写入时旁边会有同名的日志文件；相对路径按工作目录（数据根）解析。
+    db_path: str = Field(default=".hivememory/memory_library/mid_term/memories.db")
+
+    model_config = ConfigDict(extra="forbid")
+
+
 class MemoryLibraryConfig(BaseModel):
     """书库中每个库的位置与介质参数；是否装配某个库由使用它的业务决定，这里不放开关。"""
 
     agent_profiles: AgentProfileStorageConfig = Field(default_factory=AgentProfileStorageConfig)
     topics: TopicStorageConfig = Field(default_factory=TopicStorageConfig)
     short_term: ShortTermStorageConfig = Field(default_factory=ShortTermStorageConfig)
+    mid_term: MidTermStorageConfig = Field(default_factory=MidTermStorageConfig)
 
     model_config = ConfigDict(extra="forbid")
 
     @model_validator(mode="after")
-    def _keep_databases_out_of_the_topic_directory(self) -> Self:
+    def _keep_databases_apart(self) -> Self:
         # 话题目录归话题库独占，它会移除自己用不了的索引并从原文重建；正式库放进去就可能被当作索引。
-        # 只比较路径，不打开任何库。
+        # 两个正式库共用一个文件会互相覆盖。只比较路径，不打开任何库。
         topics = _location(self.topics.root_dir)
         short = _location(self.short_term.db_path)
-        if short == topics or topics in short.parents:
-            raise ValueError("短期进展库不能放在话题库的目录里")
+        mid = _location(self.mid_term.db_path)
+        for name, database in (("短期进展库", short), ("中期记录库", mid)):
+            if database == topics or topics in database.parents:
+                raise ValueError(f"{name}不能放在话题库的目录里")
+        if short == mid:
+            raise ValueError("短期进展库与中期记录库不能使用同一个文件")
         return self
 
 
@@ -105,6 +126,7 @@ class PatchouliConfig(BaseModel):
     agent_profiles: AgentProfilesConfig = Field(default_factory=AgentProfilesConfig)
     topics: TopicsConfig = Field(default_factory=TopicsConfig)
     short_term: ShortTermConfig = Field(default_factory=ShortTermConfig)
+    mid_term: MidTermConfig = Field(default_factory=MidTermConfig)
     memory_library: MemoryLibraryConfig = Field(default_factory=MemoryLibraryConfig)
 
     model_config = ConfigDict(extra="forbid")

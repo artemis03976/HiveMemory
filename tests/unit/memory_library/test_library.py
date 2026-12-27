@@ -7,12 +7,23 @@ import pytest
 from hivememory.config.patchouli import (
     AgentProfileStorageConfig,
     MemoryLibraryConfig,
+    MidTermStorageConfig,
     ShortTermStorageConfig,
     TopicStorageConfig,
 )
-from hivememory.core.models import AgentProfile
+from hivememory.core.errors import StorageOfflineError
+from hivememory.core.models import (
+    ActorIdentity,
+    AgentProfile,
+    IndexLayer,
+    MemoryAtom,
+    MemoryType,
+    PayloadLayer,
+)
 from hivememory.memory_library.library import MemoryLibrary
+from hivememory.memory_library.mid_term.store import MidTermMemoryStore
 from hivememory.memory_library.short_term.store import ShortTermMemoryStore
+from tests.helpers.memory import make_memory_metadata
 from tests.helpers.topics import make_interaction
 from tests.helpers.workspace import make_workspace_identity
 
@@ -82,6 +93,7 @@ def _library_at(tmp_path) -> MemoryLibrary:
         MemoryLibraryConfig(
             topics=TopicStorageConfig(root_dir=str(tmp_path / "topics")),
             short_term=ShortTermStorageConfig(db_path=str(tmp_path / "short" / "progress.db")),
+            mid_term=MidTermStorageConfig(db_path=str(tmp_path / "mid" / "memories.db")),
         )
     )
 
@@ -115,7 +127,43 @@ async def test_short_term_store_is_added_once_and_reads_back_on_its_own(tmp_path
 
 
 @pytest.mark.asyncio
-async def test_library_without_short_term_leaves_its_database_alone(tmp_path):
+async def test_mid_term_store_is_added_once_and_reads_back_on_its_own(tmp_path):
+    """记录库只能在开馆前添加一次；之后只添加它，按别名读回的记忆可以直接用来修订。进展库的文件原样保留。"""
+    workspace = make_workspace_identity()
+    reader = ActorIdentity(user_id=workspace.owner_user_id, agent_id="reader")
+    library = _library_at(tmp_path)
+    library.add_short_term()
+    mid = library.add_mid_term()
+    with pytest.raises(RuntimeError, match="中期记录库"):
+        library.add_mid_term()
+    await library.open()
+    created = await mid.create(
+        workspace,
+        MemoryAtom(
+            meta=make_memory_metadata(source_agent_id="writer", user_id=workspace.owner_user_id),
+            index=IndexLayer(title="评测缓存", memory_type=MemoryType.FACT, alias="eval_cache"),
+            payload=PayloadLayer(content="放在 .cache"),
+        ),
+    )
+    await library.close()
+    with pytest.raises(RuntimeError, match="中期记录库"):
+        library.add_mid_term()
+    progress = (tmp_path / "short" / "progress.db").read_bytes()
+
+    alone = _library_at(tmp_path)
+    reopened = alone.add_mid_term()
+    await alone.open()
+    old = reopened.get(workspace, "eval_cache", actor=reader)
+    saved = await reopened.revise(workspace, old, index=old.index, content="放在 .cache/eval")
+    await alone.close()
+
+    assert old == created
+    assert (saved.id, saved.meta.version) == (created.id, 2)
+    assert (tmp_path / "short" / "progress.db").read_bytes() == progress
+
+
+@pytest.mark.asyncio
+async def test_library_leaves_the_databases_it_was_not_given_alone(tmp_path):
     library = _library_at(tmp_path)
     library.add_topics()
 
@@ -123,25 +171,42 @@ async def test_library_without_short_term_leaves_its_database_alone(tmp_path):
     await library.close()
 
     assert not (tmp_path / "short").exists()
+    assert not (tmp_path / "mid").exists()
 
 
+@pytest.mark.parametrize(
+    ("failing", "other"),
+    [(ShortTermMemoryStore, "mid"), (MidTermMemoryStore, "short")],
+    ids=["short-term", "mid-term"],
+)
 @pytest.mark.asyncio
-async def test_failure_closing_one_store_still_closes_the_others(tmp_path, monkeypatch):
-    """进展库关闭出错时照样释放话题目录，再传出这个错误。"""
+async def test_failure_closing_one_store_still_closes_the_others(
+    tmp_path, monkeypatch, failing, other
+):
+    """一个库关闭出错时照样关闭另一个数据库、释放话题目录，再传出这个错误。"""
     library = _library_at(tmp_path)
     library.add_topics()
-    library.add_short_term()
+    stores = {"short": library.add_short_term(), "mid": library.add_mid_term()}
     await library.open()
 
     def fail(self):
         raise OSError("close failed")
 
     with monkeypatch.context() as patch:
-        patch.setattr(ShortTermMemoryStore, "close", fail)
+        patch.setattr(failing, "close", fail)
         with pytest.raises(OSError, match="close failed"):
             await library.close()
 
-    other = _library_at(tmp_path)
-    other.add_topics()
-    await other.open()
-    await other.close()
+    workspace = make_workspace_identity()
+    reads = {
+        "short": lambda: stores["short"].last_positions(workspace, ["topic"]),
+        "mid": lambda: stores["mid"].get(
+            workspace, "eval_cache", actor=ActorIdentity(user_id="u", agent_id="reader")
+        ),
+    }
+    with pytest.raises(StorageOfflineError):
+        reads[other]()
+    again = _library_at(tmp_path)
+    again.add_topics()
+    await again.open()
+    await again.close()

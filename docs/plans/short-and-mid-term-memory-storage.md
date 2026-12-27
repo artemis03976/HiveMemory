@@ -781,7 +781,7 @@ finally:
 
 从 `84818921` 开始，在 `feat/short-and-mid-term-memory-storage` 分支上实施。
 
-### 阶段一（已实现并验证，等待 owner 验收）
+### 阶段一（已验收）
 
 交付 `ProgressEntry` 与具体的 `ShortTermMemoryStore`，提供 `append_entry`、`get_entry`、`list_entries` 与 `last_positions`。进展保存在一个 SQLite 文件里，以 `(topic_id, entry_number)` 定位，同一行记下所属 Workspace。新增 `patchouli.short_term.enabled`（默认关闭）与 `patchouli.memory_library.short_term.db_path`，随附配置同步，`MemoryLibraryConfig` 按路径拒绝把进展库放进话题目录。书库新增 `add_short_term` 与 `empty`，开馆时在话题之后打开进展库，闭馆逆序关闭，一个库关闭出错仍关闭其余的。Runtime 按开关添加进展库，不挂载路由。`PatchouliSystem.health` 改按书库是否为空判断。`TopicConflictError` 的说明补上 `progress_not_contiguous`。
 
@@ -797,4 +797,26 @@ finally:
 - 离线快速集 `pytest tests/unit tests/integration -m "not live_llm and not e2e and not slow and not real_infra" -n auto --cov=hivememory` 通过 2577 项，跳过 1 项，覆盖率 95%。ruff、black 与 mypy（`src` 与 `scripts/typecheck_bus_routes.py`）通过。
 - 在源码副本中逐个植入 10 处缺陷，均被测试发现：去掉末端衔接检查、去掉归属核对、负端点换算错位、不检查材料连续性、接受任意格式版本、空输入仍访问数据库、末事件取错、闭馆遇错即停、健康状态仍按路由判断、路径冲突按字符串前缀比较。
 - 用一次性 SQL 跟踪核对第 6 节：追加在事务内查一次末条、插入一行；单条与正数区间各一次查询；两个负端点共用一次末条查询；批量覆盖一次查询；空输入不访问数据库。跟踪脚本未提交。
+- 未运行 `real_infra`、`live_llm` 与 `e2e`。
+
+### 阶段二（已实现并验证，等待 owner 验收）
+
+交付具体的 `MidTermMemoryStore`：按标识或正式别名读取、`list_memories` 与 `count`，`create`、`revise`、`patch_payload`、`archive`、`revive`、`delete` 与 `commit_merge`。记录保存在一个 SQLite 文件里，每行是完整的 `MemoryAtom` 与由它写出的筛选列，手动删除另记在 `deleted_memories`。新增 `patchouli.mid_term.enabled`（默认关闭）与 `patchouli.memory_library.mid_term.db_path`，随附配置同步，位置配置按路径拒绝把记录库放进话题目录或与进展库共用一个文件。书库新增 `add_mid_term`，开馆时最后打开记录库，闭馆逆序关闭，`empty` 计入记录库。Runtime 按开关添加记录库，不挂载路由。`MemoryAtom.id` 的说明改为在整个实例内唯一。没有索引，也没有提交后同步的调用。
+
+实施时确定的细节与偏差：
+
+- 进展库与记录库共用 `memory_library/sqlite_database.py` 中的打开、格式检查与读写事务，进展库的这部分代码移到这里，行为不变。
+- 两个库的格式版本都是 1，只看 `user_version` 时记录库会把进展库的文件当作自己的，到读写时才报错。为此每个库在文件头记下自己的 `application_id`，打开时与 `user_version` 一起核对。阶段一建出的进展库文件因此不再被接受，这样的文件只在测试中出现过。
+- 标识的唯一约束直接用 `memory_id` 作主键，与第 4.1 节的唯一索引等价。正式别名的唯一索引按计划建在 `(owner_user_id, workspace_id, alias)` 上，只约束活跃记录。
+- 读取是同步方法；`open` 与各项写入按计划的签名写成 `async`，阶段三在其中接上同步，调用方不变。`close` 与其他库一样是同步的。
+- `_current` 与 `_revise` 只返回原子。第 4.3 节示例中的状态与是否改动只供阶段三的同步判断，现在没有使用方。
+- 合并按状态条件删除被吸收的一条，再在同一事务里比较删掉那行的内容版本：不存在报告 `MemoryMergeAbortedError`（`memory_missing`），版本不同报告 `version_changed`，抛出时删除随事务回滚。`_delete_active` 因此不带期望版本参数。保留的一条按修订的条件核对，不存在或已休眠是 `ResourceNotFoundError`，版本不同是 `MemoryUpdateBaseChangedError`，第三条占用目标别名是 `MemoryAliasConflictError`，两条都不变。
+- 创建时原子不属于给出的 Workspace 报告 `WorkspaceMismatchError`（`resource=memory`），内容版本不是 1 或标识已被使用报告 `ValueError`。修订、局部更新与状态切换定位不到这一条，或前态不符，都报告 `ResourceNotFoundError`（`resource=memory`）。别名冲突的 `details` 只有本次的别名与原因，不带占用者。
+- 书库闭馆用 `ExitStack` 按开馆顺序登记、逆序关闭，一个库出错时其余照常关闭。
+
+验证：
+
+- 离线快速集 `pytest tests/unit tests/integration -m "not live_llm and not e2e and not slow and not real_infra" -n auto --cov=hivememory` 通过 2628 项，跳过 1 项，覆盖率 95%；记录库 99%，书库 100%，共用的 SQLite 模块 93%（未覆盖的是操作系统与 SQLite 故障的转换）。ruff、black 与 mypy（`src` 与 `scripts/typecheck_bus_routes.py`）通过。
+- 在源码中逐个植入 24 处缺陷，均被测试发现：休眠不释放别名、游标包含上一页末条、先截页再判断可读、修订不核对版本、用旧底稿整条写回、同内容仍推进版本、修订不推进衰减基准、复活不清除归档时间、删除能删到休眠记录、手动删除不留记录、合并不核对被吸收项的版本、定位不限 Workspace、创建不核对 Workspace、读取与计数不按策略、排除类型失效、接受保留前缀、局部更新后筛选列过期、格式检查不看 `application_id`、闭馆漏掉记录库、开馆不打开记录库、Runtime 不添加记录库、两个库共用文件、记录库放进话题目录。
+- 用一次性 SQL 跟踪核对第 6 节：标识、别名、列表与计数各一次查询；新增一次插入；修订、局部更新与状态切换在事务内取一行、写回一行，同内容的修订不写；手动删除是一次条件删除加一条删除记录，未命中只有条件删除；合并是条件删除、取一次保留项与一次写回，同一事务。跟踪脚本未提交。
 - 未运行 `real_infra`、`live_llm` 与 `e2e`。

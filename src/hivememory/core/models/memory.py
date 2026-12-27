@@ -360,7 +360,7 @@ class MemoryAtom(BaseModel):
         default="2.1",
         description="Memory 领域与持久化契约版本（schema 2.1）",
     )
-    id: UUID = Field(default_factory=uuid4, description="Workspace 内的记忆标识符")
+    id: UUID = Field(default_factory=uuid4, description="记忆标识符，在整个实例内唯一")
 
     meta: MetaData
     index: IndexLayer

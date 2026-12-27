@@ -166,12 +166,13 @@ async def test_profile_directory_is_touched_only_by_requests(
         (("topics",), [PatchouliRoutes.TOPIC_RECEIVE]),
         (("agent_profiles", "topics"), [*PROFILE_ROUTES, PatchouliRoutes.TOPIC_RECEIVE]),
         (("short_term",), []),
+        (("mid_term",), []),
         (
-            ("agent_profiles", "topics", "short_term"),
+            ("agent_profiles", "topics", "short_term", "mid_term"),
             [*PROFILE_ROUTES, PatchouliRoutes.TOPIC_RECEIVE],
         ),
     ],
-    ids=["none", "profiles", "topics", "both", "short-term", "all"],
+    ids=["none", "profiles", "topics", "both", "short-term", "mid-term", "all"],
 )
 def test_each_business_opens_only_its_own_routes(enabled, routes):
     """业务各自启用，互不带动；两级处理者的参数标注都能解析，类型不符的请求在总线上就被拒绝。"""
@@ -192,6 +193,7 @@ def _locations(tmp_path: Path) -> dict:
         "agent_profiles": {"root_dir": str(tmp_path / "agent_profiles")},
         "topics": {"root_dir": str(tmp_path / "topics")},
         "short_term": {"db_path": str(tmp_path / "short_term" / "progress.db")},
+        "mid_term": {"db_path": str(tmp_path / "mid_term" / "memories.db")},
     }
 
 
@@ -200,10 +202,15 @@ def _locations(tmp_path: Path) -> dict:
     [
         ((), []),
         (("short_term",), ["short_term"]),
+        (("mid_term",), ["mid_term"]),
+        (("short_term", "mid_term"), ["mid_term", "short_term"]),
         (("topics", "short_term"), ["short_term", "topics"]),
-        (("agent_profiles", "topics", "short_term"), ["short_term", "topics"]),
+        (
+            ("agent_profiles", "topics", "short_term", "mid_term"),
+            ["mid_term", "short_term", "topics"],
+        ),
     ],
-    ids=["none", "short-term", "topics-and-short-term", "all"],
+    ids=["none", "short-term", "mid-term", "short-and-mid-term", "topics-and-short-term", "all"],
 )
 @pytest.mark.asyncio
 async def test_only_the_selected_stores_are_opened(shared_bus, tmp_path, enabled, created):
@@ -224,20 +231,20 @@ async def test_only_the_selected_stores_are_opened(shared_bus, tmp_path, enabled
     assert shared_bus.list_routes() == [NEIGHBOUR_PING]
 
 
+@pytest.mark.parametrize("broken", ["short_term", "mid_term"], ids=["short-term", "mid-term"])
 @pytest.mark.asyncio
-async def test_unopenable_short_term_database_fails_the_start_until_it_is_fixed(
-    shared_bus, tmp_path
-):
-    """选中的进展库打不开时启动失败，不留下路由，也放开已经占用的话题目录；修正后同一实例可以启动。"""
+async def test_unopenable_database_fails_the_start_until_it_is_fixed(shared_bus, tmp_path, broken):
+    """选中的正式库打不开时启动失败，不留下路由，也放开已经取得的话题目录与另一个数据库；修正后同一实例可以启动。"""
     locations = _locations(tmp_path)
     config = PatchouliConfig.model_validate(
         {
             "memory_library": locations,
             "topics": {"enabled": True},
             "short_term": {"enabled": True},
+            "mid_term": {"enabled": True},
         }
     )
-    database = Path(locations["short_term"]["db_path"])
+    database = Path(locations[broken]["db_path"])
     database.parent.mkdir(parents=True)
     database.write_bytes(b"not a database" * 100)
     patchouli = PatchouliSystem(config=config, global_bus=shared_bus)
