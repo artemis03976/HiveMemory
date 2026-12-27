@@ -113,6 +113,11 @@ patchouli:
   topics:
     enabled: false
 
+  # 短期记忆：话题的进展，写成后不改写，按编号与范围读回。关闭时不访问进展库，已有进展留在原处；
+  # 改动后重启生效。启用话题不会顺带写进展。
+  short_term:
+    enabled: false
+
   # 书库中每个库的位置；只填位置不会启用对应的业务。
   memory_library:
     agent_profiles:
@@ -121,6 +126,9 @@ patchouli:
     topics:
       # 每个话题一份 <topic_id>.jsonl，保存建立信息与逐轮原文；index.db 是可以由它们重建的索引。
       root_dir: ".hivememory/memory_library/topics"
+    short_term:
+      # 进展库是一个 SQLite 文件；不能放在话题目录里。
+      db_path: ".hivememory/memory_library/short_term/progress.db"
 
 # ========== Workspace 运行时配置 ==========
 workspace:

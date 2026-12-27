@@ -1,4 +1,4 @@
-"""PatchouliSystem 作为独立入口：空实例与装配了图纸的实例怎样启停，以及启动中断后的收尾。"""
+"""PatchouliSystem 作为独立入口：空实例与装配了各个库的实例怎样启停、报告健康状态，以及启动中断后的收尾。"""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ import pytest
 from hivememory.components.bus.global_bus import GlobalSystemBus
 from hivememory.config.patchouli import PatchouliConfig
 from hivememory.core.contracts.route import Route
-from hivememory.core.errors import StorageReadError
+from hivememory.core.errors import StorageOfflineError, StorageReadError
 from hivememory.core.models import OMNI_DOLL_PROFILE, AgentProfile
 from hivememory.memory_library.library import MemoryLibrary
 from hivememory.patchouli.contracts import PatchouliRoutes
@@ -165,8 +165,13 @@ async def test_profile_directory_is_touched_only_by_requests(
         (("agent_profiles",), PROFILE_ROUTES),
         (("topics",), [PatchouliRoutes.TOPIC_RECEIVE]),
         (("agent_profiles", "topics"), [*PROFILE_ROUTES, PatchouliRoutes.TOPIC_RECEIVE]),
+        (("short_term",), []),
+        (
+            ("agent_profiles", "topics", "short_term"),
+            [*PROFILE_ROUTES, PatchouliRoutes.TOPIC_RECEIVE],
+        ),
     ],
-    ids=["none", "profiles", "topics", "both"],
+    ids=["none", "profiles", "topics", "both", "short-term", "all"],
 )
 def test_each_business_opens_only_its_own_routes(enabled, routes):
     """业务各自启用，互不带动；两级处理者的参数标注都能解析，类型不符的请求在总线上就被拒绝。"""
@@ -180,6 +185,71 @@ def test_each_business_opens_only_its_own_routes(enabled, routes):
     assert public_bus.list_routes() == sorted(routes)
     assert public_bus.list_unresolved_routes() == []
     assert runtime.local_bus.list_unresolved_routes() == []
+
+
+def _locations(tmp_path: Path) -> dict:
+    return {
+        "agent_profiles": {"root_dir": str(tmp_path / "agent_profiles")},
+        "topics": {"root_dir": str(tmp_path / "topics")},
+        "short_term": {"db_path": str(tmp_path / "short_term" / "progress.db")},
+    }
+
+
+@pytest.mark.parametrize(
+    ("enabled", "created"),
+    [
+        ((), []),
+        (("short_term",), ["short_term"]),
+        (("topics", "short_term"), ["short_term", "topics"]),
+        (("agent_profiles", "topics", "short_term"), ["short_term", "topics"]),
+    ],
+    ids=["none", "short-term", "topics-and-short-term", "all"],
+)
+@pytest.mark.asyncio
+async def test_only_the_selected_stores_are_opened(shared_bus, tmp_path, enabled, created):
+    """装了库就报告运行状态，即使没有公开路由；只有选中的库出现在磁盘上，图纸目录到请求时才访问。"""
+    config = PatchouliConfig.model_validate(
+        {"memory_library": _locations(tmp_path), **{name: {"enabled": True} for name in enabled}}
+    )
+    patchouli = PatchouliSystem(config=config, global_bus=shared_bus)
+    stopped = {"status": "empty"} if not enabled else {"status": "stopped"}
+    assert await patchouli.health() == stopped
+
+    await patchouli.start()
+    assert await patchouli.health() == ({"status": "ok"} if enabled else {"status": "empty"})
+    await patchouli.stop()
+
+    assert await patchouli.health() == stopped
+    assert sorted(path.name for path in tmp_path.iterdir()) == created
+    assert shared_bus.list_routes() == [NEIGHBOUR_PING]
+
+
+@pytest.mark.asyncio
+async def test_unopenable_short_term_database_fails_the_start_until_it_is_fixed(
+    shared_bus, tmp_path
+):
+    """选中的进展库打不开时启动失败，不留下路由，也放开已经占用的话题目录；修正后同一实例可以启动。"""
+    locations = _locations(tmp_path)
+    config = PatchouliConfig.model_validate(
+        {
+            "memory_library": locations,
+            "topics": {"enabled": True},
+            "short_term": {"enabled": True},
+        }
+    )
+    database = Path(locations["short_term"]["db_path"])
+    database.parent.mkdir(parents=True)
+    database.write_bytes(b"not a database" * 100)
+    patchouli = PatchouliSystem(config=config, global_bus=shared_bus)
+
+    with pytest.raises(StorageOfflineError):
+        await patchouli.start()
+    assert shared_bus.list_routes() == [NEIGHBOUR_PING]
+
+    database.unlink()
+    await patchouli.start()
+    assert await patchouli.health() == {"status": "ok"}
+    await patchouli.stop()
 
 
 @pytest.mark.asyncio

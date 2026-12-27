@@ -1,4 +1,4 @@
-"""MemoryLibrary：由装配者逐项添加 Store，同一种只有一个。"""
+"""MemoryLibrary：由装配者逐项添加 Store，同一种只有一个；开馆只打开添加了的库，闭馆时一个出错也关闭其余的。"""
 
 from __future__ import annotations
 
@@ -7,10 +7,13 @@ import pytest
 from hivememory.config.patchouli import (
     AgentProfileStorageConfig,
     MemoryLibraryConfig,
+    ShortTermStorageConfig,
     TopicStorageConfig,
 )
 from hivememory.core.models import AgentProfile
 from hivememory.memory_library.library import MemoryLibrary
+from hivememory.memory_library.short_term.store import ShortTermMemoryStore
+from tests.helpers.topics import make_interaction
 from tests.helpers.workspace import make_workspace_identity
 
 
@@ -72,3 +75,73 @@ async def test_library_without_topics_leaves_the_topic_directory_alone(tmp_path)
     await library.close()
 
     assert not root.exists()
+
+
+def _library_at(tmp_path) -> MemoryLibrary:
+    return MemoryLibrary(
+        MemoryLibraryConfig(
+            topics=TopicStorageConfig(root_dir=str(tmp_path / "topics")),
+            short_term=ShortTermStorageConfig(db_path=str(tmp_path / "short" / "progress.db")),
+        )
+    )
+
+
+@pytest.mark.asyncio
+async def test_short_term_store_is_added_once_and_reads_back_on_its_own(tmp_path):
+    """进展库只能在开馆前添加一次；之后只添加它、移除话题目录，仍能读回话题库交付时写下的进展。"""
+    workspace = make_workspace_identity()
+    library = _library_at(tmp_path)
+    topics = library.add_topics()
+    short = library.add_short_term()
+    with pytest.raises(RuntimeError, match="短期进展库"):
+        library.add_short_term()
+    await library.open()
+    topic_id = topics.create_topic(workspace).topic_id
+    row, _ = topics.append_interaction(workspace, make_interaction("i1"), topic_id)
+    entry = short.append_entry(workspace, topic_id, [row], text="第一轮的进展")
+    await library.close()
+    with pytest.raises(RuntimeError, match="短期进展库"):
+        library.add_short_term()
+
+    for path in (tmp_path / "topics").iterdir():
+        path.unlink()
+    (tmp_path / "topics").rmdir()
+    alone = _library_at(tmp_path)
+    reopened = alone.add_short_term()
+    await alone.open()
+    assert reopened.list_entries(workspace, topic_id) == (entry,)
+    await alone.close()
+    assert not (tmp_path / "topics").exists()
+
+
+@pytest.mark.asyncio
+async def test_library_without_short_term_leaves_its_database_alone(tmp_path):
+    library = _library_at(tmp_path)
+    library.add_topics()
+
+    await library.open()
+    await library.close()
+
+    assert not (tmp_path / "short").exists()
+
+
+@pytest.mark.asyncio
+async def test_failure_closing_one_store_still_closes_the_others(tmp_path, monkeypatch):
+    """进展库关闭出错时照样释放话题目录，再传出这个错误。"""
+    library = _library_at(tmp_path)
+    library.add_topics()
+    library.add_short_term()
+    await library.open()
+
+    def fail(self):
+        raise OSError("close failed")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ShortTermMemoryStore, "close", fail)
+        with pytest.raises(OSError, match="close failed"):
+            await library.close()
+
+    other = _library_at(tmp_path)
+    other.add_topics()
+    await other.open()
+    await other.close()

@@ -63,8 +63,8 @@ class PatchouliSystem(SubsystemProtocol):
         await self._runtime.memory_library.close()
 
     async def health(self) -> dict[str, Any]:
-        """``empty`` 表示没有装配业务；装配了业务时区分运行中（``ok``）与未运行（``stopped``）。"""
-        if not self._runtime.public_routes:
+        """``empty`` 表示书库里没有任何库；装配了库时区分运行中（``ok``）与未运行（``stopped``）。"""
+        if self._runtime.memory_library.empty:
             return {"status": "empty"}
         return {"status": "ok" if self._started else "stopped"}
 

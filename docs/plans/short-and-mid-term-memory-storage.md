@@ -1,6 +1,6 @@
 ---
 title: 短期记忆库与中期记忆库的存储恢复
-status: planned
+status: active
 owner: patchouli
 scope: short-and-mid-term-memory-storage
 code_paths:
@@ -776,3 +776,25 @@ finally:
 **共同复核。** 每阶段在临时数据目录检查空书库、单库、组合、关闭重开与未选中库不访问。回归 [书库](../../tests/unit/memory_library/test_library.py)、[话题库](../../tests/unit/memory_library/topics/test_store.py)和[已有接收路径](../../tests/integration/patchouli/test_topics.py)。用一次性 SQL 跟踪和索引访问记录核对第 6 节的重复工作，不把私有方法调用次数写成测试契约。收尾时运行包分层与文档检查，按最终实现更新 `updates` 所列文档。
 
 **回退边界。** 索引可单独撤下，记录保留。关闭任一层后按新配置重启，保留数据库及其必要伴随文件。话题文件没有格式变化。使用独立的新库位置，遇到不认识的正式库格式停止打开并说明原因，不对旧数据自动转换或覆盖。
+
+## 8. 实施与收尾记录
+
+从 `84818921` 开始，在 `feat/short-and-mid-term-memory-storage` 分支上实施。
+
+### 阶段一（已实现并验证，等待 owner 验收）
+
+交付 `ProgressEntry` 与具体的 `ShortTermMemoryStore`，提供 `append_entry`、`get_entry`、`list_entries` 与 `last_positions`。进展保存在一个 SQLite 文件里，以 `(topic_id, entry_number)` 定位，同一行记下所属 Workspace。新增 `patchouli.short_term.enabled`（默认关闭）与 `patchouli.memory_library.short_term.db_path`，随附配置同步，`MemoryLibraryConfig` 按路径拒绝把进展库放进话题目录。书库新增 `add_short_term` 与 `empty`，开馆时在话题之后打开进展库，闭馆逆序关闭，一个库关闭出错仍关闭其余的。Runtime 按开关添加进展库，不挂载路由。`PatchouliSystem.health` 改按书库是否为空判断。`TopicConflictError` 的说明补上 `progress_not_contiguous`。
+
+实施时确定的细节：
+
+- 进展库与话题库一样同步读写，每个操作在一次调用内完成。连接 `timeout=0`，数据库被占用时立即报告。没有设置 WAL 与 `synchronous`，沿用 SQLite 默认的回滚日志与完整同步。
+- 格式版本记在 `user_version`（1）。新文件建表，表不是它建的或版本不同都拒绝打开（`StorageOfflineError`，`reason=unknown_format`），不改写原文件。打开失败报告为 `StorageOfflineError`，读取失败为 `StorageReadError`，写入失败为 `StorageWriteError`，没有打开时为 `StorageOfflineError`（`reason=not_open`）。
+- 归属以 `owner_user_id`、`workspace_key` 与 `workspace_id` 三列保存。另一个 Workspace 读写同一话题的进展以 `WorkspaceMismatchError`（`resource=progress`）拒绝。
+- 路径冲突只比较按工作目录解析出的绝对路径，不访问文件系统。
+
+验证：
+
+- 离线快速集 `pytest tests/unit tests/integration -m "not live_llm and not e2e and not slow and not real_infra" -n auto --cov=hivememory` 通过 2577 项，跳过 1 项，覆盖率 95%。ruff、black 与 mypy（`src` 与 `scripts/typecheck_bus_routes.py`）通过。
+- 在源码副本中逐个植入 10 处缺陷，均被测试发现：去掉末端衔接检查、去掉归属核对、负端点换算错位、不检查材料连续性、接受任意格式版本、空输入仍访问数据库、末事件取错、闭馆遇错即停、健康状态仍按路由判断、路径冲突按字符串前缀比较。
+- 用一次性 SQL 跟踪核对第 6 节：追加在事务内查一次末条、插入一行；单条与正数区间各一次查询；两个负端点共用一次末条查询；批量覆盖一次查询；空输入不访问数据库。跟踪脚本未提交。
+- 未运行 `real_infra`、`live_llm` 与 `e2e`。

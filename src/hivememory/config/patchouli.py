@@ -1,4 +1,8 @@
-from pydantic import BaseModel, ConfigDict, Field
+import os
+from pathlib import Path
+from typing import Self
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from hivememory.core.models.model_definition import ModelSelection
 
@@ -37,6 +41,15 @@ class TopicsConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+class ShortTermConfig(BaseModel):
+    """短期记忆：话题的进展。"""
+
+    # 是否装配短期进展库，重启后生效。关闭时不访问它的数据库，已有进展留在原处。
+    enabled: bool = Field(default=False)
+
+    model_config = ConfigDict(extra="forbid")
+
+
 class AgentProfileStorageConfig(BaseModel):
     # 每份图纸是目录下的 <agent_id>.md；相对路径按工作目录（数据根）解析。
     root_dir: str = Field(default=".hivememory/agent_profiles")
@@ -51,13 +64,36 @@ class TopicStorageConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+class ShortTermStorageConfig(BaseModel):
+    # 进展库是一个 SQLite 文件，写入时旁边会有同名的日志文件；相对路径按工作目录（数据根）解析。
+    db_path: str = Field(default=".hivememory/memory_library/short_term/progress.db")
+
+    model_config = ConfigDict(extra="forbid")
+
+
 class MemoryLibraryConfig(BaseModel):
     """书库中每个库的位置与介质参数；是否装配某个库由使用它的业务决定，这里不放开关。"""
 
     agent_profiles: AgentProfileStorageConfig = Field(default_factory=AgentProfileStorageConfig)
     topics: TopicStorageConfig = Field(default_factory=TopicStorageConfig)
+    short_term: ShortTermStorageConfig = Field(default_factory=ShortTermStorageConfig)
 
     model_config = ConfigDict(extra="forbid")
+
+    @model_validator(mode="after")
+    def _keep_databases_out_of_the_topic_directory(self) -> Self:
+        # 话题目录归话题库独占，它会移除自己用不了的索引并从原文重建；正式库放进去就可能被当作索引。
+        # 只比较路径，不打开任何库。
+        topics = _location(self.topics.root_dir)
+        short = _location(self.short_term.db_path)
+        if short == topics or topics in short.parents:
+            raise ValueError("短期进展库不能放在话题库的目录里")
+        return self
+
+
+def _location(path: str) -> Path:
+    """按工作目录解析出的绝对路径，大小写按所在平台的文件系统规整；不访问文件系统。"""
+    return Path(os.path.normcase(os.path.abspath(path)))
 
 
 class PatchouliConfig(BaseModel):
@@ -68,6 +104,7 @@ class PatchouliConfig(BaseModel):
     storage: QdrantConfig = Field(default_factory=QdrantConfig)
     agent_profiles: AgentProfilesConfig = Field(default_factory=AgentProfilesConfig)
     topics: TopicsConfig = Field(default_factory=TopicsConfig)
+    short_term: ShortTermConfig = Field(default_factory=ShortTermConfig)
     memory_library: MemoryLibraryConfig = Field(default_factory=MemoryLibraryConfig)
 
     model_config = ConfigDict(extra="forbid")

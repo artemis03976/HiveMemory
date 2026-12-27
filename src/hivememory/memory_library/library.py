@@ -5,6 +5,7 @@ from __future__ import annotations
 from hivememory.config.patchouli import MemoryLibraryConfig
 from hivememory.memory_library.agent_profiles.file_storage import FileAgentProfileStorage
 from hivememory.memory_library.agent_profiles.store import AgentProfileStore
+from hivememory.memory_library.short_term.store import ShortTermMemoryStore
 from hivememory.memory_library.topics.store import TopicStore
 
 
@@ -15,14 +16,23 @@ class MemoryLibrary:
     实例，重复添加是装配错误。
 
     图纸按次读写文件，没有需要保持打开的资源。话题库在开馆期间独占它的目录，开馆时完成恢复；
-    没有添加时不接触它的目录。开馆失败或被取消之后同样要闭馆，闭馆可以重复调用。
+    短期进展库在开馆期间持有它的数据库连接。没有添加的库不接触它的位置。开馆失败或被取消之后同样
+    要闭馆，闭馆可以重复调用。
     """
 
     def __init__(self, config: MemoryLibraryConfig) -> None:
         self._config = config
         self._agent_profiles: AgentProfileStore | None = None
         self._topics: TopicStore | None = None
+        self._short_term: ShortTermMemoryStore | None = None
         self._opened = False
+
+    @property
+    def empty(self) -> bool:
+        """书库里还没有添加任何库。"""
+        return all(
+            store is None for store in (self._agent_profiles, self._topics, self._short_term)
+        )
 
     def add_agent_profiles(self) -> AgentProfileStore:
         """添加图纸库，图纸保存在配置给出的目录；这里不访问目录。"""
@@ -40,17 +50,33 @@ class MemoryLibrary:
         self._topics = TopicStore(self._config.topics.root_dir)
         return self._topics
 
+    def add_short_term(self) -> ShortTermMemoryStore:
+        """添加短期进展库，数据库在配置给出的位置；这里不访问它，开馆之后才能读写。"""
+        if self._short_term is not None or self._opened:
+            raise RuntimeError("短期进展库只能在开馆之前添加一次")
+        self._short_term = ShortTermMemoryStore(self._config.short_term.db_path)
+        return self._short_term
+
     async def open(self) -> None:
         """开馆；完成之后存储才可以使用。"""
         self._opened = True
         if self._topics is not None:
             self._topics.open()
+        if self._short_term is not None:
+            self._short_term.open()
 
     async def close(self) -> None:
-        """闭馆；调用前须先停止接收会使用存储的请求。"""
-        if self._topics is not None:
-            self._topics.close()
-        self._opened = False
+        """闭馆，按开馆的逆序关闭；某个库关闭出错时仍关闭其余的库，再传出这个错误。
+
+        调用前须先停止接收会使用存储的请求。
+        """
+        try:
+            if self._short_term is not None:
+                self._short_term.close()
+        finally:
+            if self._topics is not None:
+                self._topics.close()
+            self._opened = False
 
 
 __all__ = ["MemoryLibrary"]
