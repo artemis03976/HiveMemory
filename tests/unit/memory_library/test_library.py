@@ -11,7 +11,7 @@ from hivememory.config.patchouli import (
 )
 from hivememory.core.models import AgentProfile
 from hivememory.memory_library.library import MemoryLibrary
-from tests.helpers.topics import make_topic
+from tests.helpers.workspace import make_workspace_identity
 
 
 def test_agent_profile_store_uses_the_configured_directory_and_is_added_once(tmp_path):
@@ -36,8 +36,9 @@ def _library_with_topics_at(root) -> MemoryLibrary:
 
 @pytest.mark.asyncio
 async def test_topic_store_is_added_once_before_opening(tmp_path):
-    """添加时不接触目录；重复添加，或开馆之后才添加，都是装配错误。"""
+    """添加时不接触目录；重复添加，或开馆之后才添加，都是装配错误。闭馆之后另一座书库能读回话题。"""
     root = tmp_path / "topics"
+    workspace = make_workspace_identity()
     library = _library_with_topics_at(root)
 
     store = library.add_topics()
@@ -46,9 +47,14 @@ async def test_topic_store_is_added_once_before_opening(tmp_path):
     assert not root.exists()
 
     await library.open()
-    store.create(make_topic())
+    topic = store.create_topic(workspace)
     await library.close()
-    assert len(list(root.glob("*.jsonl"))) == 1
+
+    again = _library_with_topics_at(root)
+    reopened = again.add_topics()
+    await again.open()
+    assert reopened.get_topic(workspace, topic.topic_id) == topic
+    await again.close()
 
     late = _library_with_topics_at(root)
     await late.open()

@@ -16,7 +16,7 @@ related_contracts:
   - docs/architecture/boundaries.md
 related_docs:
   - docs/workspace/README.md
-last_reviewed: 2026-12-26
+last_reviewed: 2026-12-27
 ---
 
 # Patchouli
@@ -98,7 +98,7 @@ async def try_agent_profiles(root_dir: str) -> None:
 | 内部装配 `PatchouliRuntime` | 构造并持有局部总线与书库，按配置逐项装配业务；只建立依赖，不访问磁盘，也不接触全局总线 |
 | 书库 `MemoryLibrary` | 按装配方的要求添加库并持有它们，统一开馆与闭馆；同一种库只能添加一次（[MemoryLibrary](./memory-library.md)） |
 | 使魔 `AgentProfileFamiliar` | 图纸业务的规则：合并修改、内置图纸、能否用于执行 |
-| 使魔 `TopicFamiliar` | 解释调用方指定的话题：写进已有的，或新开一个并给出摘要 |
+| 使魔 `TopicFamiliar` | 核对调用方指定的话题、取新话题的摘要，交给话题库登记或写入；一轮已有的归属由话题库判断 |
 | 公开 API `AgentProfilePublicApi`、`TopicPublicApi` | 接收公开路由的请求，经局部总线交给使魔；后者还核对操作身份，只把归属往下传 |
 
 ### 一次请求经过哪里
@@ -124,6 +124,8 @@ async def try_agent_profiles(root_dir: str) -> None:
 
 该续接哪个话题由调用方决定，Patchouli 只执行。空白不当作要求新开，因为那更可能是调用方漏填了目标，新开会悄悄多出一个话题。
 
+目标只对还没有归属的一轮起作用。这一轮已经写成，或者本次运行中已经为它确定过话题，就写进原来的话题，不看这次的目标：不存在的话题不报错，要求新开也不建题。确定过话题的情形有两种：一次交付因为存储出错没有确认写成；或者在原文到达之前由使魔的 `determine_topic` 提前确定。后者目前只在 Patchouli 内部提供，没有挂载路由。
+
 **写成之后才返回回执。** `InteractionReceipt` 写明这一轮实际在哪个话题、第几轮、何时首次收下，以及时间线是否因为这次调用多了一轮（`appended`）。调用方要以回执里的话题为准，它不一定是请求的那个。例如这一轮上次已经写进 A，只是回执没有送到，这次改为要求新开或者放进 B，得到的仍是 A 与原来的位置，`appended` 为 `False`，不会多出话题或轮次。
 
 | 遇到什么 | 调用方得到什么 | 可以怎么做 |
@@ -132,7 +134,7 @@ async def try_agent_profiles(root_dir: str) -> None:
 | 话题或这一轮属于另一个 Workspace | `WorkspaceMismatchError` | 错误里不带它所在的话题与位置 |
 | 写入失败，或暂时无法核对 | `StorageWriteError`、`StorageReadError` 等存储错误 | 结果不明，以相同的标识和内容重交，不会重复写入。话题的原文受损时，要先恢复文件并重新启动 |
 
-没有收到回执，只说明结果不明，重交一次才能确定。怎样保证重启之后仍能认出这一轮，新开到一半中断时怎样回到同一个话题，都由话题库负责（[话题库](./memory-library.md#16-话题库每个话题一份完整的原文)）。
+没有收到回执，只说明结果不明，重交一次才能确定。同一次运行内，新开话题之后写入出错再重交，仍写进先前建好的话题。停止或重启之后只认已经写成的原文：这一轮已经写成就返回首次的结果；没有写成又要求新开，会另开一个话题，先建的那个作为空话题保留。这些判断都由话题库负责（[话题库](./memory-library.md#16-话题库每个话题一份完整的原文)）。
 
 **只接受系统操作。** 接收交互决定一个 Workspace 的历史里有什么，所以公开 API 要求执行者是这个 Workspace 所有者名下保留的 `system`，否则以 `OperationDeniedError` 拒绝。参与这一轮的 Agent 写在交互里，它是资料，不用来判断权限。
 

@@ -4,7 +4,7 @@ status: accepted
 owner: project
 scope: memory-library-custody-criteria-and-independence-contract
 decided_at: 2026-09-23
-last_reviewed: 2026-12-26
+last_reviewed: 2026-12-27
 ---
 
 # ADR-0004：记忆库的管护权与书库的独立运行
@@ -57,7 +57,7 @@ async def read_topic(config, workspace, topic_id):
     topics = library.add_topics()
     try:
         await library.open()
-        return topics.get(workspace, topic_id)
+        return topics.get_topic(workspace, topic_id)
     finally:
         await library.close()
 ```

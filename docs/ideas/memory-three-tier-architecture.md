@@ -6,17 +6,21 @@ owner: patchouli
 scope: memory-core-three-tier-model-isomorphic-metabolism-and-work-state-activation
 code_paths:
   - src/hivememory/memory_library/
-  - src/hivememory/engines/perception/
-  - src/hivememory/engines/generation/
-  - src/hivememory/engines/retrieval/
-  - src/hivememory/engines/lifecycle/
   - src/hivememory/engines/memory_compiler/
+  - src/hivememory/core/models/memory.py
+  - src/hivememory/core/memory_access.py
+  - src/hivememory/memory_library/topics/models.py
 related_current:
   - docs/architecture/short-term-memory.md
   - docs/patchouli/memory-library.md
   - docs/patchouli/generation.md
   - docs/patchouli/retrieval.md
   - docs/patchouli/lifecycle.md
+  - docs/architecture/decisions/0004-memory-library-custody-criteria-and-independence-contract.md
+  - docs/architecture/decisions/0005-resource-identity-and-lifecycle.md
+  - docs/architecture/decisions/0006-resource-ownership-and-workspace.md
+  - docs/architecture/decisions/0008-resource-access-and-authorization.md
+  - docs/architecture/decisions/0012-memory-assets-and-consumption-views.md
 related_docs:
   - docs/VISION.md
   - docs/plans/memory-flow-write-path.md
@@ -31,7 +35,10 @@ related_docs:
   - docs/ideas/VitalityScoringLongTermEvolutionIdeas.md
   - docs/ideas/PatchouliPageFoldingRawEvidenceDesign.md
   - docs/research/memory-core-external-references.md
-last_reviewed: 2026-12-15
+  - docs/ideas/memory-write-side.md
+  - docs/ideas/memory-compiler-cross-layer-views.md
+  - docs/ideas/cross-layer-artifact-evidence.md
+last_reviewed: 2026-12-27
 ---
 
 # 记忆核心：三层架构、同构代谢与工作态驱动
@@ -40,13 +47,13 @@ last_reviewed: 2026-12-15
 
 本文是记忆核心的上位架构 Idea：界定短期、中期、长期三层各自解决的问题，将“冷热存储归档”从“长期记忆层”中剥离出来，建立短 → 中 → 长的同构代谢模型与“向上沉淀 + 向下工作态驱动”的双向联动，并明确“书本”隐喻下内部结构与文本阅览面的分工。
 
-本文是尚未决定实施的长期设计方向，不代表路线图承诺；当前实现以 [短期记忆](../architecture/short-term-memory.md)、[MemoryLibrary 与存储层](../patchouli/memory-library.md)、[记忆生成](../patchouli/generation.md)、[记忆检索](../patchouli/retrieval.md) 与 [记忆生命周期](../patchouli/lifecycle.md) 为准。基于本框架拆出的分步候选切片见 [记忆核心：v0.8.2 之后的候选演进切片](./memory-core-evolution-slices.md)。正文为已确立的上位理念或候选设计，候选设计均显式标注。
+本文保留三层记忆的候选设计。[重建分支的书库](../../src/hivememory/memory_library/library.py)目前只装配 Agent 图纸库与话题库。原型实现到哪一步、恢复时有哪些差异，见[短期库与中期库分别保存什么](#34-短期库与中期库分别保存什么)。[候选演进切片](./memory-core-evolution-slices.md)保留早期评测与问题背景。
 
 ## 1. 观察到的问题与架构张力
 
 ### 1.1 三层各自为营，退化为单向冷热传送带
 
-记忆核心切片 1 之前，记忆的三层实际上是一条单向流转的冷热管道（其中冷热归档一项已由切片 1 改为中期记录系统内的休眠状态，见第 3.1 节）：
+在引入中期事务记录库以前，旧系统把三层串成了一条冷热管道。
 
 ```text
 短期（话题日志与进展） ──提取──▶ 中期（Qdrant 中的 MemoryAtom） ──衰减搬运──▶ 长期（磁盘上的同款 MemoryAtom）
@@ -117,10 +124,10 @@ Agent 不应对书中的所有内容抱持同一种态度。书页本身应表�
 
 ### 3.1 剥离冷热存储与长期记忆
 
-解决当前归档层尴尬的关键，是将**“存储/索引的冷热状态”**从**“长期记忆层”**中彻底剥离：
+同一条知识最近是否常用、它能否跨项目成立，需要分开判断。
 
-- **冷热代谢属于存储与索引状态**。低活跃的中期记忆可由活跃转为休眠，退出热检索索引，仍保存在同一记录系统中。归档与复活的事务边界见[休眠记忆](../patchouli/memory-library.md#13-休眠记忆)。按线索唤醒和向长期层沉淀仍是两个独立的候选方向。
-- **休眠不等于死亡**：退出热索引的中期记录仍留在记录系统中，保留低成本的精确关键词、实体与关联线索。平时对日常检索零噪声，但在命中强线索或中期检索稀疏时，可被**潜意识唤醒**回 `active` 状态。
+- **冷热代谢属于存储与索引状态**。低活跃的中期记忆可由活跃转为休眠，退出热检索索引，仍保存在同一记录系统中。旧系统的事务边界见[休眠记忆](../patchouli/memory-library.md#13-休眠记忆)。按线索唤醒和向长期层沉淀仍是两个独立的候选方向。
+- **按线索唤醒仍是候选。** 可以尝试用关键词、实体或关联线索找回休眠记录。原型有显式复活操作，自动唤醒能否减少漏查、是否会把过时结论带回日常检索，还要验证。
 - **长期层回归自身语义**：卸掉“防膨胀回收站”的职责后，长期层专门承担跨周期的稳定沉淀与慢时间尺度演化。
 
 ### 3.2 三层的职责边界
@@ -142,6 +149,43 @@ Agent 不应对书中的所有内容抱持同一种态度。书页本身应表�
 [短期记忆](./short-term-memory-and-context-compaction.md#12-定位)在这些资料上维护对当前状态的理解。[退出近期候选](./topic-system.md#51-切换停下和离池)有时只因为另一个话题需要位置，尚未整理的工作可能仍有价值。中期记忆退出热检索，也可能只因为最近用得少。两者都不能单凭退出时机判断是否值得向上提炼。
 
 例如一条进展写着“测试环境已通过，还要确认生产配置”。当天，它让另一个 agent 接着验证。几个月后，它可以帮助读者定位当时的测试范围。留存这条进展不会让“还要确认”一直成为今天的待办。
+
+### 3.4 短期库与中期库分别保存什么
+
+一个话题收下了 13 轮交互，进展写到第 8 轮，中期沉淀只处理到第 6 轮。接手工作时，可以读进展和第 9～13 轮。下一次沉淀仍要考虑第 7～13 轮。即使中期判断这七轮没有新知识，处理范围也可以前进。**原文的末轮、进展的覆盖范围、沉淀任务处理到的位置，分别由三种事实给出。** 任务怎样记下进度见[写入链路](./memory-write-side.md#33-加工范围与生成材料范围)。
+
+#### 冻结原型留下的依据
+
+`prototype/memory-redesign-1`（`18154947`）的两套实现都在 `src/hivememory/memory_library/` 下。可从该提交的 `library.py` 核对装配，从 `tests/unit/memory_library/` 下的同名目录核对读写行为。
+
+| 库 | 保存的资料和操作 | 原型的接入程度 |
+| --- | --- | --- |
+| `short_term/` | SQLite 按话题顺序追加[进展条目](./short-term-memory-and-context-compaction.md#原型的存储与读取)，保存正文和指回原文的范围。能读单条、读范围、批量查覆盖位置 | 书库统一开闭。感知选取材料，短期写作按序接续，另有 `tests/integration/patchouli/test_short_term_writing.py` 验证这条路径 |
+| `mid_term/` | SQLite 保存 `MemoryAtom` 的当前内容、版本、归属、访问策略和活跃或休眠状态。Qdrant 只保留用于召回的投影 | 有记录库、向量索引和组合两者的 `MidTermMemoryStore`。书库没装配它，运行时也没接回中期生成和检索 |
+
+以下是原型中互相独立的读法。只想知道各话题进度时无需取正文。已知记忆标识时也无需先做一次语义搜索。
+
+```python
+positions = await short_term.last_positions(ws, topic_ids)
+entries = await short_term.list_entries(ws, topic_id, first_entry=-2)
+memory = await mid_term.get(ws, memory_id, from_actor=actor)
+```
+
+中期库有几项值得分别核对的行为。
+
+- **提交和检索。** `mid_term/sqlite_record_store.py` 用事务提交正式记录，`mid_term/store.py` 再同步索引。同步失败不回滚记录，可以按当前记录重建索引。搜索先取候选键，再批量取回仍然活跃的正文，按[资源访问规则](../architecture/decisions/0008-resource-access-and-authorization.md)核对归属和[可读性](../../src/hivememory/core/memory_access.py)。索引可能落后，单凭命中不能交付记忆。
+- **休眠、删除和合并。** 同一 Workspace 内活跃记忆的别名唯一。休眠释放别名，复活时可能撞名。显式删除会留下删除记录。合并在一次事务中更新保留项、移除被吸收项，后者不记作手动删除。休眠只改变中期状态，未产生新的长期记忆。
+- **版本和证据。** 记录中的版本号能标明当前内容修订到哪一版。仅凭当前行无法还原历次正文，也无法从一条进展的覆盖范围推断哪段原文支持了哪一版结论。[版本与来源](./memory-write-side.md#71-版本与来源)、[跨层证据](./cross-layer-artifact-evidence.md)与[阅读视图](./memory-compiler-cross-layer-views.md)分别讨论这些缺口。
+
+#### 与重建边界的差异
+
+[书库独立运行](../architecture/decisions/0004-memory-library-custody-criteria-and-independence-contract.md)允许每层单独开闭和读写。原型的中期精确读取只查记录库，但构造 `MidTermMemoryStore` 仍需传入向量索引，记录库的开闭也未纳入书库。一个可以单独验证的问题是，只装配中期记录库，能否在不启动向量服务、感知和生成的条件下写入、关馆、重开并按标识读回。短期库也可以用已有进展验证独立读取。
+
+两套 SQLite 实现都引用了原型的 `src/hivememory/infrastructure/storage/sqlite.py`。该事务工具已随旧存储包移除。中期索引另依赖原型的 Qdrant 客户端和检索过滤转换器。核对记录读写时可以单独看事务边界，核对索引时再比较向量输入和过滤字段的变化。原型 `mid_term/qdrant_vector_index.py` 能在向量输入未变时只更新过滤字段，省去重新生成向量的开销。
+
+原型草稿 `docs/plans/memory-layer-switch-and-processing-pause.md` 还区分了停用某层和暂停加工。后者希望继续读已有资料、保留已接纳的任务，具体开关仍是候选。
+
+[资源身份](../architecture/decisions/0005-resource-identity-and-lifecycle.md)在实例内唯一，[资源归属](../architecture/decisions/0006-resource-ownership-and-workspace.md)仍按 Workspace 核对。原型 `memories` 表以所属用户、Workspace 和 `memory_id` 为联合主键。用两个 Workspace 各写入同一 `memory_id`，关库重开后，两条记录都能按各自的键读回。[现有模型](../../src/hivememory/core/models/memory.py)也仍有按 Workspace 描述记忆标识的旧注释。恢复时应能拒绝这样的第二次占用，同时允许不同 Workspace 中的两条不同记忆使用同一别名。
 
 ## 4. 三层联动：向上同构代谢与向下工作态驱动（候选）
 
@@ -212,7 +256,7 @@ flowchart TB
 - **[记忆核心：v0.8.2 之后的候选演进切片](./memory-core-evolution-slices.md)**：承接本文理念，将落地路径拆分为可独立验证的候选切片与升级为 Plan 的门槛。
 - **[读取链路](./memory-read-side.md)** 说明如何按工作的需要选择、展开和核实材料，怎样在短期与中期之间双向回查，以及如何观察使用效果。
 - **[记忆的维护与演化](./memory-maintenance.md)** 讨论如何复核既有知识，判断哪些结论需要纠正、哪些只在特定条件下成立。
-- **[写入链路](../plans/memory-flow-write-path.md)**：承担短期 → 中期两条写入路径汇合与馆长角色的具体设计。
+- [写入链路](./memory-write-side.md)讨论从新增交互到进展和知识的加工范围、取材与交接。[写入链路草稿](../plans/memory-flow-write-path.md)保留已提取的问题。
 - [话题系统](./topic-system.md)讨论怎样独立接收、接续和查阅交互。[短期记忆](./short-term-memory-and-context-compaction.md)讨论何时整理进展、怎样在有限预算内恢复工作状态。
 - **[记忆核心：类型体系](./memory-type-system.md)** 与 **[记忆置信度](./memory-confidence.md)**：承担记忆认识论地位与可信信号的具体表达。
 - **[生命力分数长期演进](./VitalityScoringLongTermEvolutionIdeas.md)** 讨论使用与衰减怎样影响生命力。知识的跨层沉淀与存储的冷热变化见本文第 3、4 节。

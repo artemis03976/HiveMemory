@@ -6,17 +6,13 @@ owner: patchouli-workspace-system
 scope: short-term-memory-work-continuity-progress-and-delivery
 code_paths:
   - src/hivememory/core/models/topic.py
-  - src/hivememory/memory_library/short_term/store.py
-  - src/hivememory/memory_library/short_term/topic_log.py
-  - src/hivememory/patchouli/services/perception.py
-  - src/hivememory/patchouli/services/topic_maintenance.py
-  - src/hivememory/engines/perception/
-  - src/hivememory/engines/generation/librarian.py
   - src/hivememory/i18n/prompts.py
   - src/hivememory/workspace/capability/actor/memory.py
   - src/hivememory/workspace/resolution/memory.py
   - src/hivememory/mcp_server/server.py
   - integrations/hivememory/
+  - src/hivememory/memory_library/topics/models.py
+  - src/hivememory/memory_library/library.py
 related_current:
   - docs/architecture/short-term-memory.md
   - docs/patchouli/perception.md
@@ -26,22 +22,27 @@ related_current:
   - docs/workspace/capability.md
   - docs/system/import-bus.md
   - docs/contracts/mcp.md
+  - docs/architecture/decisions/0004-memory-library-custody-criteria-and-independence-contract.md
 related_ideas:
   - docs/ideas/topic-system.md
+  - docs/ideas/memory-write-side.md
   - docs/ideas/memory-three-tier-architecture.md
   - docs/ideas/memory-read-side.md
   - docs/ideas/long-running-agent-intra-turn-context-folding.md
+  - docs/ideas/tool-results-in-memory-processing.md
   - docs/ideas/external-session-and-topic-projection.md
   - docs/ideas/PatchouliPageFoldingRawEvidenceDesign.md
+  - docs/ideas/memory-compiler-cross-layer-views.md
 related_docs:
-  - docs/plans/memory-flow-write-path.md
   - docs/research/agent-context-compaction-research.md
 related_todos:
   - docs/todo/conversation-compact-command.md
-last_reviewed: 2026-12-15
+last_reviewed: 2026-12-27
 ---
 
 # 短期记忆：话题的进展及其维护
+
+[当前书库](../patchouli/memory-library.md)只装配图纸库和话题库。本文保留短期进展的设计与原型证据。[旧短期系统](../architecture/short-term-memory.md)把话题日志、进展和折叠放在一起，重建时分别核对[短期库与中期库](./memory-three-tier-architecture.md#34-短期库与中期库分别保存什么)与话题的职责。
 
 ## 1. 目标与原则
 
@@ -85,7 +86,7 @@ last_reviewed: 2026-12-15
 
 ### 1.5 演进：V1、两种模式的统一与 V2
 
-[整轮进展（V1）](../architecture/short-term-memory.md#43-写进展记录)以已经封口的完整轮次为单位。即使每一轮都很短，同一话题的进展目录也会一直增长。第 5 节讨论如何在长时间工作中继续使用它。
+[原型的整轮进展](#原型的存储与读取)以已经封口的完整轮次为单位。即使每一轮都很短，同一话题的进展目录也会一直增长。第 5 节讨论如何在长时间工作中继续使用它。
 
 两种模式的统一以相同材料能否帮助前台接续为目标。即使两边都只收到完整轮次，也能比较主动拉取和直接送达的效果。
 
@@ -113,9 +114,25 @@ last_reviewed: 2026-12-15
 
 进展目录由依次追加的条目组成。每条写清这段工作发生了什么变化，覆盖范围与上一条相接。写作者可以参考此前的进展，新增事实要能回到本次整理的原文。对话中的设想、用户已经作出的决定和工具实际执行的结果要能分清。
 
-读者从最后一条的末尾往后补读。目录为空，就从可用原文开始。交付预算只够展示几轮节选时，需要让读者知道还有哪些内容未读，必要时按范围展开。若来源只提供了部分记录，不能凭进展推断缺口中发生过什么。
+**进展正文按顺序排在一起，就能独立构成短期记忆概览。** 读者从条目编号、写成时间、覆盖范围和正文了解工作怎样变化。读到“验证通过”时，前一条可能刚好说明验证的是哪套方案。展示连续条目可以保留这种联系，也省去再写一份摘要、再让读者逐条打开的成本。需要查证时，沿覆盖范围[浏览或细读原文](./topic-system.md#63-从话题概况到一轮原文候选)。
+
+短期记忆独立交付时能说“写到了第八轮”。只有再知道话题收到了第九轮，才能指出还差一轮。排队或正在写的范围仍属于未整理的原文。短期库可读且目录为空，就从可用原文开始。短期库不可读时，进展覆盖到哪里仍然未知。若来源只提供了部分记录，也不能凭进展推断缺口中发生过什么。
+
+[浏览原始交互](./topic-system.md#63-从话题概况到一轮原文候选)能看出第 24 轮调用了什么工具，进展能说明这次失败让哪项工作停了下来。进展写成前后，同一轮都应当能按原位置核实。衡量进展的帮助，可以看它让接手者少翻了哪些轮次，或补上了哪些只看逐轮节选容易遗漏的联系。
 
 进展和[记忆版本的段引用](../patchouli/generation.md#22-段标签与记忆引用)都可以用轮次标识和事件序号定位。进展连续覆盖一次工作经过，版本可以只引用其中几段。覆盖到某轮表示已经整理过这一轮，条目不会复述其中每一个细节。
+
+#### 原型的存储与读取
+
+冻结原型 `18154947` 的 `src/hivememory/memory_library/short_term/` 只存进展。SQLite 的 `progress_entries` 以所属用户、Workspace、话题和条目编号定位。一个空话题在这里没有行。第一条从第 1 轮起，后续编号和覆盖范围各自连续。条目保存正文、写成时间、首末位置、首末交互标识和末轮最后一个事件的序号。整个区间的原文仍归话题库。
+
+例如第 2 条写到第 8 轮。写第 3 条时，原型一次取回第 8 轮和第 9～13 轮。第 8 轮只用于核对上一条的末轮标识和末事件，确认接续的是同一份历史。写作者参考前两条进展和第 9～13 轮，`append_entry` 直接使用这批整轮确定新条目的原文范围。落盘时还要在事务内核对末条，因为写作期间可能已经有人接上了第 9 轮。前者核对来源，后者防止覆盖或重复提交。单纯读回第 3 条无需再取这五轮。
+
+- **读正文。** `get_entry` 按编号读一条，`list_entries` 按闭区间顺序读。原型还支持从尾部倒数，在同一次一致读取中确定末条和结果。未配置写作者，已写成的条目仍可读。
+- **查覆盖。** `last_positions` 批量取得各话题末条的末轮，无需加载正文。还没有进展时由库回答 0。原型在写入结果不明时会按编号核实该条，发现同编号内容不同后，又为报告冲突位置读出整份目录。此处已有 `last_positions` 可用。
+- **接回原文。** 原型的 `ProgressEntry` 采用交互标识和话题位置。[当前保留的旧模型](../../src/hivememory/core/models/topic.py)用 `from_turn_id`、`to_turn_id` 和 `covered_until`，缺少独立条目编号与显式起点。核对来源要用[时间线上的一轮](../../src/hivememory/memory_library/topics/models.py)与实际事件序号，不能假定所有交互都从序号 0 的用户消息开始。
+
+用同一条进展验证独立性时，可以先关掉感知和写作者，单独重开短期库读回正文与覆盖范围。只有读者要核对当时的原话，才需要再向话题取材。
 
 ### 3.2 一条进展可以写到轮内哪里（候选）
 
@@ -130,9 +147,9 @@ last_reviewed: 2026-12-15
 
 ### 4.1 时间与材料量
 
-工作暂停时写一条进展，下一次接手就有了起点。持续产生交互的话题可能永远等不到停顿，因此还要看自上一条以来积了多少材料。[现有触发方式](../architecture/short-term-memory.md#43-写进展记录)给出了比较起点。写进展与[沉淀](../architecture/short-term-memory.md#45-沉淀)各自计算等待时间和新增材料量。即使观察到同一次停顿，也可以只写进展。
+工作暂停时写一条进展，下一次接手就有了起点。持续产生交互的话题可能永远等不到停顿，因此还要看自上一条以来积了多少材料。原型中感知也会检查池外的话题，按停顿或积量划出范围，由短期记忆依次写成进展。发现候选、划批和交接见[写入链路](./memory-write-side.md#2-脏数据追踪怎样发现候选)。
 
-量只反映输入规模。十万 token 的重复日志可能没有改变判断，一句“先别上生产”却足以改变下一步。进度判定要同时考察能否及时反映这些变化，以及为此增加了多少次写作。
+量只反映输入规模。十万 token 的重复日志可能没有改变判断，一句“先别上生产”却足以改变下一步。短期 V2 放宽轮内切点后，同一份工具输出可能更频繁地触发写作。应结合[工具结果的计量与轮内划分对照](./tool-results-in-memory-processing.md#2-整轮与轮内的对照)，同时考察能否及时反映工作变化，以及为此增加了多少次写作。
 
 ### 4.2 除了停顿和数量，还能看什么
 
@@ -151,9 +168,11 @@ last_reviewed: 2026-12-15
 
 话题持续半年后，写作者不能每次重读半年原文，前台也不适合每轮都收到整份目录。即使[原文可以局部读取](./topic-system.md#32-持续追加与局部回读)，进展本身仍有两处可能超出预算。
 
-**新增材料过多。** [写作失败后等到新交互再试](../architecture/short-term-memory.md#43-写进展记录)，连续失败时未整理的原文会不断积累。单个超长轮次也可能一次就越过触发阈值。候选做法是每条只覆盖本次预算内的完整轮次，能处理轮内进展时再细到完整段。剩余部分保留为未整理的原文。一个事件就已超出窗口时，需要[超大事件的有界表示](./long-running-agent-intra-turn-context-folding.md#5-单个超大事件与有界表示)。
+**新增材料过多。** 旧系统[写作失败后等待新交互再试](../architecture/short-term-memory.md#43-写进展记录)，连续失败时未整理的原文会不断积累。即使按积量划分，单个超长轮次仍可能超出模型窗口。模型装不下时应保留原范围和缺口。若要表达超长事件，可以研究[超大事件的有界表示](./long-running-agent-intra-turn-context-folding.md#5-单个超大事件与有界表示)，也可以研究由稳定事件边界界定的轮内进展。更换写作模型本身不能改变进展覆盖的范围。
 
-**旧进展过多。** 日常样本里，只按轮间停顿整理时，每个话题的进展条数中位数为 1，90% 不超过 3，最长的样本有 85 轮、14 条进展。多数情况下可以直接读完整目录。对更长的工作，候选做法是每次只给写作者和接手者最近的一段目录，让更早的条目仍可检索、展开。两种读者需要多长的窗口，可以分别验证。
+**旧进展过多。** 日常样本里，只按轮间停顿整理时，每个话题的进展条数中位数为 1，90% 不超过 3，最长的样本有 85 轮、14 条进展。[按原文积量划批](./tool-results-in-memory-processing.md#2-整轮与轮内的对照)可能写出更多条目，不能直接据此把展示上限定为三条。
+
+接手工作时，篇幅允许就读全部进展。篇幅不足时，从最近一条向前选取连续的完整条目，仍按原顺序读。读者需要分清两种缺口。早期进展已有正文，只是这次没展示，可以向前读。末条之后的交互还没有进展，只能回到话题中查阅。展示窗口不改变已保存的历史，写作者需要多长的窗口可以另行验证。
 
 最危险的遗漏往往只有一句话。假如“先别上生产”早已滑出窗口，后面二十条进展只说各项验证陆续通过，接手者可能误以为已经可以发布。可以比较只读近期条目、按工作对象回查早期约束和直接读完整目录的效果。某条进展已经交给中期处理，也不能证明它包含的约束已经失效。
 
@@ -179,11 +198,11 @@ last_reviewed: 2026-12-15
 
 | 候选取舍 | 需要验证的风险 |
 |---|---|
-| 只给一段目录，优先移出已经沉淀过的条目 | [现有沉淀](../architecture/short-term-memory.md#45-沉淀)在失败或取消后也会推进位置。只看位置，可能漏掉既没有被成功读过、也没有写成记忆的材料。可以比较失败后不推进沉淀位置与推进后另记未读范围两种做法 |
+| 只给一段目录，优先移出已经沉淀过的条目 | [旧沉淀流程](../architecture/short-term-memory.md#45-沉淀)在失败或取消后也会推进位置。只看位置，可能漏掉既没有被成功读过、也没有写成记忆的材料。可以比较失败后不推进沉淀位置与推进后另记未读范围两种做法 |
 | 按剩余窗口限制展开量，或处理完一页就从对话中移出 | 早期页中的条件是否仍能与后来的材料对照，引用能否核对 |
 | 混合输入，已沉淀的部分给目录，尚未沉淀的部分直接给原文 | 可让新增原文至少有一次进入生成输入的机会，但首条消息会变长。按量沉淀有最后一轮的额外开销，无法单独保证装得下 |
 
-混合输入用的是沉淀位置，现有目录和未整理原文的分界用的是进展位置。假设进展写到第八轮、沉淀只到第六轮，混合输入会把第七、八轮也直接交给馆长。给前台恢复工作时，仍从第八轮进展之后补读。馆长是否应当等待相应进展写成，是生成取材的另一项取舍。
+混合输入用的是沉淀位置，进展目录和未整理原文的分界用的是进展位置。假设进展写到第八轮、沉淀只到第六轮，混合输入会把第七、八轮也直接交给馆长。给前台恢复工作时，仍从第八轮进展之后补读。一种[交接方案](./memory-write-side.md#32-达到条件之后怎样交接)允许目录只覆盖一部分，是否等待某条在途进展取决于本批依赖。馆长实际展开哪几轮原文仍可独立选择。
 
 ## 7. 什么时候用：推送与拉取
 
@@ -191,7 +210,7 @@ last_reviewed: 2026-12-15
 
 ### 7.1 外部 Agent 主动读取
 
-以[当前插件的拉取和压缩后指针](../architecture/short-term-memory.md#6-把话题读回前台)为比较起点。Agent 可按话题句柄查看进展索引，按条展开原文。支持在途轮次信息的插件还可以用 `topic:current` 确定本轮话题。例如 [Claude Code 压缩后的指针](../architecture/short-term-memory.md#63-推送会话压缩之后的指针)指向最近确认的那一轮所在的话题。读者要先核对它是否仍对应眼下的问题。
+以[旧基线的拉取和压缩后指针](../architecture/short-term-memory.md#6-把话题读回前台)为比较起点。Agent 拿到话题句柄后，可以从进展进入它覆盖的原文，也应能直接浏览尚未整理的交互。支持在途轮次信息的插件还可以用 `topic:current` 确定本轮话题。例如 [Claude Code 压缩后的指针](../architecture/short-term-memory.md#63-推送会话压缩之后的指针)指向最近确认的那一轮所在的话题。读者要先核对它是否仍对应眼下的问题。
 
 不同 harness 提供的介入时机不同。只推指针可以减少无关内容，也可能遇到 Agent 直接继续工作、根本没有回查的情形。日常观察中一次话题路由约需三秒，每次开场都确定话题也有代价。值得分别记录指针是否送到、Agent 是否读取、读后是否纠正了行动。其他入口能否在合适时机交付指针，需要按各自的接入能力验证。
 

@@ -15,20 +15,22 @@ related_ideas:
   - docs/ideas/short-term-memory-and-context-compaction.md
   - docs/ideas/PatchouliPageFoldingRawEvidenceDesign.md
   - docs/archive/ideas/pending-intent-migration.md
+  - docs/ideas/memory-write-side.md
+  - docs/ideas/tool-results-in-memory-processing.md
 related_todos:
   - docs/todo/conversation-compact-command.md
-last_reviewed: 2026-12-25
+last_reviewed: 2026-12-27
 ---
 
 # 长时间运行 Agent 的 Turn 内上下文折叠
 
-本文讨论一轮任务还没有结束时，怎样继续执行并提前交付已完成的部分。下面的流式接收与恢复机制是候选设计。当前行为见[任务进程](../workspace/task-process.md)、[Import Bus](../system/import-bus.md) 和[记忆生成](../patchouli/generation.md)。
+本文讨论一轮任务还没有结束时，怎样继续执行并提前交付已完成的部分。下面的流式接收与恢复机制是候选设计。当前交接边界见[任务进程](../workspace/task-process.md)和 [Import Bus](../system/import-bus.md)。[旧生成链路](../patchouli/generation.md)仅供对照。
 
 [持续增长的话题](./topic-system.md#31-长会话长话题和长轮次)可以由许多已封口的短轮次组成。本文关心另一种情形，一轮本身很长，早期事件在整轮结束前就有使用价值。这里讨论事件接收、分段、独立覆盖进度、超大事件和封口恢复。[短期记忆 V2](./short-term-memory-and-context-compaction.md#32-一条进展可以写到轮内哪里候选)讨论拿到这些事件后，怎样写出可以核对的阶段进展。首次归属与来源的保存见[原始资料保存](./PatchouliPageFoldingRawEvidenceDesign.md)。
 
 前台 CPU 维护执行视图和检查点，后台按实际交付维护未结束交互的资料。两边各自推进，CPU 压缩不确认后台已经接收。话题的成立、短期进展写作与生成取材也各有边界。[一次性生成的折叠](../architecture/short-term-memory.md#44-折叠)只在生成任务中压缩材料。手动压缩的入口另见[命令 Todo](../todo/conversation-compact-command.md)。
 
-**什么时候需要提前接收**。长 turn 迟迟没有结束，前台压缩或写入却需要更早看到事实，这时可以考虑[按需追平](../plans/memory-flow-write-path.md#23-时间线)。保持一轮 Interaction 的边界，把已经完成的事件交给 Patchouli 供取材。仅仅收到事件不触发提前沉淀（第 10.1 节）。
+**什么时候需要提前接收**。长 turn 迟迟没有结束，前台压缩或写入却需要更早看到事实，这时可以考虑[按需取得本轮材料](./memory-write-side.md#5-主动写入的背景)。保持一轮 Interaction 的边界，把已经完成的事件交给 Patchouli 供取材。仅仅收到事件不触发提前沉淀（第 10.1 节）。
 
 [一轮交互可以在执行前进入话题](./topic-system.md#23-一轮交互何时算收下)，此时还读不到本轮的原文。流式接收要解决的是封口前哪些事件已经交到后台、在哪里保管、怎样供轮内取材。即使外部入口到整轮回流才看见本轮，也沿用[相同的归属规则](./topic-system.md#41-同一轮只确定一次归属)，无须补送轮内事件流。
 
@@ -93,7 +95,7 @@ Context Epoch 表示两次运行时 compact 之间的上下文阶段。一次 tu
 
 ### 2.3 TurnSegment：不可随意拆分的容量单元
 
-这里的 `TurnSegment` 是候选的轮内容量单元。[同名的原文引用区间](../../src/hivememory/engines/perception/segments.py)由已经取得的事件推导，只记录首末序号。要用它为[轮内进展](./short-term-memory-and-context-compaction.md#32-一条进展可以写到轮内哪里候选)选切点，还要验证未封口时的边界是否稳定、调用与结果是否齐全。以下字段只用于探索。
+这里的 `TurnSegment` 是候选的轮内容量单元。原型 `18154947` 中同名的原文引用区间（`src/hivememory/engines/perception/segments.py`）由已经取得的事件推导，只记录首末序号。要用它为[轮内进展](./short-term-memory-and-context-compaction.md#32-一条进展可以写到轮内哪里候选)选切点，还要验证未封口时的边界是否稳定、调用与结果是否齐全。以下字段只用于探索。
 
 ```text
 TurnSegment
@@ -213,6 +215,8 @@ Segment count 只能作为次级容量限制。任何严格的 context 上限都
 ## 5. 单个超大事件与有界表示
 
 超长 turn 最常见的膨胀来源是 tool result、文件、网页、数据库结果和子 Agent transcript。若单个 segment 已超过预算，仅靠总结多个 blocks 无法解决问题。
+
+许多单独放得下的工具结果也会累积成超长的一轮。调用和结局保留在同一个事件中，返回资料可以按需分段取用。工作视图只计算实际放入的内容，记忆加工的触发另有计量规则。两种粒度怎样相互影响，见[整轮与轮内的对照](./tool-results-in-memory-processing.md#2-整轮与轮内的对照)。
 
 候选路径：
 

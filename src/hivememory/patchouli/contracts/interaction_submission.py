@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-# 交付一轮交互时代替话题标识的保留值：由 Patchouli 为这一轮新开话题。
-NEW_TOPIC = "NEW_TOPIC"
+# 交付一轮交互时代替话题标识、要求新开话题的保留值；定义在 core，话题库与公开契约共用同一个值。
+from hivememory.core.constants import NEW_TOPIC
 
 
 @dataclass(frozen=True)

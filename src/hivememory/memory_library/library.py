@@ -5,7 +5,6 @@ from __future__ import annotations
 from hivememory.config.patchouli import MemoryLibraryConfig
 from hivememory.memory_library.agent_profiles.file_storage import FileAgentProfileStorage
 from hivememory.memory_library.agent_profiles.store import AgentProfileStore
-from hivememory.memory_library.topics.file_storage import FileTopicStorage
 from hivememory.memory_library.topics.store import TopicStore
 
 
@@ -38,7 +37,7 @@ class MemoryLibrary:
         """添加话题库，话题保存在配置给出的目录；这里不访问目录，开馆之后才能读写。"""
         if self._topics is not None or self._opened:
             raise RuntimeError("话题库只能在开馆之前添加一次")
-        self._topics = TopicStore(FileTopicStorage(self._config.topics.root_dir))
+        self._topics = TopicStore(self._config.topics.root_dir)
         return self._topics
 
     async def open(self) -> None:

@@ -1,11 +1,14 @@
-"""TopicStore：重复建立与重交的核对、话题内的追加顺序、新开话题，以及 Workspace 之间的隔离。"""
+"""TopicStore：建题与取题、交互归属的登记、追加顺序与重交核对、写入中断后的认定，以及 Workspace 之间的隔离。"""
 
 from __future__ import annotations
 
+import sqlite3
 from collections.abc import Iterator
+from pathlib import Path
 
 import pytest
 
+from hivememory.core.constants import NEW_TOPIC
 from hivememory.core.errors import (
     ResourceNotFoundError,
     StorageReadError,
@@ -13,10 +16,11 @@ from hivememory.core.errors import (
     TopicConflictError,
     WorkspaceMismatchError,
 )
-from hivememory.memory_library.topics.file_storage import FileTopicStorage
+from hivememory.memory_library.topics import store as topic_store
+from hivememory.memory_library.topics.index import TopicIndex
 from hivememory.memory_library.topics.models import TopicInteraction
 from hivememory.memory_library.topics.store import TopicStore
-from tests.helpers.topics import TOPIC_A, TOPIC_B, make_interaction, make_topic
+from tests.helpers.topics import TOPIC_B, make_interaction
 from tests.helpers.workspace import make_workspace_identity
 
 HERE = make_workspace_identity()
@@ -36,189 +40,324 @@ def clock() -> _Clock:
 
 
 @pytest.fixture
-def storage(tmp_path) -> FileTopicStorage:
-    return FileTopicStorage(tmp_path / "topics")
+def root(tmp_path) -> Path:
+    return tmp_path / "topics"
 
 
 @pytest.fixture
-def store(storage, clock) -> Iterator[TopicStore]:
-    store = TopicStore(storage, clock=clock)
+def store(root, clock) -> Iterator[TopicStore]:
+    store = TopicStore(root, clock=clock)
     store.open()
     yield store
     store.close()
 
 
-def _fail_to_write(_record: TopicInteraction) -> None:
-    raise StorageWriteError(details={"resource": "topic"})
+def _topic_files(root: Path) -> list[str]:
+    return sorted(path.stem for path in root.glob("*.jsonl"))
 
 
-def _open_without_first_turn(store, storage, workspace, interaction, summary) -> None:
-    """新开话题只做到建立：第一轮写入失败，留下一个空话题。"""
+def _fail_index_commit(patch: pytest.MonkeyPatch) -> None:
+    def fail(*args):
+        raise sqlite3.OperationalError("disk I/O error")
+
+    patch.setattr(TopicIndex, "add_interaction", fail)
+
+
+def _fail_sync(patch: pytest.MonkeyPatch) -> None:
+    def fail(descriptor):
+        raise OSError("sync failed")
+
+    patch.setattr(topic_store.os, "fsync", fail)
+
+
+def _written_without_index(store: TopicStore) -> str:
+    """在新建的话题上写完 ``i1`` 的原文，提交索引时失败；返回这个话题。"""
+    topic_id = store.create_topic(HERE).topic_id
     with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(storage, "insert_interaction", _fail_to_write)
+        _fail_index_commit(patch)
         with pytest.raises(StorageWriteError):
-            store.append_to_new_topic(workspace, interaction, summary=summary)
+            store.append_interaction(HERE, make_interaction("i1"), topic_id)
+    return topic_id
 
 
-def test_repeated_create_returns_the_first_topic(store):
-    """初始标题与摘要一致时沿用首次的建立时间。"""
-    first = store.create(make_topic(topic_summary="看看报错", created_at=100.0))
-
-    assert store.create(make_topic(topic_summary="看看报错", created_at=900.0)) == first
-    assert store.get(HERE, TOPIC_A) == first
+# ---- 建题与取题 ----
 
 
-@pytest.mark.parametrize("changed", [{"topic_title": "报错"}, {"topic_summary": "另一个请求"}])
-def test_create_with_different_initial_text_is_refused(store, changed):
-    first = store.create(make_topic(topic_summary="看看报错"))
+def test_topic_exists_before_any_turn(store):
+    """话题不需要交互就能建立；标题留空，第一轮写进来时才占第 1 个位置。"""
+    topic = store.create_topic(HERE, summary="跑评测")
 
-    with pytest.raises(TopicConflictError) as caught:
-        store.create(make_topic(**{"topic_summary": "看看报错", **changed}))
+    assert (topic.workspace_identity, topic.created_at) == (HERE, 1000.0)
+    assert (topic.topic_title, topic.topic_summary) == ("", "跑评测")
+    assert store.get_topic(HERE, topic.topic_id) == topic
+    first, _ = store.append_interaction(HERE, make_interaction("i1"), topic.topic_id)
+    assert first.position == 1
 
-    assert caught.value.details["reason"] == "initial_metadata_differs"
-    assert store.get(HERE, TOPIC_A) == first
+
+def test_missing_topic_is_neither_continued_nor_created(store, root):
+    """取题、登记与追加都报告话题不存在，不改为新开，也不留下登记。"""
+    refused = [
+        lambda: store.get_topic(HERE, TOPIC_B),
+        lambda: store.register_interaction(HERE, "i1", TOPIC_B),
+        lambda: store.append_interaction(HERE, make_interaction("i1"), TOPIC_B),
+    ]
+    for operation in refused:
+        with pytest.raises(ResourceNotFoundError) as caught:
+            operation()
+        assert caught.value.details == {"resource": "topic"}
+
+    assert store.topic_of(HERE, "i1") is None
+    assert _topic_files(root) == []
+
+
+# ---- 登记 ----
+
+
+def test_registration_names_the_topic_without_taking_a_position(store):
+    a = store.create_topic(HERE).topic_id
+
+    assert store.register_interaction(HERE, "a", a) == a
+    assert store.topic_of(HERE, "a") == a
+    assert store.get_interaction(HERE, "a") is None
+    first, _ = store.append_interaction(HERE, make_interaction("b"), a)
+    assert first.position == 1
+
+
+def test_registering_a_new_topic_opens_it_empty(store):
+    topic_id = store.register_interaction(HERE, "a", NEW_TOPIC, "跑评测")
+
+    assert store.get_topic(HERE, topic_id).topic_summary == "跑评测"
+    assert store.topic_of(HERE, "a") == topic_id
+    assert store.get_interaction(HERE, "a") is None
+
+
+@pytest.mark.parametrize("later", [TOPIC_B, NEW_TOPIC], ids=["missing-topic", "new-topic"])
+def test_registered_topic_is_kept_whatever_is_requested_later(store, root, later):
+    """再次登记不核对、也不执行这次的选择：不存在的话题不报错，要求新开也不建题。"""
+    a = store.register_interaction(HERE, "a", NEW_TOPIC)
+
+    assert store.register_interaction(HERE, "a", later) == a
+    assert _topic_files(root) == [a]
+
+
+def test_registration_lasts_only_while_the_store_is_open(store):
+    """闭馆之后登记不再有效；话题仍在，同一实例重新开馆后要求新开就另建一个。"""
+    topic_id = store.register_interaction(HERE, "a", NEW_TOPIC, "跑评测")
+    store.close()
+    store.open()
+
+    assert store.topic_of(HERE, "a") is None
+    assert store.get_topic(HERE, topic_id).topic_summary == "跑评测"
+    record, _ = store.append_interaction(HERE, make_interaction("a"), NEW_TOPIC)
+    assert record.topic_id != topic_id
+
+
+# ---- 追加与重交 ----
+
+
+def test_turns_take_positions_in_the_order_they_are_written(store, root):
+    """甲先登记，乙先写回：乙占第 1 轮。甲交回时即使要求新开，也写进登记的话题，成为第 2 轮。"""
+    a = store.register_interaction(HERE, "a", NEW_TOPIC)
+    first, _ = store.append_interaction(HERE, make_interaction("b"), a)
+
+    second, appended = store.append_interaction(HERE, make_interaction("a"), NEW_TOPIC)
+
+    assert (first.position, second.topic_id, second.position, appended) == (1, a, 2, True)
+    assert store.topic_of(HERE, "a") == a
+    assert _topic_files(root) == [a]
 
 
 def test_positions_follow_the_order_of_appending(store, clock):
     """位置在各话题内从 1 连续递增；来源时间更早、接收时钟回拨都不改变先后。"""
-    store.create(make_topic(TOPIC_A))
-    store.create(make_topic(TOPIC_B))
+    a = store.create_topic(HERE).topic_id
+    b = store.create_topic(HERE).topic_id
     late = make_interaction("late", started_at=5.0, completed_at=6.0)
 
-    store.append(HERE, TOPIC_A, make_interaction("i1", started_at=800.0))
-    store.append(HERE, TOPIC_B, make_interaction("other"))
+    store.append_interaction(HERE, make_interaction("i1", started_at=800.0), a)
+    store.append_interaction(HERE, make_interaction("other"), b)
     clock.now = 10.0
-    record, appended = store.append(HERE, TOPIC_A, late)
+    record, appended = store.append_interaction(HERE, late, a)
 
     assert appended is True
-    assert record == TopicInteraction(
-        topic_id=TOPIC_A, position=2, received_at=10.0, interaction=late
-    )
+    assert record == TopicInteraction(topic_id=a, position=2, received_at=10.0, interaction=late)
 
 
 def test_redelivered_turn_keeps_its_first_place(store, clock):
     """相同内容重交时，即使改投另一个话题，也返回首次的话题、位置与接收时间。"""
-    store.create(make_topic(TOPIC_A))
-    store.create(make_topic(TOPIC_B))
-    first, _ = store.append(HERE, TOPIC_A, make_interaction("i1"))
+    a = store.create_topic(HERE).topic_id
+    b = store.create_topic(HERE).topic_id
+    first, _ = store.append_interaction(HERE, make_interaction("i1"), a)
     clock.now = 2000.0
 
-    assert store.append(HERE, TOPIC_B, make_interaction("i1")) == (first, False)
-    following, _ = store.append(HERE, TOPIC_B, make_interaction("i2"))
+    assert store.append_interaction(HERE, make_interaction("i1"), b) == (first, False)
+    following, _ = store.append_interaction(HERE, make_interaction("i2"), b)
     assert following.position == 1
 
 
 @pytest.mark.parametrize(
-    "changed", [{"text": "换了一个问题"}, {"completed_at": 6.0}], ids=["text", "time-filled-in"]
+    "changed",
+    [{"text": "换了一个问题"}, {"completed_at": 6.0}, {"outcome": "cancelled"}],
+    ids=["text", "time-filled-in", "outcome"],
 )
 def test_same_identifier_with_different_content_is_refused(store, changed):
     """封口之后补上原先未知的结束时间也算另一份内容；原记录保持不变。"""
-    store.create(make_topic())
-    first, _ = store.append(HERE, TOPIC_A, make_interaction("i1"))
+    a = store.create_topic(HERE).topic_id
+    first, _ = store.append_interaction(HERE, make_interaction("i1"), a)
 
     with pytest.raises(TopicConflictError) as caught:
-        store.append(HERE, TOPIC_A, make_interaction("i1", **changed))
+        store.append_interaction(HERE, make_interaction("i1", **changed), a)
 
     assert caught.value.details["reason"] == "interaction_differs"
-    assert store.lookup(HERE, "i1") == first
+    assert store.get_interaction(HERE, "i1") == first
 
 
 def test_same_text_under_another_identifier_is_another_turn(store):
-    store.create(make_topic())
-    store.append(HERE, TOPIC_A, make_interaction("i1", "继续"))
+    a = store.create_topic(HERE).topic_id
+    store.append_interaction(HERE, make_interaction("i1", "继续"), a)
 
-    record, appended = store.append(HERE, TOPIC_A, make_interaction("i2", "继续"))
+    record, appended = store.append_interaction(HERE, make_interaction("i2", "继续"), a)
 
     assert (record.position, appended) == (2, True)
 
 
-def test_append_does_not_create_the_topic(store):
-    with pytest.raises(ResourceNotFoundError):
-        store.append(HERE, TOPIC_A, make_interaction("i1"))
-
-    assert store.get(HERE, TOPIC_A) is None
-    assert store.lookup(HERE, "i1") is None
-
-
 def test_each_new_turn_opens_its_own_topic(store):
-    """新话题跟着交互标识走：标识不同就是另一轮，正文与摘要都相同也各开一个。"""
-    first, _ = store.append_to_new_topic(HERE, make_interaction("i1", "继续"), summary="继续")
-    second, _ = store.append_to_new_topic(HERE, make_interaction("i2", "继续"), summary="继续")
+    """话题标识独立生成：标识不同的两轮即使正文与摘要都相同，也各开一个话题。"""
+    first, _ = store.append_interaction(HERE, make_interaction("i1", "继续"), NEW_TOPIC, "继续")
+    second, _ = store.append_interaction(HERE, make_interaction("i2", "继续"), NEW_TOPIC, "继续")
 
     assert first.topic_id != second.topic_id
     assert (first.position, second.position) == (1, 1)
 
 
-def test_interrupted_new_topic_is_reused_as_first_created(store, storage, clock, tmp_path):
-    """建立话题之后、写成第一轮之前中断：重试落在同一个话题，沿用首次的建立时间与摘要。
+def test_written_turn_asking_for_a_new_topic_opens_none(store, root):
+    """已经写成的一轮再要求新开：重交返回首次的记录，内容不同报告冲突，登记沿用原话题，都不建题。"""
+    a = store.create_topic(HERE).topic_id
+    first, _ = store.append_interaction(HERE, make_interaction("i1"), a)
 
-    这次给出的摘要不同也不拒绝：同一轮派生出的只会是同一个话题。
-    """
-    interaction = make_interaction("i1")
-    _open_without_first_turn(store, storage, HERE, interaction, "看看报错")
-    clock.now = 2000.0
-
-    record, appended = store.append_to_new_topic(HERE, interaction, summary="换了一种节选")
-
-    topic = store.get(HERE, record.topic_id)
-    assert (record.position, record.received_at, appended) == (1, 2000.0, True)
-    assert (topic.created_at, topic.topic_title, topic.topic_summary) == (1000.0, "", "看看报错")
-    assert [path.stem for path in (tmp_path / "topics").glob("*.jsonl")] == [record.topic_id]
-
-
-def test_received_turn_asking_for_a_new_topic_opens_none(store, tmp_path):
-    """已经收下的一轮要求新开：返回首次的记录；内容不同时报告冲突。两种情况都不建立话题。"""
-    store.create(make_topic(TOPIC_A))
-    first, _ = store.append(HERE, TOPIC_A, make_interaction("i1"))
-
-    assert store.append_to_new_topic(HERE, make_interaction("i1"), summary="") == (first, False)
+    assert store.append_interaction(HERE, make_interaction("i1"), NEW_TOPIC) == (first, False)
     with pytest.raises(TopicConflictError):
-        store.append_to_new_topic(HERE, make_interaction("i1", "换了一个问题"), summary="")
-    assert [path.stem for path in (tmp_path / "topics").glob("*.jsonl")] == [TOPIC_A]
+        store.append_interaction(HERE, make_interaction("i1", "换了一个问题"), NEW_TOPIC)
+    assert store.register_interaction(HERE, "i1", NEW_TOPIC) == a
+    assert _topic_files(root) == [a]
 
 
-def test_no_topic_is_opened_when_the_lookup_fails(store, tmp_path):
+def test_no_topic_is_opened_when_the_lookup_fails(store, root):
     """查不清这一轮是否已经收下时报告故障，不能当作从未收下而另建话题。"""
-    store.create(make_topic(TOPIC_A))
-    store.append(HERE, TOPIC_A, make_interaction("i1"))
-    path = tmp_path / "topics" / f"{TOPIC_A}.jsonl"
+    a = store.create_topic(HERE).topic_id
+    store.append_interaction(HERE, make_interaction("i1"), a)
+    path = root / f"{a}.jsonl"
     path.write_bytes(path.read_bytes()[:-10])
 
     with pytest.raises(StorageReadError):
-        store.append_to_new_topic(HERE, make_interaction("i1"), summary="")
+        store.append_interaction(HERE, make_interaction("i1"), NEW_TOPIC)
+    with pytest.raises(StorageReadError):
+        store.register_interaction(HERE, "i1", NEW_TOPIC)
 
-    assert list(path.parent.glob("*.jsonl")) == [path]
-
-
-def test_new_topic_left_by_another_workspace_is_not_taken_over(store, storage):
-    """另一个 Workspace 为同一交互标识建立了话题、没有写成第一轮：这里要求新开时拒绝，不接着用它。"""
-    _open_without_first_turn(store, storage, ELSEWHERE, make_interaction("i1"), "")
-
-    with pytest.raises(WorkspaceMismatchError) as caught:
-        store.append_to_new_topic(HERE, make_interaction("i1"), summary="")
-
-    assert caught.value.details == {"resource": "topic"}
-    assert store.lookup(HERE, "i1") is None
+    assert _topic_files(root) == [a]
 
 
-def test_another_workspace_can_neither_reach_nor_reuse_a_topic_and_its_turns(store):
-    """取得、查找、追加与重复占用同一标识都被拒绝，错误中不透露话题；归属方的内容不变。"""
-    topic = store.create(make_topic(TOPIC_A))
-    record, _ = store.append(HERE, TOPIC_A, make_interaction("i1"))
-    store.create(make_topic(TOPIC_B, workspace=ELSEWHERE))
+# ---- 写入中断之后 ----
 
-    assert store.get(ELSEWHERE, TOPIC_A) is None
+
+@pytest.mark.parametrize("restart", [False, True], ids=["same-process", "after-restart"])
+@pytest.mark.parametrize(
+    ("interrupt", "stage"), [(_fail_sync, "sync"), (_fail_index_commit, "index")]
+)
+def test_turn_already_on_disk_is_found_after_a_failed_write(store, interrupt, stage, restart):
+    """整行写完之后失败，调用方只知道结果不明；改投另一个话题重交，得到的仍是首次的位置。"""
+    turn = make_interaction("i1")
+    a = store.create_topic(HERE).topic_id
+    b = store.create_topic(HERE).topic_id
+    with pytest.MonkeyPatch.context() as patch:
+        interrupt(patch)
+        with pytest.raises(StorageWriteError) as caught:
+            store.append_interaction(HERE, turn, a)
+    assert caught.value.details["stage"] == stage
+    if restart:
+        store.close()
+        store.open()
+
+    record, appended = store.append_interaction(HERE, turn, b)
+
+    assert (record.topic_id, record.position, appended) == (a, 1, False)
+    assert store.append_interaction(HERE, make_interaction("i2"), b)[0].position == 1
+
+
+def test_registering_a_turn_written_before_a_failed_index_commit_finds_its_topic(store, root):
+    a = _written_without_index(store)
+
+    assert store.register_interaction(HERE, "i1", NEW_TOPIC) == a
+    assert store.get_interaction(HERE, "i1").position == 1
+    assert _topic_files(root) == [a]
+
+
+def test_different_content_for_a_turn_written_before_a_failed_index_commit_is_refused(store, root):
+    a = _written_without_index(store)
+    before = (root / f"{a}.jsonl").read_bytes()
+
+    with pytest.raises(TopicConflictError):
+        store.append_interaction(HERE, make_interaction("i1", "换了一个问题"), NEW_TOPIC)
+
+    assert (root / f"{a}.jsonl").read_bytes() == before
+
+
+def test_turn_recovered_by_another_turn_is_still_recognized(store):
+    """乙的写入先触发恢复，把甲补进索引；甲随后要求新开，得到的仍是首次的记录。"""
+    a = _written_without_index(store)
+    b = store.create_topic(HERE).topic_id
+    store.append_interaction(HERE, make_interaction("i2"), b)
+
+    record, appended = store.append_interaction(HERE, make_interaction("i1"), NEW_TOPIC)
+
+    assert (record.topic_id, record.position, appended) == (a, 1, False)
+
+
+def test_nothing_is_answered_until_recovery_succeeds(store):
+    """恢复仍然失败时，连无关交互的查找也报告故障，不凭旧索引回答从未收下；故障消除后继续恢复。"""
+    a = store.create_topic(HERE).topic_id
+    with pytest.MonkeyPatch.context() as patch:
+        _fail_sync(patch)
+        with pytest.raises(StorageWriteError):
+            store.append_interaction(HERE, make_interaction("i1"), a)
+        for interaction_id in ("i1", "unrelated"):
+            with pytest.raises(StorageReadError) as caught:
+                store.get_interaction(HERE, interaction_id)
+            assert caught.value.details["stage"] == "recover"
+
+    assert store.get_interaction(HERE, "unrelated") is None
+    found = store.get_interaction(HERE, "i1")
+    assert (found.topic_id, found.position) == (a, 1)
+
+
+# ---- Workspace 之间 ----
+
+
+def test_another_workspace_can_neither_reach_nor_reuse_a_topic_and_its_turns(store, root):
+    """取题、查归属、读原文、登记、续接与重交都被拒绝，错误中不透露话题；归属方的内容与登记不变。"""
+    topic = store.create_topic(HERE)
+    a = topic.topic_id
+    record, _ = store.append_interaction(HERE, make_interaction("i1"), a)
+    store.register_interaction(HERE, "r", a)
+    other = store.create_topic(ELSEWHERE).topic_id
+
     refused = [
-        lambda: store.create(make_topic(TOPIC_A, workspace=ELSEWHERE)),
-        lambda: store.lookup(ELSEWHERE, "i1"),
-        lambda: store.append(ELSEWHERE, TOPIC_A, make_interaction("i2")),
-        lambda: store.append(ELSEWHERE, TOPIC_B, make_interaction("i1")),
+        lambda: store.get_topic(ELSEWHERE, a),
+        lambda: store.topic_of(ELSEWHERE, "i1"),
+        lambda: store.get_interaction(ELSEWHERE, "i1"),
+        lambda: store.topic_of(ELSEWHERE, "r"),
+        lambda: store.register_interaction(ELSEWHERE, "r", NEW_TOPIC),
+        lambda: store.register_interaction(ELSEWHERE, "i2", a),
+        lambda: store.append_interaction(ELSEWHERE, make_interaction("i2"), a),
+        lambda: store.append_interaction(ELSEWHERE, make_interaction("i1"), other),
+        lambda: store.append_interaction(ELSEWHERE, make_interaction("r"), NEW_TOPIC),
     ]
     for operation in refused:
         with pytest.raises(WorkspaceMismatchError) as caught:
             operation()
         assert caught.value.details == {"resource": "topic"}
 
-    assert store.get(HERE, TOPIC_A) == topic
-    assert store.lookup(HERE, "i1") == record
-    assert store.lookup(HERE, "i2") is None
+    assert store.get_topic(HERE, a) == topic
+    assert store.get_interaction(HERE, "i1") == record
+    assert store.topic_of(HERE, "r") == a
+    assert store.get_interaction(HERE, "i2") is None
+    assert _topic_files(root) == sorted([a, other])

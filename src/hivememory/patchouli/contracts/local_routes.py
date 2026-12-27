@@ -54,7 +54,10 @@ class PatchouliLocalRoutes:
     async def TOPIC_RECEIVE(
         *, belong_to: WorkspaceIdentity, requested_topic_id: str, interaction: Interaction
     ) -> InteractionReceipt:
-        """把一轮交互写进指定的话题或新开的话题；已经写成的一轮返回首次的结果。"""
+        """把一轮交互写进指定的话题或新开的话题；已经写成的一轮返回首次的结果。
+
+        已经确定过话题、尚未写成的一轮写进原来的话题，不看这次的指定。
+        """
         raise NotImplementedError  # 仅声明签名，不执行此函数。
 
 

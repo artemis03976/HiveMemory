@@ -4,7 +4,7 @@ status: accepted
 owner: project
 scope: resource-identity-and-lifecycle
 decided_at: 2026-12-26
-last_reviewed: 2026-12-26
+last_reviewed: 2026-12-27
 ---
 
 # ADR-0005：资源身份与生命周期
@@ -57,12 +57,10 @@ source = MemoryInputRef(
 
 Accepted（2026-12-26）。适用于核心资源的身份和关联，不规定各类资料的保留期限或各层记忆的存储格式。
 
-**实现偏差。** 当前 [`TopicStore.append_to_new_topic`](../../../src/hivememory/memory_library/topics/store.py) 仍从交互标识派生话题标识。该行为与本决定冲突，不应沿用。
-
 ## Related documents
 
 - [持久化资产与临时上下文](../../VISION.md#31-持久化资产与临时上下文)
 - [记忆与内容版本](../../../src/hivememory/core/models/memory.py)、[来源引用与版本记录](../../../src/hivememory/core/models/artifact.py)
 - [话题与时间线记录](../../../src/hivememory/memory_library/topics/models.py)、[交互原文](../../../src/hivememory/core/models/interaction.py)
-- [当前建题方式与本决定的差异](../../patchouli/memory-library.md#16-话题库每个话题一份完整的原文)
+- [话题库的建题与归属认定](../../patchouli/memory-library.md#16-话题库每个话题一份完整的原文)
 - [标识与引用的工程规范](../../governance/data-model/identifiers.md)

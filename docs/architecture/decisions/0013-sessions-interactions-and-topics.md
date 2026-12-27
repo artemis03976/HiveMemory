@@ -4,7 +4,7 @@ status: accepted
 owner: project
 scope: sessions-interactions-and-topics
 decided_at: 2026-12-26
-last_reviewed: 2026-12-26
+last_reviewed: 2026-12-27
 ---
 
 # ADR-0013：会话、交互与话题
@@ -37,12 +37,12 @@ last_reviewed: 2026-12-26
 assert plan.session_id == trip.session_id != result.session_id
 
 # 反例  把同一会话中的出差讨论也交给评测话题
-# topics.append(workspace, evaluation, trip)
+# topics.append_interaction(workspace, trip, evaluation)
 
 # 正例  甲先后讨论两件事，乙接着甲的评测方案工作
-plan_row, _ = topics.append(workspace, evaluation, plan)
-trip_row, _ = topics.append(workspace, travel, trip)
-result_row, _ = topics.append(workspace, evaluation, result)
+plan_row, _ = topics.append_interaction(workspace, plan, evaluation)
+trip_row, _ = topics.append_interaction(workspace, trip, travel)
+result_row, _ = topics.append_interaction(workspace, result, evaluation)
 assert (plan_row.position, trip_row.position, result_row.position) == (1, 1, 2)
 ```
 
