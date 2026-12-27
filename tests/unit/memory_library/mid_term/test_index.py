@@ -1,15 +1,18 @@
-"""QdrantIndex：按签名决定重新编码、只改投影还是不写；认领集合并核对点的归属；召回前按归属、策略与条件缩小候选。
+"""QdrantIndex：按记录写点时只做必要的编码与改写；认领集合、核对点的归属并按全部记录对齐；召回前按归属、策略与条件缩小候选。
 
 Qdrant 用客户端的内存模式代替独立服务，模型用确定性编码代替（见 ``tests.helpers.mid_term_index``）。
+点的变化直接从服务里读出。
 """
 
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from typing import Any
+from uuid import UUID
 
 import pytest
 import pytest_asyncio
+from qdrant_client.models import PointStruct
 
 from hivememory.config.patchouli import QdrantConfig
 from hivememory.config.shared import EmbeddingConfig
@@ -24,6 +27,7 @@ from hivememory.core.models import (
     PayloadLayer,
 )
 from hivememory.core.models.query import QueryFilters
+from hivememory.memory_library.mid_term import index as index_module
 from hivememory.memory_library.mid_term.index import QdrantIndex
 from tests.helpers.memory import make_memory_metadata
 from tests.helpers.workspace import make_workspace_identity
@@ -31,19 +35,19 @@ from tests.helpers.workspace import make_workspace_identity
 HERE = make_workspace_identity()
 ELSEWHERE = make_workspace_identity(workspace_id="other_workspace")
 READER = ActorIdentity(user_id="test_user", agent_id="reader", team_id="team-a")
-OUTSIDER = ActorIdentity(user_id="test_user", agent_id="outsider")
 COLLECTION = "test_memories"
 
 
 def _index() -> QdrantIndex:
-    return QdrantIndex(QdrantConfig(collection_name=COLLECTION), EmbeddingConfig())
+    index = QdrantIndex(QdrantConfig(collection_name=COLLECTION), EmbeddingConfig())
+    index.open()
+    return index
 
 
 @pytest_asyncio.fixture
 async def index(qdrant, encoder) -> AsyncIterator[QdrantIndex]:
     index = _index()
-    index.open()
-    await index.verified_signatures("library-a")
+    await index.align_all("library-a", [], first=True)
     yield index
     await index.close()
 
@@ -57,8 +61,9 @@ def _memory(
     confidence: float = 0.6,
     source: str = "writer",
     workspace=HERE,
+    memory_id: UUID | None = None,
 ) -> MemoryAtom:
-    return MemoryAtom(
+    atom = MemoryAtom(
         meta=make_memory_metadata(
             source_agent_id=source,
             user_id=workspace.owner_user_id,
@@ -69,6 +74,17 @@ def _memory(
         index=IndexLayer(title=title, summary=summary, memory_type=memory_type),
         payload=PayloadLayer(content=f"{title} body"),
     )
+    if memory_id is not None:
+        atom.id = memory_id
+    return atom
+
+
+async def _point(qdrant, memory_id: UUID) -> Any:
+    """服务里这个点的向量与投影；点不存在时为 ``None``。"""
+    points = await qdrant.client.retrieve(
+        COLLECTION, ids=[str(memory_id)], with_payload=True, with_vectors=True
+    )
+    return points[0] if points else None
 
 
 async def _keys(index: QdrantIndex, query: str, filters=QueryFilters(), **kwargs: Any) -> list:
@@ -83,7 +99,12 @@ async def _keys(index: QdrantIndex, query: str, filters=QueryFilters(), **kwargs
     return [memory_id for memory_id, _ in hits]
 
 
-# ---- 对齐 ----
+PRIVATE_TO_SOMEONE = MemoryAccessPolicy(
+    visibility=MemoryVisibility.PRIVATE, target_agent_id="someone"
+)
+
+
+# ---- 写点 ----
 
 
 def _content_only(atom: MemoryAtom) -> None:
@@ -91,9 +112,7 @@ def _content_only(atom: MemoryAtom) -> None:
 
 
 def _policy(atom: MemoryAtom) -> None:
-    atom.meta.access_policy = MemoryAccessPolicy(
-        visibility=MemoryVisibility.PRIVATE, target_agent_id="someone"
-    )
+    atom.meta.access_policy = PRIVATE_TO_SOMEONE
 
 
 def _title(atom: MemoryAtom) -> None:
@@ -101,115 +120,201 @@ def _title(atom: MemoryAtom) -> None:
 
 
 @pytest.mark.parametrize(
-    ("change", "encodes", "projection_changes"),
-    [(_content_only, 0, False), (_policy, 0, True), (_title, 1, False)],
+    ("change", "encodes", "payload_changes", "vector_changes"),
+    [
+        (_content_only, 0, False, False),
+        (_policy, 0, True, False),
+        (_title, 1, True, True),
+    ],
     ids=["content-only", "projection-only", "vector-input"],
 )
 @pytest.mark.asyncio
-async def test_alignment_rewrites_only_what_the_signatures_say_changed(
-    index, encoder, change, encodes, projection_changes
+async def test_an_update_rewrites_only_what_changed(
+    index, qdrant, encoder, change, encodes, payload_changes, vector_changes
 ):
-    """正文不进向量输入时点不动；只改投影时不重新编码；向量输入变了才重新编码。"""
+    """正文不进向量输入时点不动；只改投影时不重新编码、向量不变；向量输入变了才重新编码。"""
     atom = _memory("evaluation cache")
-    await index.align(atom, None)
-    before = await index.signature(atom.id)
+    await index.add(atom)
+    before = await _point(qdrant, atom.id)
     encoded = encoder.encodings
 
     change(atom)
-    await index.align(atom, before)
-    after = await index.signature(atom.id)
+    await index.update(atom)
+    after = await _point(qdrant, atom.id)
 
     assert encoder.encodings - encoded == encodes
-    assert (after.projection != before.projection) is projection_changes
-    assert (after.vector != before.vector) is bool(encodes)
+    assert (after.payload != before.payload) is payload_changes
+    assert (after.vector != before.vector) is vector_changes
 
 
 @pytest.mark.asyncio
 async def test_a_projection_change_reaches_the_prefilter(index):
     atom = _memory("evaluation cache")
-    await index.align(atom, None)
-    known = await index.signature(atom.id)
+    await index.add(atom)
 
     _policy(atom)
-    await index.align(atom, known)
+    await index.update(atom)
 
     assert await _keys(index, "evaluation cache") == []
 
 
 @pytest.mark.asyncio
-async def test_a_missing_point_is_written_in_full(index, encoder):
+async def test_an_update_writes_a_missing_point_in_full(index, qdrant):
     """点已经不在时，只改了投影也要完整写点。"""
     atom = _memory("evaluation cache")
-    await index.align(atom, None)
+    await index.add(atom)
     await index.delete(atom.id)
 
     _policy(atom)
-    await index.align(atom, await index.signature(atom.id))
+    await index.update(atom)
 
-    assert await index.signature(atom.id) is not None
-    assert await _keys(
-        index, "evaluation cache", actor=ActorIdentity(user_id="test_user", agent_id="someone")
-    ) == [atom.id]
+    assert (await _point(qdrant, atom.id)).vector is not None
+    someone = ActorIdentity(user_id="test_user", agent_id="someone")
+    assert await _keys(index, "evaluation cache", actor=someone) == [atom.id]
 
 
 @pytest.mark.asyncio
-async def test_a_different_model_reencodes_points_with_the_old_signature(
-    index, encoder, monkeypatch
-):
+async def test_a_different_model_reencodes_existing_points(index, encoder, monkeypatch):
     atom = _memory("evaluation cache")
-    await index.align(atom, None)
-    known = await index.signature(atom.id)
+    await index.add(atom)
     encoded = encoder.encodings
 
     monkeypatch.setattr(QdrantIndex, "model_id", property(lambda self: "another-model"))
-    await index.align(atom, known)
+    await index.update(atom)
 
     assert encoder.encodings == encoded + 1
-    assert (await index.signature(atom.id)).vector != known.vector
 
 
 @pytest.mark.asyncio
-async def test_deleting_a_missing_point_is_not_an_error(index):
+async def test_deleting_a_missing_point_is_not_an_error(index, qdrant):
     atom = _memory("evaluation cache")
 
     await index.delete(atom.id)
 
-    assert await index.signature(atom.id) is None
+    assert await _point(qdrant, atom.id) is None
 
 
-# ---- 认领与核对 ----
+@pytest.mark.parametrize(
+    ("changes", "affects"),
+    [
+        ({"access_policy": PRIVATE_TO_SOMEONE}, True),
+        ({"lifecycle": {"confidence_score": 0.9}}, True),
+        ({"lifecycle": {"access_count": 3}}, False),
+    ],
+    ids=["policy", "confidence", "access-count"],
+)
+def test_only_policy_and_confidence_changes_affect_the_projection(changes, affects):
+    before = _memory("evaluation cache").meta
+    lifecycle = before.lifecycle.model_copy(update=changes.get("lifecycle", {}))
+    after = before.model_copy(
+        update={
+            "access_policy": changes.get("access_policy", before.access_policy),
+            "lifecycle": lifecycle,
+        }
+    )
+
+    index = QdrantIndex(QdrantConfig(collection_name=COLLECTION), EmbeddingConfig())
+
+    assert index.affects_projection(before, after) is affects
+
+
+# ---- 认领与盘点 ----
+
+
+@pytest.mark.asyncio
+async def test_a_first_claim_creates_the_collection_and_writes_every_record(qdrant, encoder):
+    index = _index()
+    atoms = [_memory("evaluation cache"), _memory("deployment checklist")]
+
+    await index.require_new()
+    await index.align_all("library-a", atoms, first=True)
+    await index.close()
+
+    assert await qdrant.point_count(COLLECTION) == 2
+    assert encoder.encodings == 2
 
 
 @pytest.mark.asyncio
 async def test_a_collection_of_another_library_is_left_untouched(index, qdrant):
-    """另一座库认领的集合：未认领时不接管，换一个标识核对时整批拒绝，点保持原样。"""
+    """另一座库认领的集合：未认领时不接管，换一个标识盘点时整批拒绝，点保持原样。"""
     atom = _memory("evaluation cache")
-    await index.align(atom, None)
-    before = await index.signature(atom.id)
+    await index.add(atom)
+    before = await _point(qdrant, atom.id)
     other = _index()
-    other.open()
 
     with pytest.raises(StorageOfflineError):
         await other.require_new()
     with pytest.raises(StorageOfflineError):
-        await other.verified_signatures("library-b")
+        await other.align_all("library-b", [], first=False)
     await other.close()
 
     assert await qdrant.point_count(COLLECTION) == 1
-    assert await index.signature(atom.id) == before
+    assert await _point(qdrant, atom.id) == before
 
 
 @pytest.mark.asyncio
-async def test_a_lost_collection_is_recreated_for_the_same_binding(qdrant, encoder):
-    index = _index()
-    index.open()
-    await index.require_new()
-
-    assert await index.verified_signatures("library-a") == {}
-    atom = _memory("evaluation cache")
-    await index.align(atom, None)
-    assert (await index.verified_signatures("library-a")).keys() == {atom.id}
+async def test_reopening_reuses_unchanged_points_and_fixes_the_rest(index, qdrant, encoder):
+    """同一标识重开：没变的点不编码，改过的与新增的才编码，没有记录的点删掉。"""
+    kept = _memory("evaluation cache")
+    changed = _memory("deployment notes")
+    orphan = _memory("release notes")
+    for atom in (kept, changed, orphan):
+        await index.add(atom)
     await index.close()
+    changed.index.title = "deployment checklist"
+    added = _memory("incident review")
+    encoded = encoder.encodings
+
+    reopened = _index()
+    await reopened.align_all("library-a", [kept, changed, added], first=False)
+    await reopened.close()
+
+    assert encoder.encodings - encoded == 2
+    assert await _point(qdrant, orphan.id) is None
+    for atom in (kept, changed, added):
+        assert await _point(qdrant, atom.id) is not None
+
+
+@pytest.mark.asyncio
+async def test_a_lost_collection_is_recreated_for_the_same_binding(index, qdrant):
+    atom = _memory("evaluation cache")
+    await index.add(atom)
+    await qdrant.client.delete_collection(COLLECTION)
+
+    await index.align_all("library-a", [atom], first=False)
+
+    assert await qdrant.point_count(COLLECTION) == 1
+    assert await _keys(index, "evaluation cache") == [atom.id]
+
+
+@pytest.mark.asyncio
+async def test_a_foreign_point_on_a_later_page_stops_alignment_before_any_change(
+    index, qdrant, monkeypatch
+):
+    """所有页核对完之前不改点：后面一页有别的库的点时，前面过期的点与孤点都保持原样。"""
+    stale = _memory("evaluation notes", memory_id=UUID(int=1))
+    orphan = _memory("release notes", memory_id=UUID(int=2))
+    await index.add(stale)
+    await index.add(orphan)
+    template = await _point(qdrant, orphan.id)
+    await qdrant.client.upsert(
+        COLLECTION,
+        points=[
+            PointStruct(
+                id=str(UUID(int=3)),
+                vector=template.vector,
+                payload={**template.payload, "index_id": "library-b"},
+            )
+        ],
+    )
+    before = {memory.id: await _point(qdrant, memory.id) for memory in (stale, orphan)}
+    monkeypatch.setattr(index_module, "_SCROLL_PAGE_SIZE", 1)
+    stale.index.title = "evaluation cache location"
+
+    with pytest.raises(StorageOfflineError):
+        await index.align_all("library-a", [stale], first=False)
+
+    assert {memory_id: await _point(qdrant, memory_id) for memory_id in before} == before
 
 
 # ---- 召回 ----
@@ -227,7 +332,7 @@ async def test_search_ranks_matches_within_the_workspace_and_readable_policy(ind
         policy=MemoryAccessPolicy(visibility=MemoryVisibility.PRIVATE, target_agent_id="x"),
     )
     for atom in (best, weaker, unrelated, elsewhere, hidden):
-        await index.align(atom, None)
+        await index.add(atom)
 
     keys = await _keys(index, "evaluation cache location", mode=mode)
 
@@ -243,7 +348,7 @@ async def test_hybrid_search_ranks_by_the_sparse_recall_too(index, encoder):
     others = [_memory("deployment checklist"), _memory("release notes")]
     # 匹配的一条先写：稠密分数相同时它不会因为写入顺序排到前面。
     for atom in (match, *others):
-        await index.align(atom, None)
+        await index.add(atom)
 
     hits = await index.search_keys(
         HERE, "cache location", QueryFilters(), actor=READER, mode="hybrid", limit=10
@@ -275,7 +380,7 @@ async def test_search_conditions_narrow_the_candidates(index, filters, expected)
         ),
     }
     for atom in atoms.values():
-        await index.align(atom, None)
+        await index.add(atom)
 
     keys = set(await _keys(index, "cache", filters))
 
@@ -305,6 +410,6 @@ async def test_service_failures_are_reported_as_an_unavailable_index(
     outage(qdrant, encoder)
 
     with pytest.raises(StorageOfflineError) as caught:
-        await index.align(_memory("evaluation cache"), None)
+        await index.add(_memory("evaluation cache"))
 
     assert caught.value.details["resource"] == resource

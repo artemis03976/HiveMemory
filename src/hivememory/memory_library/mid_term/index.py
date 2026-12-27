@@ -4,14 +4,16 @@
 标识，以及向量输入与投影两个签名，不保存可以交付的正文。签名决定一次对齐是重新编码、只改投影
 还是什么都不做。稀疏向量由 Qdrant 按 BM25 从原文计算，稠密向量由进程内共用的 BGE-M3 服务编码。
 
-集合由它所属的记录库认领：认领时记下的索引标识写进每个点，打开时逐点核对，有不属于本库的点就
-整批不写不删。连接、读写、模型加载与编码的已知故障都报告为 ``StorageOfflineError``。
+集合由它所属的记录库认领：认领时记下的索引标识写进每个点，盘点时逐点核对，有不属于本库的点就
+整批不写不删。签名、投影与编码都只在这里，使用方只交来记忆与标识。连接、读写、模型加载与编码的
+已知故障都报告为 ``StorageOfflineError``。
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any, Literal
 from uuid import UUID
@@ -39,7 +41,13 @@ from qdrant_client.models import (
 from hivememory.config.patchouli import QdrantConfig
 from hivememory.config.shared import EmbeddingConfig
 from hivememory.core.errors import StorageOfflineError
-from hivememory.core.models import ActorIdentity, MemoryAtom, WorkspaceIdentity
+from hivememory.core.models import (
+    ActorIdentity,
+    MemoryAccessPolicy,
+    MemoryAtom,
+    MetaData,
+    WorkspaceIdentity,
+)
 from hivememory.core.models.query import QueryFilters
 from hivememory.engines.memory_compiler import MemoryCompiler, MemoryCompileTarget
 from hivememory.infrastructure.embedding import (
@@ -96,7 +104,7 @@ class QdrantIndex:
         return BGE_M3_MODEL
 
     def open(self) -> None:
-        """取得客户端；这里不连接服务。"""
+        """取得客户端；构建时 SDK 会查询一次服务版本，不可达时只告警。"""
         self._client = create_client(self._qdrant)
 
     async def close(self) -> None:
@@ -115,26 +123,35 @@ class QdrantIndex:
 
     async def require_new(self) -> None:
         """还没有记录库认领时，集合必须不存在；已经存在的不接管。"""
-        with qdrant_call("collection_exists"):
-            exists = await self._connected().collection_exists(self.target)
-        if exists:
+        if await self._exists():
             raise StorageOfflineError(
                 details={"resource": "qdrant", "reason": "collection_not_bound"}
             )
 
-    async def verified_signatures(self, index_id: str) -> dict[UUID, Signatures]:
-        """核对集合里的点都属于 ``index_id``，返回每个点的签名；集合确实不存在时按它新建。
+    async def align_all(self, index_id: str, atoms: Iterable[MemoryAtom], *, first: bool) -> None:
+        """按全部记录对齐集合：补上缺失与过期的点，最后删掉没有记录的点。
 
-        有一个点缺少标识或标识不同就报告不可用，不改动任何点。
+        ``first`` 表示刚刚认领，集合已确认不存在，直接新建。已认领的集合确实不存在时按同一标识
+        新建；存在时先核对全部点都属于 ``index_id``，有一个不符就报告不可用，不改动任何点。
         """
-        client = self._connected()
-        with qdrant_call("collection_exists"):
-            exists = await client.collection_exists(self.target)
-        if not exists:
-            await self._create_collection(client)
-            self._index_id = index_id
-            return {}
+        if first or not await self._exists():
+            await self._create_collection()
+            stored: dict[UUID, Signatures] = {}
+        else:
+            stored = await self._verified_signatures(index_id)
+        self._index_id = index_id
+        for atom in atoms:
+            await self._align(atom, stored.pop(atom.id, None))
+        for orphan in stored:
+            await self.delete(orphan)
+
+    def affects_projection(self, before: MetaData, after: MetaData) -> bool:
+        """局部更新前后的元数据是否改变了点上的投影。"""
+        return _mutable_projection(before) != _mutable_projection(after)
+
+    async def _verified_signatures(self, index_id: str) -> dict[UUID, Signatures]:
         signatures: dict[UUID, Signatures] = {}
+        client = self._connected()
         offset: Any = None
         while True:
             with qdrant_call("scroll"):
@@ -153,14 +170,19 @@ class QdrantIndex:
                     )
                 signatures[UUID(str(point.id))] = _signatures_in(payload)
             if offset is None:
-                break
-        self._index_id = index_id
-        return signatures
+                return signatures
 
     # ---- 点的读写 ----
 
-    async def signature(self, memory_id: UUID) -> Signatures | None:
-        """一个点当前的签名；点不存在时为 ``None``。"""
+    async def add(self, atom: MemoryAtom) -> None:
+        """为一条新记录完整写点。"""
+        await self._align(atom, None)
+
+    async def update(self, atom: MemoryAtom) -> None:
+        """让已有记录的点与它一致；点已经缺失时完整补写。"""
+        await self._align(atom, await self._signature(atom.id))
+
+    async def _signature(self, memory_id: UUID) -> Signatures | None:
         with qdrant_call("retrieve"):
             points = await self._connected().retrieve(
                 self.target,
@@ -170,8 +192,8 @@ class QdrantIndex:
             )
         return _signatures_in(points[0].payload or {}) if points else None
 
-    async def align(self, atom: MemoryAtom, known: Signatures | None) -> None:
-        """让 ``atom`` 的点与它一致；``known`` 是点现有的签名，``None`` 时完整写点。"""
+    async def _align(self, atom: MemoryAtom, known: Signatures | None) -> None:
+        """``known`` 是点现有的签名：向量输入变了才重新编码，只有投影变了只改投影，``None`` 时完整写点。"""
         dense, sparse = _compiled_inputs(atom)
         projection = _projection(atom)
         wanted = Signatures(
@@ -273,9 +295,14 @@ class QdrantIndex:
 
     # ---- 内部 ----
 
-    async def _create_collection(self, client: AsyncQdrantClient) -> None:
+    async def _exists(self) -> bool:
+        with qdrant_call("collection_exists"):
+            return await self._connected().collection_exists(self.target)
+
+    async def _create_collection(self) -> None:
+        """新建集合；同名集合已经存在时创建失败，不接管。"""
         with qdrant_call("create_collection"):
-            await client.create_collection(
+            await self._connected().create_collection(
                 self.target,
                 vectors_config={
                     _DENSE: VectorParams(
@@ -310,22 +337,28 @@ def _compiled_inputs(atom: MemoryAtom) -> tuple[str, str]:
     return dense, sparse
 
 
+def _mutable_projection(meta: MetaData) -> tuple[MemoryAccessPolicy, float]:
+    """投影中可以经局部更新改变的值。"""
+    return meta.access_policy, meta.lifecycle.confidence_score
+
+
 def _projection(atom: MemoryAtom) -> dict[str, Any]:
     """预过滤所需的最小投影；键的路径与 ``_filter`` 的条件一致。"""
     workspace = atom.workspace_identity
     meta = atom.meta
+    policy, confidence = _mutable_projection(meta)
     return {
         "index": {"memory_type": atom.index.memory_type.value},
         "meta": {
             "owner_user_id": workspace.owner_user_id,
             "workspace_key": workspace.workspace_key,
             "workspace_id": workspace.workspace_id,
-            "access_policy": meta.access_policy.model_dump(mode="json"),
+            "access_policy": policy.model_dump(mode="json"),
             "provenance": {
                 "source_agent_id": meta.provenance.source_agent_id,
                 "contributing_agent_ids": list(meta.provenance.contributing_agent_ids),
             },
-            "lifecycle": {"confidence_score": meta.lifecycle.confidence_score},
+            "lifecycle": {"confidence_score": confidence},
         },
     }
 
@@ -404,4 +437,4 @@ def _digest(*parts: str) -> str:
     return hashlib.sha256("\x1f".join(parts).encode("utf-8")).hexdigest()
 
 
-__all__ = ["QdrantIndex", "SearchMode", "Signatures"]
+__all__ = ["QdrantIndex", "SearchMode"]

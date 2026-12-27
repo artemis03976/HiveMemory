@@ -66,6 +66,14 @@ _SELECT_ENTRIES = (
     f"SELECT {', '.join(_OWNER_COLUMNS + _ENTRY_COLUMNS)} FROM progress_entries WHERE topic_id = ?"
 )
 
+_TAIL_COLUMNS = f"topic_id, {', '.join(_OWNER_COLUMNS)}, entry_number, last_position"
+
+# 单个话题的末条：沿主键 (topic_id, entry_number) 从尾部取一条，不经过它的其余进展。
+_SELECT_TAIL = (
+    f"SELECT {_TAIL_COLUMNS} FROM progress_entries WHERE topic_id = ? "
+    "ORDER BY entry_number DESC LIMIT 1"
+)
+
 _INSERT_ENTRY = (
     f"INSERT INTO progress_entries ({', '.join(_OWNER_COLUMNS + _ENTRY_COLUMNS)}) "
     f"VALUES ({', '.join('?' for _ in _OWNER_COLUMNS + _ENTRY_COLUMNS)})"
@@ -124,7 +132,7 @@ class ShortTermMemoryStore:
 
         with writing(self._connection(), _RESOURCE) as conn:
             # 取得写入权之后再看末条：写作期间别人可能已经接上了同一末端。
-            tail = _tails(conn, workspace, [topic_id]).get(topic_id)
+            tail = _tail(conn, workspace, topic_id)
             number, covered = (0, 0) if tail is None else tail
             if first.position != covered + 1:
                 raise TopicConflictError(
@@ -199,10 +207,14 @@ class ShortTermMemoryStore:
             raise ValueError("entry numbers start at 1; count back from the last entry with -1")
         with reading(self._connection(), _RESOURCE) as conn:
             if (first is not None and first < 0) or (last is not None and last < 0):
-                # 两个负端点共用这一次读到的末条编号。
-                tail = _tails(conn, workspace, [topic_id]).get(topic_id)
-                count = 0 if tail is None else tail[0]
-                first, last = _absolute(first, count), _absolute(last, count)
+                # 两个负端点共用这一次读到的末条编号，归属也在这里核对过。
+                tail = _tail(conn, workspace, topic_id)
+                if tail is None:
+                    return ()
+                first, last = _absolute(first, tail[0]), _absolute(last, tail[0])
+                owner_checked = True
+            else:
+                owner_checked = False
             sql = _SELECT_ENTRIES
             params: list[object] = [topic_id]
             if first is not None:
@@ -214,7 +226,8 @@ class ShortTermMemoryStore:
             rows = conn.execute(f"{sql} ORDER BY entry_number", params).fetchall()
         entries = []
         for row in rows:
-            _require_owner(row[: len(_OWNER_COLUMNS)], workspace)
+            if not owner_checked:
+                _require_owner(row[: len(_OWNER_COLUMNS)], workspace)
             values = row[len(_OWNER_COLUMNS) :]
             entries.append(
                 ProgressEntry.model_validate(dict(zip(_ENTRY_COLUMNS, values, strict=True)))
@@ -227,16 +240,35 @@ class ShortTermMemoryStore:
         return self._conn
 
 
+def _tail(
+    conn: sqlite3.Connection, workspace: WorkspaceIdentity, topic_id: str
+) -> tuple[int, int] | None:
+    """一个话题末条的编号与覆盖到的位置；核对归属之后才交付，没有进展时为 ``None``。"""
+    row = conn.execute(_SELECT_TAIL, (topic_id,)).fetchone()
+    if row is None:
+        return None
+    _, *owner, number, last_position = row
+    _require_owner(owner, workspace)
+    return number, last_position
+
+
 def _tails(
     conn: sqlite3.Connection, workspace: WorkspaceIdentity, topic_ids: Collection[str]
 ) -> dict[str, tuple[int, int]]:
-    """各话题末条的编号与覆盖到的位置；核对归属之后才交付。"""
-    placeholders = ", ".join("?" for _ in topic_ids)
-    # 与 MAX 同在一行的列取自编号最大的那一行。
+    """各话题末条的编号与覆盖到的位置，一次查询、每个话题定位一次末端；核对归属之后才交付。"""
+    wanted = list(dict.fromkeys(topic_ids))
+    if len(wanted) == 1:
+        tail = _tail(conn, workspace, wanted[0])
+        return {} if tail is None else {wanted[0]: tail}
+    values = ", ".join("(?)" for _ in wanted)
     rows = conn.execute(
-        f"SELECT topic_id, {', '.join(_OWNER_COLUMNS)}, MAX(entry_number), last_position "
-        f"FROM progress_entries WHERE topic_id IN ({placeholders}) GROUP BY topic_id",
-        tuple(topic_ids),
+        f"WITH wanted(topic_id) AS (VALUES {values}) "
+        f"SELECT {', '.join(f'p.{column}' for column in _TAIL_COLUMNS.split(', '))} "
+        "FROM wanted AS w JOIN progress_entries AS p "
+        "ON p.topic_id = w.topic_id AND p.entry_number = ("
+        "SELECT e.entry_number FROM progress_entries AS e "
+        "WHERE e.topic_id = w.topic_id ORDER BY e.entry_number DESC LIMIT 1)",
+        wanted,
     ).fetchall()
     tails = {}
     for topic_id, *owner, number, last_position in rows:

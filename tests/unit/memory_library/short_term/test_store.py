@@ -153,8 +153,13 @@ def test_last_positions_cover_each_topic_and_zero_without_progress(topics, short
         empty: 0,
         missing: 0,
     }
+    # 只问一个话题时走单独的末条定位，结果相同。
+    assert short.last_positions(HERE, [written]) == {written: 8}
+    assert short.last_positions(HERE, [empty]) == {empty: 0}
     assert short.list_entries(HERE, empty) == ()
+    assert short.list_entries(HERE, empty, first_entry=-2) == ()
     assert short.get_entry(HERE, empty, 1) is None
+    assert short.get_entry(HERE, empty, -1) is None
 
 
 def test_asking_about_no_topics_reads_nothing(db_path):
@@ -209,6 +214,7 @@ def test_progress_belongs_to_the_workspace_that_wrote_it(topics, short):
         lambda: short.list_entries(ELSEWHERE, topic_id),
         lambda: short.list_entries(ELSEWHERE, topic_id, first_entry=-1),
         lambda: short.last_positions(ELSEWHERE, [topic_id]),
+        lambda: short.last_positions(ELSEWHERE, [topic_id, "another-topic"]),
         lambda: short.append_entry(ELSEWHERE, topic_id, rows[2:], text="后半"),
     ]
     for operation in refused:

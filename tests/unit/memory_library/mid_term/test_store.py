@@ -41,6 +41,7 @@ from hivememory.core.models import (
     PayloadLayer,
 )
 from hivememory.core.models.query import QueryFilters
+from hivememory.memory_library.mid_term import records as records_module
 from hivememory.memory_library.mid_term.index import QdrantIndex
 from hivememory.memory_library.mid_term.store import MidTermMemoryStore
 from hivememory.memory_library.short_term.store import ShortTermMemoryStore
@@ -359,6 +360,19 @@ async def test_revision_replaces_the_content_and_keeps_everything_else(mid, cloc
 
 
 @pytest.mark.asyncio
+async def test_a_revision_cannot_take_a_reserved_alias(mid):
+    created = await mid.create(HERE, _memory(alias="eval_cache"))
+
+    with pytest.raises(MemoryAliasConflictError) as caught:
+        await mid.revise(
+            HERE, created, index=created.index.model_copy(update={"alias": "topic:x"}), content="x"
+        )
+
+    assert caught.value.details["reason"] == "alias_reserved"
+    assert mid.get(HERE, created.id, actor=READER) == created
+
+
+@pytest.mark.asyncio
 async def test_policy_changes_and_revisions_interleave_without_undoing_each_other(mid, clock):
     """从第 1 版改写时，期间只改过的策略保留；内容已经改过的旧底稿被拒绝。"""
     read = await mid.create(HERE, _memory())
@@ -474,11 +488,15 @@ async def _target_alias_is_taken(mid, keep, drop):
     ],
 )
 @pytest.mark.asyncio
-async def test_a_merge_that_cannot_complete_changes_neither_memory(mid, meanwhile, error, reason):
+async def test_a_merge_that_cannot_complete_changes_neither_memory(
+    mid, db_path, meanwhile, error, reason
+):
+    """两条记录与删除历史都保持合并之前的样子。"""
     keep = await mid.create(HERE, _memory("保留", alias="kept"))
     drop = await mid.create(HERE, _memory("吸收", alias="absorbed"))
     await meanwhile(mid, keep, drop)
     before = {memory.id: mid.get(HERE, memory.id, actor=READER) for memory in (keep, drop)}
+    deletions = _deleted_rows(db_path)
     index = IndexLayer(title="合并后", memory_type=MemoryType.FACT, alias="target")
 
     with pytest.raises(error) as caught:
@@ -487,6 +505,7 @@ async def test_a_merge_that_cannot_complete_changes_neither_memory(mid, meanwhil
     if reason is not None:
         assert caught.value.details["reason"] == reason
     assert {memory_id: mid.get(HERE, memory_id, actor=READER) for memory_id in before} == before
+    assert _deleted_rows(db_path) == deletions
 
 
 @pytest.mark.asyncio
@@ -726,27 +745,43 @@ async def test_merge_and_delete_remove_the_points_of_the_memories_they_remove(in
     assert await qdrant.point_count(COLLECTION) == 1
 
 
+async def _sparse(store: MidTermMemoryStore, query: str) -> list[UUID]:
+    """只按词命中召回：没有共同的词就不会被召回。"""
+    results = await store.search(HERE, query, EVERYTHING, actor=READER, mode="sparse", limit=10)
+    return [memory.id for memory, _ in results]
+
+
 @pytest.mark.asyncio
-async def test_reconciling_fills_records_written_without_the_index_and_removes_orphans(
-    db_path, clock, qdrant, encoder
+async def test_reconciling_catches_up_with_records_changed_without_the_index(
+    db_path, clock, qdrant, encoder, monkeypatch
 ):
-    """撤下索引期间写入的记录在重新装配后能搜到；没有记录的点在盘点时删掉。"""
+    """撤下索引期间的新增、删除与修订在重新装配后都能对上；没有记录的点在盘点时删掉。"""
+    # 每批只取一条，盘点要跨过好几批。
+    monkeypatch.setattr(records_module, "_BATCH_SIZE", 1)
     store = _indexed(db_path, clock)
     await store.open()
     removed = await store.create(HERE, _memory("evaluation cache directory"))
+    changed = await store.create(HERE, _memory("deployment notes"))
     await store.close()
 
     bare = MidTermMemoryStore(db_path, clock=clock)
     await bare.open()
     added = await bare.create(HERE, _memory("evaluation cache location"))
     await bare.delete(HERE, removed.id)
+    await bare.revise(
+        HERE,
+        changed,
+        index=changed.index.model_copy(update={"title": "deployment checklist"}),
+        content="v2",
+    )
     await bare.close()
-    assert await qdrant.point_count(COLLECTION) == 1
 
     again = _indexed(db_path, clock)
     await again.open()
-    assert await _found(again, "evaluation cache") == [added.id]
-    assert await qdrant.point_count(COLLECTION) == 1
+    assert await _sparse(again, "evaluation cache") == [added.id]
+    assert await _sparse(again, "checklist") == [changed.id]
+    assert await _sparse(again, "notes") == []
+    assert await qdrant.point_count(COLLECTION) == 2
     await again.close()
 
     # 记录与点都没有变化时，再次盘点不编码。
@@ -779,3 +814,135 @@ async def test_a_new_library_does_not_take_over_a_collection_it_does_not_own(
     await again.open()
     assert await _found(again, "evaluation cache") == [memory.id]
     await again.close()
+
+
+@pytest.mark.asyncio
+async def test_a_patch_outside_the_projection_leaves_the_index_alone(indexed, qdrant):
+    """只改访问次数不访问索引：这期间索引不可达，也不会因此停用语义搜索。"""
+    memory = await indexed.create(HERE, _memory("evaluation cache location"))
+
+    qdrant.offline = True
+    await indexed.patch_payload(HERE, memory.id, {"meta.lifecycle.access_count": 3})
+    qdrant.offline = False
+
+    assert await _found(indexed, "evaluation cache") == [memory.id]
+
+
+@pytest.mark.asyncio
+async def test_a_patch_waiting_for_its_sync_keeps_the_policy_it_committed(indexed, encoder):
+    """策略在提交前就与调用方的对象分开：等待同步期间改动那个对象，返回值、直读与搜索都不受影响。"""
+    memory = await indexed.create(HERE, _memory("evaluation cache location"))
+    policy = MemoryAccessPolicy(visibility=MemoryVisibility.PRIVATE, target_agent_id="reader")
+    gate = asyncio.Event()
+    encoder.gate = gate
+    # 前一笔写入的同步停在编码中，占着索引。
+    holding = asyncio.create_task(indexed.create(HERE, _memory("deployment checklist")))
+    await asyncio.wait_for(encoder.entered.wait(), timeout=5)
+    patching = asyncio.create_task(
+        indexed.patch_payload(HERE, memory.id, {"meta.access_policy": policy})
+    )
+    while indexed.get(HERE, memory.id, actor=OUTSIDER) is not None:
+        await asyncio.sleep(0)
+    assert indexed.get(HERE, memory.id, actor=READER) is not None
+
+    policy.target_agent_id = OUTSIDER.agent_id
+    gate.set()
+    await holding
+    saved = await patching
+
+    assert saved.meta.access_policy.target_agent_id == READER.agent_id
+    assert indexed.get(HERE, memory.id, actor=READER) == saved
+    assert indexed.get(HERE, memory.id, actor=OUTSIDER) is None
+    assert memory.id in await _found(indexed, "evaluation cache location", actor=READER)
+    assert memory.id not in await _found(indexed, "evaluation cache location", actor=OUTSIDER)
+
+
+@pytest.mark.parametrize("case", ["with-hits", "without-hits", "reconciled-meanwhile"])
+@pytest.mark.asyncio
+async def test_a_search_spanning_an_index_failure_is_not_delivered(indexed, qdrant, encoder, case):
+    """召回期间另一笔同步失败：这次搜索报告不可用，即使期间又盘点成功；之后的搜索要等盘点成功。"""
+    if case != "without-hits":
+        await indexed.create(HERE, _memory("evaluation cache location"))
+    gate = asyncio.Event()
+    encoder.gate = gate
+    searching = asyncio.create_task(
+        indexed.search(HERE, "evaluation cache", EVERYTHING, actor=READER, mode="dense", limit=10)
+    )
+    await asyncio.wait_for(encoder.entered.wait(), timeout=5)
+
+    qdrant.offline = True
+    await indexed.create(HERE, _memory("deployment checklist"))
+    qdrant.offline = False
+    if case == "reconciled-meanwhile":
+        await indexed.reconcile()
+    gate.set()
+
+    with pytest.raises(StorageOfflineError):
+        await searching
+    if case != "reconciled-meanwhile":
+        with pytest.raises(StorageOfflineError):
+            await _found(indexed, "evaluation cache")
+        await indexed.reconcile()
+    await _found(indexed, "evaluation cache")
+
+
+@pytest.mark.parametrize("with_index", [False, True], ids=["without-index", "with-index"])
+@pytest.mark.asyncio
+async def test_a_record_file_without_index_bindings_is_not_opened(
+    db_path, clock, qdrant, encoder, with_index
+):
+    """同一格式版本早先建出、没有认领表的文件：无论是否装配索引都按认不出的格式拒绝，文件不变。"""
+    store = MidTermMemoryStore(db_path, clock=clock)
+    await store.open()
+    await store.create(HERE, _memory("evaluation cache"))
+    await store.close()
+    conn = sqlite3.connect(db_path)
+    conn.execute("DROP TABLE index_bindings")
+    conn.commit()
+    conn.close()
+    before = db_path.read_bytes()
+
+    reopened = _indexed(db_path, clock) if with_index else MidTermMemoryStore(db_path, clock=clock)
+    with pytest.raises(StorageOfflineError) as caught:
+        await reopened.open()
+    await reopened.close()
+
+    assert caught.value.details["reason"] == "unknown_format"
+    assert db_path.read_bytes() == before
+
+
+async def _create_then_mutate(store: MidTermMemoryStore) -> tuple[asyncio.Task, Callable[[], None]]:
+    atom = _memory("evaluation cache location")
+    task = asyncio.create_task(store.create(HERE, atom))
+    return task, lambda: setattr(atom.index, "title", "mutated words")
+
+
+async def _revise_then_mutate(store: MidTermMemoryStore) -> tuple[asyncio.Task, Callable[[], None]]:
+    base = store.get(HERE, "base", actor=READER)
+    index = IndexLayer(title="evaluation cache location", memory_type=MemoryType.FACT, alias="base")
+    task = asyncio.create_task(store.revise(HERE, base, index=index, content="v2"))
+    return task, lambda: setattr(index, "title", "mutated words")
+
+
+@pytest.mark.parametrize(
+    "write", [_create_then_mutate, _revise_then_mutate], ids=["create", "revise"]
+)
+@pytest.mark.asyncio
+async def test_a_write_waiting_for_its_sync_keeps_the_content_it_committed(indexed, encoder, write):
+    """新增与修订在提交前就与调用方的对象分开：等待同步期间改动那个对象，返回值与索引都不受影响。"""
+    await indexed.create(HERE, _memory("deployment notes", alias="base"))
+    gate = asyncio.Event()
+    encoder.gate = gate
+    holding = asyncio.create_task(indexed.create(HERE, _memory("release checklist")))
+    await asyncio.wait_for(encoder.entered.wait(), timeout=5)
+    writing, mutate = await write(indexed)
+    await asyncio.sleep(0)
+
+    mutate()
+    gate.set()
+    await holding
+    saved = await writing
+
+    assert saved.index.title == "evaluation cache location"
+    assert await _sparse(indexed, "mutated") == []
+    assert await _sparse(indexed, "location") == [saved.id]
