@@ -496,7 +496,7 @@ assert short_term.last_positions(workspace, (a,)) == {a: 10}
 - 在工作树中逐个植入 13 处缺陷，测试后还原，均被话题库测试发现：首次扫描列出空话题、忽略所有者、无增长时漏报停用题、停用题不纳入增量、停用题越过归属条件、游标所在行重复列出、停用题仍报末位、扫描不传停用题、畸形区间不拒绝、末位越界不拒绝、缺位时交出短段、不核对各行相接、范围内容不对照索引。脚本未提交。
 - 未运行 `real_infra`、`live_llm` 与 `e2e`。
 
-### 阶段二（已实现并验证，等待 owner 验收）
+### 阶段二（已验收）
 
 在 `engines/perception/` 恢复 `MemoryPerceptionEngine`、`estimate_turn_tokens` 与划分模型 `ProgressRange`、`PendingProgress`、`ProgressPlan`。计量规则与原型相同，改为在感知侧按原文现算，不随话题保存。引擎直接接收话题库交付的 `TopicInteraction`，不持有书库、总线或跨调用状态，没有装入 Patchouli，也没有新增配置。
 
@@ -510,3 +510,22 @@ assert short_term.last_positions(workspace, (a,)) == {a: 10}
 
 - 新增 `tests/unit/engines/perception/` 的 22 项测试，覆盖率 100%。时间线沿用原型样例，覆盖结构化参数、缺失结果、完整工具结果、整轮只估算一次、两个阈值的严格大于、单轮超量、同位触发、时间回拨、空增量、明确截止，以及 18 轮各 7,006 时一次、分三批与逐轮计量得到相同的划分。
 - 在工作树中逐个植入 18 处缺陷，测试后还原，均被发现：逐段取整、计入指令原文、漏计目标、参数转义非 ASCII、漏计结果、停顿与积量的等号、回拨算作停顿、积量止住后继续累计、以观察时刻代替新一轮判断停顿、丢弃上一次的范围、不核对截止、截止优先于停顿、按观察或截止结束的尾段写进划分、写满的段仍保留、写到段内仍复用、末轮忽略尾段。脚本未提交。
+
+### 阶段三（已实现并验证，等待 owner 验收）
+
+新增 `patchouli.perception` 配置段（缺省关闭，停顿 1,800 秒、积量 32,768，两个阈值都须为正整数），随附配置同步。`PatchouliRuntime` 在启用感知时核对话题与短期进展都已启用，缺任一项以 `ValueError` 拒绝装配，然后在局部总线上接通 `TOPIC_SCAN_TIMELINES`、`TOPIC_GET_INTERACTIONS`、`SHORT_TERM_LAST_POSITIONS` 与 `PERCEPTION_PLAN_PROGRESS_TASKS`，不挂载公开路由。新增 `ProgressTask` 与 `PerceptionFamiliar`，`TopicFamiliar` 增加 `scan_timelines` 与 `get_interactions` 两个异步入口，进展库的同步批读在装配处绑成异步处理者。`PatchouliSystem.stop` 撤下公开路由之后、闭馆之前清空感知的观察。`TopicConflictError` 的说明补上 `progress_timeline_mismatch`。
+
+实施时确定的细节：
+
+- 依赖在启用感知的装配点核对：各库这时只是添加、没有打开，构造失败时不访问磁盘，结果与先核对相同。
+- 话题使魔在原有装配点建立一次，`_assemble_topics` 改为接收它，感知取用同一个实例。
+- `ProgressTask` 放在 `patchouli/contracts/progress_tasks.py`，不从 `patchouli.contracts` 导出，局部路由只在类型检查时引用它。
+- 同实例重启的单元测试经 `PatchouliSystem` 的内部运行时取得局部总线：感知还没有公开路由。集成测试替换书库与运行时模块中的构造名，为话题库与感知使魔注入测试时钟，并取得装配时建出的进展库，用来在感知之外写进展。
+
+验证：
+
+- 离线快速集 `pytest tests/unit tests/integration -m "not live_llm and not e2e and not slow and not real_infra" -n auto --cov=hivememory` 全部通过，覆盖率 96%，`patchouli/runtime.py`、`patchouli/system.py`、`patchouli/services/` 与 `engines/perception/` 均为 100%。ruff、black 与 mypy（`src` 与 `scripts/typecheck_bus_routes.py`）通过。
+- 配置测试覆盖缺省关闭、随附配置与缺省值一致、阈值须为正。装配测试覆盖各库单开、话题与短期同开但无感知、感知启用、缺依赖拒绝、同实例重启（带与不带中期），并核对感知不增加公开路由、局部路径只在启用时接通、处理者标注都能解析。集成测试按第 5 节的时间线经真实局部总线与两库取得任务，覆盖重交、重复检查、部分覆盖、写到段内重算、重启、跨归属隔离、首次扫描前与已有候选后停用、失败时不记下观察，以及进展越过时间线的冲突。
+- 用一次性脚本重放第 5 节，逐次记录批读的话题、读取的范围与计量轮数，与第 5 节的表逐行一致。脚本未提交。
+- 在工作树中逐个植入 14 处缺陷，测试后还原。12 处被发现：闭馆不清空观察、缺依赖仍装配、停用题仍保留、写满的题仍保留、进展越过末轮不报错、失败前先记下观察、写满的段不移除、两个阈值接反、范围末位传错、阈值可以为零、随附积量不同、缺省开启。另两处是总从已写位置重读、总做全量扫描，任务不变，只多读原文；按计划不把读取次数写成测试契约，由上一条的重放核对。
+- 未运行 `real_infra`、`live_llm` 与 `e2e`。

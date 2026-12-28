@@ -1,11 +1,13 @@
-"""Patchouli 配置：书库中各个库的位置不能相互占用。"""
+"""Patchouli 配置：书库中各个库的位置不能相互占用，感知缺省关闭、阈值为正整数。"""
 
 from __future__ import annotations
 
 import pytest
+import yaml
 from pydantic import ValidationError
 
-from hivememory.config.patchouli import MemoryLibraryConfig
+from hivememory.config.app import get_default_config_file_path
+from hivememory.config.patchouli import MemoryLibraryConfig, PatchouliConfig, PerceptionConfig
 
 DATABASES = pytest.mark.parametrize(
     ("library", "name"),
@@ -57,3 +59,22 @@ def test_the_two_databases_cannot_share_a_file(short, mid):
         MemoryLibraryConfig.model_validate(
             {"short_term": {"db_path": short}, "mid_term": {"db_path": mid}}
         )
+
+
+def test_perception_is_off_by_default_and_the_shipped_file_keeps_the_defaults():
+    """不写感知段时不装配感知；随附配置与缺省值相同：停顿 1,800 秒，积量 32,768。"""
+    defaults = PatchouliConfig().perception
+    shipped = yaml.safe_load(get_default_config_file_path().read_text(encoding="utf-8"))
+
+    assert (
+        defaults.enabled,
+        defaults.progress_record_after_seconds,
+        defaults.progress_record_after_tokens,
+    ) == (False, 1800, 32768)
+    assert PerceptionConfig.model_validate(shipped["patchouli"]["perception"]) == defaults
+
+
+@pytest.mark.parametrize("field", ["progress_record_after_seconds", "progress_record_after_tokens"])
+def test_perception_thresholds_must_be_positive(field):
+    with pytest.raises(ValidationError, match=field):
+        PerceptionConfig.model_validate({field: 0})

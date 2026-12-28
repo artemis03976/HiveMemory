@@ -62,6 +62,19 @@ class MidTermConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+class PerceptionConfig(BaseModel):
+    """感知：发现话题中新增的原文，对照已写的进展，划出要写成进展的范围。"""
+
+    # 是否装配感知，重启后生效。需要同时启用话题与短期进展，缺任一项时装配报错，不顺带启用它们。
+    enabled: bool = Field(default=False)
+    # 一段原文的末轮之后停顿超过这么多秒，这一段就可以写成一条进展。
+    progress_record_after_seconds: int = Field(default=1800, gt=0)
+    # 一段原文的估算 token 超过这个量，就止于越过的这一轮。
+    progress_record_after_tokens: int = Field(default=32768, gt=0)
+
+    model_config = ConfigDict(extra="forbid")
+
+
 class AgentProfileStorageConfig(BaseModel):
     # 每份图纸是目录下的 <agent_id>.md；相对路径按工作目录（数据根）解析。
     root_dir: str = Field(default=".hivememory/agent_profiles")
@@ -135,6 +148,7 @@ class PatchouliConfig(BaseModel):
     topics: TopicsConfig = Field(default_factory=TopicsConfig)
     short_term: ShortTermConfig = Field(default_factory=ShortTermConfig)
     mid_term: MidTermConfig = Field(default_factory=MidTermConfig)
+    perception: PerceptionConfig = Field(default_factory=PerceptionConfig)
     memory_library: MemoryLibraryConfig = Field(default_factory=MemoryLibraryConfig)
 
     model_config = ConfigDict(extra="forbid")

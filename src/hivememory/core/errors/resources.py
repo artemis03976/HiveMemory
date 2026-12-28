@@ -95,7 +95,7 @@ class TopicConflictError(WorkspaceDomainError):
 
     ``details["reason"]``：``interaction_differs``（重交的一轮与首次收下的封口内容不同）、
     ``progress_not_contiguous``（新的一条进展没有从已有进展的末轮之后接上，``recorded_until`` 是
-    当前覆盖到的位置）。
+    当前覆盖到的位置）、``progress_timeline_mismatch``（进展已经覆盖的位置越过了话题时间线的末轮）。
     """
 
     code = "workspace.topic.conflict"

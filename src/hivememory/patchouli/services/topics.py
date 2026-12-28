@@ -1,10 +1,10 @@
-"""TopicFamiliar：为一轮交互确定话题，或把封口的一轮写进它的话题。"""
+"""TopicFamiliar：为一轮交互确定话题，把封口的一轮写进它的话题，并为感知交付时间线的增长与原文。"""
 
 from __future__ import annotations
 
 from hivememory.core.errors import ResourceNotFoundError
 from hivememory.core.models import Interaction, WorkspaceIdentity
-from hivememory.memory_library.topics.models import is_topic_id
+from hivememory.memory_library.topics.models import TopicInteraction, is_topic_id
 from hivememory.memory_library.topics.store import TopicStore
 from hivememory.patchouli.contracts.interaction_submission import NEW_TOPIC, InteractionReceipt
 
@@ -16,7 +16,7 @@ class TopicFamiliar:
     """把调用方已经作出的话题选择交给话题库，不判断一轮交互应该续接还是新开。
 
     已经写成或登记过的一轮沿用原来的话题，这由话题库判断；这里只核对选择的写法、取新话题的摘要。
-    两个方法从头到尾都没有等待点：同一轮的两次并发请求依次执行，后一次看到的是前一次的结果。
+    各个方法从头到尾都没有等待点：同一轮的两次并发请求依次执行，后一次看到的是前一次的结果。
     """
 
     def __init__(self, store: TopicStore) -> None:
@@ -60,6 +60,23 @@ class TopicFamiliar:
             received_at=record.received_at,
             appended=appended,
         )
+
+    async def scan_timelines(
+        self, *, belong_to: WorkspaceIdentity, after: int | None = None
+    ) -> tuple[int, dict[str, int | None]]:
+        """时间线增长过的话题与末位，连同下一次扫描的游标；只读索引。"""
+        return self._store.scan_timelines(belong_to, after=after)
+
+    async def get_interactions(
+        self,
+        *,
+        belong_to: WorkspaceIdentity,
+        topic_id: str,
+        first_position: int,
+        last_position: int,
+    ) -> tuple[TopicInteraction, ...]:
+        """一个话题中首末之间（都包含）的连续整轮。"""
+        return self._store.get_interactions(belong_to, topic_id, first_position, last_position)
 
 
 def _validate_target(target: str) -> None:

@@ -1,4 +1,4 @@
-"""PatchouliSystem 作为独立入口：空实例与装配了各个库的实例怎样启停、报告健康状态，以及启动中断后的收尾。"""
+"""PatchouliSystem 作为独立入口：空实例与装配了各个库的实例怎样启停、报告健康状态，启动中断后的收尾，以及感知的装配与重新开馆。"""
 
 from __future__ import annotations
 
@@ -11,14 +11,18 @@ import pytest_asyncio
 from hivememory.components.bus.global_bus import GlobalSystemBus
 from hivememory.config.patchouli import PatchouliConfig
 from hivememory.config.shared import EmbeddingConfig
+from hivememory.core.constants import NEW_TOPIC, SYSTEM_AGENT_ID
 from hivememory.core.contracts.route import Route
 from hivememory.core.errors import StorageOfflineError, StorageReadError
 from hivememory.core.models import OMNI_DOLL_PROFILE, AgentProfile
 from hivememory.memory_library.library import MemoryLibrary
 from hivememory.patchouli.contracts import PatchouliRoutes
+from hivememory.patchouli.contracts.local_routes import PatchouliLocalRoutes
 from hivememory.patchouli.runtime import PatchouliRuntime
 from hivememory.patchouli.system import PatchouliSystem
 from tests.helpers.mid_term_index import install_index_fakes
+from tests.helpers.topics import make_interaction
+from tests.helpers.workspace import make_identity_scope
 
 # 同一总线上其他使用方的路由。
 NEIGHBOUR_PING: Route[[], str] = Route("test.neighbour.ping")
@@ -32,6 +36,14 @@ PROFILE_ROUTES = [
     PatchouliRoutes.AGENT_PROFILE_DELETE,
     PatchouliRoutes.GET_AGENT_PROFILE,
 ]
+
+# 装配了感知时在局部总线上接通的路径。
+PERCEPTION_LOCAL_ROUTES = {
+    PatchouliLocalRoutes.TOPIC_SCAN_TIMELINES,
+    PatchouliLocalRoutes.TOPIC_GET_INTERACTIONS,
+    PatchouliLocalRoutes.SHORT_TERM_LAST_POSITIONS,
+    PatchouliLocalRoutes.PERCEPTION_PLAN_PROGRESS_TASKS,
+}
 
 
 async def _pong() -> str:
@@ -170,15 +182,28 @@ async def test_profile_directory_is_touched_only_by_requests(
         (("agent_profiles", "topics"), [*PROFILE_ROUTES, PatchouliRoutes.TOPIC_RECEIVE]),
         (("short_term",), []),
         (("mid_term",), []),
+        (("topics", "short_term"), [PatchouliRoutes.TOPIC_RECEIVE]),
+        (("topics", "short_term", "perception"), [PatchouliRoutes.TOPIC_RECEIVE]),
         (
-            ("agent_profiles", "topics", "short_term", "mid_term"),
+            ("agent_profiles", "topics", "short_term", "mid_term", "perception"),
             [*PROFILE_ROUTES, PatchouliRoutes.TOPIC_RECEIVE],
         ),
     ],
-    ids=["none", "profiles", "topics", "both", "short-term", "mid-term", "all"],
+    ids=[
+        "none",
+        "profiles",
+        "topics",
+        "both",
+        "short-term",
+        "mid-term",
+        "topics-and-short-term",
+        "perception",
+        "all",
+    ],
 )
 def test_each_business_opens_only_its_own_routes(enabled, routes):
-    """业务各自启用，互不带动；两级处理者的参数标注都能解析，类型不符的请求在总线上就被拒绝。"""
+    """业务各自启用，互不带动；感知不开放公开路由，只在启用时接通局部路径。两级处理者的参数标注都能
+    解析，类型不符的请求在总线上就被拒绝。"""
     runtime = PatchouliRuntime(
         PatchouliConfig.model_validate({name: {"enabled": True} for name in enabled})
     )
@@ -187,8 +212,22 @@ def test_each_business_opens_only_its_own_routes(enabled, routes):
         public_bus.register(route, handler)
 
     assert public_bus.list_routes() == sorted(routes)
+    assert PERCEPTION_LOCAL_ROUTES.intersection(runtime.local_bus.list_routes()) == (
+        PERCEPTION_LOCAL_ROUTES if "perception" in enabled else set()
+    )
     assert public_bus.list_unresolved_routes() == []
     assert runtime.local_bus.list_unresolved_routes() == []
+
+
+@pytest.mark.parametrize("present", ["topics", "short_term"])
+def test_perception_without_both_of_its_libraries_fails_the_assembly(present):
+    """不替调用方启用缺少的话题或短期进展。"""
+    config = PatchouliConfig.model_validate(
+        {present: {"enabled": True}, "perception": {"enabled": True}}
+    )
+
+    with pytest.raises(ValueError, match="感知需要同时启用话题与短期进展"):
+        PatchouliRuntime(config)
 
 
 def _locations(tmp_path: Path) -> dict:
@@ -232,6 +271,62 @@ async def test_only_the_selected_stores_are_opened(shared_bus, tmp_path, enabled
     assert await patchouli.health() == stopped
     assert sorted(path.name for path in tmp_path.iterdir()) == created
     assert shared_bus.list_routes() == [NEIGHBOUR_PING]
+
+
+@pytest.mark.parametrize("mid_term", [False, True], ids=["without-mid-term", "with-mid-term"])
+@pytest.mark.asyncio
+async def test_restarting_the_same_instance_starts_perception_over(shared_bus, tmp_path, mid_term):
+    """闭馆时清空感知的观察：一次开馆时缺了原文的话题，恢复文件后同一实例重新启动就重新发现它。
+    接收交互不会顺带写进展或开放别的公开路由。"""
+    locations = _locations(tmp_path)
+    config = PatchouliConfig.model_validate(
+        {
+            "memory_library": locations,
+            "topics": {"enabled": True},
+            "short_term": {"enabled": True},
+            "mid_term": {"enabled": mid_term},
+            # 每一轮都越过积量阈值，各成一段。
+            "perception": {"enabled": True, "progress_record_after_tokens": 1},
+        }
+    )
+    patchouli = PatchouliSystem(config=config, global_bus=shared_bus)
+    # 感知还没有公开路由，从内部的局部总线进入。
+    local_bus = patchouli._runtime.local_bus
+    scope = make_identity_scope(agent_id=SYSTEM_AGENT_ID)
+
+    async def planned() -> set[tuple[str, int, int]]:
+        tasks = await local_bus.request(
+            PatchouliLocalRoutes.PERCEPTION_PLAN_PROGRESS_TASKS,
+            belong_to=scope.workspace_identity,
+        )
+        return {(task.topic_id, task.first_position, task.last_position) for task in tasks}
+
+    await patchouli.start()
+    a, b = [
+        (
+            await shared_bus.request(
+                PatchouliRoutes.TOPIC_RECEIVE,
+                identity_scope=scope,
+                requested_topic_id=NEW_TOPIC,
+                interaction=make_interaction(key),
+            )
+        ).topic_id
+        for key in ("a1", "b1")
+    ]
+    assert await planned() == {(a, 1, 1), (b, 1, 1)}
+    assert shared_bus.list_routes() == sorted([NEIGHBOUR_PING, PatchouliRoutes.TOPIC_RECEIVE])
+    await patchouli.stop()
+
+    path = Path(locations["topics"]["root_dir"]) / f"{a}.jsonl"
+    moved = path.rename(path.with_name("moved-aside"))
+    await patchouli.start()
+    assert await planned() == {(b, 1, 1)}
+    await patchouli.stop()
+
+    moved.rename(path)
+    await patchouli.start()
+    assert await planned() == {(a, 1, 1), (b, 1, 1)}
+    await patchouli.stop()
 
 
 @pytest.mark.parametrize("broken", ["short_term", "mid_term"], ids=["short-term", "mid-term"])

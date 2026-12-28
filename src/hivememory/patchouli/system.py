@@ -60,14 +60,16 @@ class PatchouliSystem(SubsystemProtocol):
         logger.info("Patchouli 已启动: public_routes=%d", len(self._mounted_routes))
 
     async def stop(self) -> None:
-        """先撤下公开路由，再闭馆；没有启动或已经停止时也可以调用。
+        """先撤下公开路由，再清空感知的观察，最后闭馆；没有启动或已经停止时也可以调用。
 
         图纸与话题的请求从进入公开路由到最后一次读写文件都不让出事件循环，撤下路由时没有还在
-        使用书库的请求。
+        使用书库的请求。感知的游标与候选只对这一次开馆有效，重新开馆后从首次扫描开始。
         """
         self._started = False
         while self._mounted_routes:
             self._global_bus.unregister(self._mounted_routes.pop())
+        if self._runtime.perception is not None:
+            self._runtime.perception.clear()
         await self._runtime.memory_library.close()
 
     async def health(self) -> dict[str, Any]:

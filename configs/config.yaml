@@ -126,6 +126,15 @@ patchouli:
     # 撤下索引不影响记录；重新启用时按全部记录盘点。
     index_enabled: false
 
+  # 感知：发现话题中新增的原文，对照已写的进展，划出要写成进展的范围。需要同时启用 topics 与
+  # short_term，缺任一项时启动报错。只在 Patchouli 内部按需划分，不写进展、不排队，改动后重启生效。
+  perception:
+    enabled: false
+    # 一段原文的末轮之后停顿超过这么多秒，这一段就可以写成一条进展。
+    progress_record_after_seconds: 1800
+    # 一段原文的估算 token 超过这个量，就止于越过的这一轮。
+    progress_record_after_tokens: 32768
+
   # 书库中每个库的位置；只填位置不会启用对应的业务。
   memory_library:
     agent_profiles:
