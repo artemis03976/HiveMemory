@@ -10,7 +10,7 @@ updates:
   - docs/ideas/
   - docs/todo/
   - docs/archive/plans/
-last_reviewed: 2026-12-27
+last_reviewed: 2026-12-28
 ---
 
 # HiveMemory 开发路线图
@@ -42,7 +42,9 @@ last_reviewed: 2026-12-27
 
 **已有基础。** 独立实例与宿主共用 `PatchouliSystem`，空装配可以启停。[Profile 管理与解析](./patchouli/README.md#当前实现)和[整轮接收](./patchouli/README.md#接收一轮交互)可独立启用，默认关闭。Profile 预设如何分发、发布时是否默认启用仍待决定。[话题原文](./patchouli/memory-library.md#16-话题库每个话题一份完整的原文)足以重建索引，重启重交可核对首次结果。话题标识独立生成，话题库能在原文到达前登记一轮的归属，整轮交付不必先登记。[短期进展库与中期记录库](./patchouli/memory-library.md#11-短期进展库)也能按配置单独或组合装配：进展由话题库交付的整轮追加，正式记忆可以新增、修订内容、更新元数据与删除，中期可选装配 Qdrant 检索索引，撤下与重建都不影响记录。chat 和 Import Bus 尚未接入，进展的写作、记忆的生成与检索编排没有接到这些库。日常实例仍从主线打包。
 
-**短期与中期的存储已经恢复，两库都还没有使用方。** 记录与索引各自封装，中期库只交出一个 Store，更新收敛为内容修订与元数据更新；休眠、复活与合并等确有调用方时再设计。接着让哪项加工用上这两个库尚未选定，相关草稿是[短期向中期的有序沉淀](./plans/ordered-short-to-mid-term-settlement.md)与[记忆核心：写入链路](./plans/memory-flow-write-path.md)。若组合时必须为每个使用方改写底层，就先复核封装。
+**下一项是[恢复感知系统并组装短期进展生成任务](./plans/memory-perception-recovery.md)。** 从话题时间线发现新增原文，对照短期库已写的位置，验证感知能否复用已有计算、只读取新增或需要重算的原文，按需划分并返回任务。交付到组装完成为止，任务接纳、排队、生成与写回另行设计。
+
+中期记录与索引各自封装，中期库只交出一个 Store，更新收敛为内容修订与元数据更新。休眠、复活与合并等确有调用方时再设计。[短期向中期的有序沉淀](./plans/ordered-short-to-mid-term-settlement.md)与[记忆核心：写入链路](./plans/memory-flow-write-path.md)仍是草稿。
 
 话题池和宿主接入可以等。接入时再结合 Controller 与 Plugin 的真实调用确定公开路由。引入话题池时，用[换出后写回](./ideas/topic-system.md#73-用一轮交互检验组件边界)检验归属与近期访问能否分开。
 
