@@ -19,6 +19,7 @@ related_ideas:
   - docs/ideas/short-term-memory-and-context-compaction.md
   - docs/ideas/memory-three-tier-architecture.md
   - docs/ideas/memory-read-side.md
+  - docs/ideas/memory-perception.md
   - docs/ideas/memory-write-side.md
   - docs/ideas/tool-results-in-memory-processing.md
 last_reviewed: 2026-12-27
@@ -59,7 +60,7 @@ last_reviewed: 2026-12-27
 
 ## 4. 编译与选材的分工（候选）
 
-[读取链路](./memory-read-side.md#33-广度与深度的渐进)决定当前问题还缺什么、是否继续寻找证据。[写入链路](./memory-write-side.md#33-加工范围与生成材料范围)决定这次更新哪一段、哪些历史只供参考。调用方完成授权与取材，给出用途、可用预算和必须保留的内容。编译器只在已交付的范围内组合表达，交回实际呈现的依据及未能容纳的部分。预算可以影响一次呈现多少内容，不能改变[已经确定的材料范围](../VISION.md#51-设计原则)。例如一条进展必须使用的材料放不下，写作者应报告失败，不能缩短这条进展所覆盖的历史。
+[读取链路](./memory-read-side.md#33-广度与深度的渐进)决定当前问题还缺什么、是否继续寻找证据。[感知系统](./memory-perception.md#4-从触发到任务交接)划定加工范围，[生成系统](./memory-write-side.md#2-加工范围与生成材料范围)据此选择需要查阅的历史。调用方完成授权与取材，给出用途、可用预算和必须保留的内容。编译器只在已交付的范围内组合表达，交回实际呈现的依据及未能容纳的部分。预算可以影响一次呈现多少内容，不能改变[已经确定的材料范围](../VISION.md#51-设计原则)。例如一条进展必须使用的材料放不下，写作者应报告失败，不能缩短这条进展所覆盖的历史。
 
 例如第 8 轮只用于核对接续处，不能因为读过就列入第 3 条的新增依据。向 Agent 展示第 3 条时可以[只呈现工具结果的节选](./tool-results-in-memory-processing.md#4-怎样表达一次调用候选)，同时保留省略说明和原文定位。多层都源于同一条工具输出时，展示时可以合并重复内容，不能把三次转述当成三份独立证据。这也为判断[记忆之间的互补性](./memory-read-side.md#32-记忆之间的互补性)提供了线索。
 

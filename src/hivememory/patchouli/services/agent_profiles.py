@@ -22,8 +22,14 @@ class AgentProfileFamiliar:
     图纸有效与允许执行是两个判断：停用的图纸照常保存与管理，只在解析时被拒绝。
     """
 
-    def __init__(self, store: AgentProfileStore) -> None:
-        self._store = store
+    def __init__(self, store: AgentProfileStore | None) -> None:
+        # 没有装配图纸库时为空，这时不挂载这里的任何入口。
+        self._optional_store = store
+
+    @property
+    def _store(self) -> AgentProfileStore:
+        assert self._optional_store is not None
+        return self._optional_store
 
     async def create(self, agent_id: str, fields: Mapping[str, Any]) -> StoredAgentProfile:
         """用给出的字段新建图纸，遗漏的取默认值；标识已被占用时拒绝，不覆盖。"""

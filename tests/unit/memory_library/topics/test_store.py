@@ -1,4 +1,4 @@
-"""TopicStore：建题与取题、交互归属的登记、追加顺序与重交核对、写入中断后的认定，以及 Workspace 之间的隔离。"""
+"""TopicStore：建题与取题、交互归属的登记、追加顺序与重交核对、写入中断后的认定、时间线的增长与按位置读取，以及 Workspace 之间的隔离。"""
 
 from __future__ import annotations
 
@@ -25,6 +25,8 @@ from tests.helpers.workspace import make_workspace_identity
 
 HERE = make_workspace_identity()
 ELSEWHERE = make_workspace_identity(workspace_id="other_workspace")
+# 与 HERE 同名，属于另一个用户。
+SAME_NAME = make_workspace_identity(owner_user_id="other_user")
 
 
 class _Clock:
@@ -98,6 +100,7 @@ def test_missing_topic_is_neither_continued_nor_created(store, root):
     """取题、登记与追加都报告话题不存在，不改为新开，也不留下登记。"""
     refused = [
         lambda: store.get_topic(HERE, TOPIC_B),
+        lambda: store.get_interactions(HERE, TOPIC_B, 1, 1),
         lambda: store.register_interaction(HERE, "i1", TOPIC_B),
         lambda: store.append_interaction(HERE, make_interaction("i1"), TOPIC_B),
     ]
@@ -329,6 +332,108 @@ def test_nothing_is_answered_until_recovery_succeeds(store):
     assert (found.topic_id, found.position) == (a, 1)
 
 
+# ---- 时间线的增长 ----
+
+
+def test_first_scan_lists_every_timeline_with_turns(store):
+    """空库没有可列的时间线；首次扫描列出每个有交互的话题及其末位，空话题不列出。"""
+    assert store.scan_timelines(HERE)[1] == {}
+    a = store.create_topic(HERE).topic_id
+    b = store.create_topic(HERE).topic_id
+    store.create_topic(HERE)
+    for interaction_id, topic_id in [("a1", a), ("b1", b), ("a2", a)]:
+        store.append_interaction(HERE, make_interaction(interaction_id), topic_id)
+
+    _, ends = store.scan_timelines(HERE)
+
+    assert ends == {a: 2, b: 1}
+
+
+def test_later_scans_list_only_timelines_that_grew(store):
+    """之后只列出新写成过交互的话题与新末位；建空题、登记归属与重交都不算增长。"""
+    a = store.create_topic(HERE).topic_id
+    b = store.create_topic(HERE).topic_id
+    store.append_interaction(HERE, make_interaction("a1"), a)
+    store.append_interaction(HERE, make_interaction("b1"), b)
+    cursor, _ = store.scan_timelines(HERE)
+
+    store.append_interaction(HERE, make_interaction("a2"), a)
+    store.append_interaction(HERE, make_interaction("a3"), a)
+    d, _ = store.append_interaction(HERE, make_interaction("d1"), NEW_TOPIC)
+    cursor, ends = store.scan_timelines(HERE, after=cursor)
+    assert ends == {a: 3, d.topic_id: 1}
+
+    store.create_topic(HERE)
+    store.register_interaction(HERE, "r", b)
+    store.append_interaction(HERE, make_interaction("a1"), b)
+    assert store.scan_timelines(HERE, after=cursor)[1] == {}
+
+
+def test_turn_recovered_into_the_index_counts_as_growth(store):
+    """原文写成、索引提交失败的一轮在下一次调用开头补进索引，扫描把它当作新增。"""
+    cursor, _ = store.scan_timelines(HERE)
+    a = _written_without_index(store)
+
+    assert store.scan_timelines(HERE, after=cursor)[1] == {a: 1}
+
+
+def test_scan_lists_nothing_of_a_same_named_workspace_of_another_user(store):
+    """首次与之后的扫描都只列出这一归属的话题，同名 Workspace 中的增长不交出。"""
+    mine = store.create_topic(HERE).topic_id
+    theirs = store.create_topic(SAME_NAME).topic_id
+    store.append_interaction(HERE, make_interaction("m1"), mine)
+    store.append_interaction(SAME_NAME, make_interaction("t1"), theirs)
+    cursor, ends = store.scan_timelines(HERE)
+    assert ends == {mine: 1}
+
+    store.append_interaction(SAME_NAME, make_interaction("t2"), theirs)
+
+    assert store.scan_timelines(HERE, after=cursor)[1] == {}
+    assert store.scan_timelines(SAME_NAME)[1] == {theirs: 2}
+
+
+# ---- 按位置读取 ----
+
+
+def test_range_delivers_the_turns_as_first_written(store, clock):
+    """首末都包含，从话题中间开始也按位置交出首次写成的记录。"""
+    a = store.create_topic(HERE).topic_id
+    written = []
+    for interaction_id in ("a1", "a2", "a3"):
+        clock.now += 60
+        written.append(store.append_interaction(HERE, make_interaction(interaction_id), a)[0])
+
+    assert store.get_interactions(HERE, a, 1, 3) == tuple(written)
+    assert store.get_interactions(HERE, a, 2, 3) == tuple(written[1:])
+    assert store.get_interactions(HERE, a, 2, 2) == (written[1],)
+
+
+def test_range_past_the_timeline_is_not_found(store):
+    """末位超出时间线时不交出其中已有的几轮。"""
+    a = store.create_topic(HERE).topic_id
+    store.append_interaction(HERE, make_interaction("a1"), a)
+    store.append_interaction(HERE, make_interaction("a2"), a)
+
+    with pytest.raises(ResourceNotFoundError) as caught:
+        store.get_interactions(HERE, a, 2, 3)
+
+    assert caught.value.details == {"resource": "interaction"}
+
+
+@pytest.mark.parametrize(
+    ("first", "last"), [(0, 1), (3, 2)], ids=["before-the-first-turn", "reversed"]
+)
+def test_malformed_range_is_refused_before_reading(store, first, last):
+    """不当作索引不符而停用话题；同一话题照常读取。"""
+    a = store.create_topic(HERE).topic_id
+    record, _ = store.append_interaction(HERE, make_interaction("a1"), a)
+
+    with pytest.raises(ValueError):
+        store.get_interactions(HERE, a, first, last)
+
+    assert store.get_interactions(HERE, a, 1, 1) == (record,)
+
+
 # ---- Workspace 之间 ----
 
 
@@ -344,6 +449,7 @@ def test_another_workspace_can_neither_reach_nor_reuse_a_topic_and_its_turns(sto
         lambda: store.get_topic(ELSEWHERE, a),
         lambda: store.topic_of(ELSEWHERE, "i1"),
         lambda: store.get_interaction(ELSEWHERE, "i1"),
+        lambda: store.get_interactions(ELSEWHERE, a, 1, 1),
         lambda: store.topic_of(ELSEWHERE, "r"),
         lambda: store.register_interaction(ELSEWHERE, "r", NEW_TOPIC),
         lambda: store.register_interaction(ELSEWHERE, "i2", a),

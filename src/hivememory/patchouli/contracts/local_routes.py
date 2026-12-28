@@ -19,7 +19,9 @@ if TYPE_CHECKING:
         StoredAgentProfile,
         WorkspaceIdentity,
     )
+    from hivememory.memory_library.topics.models import TopicInteraction
     from hivememory.patchouli.contracts.interaction_submission import InteractionReceipt
+    from hivememory.patchouli.contracts.progress_tasks import ProgressTask
 
 
 class PatchouliLocalRoutes:
@@ -58,6 +60,37 @@ class PatchouliLocalRoutes:
 
         已经确定过话题、尚未写成的一轮写进原来的话题，不看这次的指定。
         """
+        raise NotImplementedError  # 仅声明签名，不执行此函数。
+
+    @route("patchouli.local.topic.scan_timelines")
+    async def TOPIC_SCAN_TIMELINES(
+        *, belong_to: WorkspaceIdentity, after: int | None = None
+    ) -> tuple[int, dict[str, int | None]]:
+        """这一归属下时间线增长过的话题与末位，连同下一次扫描的游标；停用的话题末位为 ``None``。
+
+        ``after`` 为空时列出全部非空时间线；游标只对同一次开馆期间、同一归属的下一次扫描有效。
+        """
+        raise NotImplementedError  # 仅声明签名，不执行此函数。
+
+    @route("patchouli.local.topic.get_interactions")
+    async def TOPIC_GET_INTERACTIONS(
+        *, belong_to: WorkspaceIdentity, topic_id: str, first_position: int, last_position: int
+    ) -> tuple[TopicInteraction, ...]:
+        """一个话题中首末之间（都包含）的连续整轮；末位超出时间线或原文不完整时拒绝。"""
+        raise NotImplementedError  # 仅声明签名，不执行此函数。
+
+    @route("patchouli.local.short_term.last_positions")
+    async def SHORT_TERM_LAST_POSITIONS(
+        *, belong_to: WorkspaceIdentity, topic_ids: tuple[str, ...]
+    ) -> dict[str, int]:
+        """各话题的进展已经覆盖到的位置，还没有进展的话题为 0。"""
+        raise NotImplementedError  # 仅声明签名，不执行此函数。
+
+    @route("patchouli.local.perception.plan_progress_tasks")
+    async def PERCEPTION_PLAN_PROGRESS_TASKS(
+        *, belong_to: WorkspaceIdentity
+    ) -> tuple[ProgressTask, ...]:
+        """这一归属下现在可以写成进展的各段；只组装任务，不写进展，也不接纳或排队。"""
         raise NotImplementedError  # 仅声明签名，不执行此函数。
 
 

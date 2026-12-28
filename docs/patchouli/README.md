@@ -6,6 +6,7 @@ scope: memory-and-knowledge-subsystem
 code_paths:
   - src/hivememory/patchouli/
   - src/hivememory/memory_library/
+  - src/hivememory/engines/perception/
   - src/hivememory/engines/memory_compiler/
   - src/hivememory/infrastructure/inference_worker.py
   - src/hivememory/infrastructure/model_service.py
@@ -18,7 +19,7 @@ related_contracts:
   - docs/architecture/boundaries.md
 related_docs:
   - docs/workspace/README.md
-last_reviewed: 2026-12-27
+last_reviewed: 2026-12-28
 ---
 
 # Patchouli
@@ -38,11 +39,13 @@ Patchouli 在公开入口核对本次调用的 `IdentityScope`。例如，[接�
 - **Agent Profile 的管理与解析。** Agent Profile（下文称“图纸”）写明一个 Agent 的名字、人设与模型设置，管理者在 Agent 页编辑它，执行端在运行 Agent 之前按标识取得它。
 - **接收交互。** 调用方交来已经结束的一轮交互，并指明放进哪个话题或新开一个，Patchouli 把原文写进这个话题的时间线，再交回它实际所在的位置。
 
-两项业务各自独立，默认都关闭。此外书库还能按配置装配短期进展库与中期记录库，中期还可以带一个检索索引。这两个库只由书库持有并开闭，没有公开路由，进展的写作与记忆的生成、检索也还没有接到它们（[MemoryLibrary](./memory-library.md#11-短期进展库)）。什么都不选时 Patchouli 只是一个外壳：可以启动、查看健康状态、停止，书库里没有任何库。
+两项业务各自独立，默认都关闭。此外书库还能按配置装配短期进展库与中期记录库，中期还可以带一个检索索引。这两个库没有公开路由，进展的写作与记忆的生成、检索也还没有接到它们（[MemoryLibrary](./memory-library.md#11-短期进展库)）。什么都不选时 Patchouli 只是一个外壳：可以启动、查看健康状态、停止，书库里没有任何库。
+
+同时启用话题与短期进展时，还可以开启**进展规划**：感知从话题时间线找出新增的原文，对照已写的进展，交回现在可以写成一条进展的各段（[感知](./perception.md#当前实现规划进展生成任务)）。规划与它用到的时间线读取、已写位置查询只在 Patchouli 内部的局部总线上提供，不开放公开路由；交回的任务也还没有人执行。
 
 **宿主尚未将对话和外部导入接到交互接收入口。** chat 有输出且进入收尾时，进程保存会话原文和执行结局，`topic_id` 为空，随后报告交互交付失败。Import Bus 尚未提供整轮交付。单独启用话题业务不会恢复上述链路，也不会自动判断话题、检索或写入正式记忆。参见[会话与话题的分工](../architecture/decisions/0013-sessions-interactions-and-topics.md)和[外部接入](../architecture/decisions/0011-native-and-external-integration.md)。
 
-本节之后的内容，以及本目录的其他文档，描述的是拆除之前的实现。它们保留下来供重建时核对行为与取舍，其中的代码入口与配置项大多已经不存在，不能当作当前实现。例外是下面五节，它们描述当前实现：[进展怎样保存](./memory-library.md#11-短期进展库)、[正式记忆怎样保存与检索](./memory-library.md#12-中期记录系统与派生索引)、[图纸怎样保存](./memory-library.md#15-agent-profile人偶图纸)、[图纸怎样解析](./retrieval.md#24-agent-profile-解析)与[话题怎样保存](./memory-library.md#16-话题库每个话题一份完整的原文)。
+本节之后的内容，以及本目录的其他文档，描述的是拆除之前的实现。它们保留下来供重建时核对行为与取舍，其中的代码入口与配置项大多已经不存在，不能当作当前实现。例外是下面六节，它们描述当前实现：[进展怎样规划](./perception.md#当前实现规划进展生成任务)、[进展怎样保存](./memory-library.md#11-短期进展库)、[正式记忆怎样保存与检索](./memory-library.md#12-中期记录系统与派生索引)、[图纸怎样保存](./memory-library.md#15-agent-profile人偶图纸)、[图纸怎样解析](./retrieval.md#24-agent-profile-解析)与[话题怎样保存](./memory-library.md#16-话题库每个话题一份完整的原文)。
 
 ### 独立运行与接入宿主是同一个入口
 
@@ -90,20 +93,28 @@ async def try_agent_profiles(root_dir: str) -> None:
 | 短期进展库 | `patchouli.short_term.enabled` | `patchouli.memory_library.short_term.db_path` |
 | 中期记录库 | `patchouli.mid_term.enabled` | `patchouli.memory_library.mid_term.db_path` |
 | 中期检索索引 | `patchouli.mid_term.index_enabled`，只在记录库选中时生效 | Qdrant 地址在 `patchouli.storage`，嵌入配置由组合根传入 |
+| 进展规划 | `patchouli.perception.enabled`，要求同时启用话题与短期进展，缺一项时装配报错 | 没有自己的数据；停顿与积量的阈值写在同一节 |
 
 开关与位置分开，是因为关掉一项业务时，它的数据仍在原来的地方：位置照常保留，再次启用就能接着用，只填位置也不会启用业务。撤下检索索引时记录照常读写，重新启用时按全部记录盘点一次，期间写入的记忆也能搜到。两个正式库的数据库与伴随文件不能互相占用，也不能放进话题目录，这一点在加载配置时按路径检查。
 
-开关只在装配这项业务的地方判断一次。以图纸为例，启用时，内部装配向书库要来图纸库，交给负责图纸的使魔，再准备好它的公开路由。关闭时整段跳过，这些组件都不会构造，图纸目录不会被访问，已有的文件留在原处。因此使魔、书库和请求的处理路径里都没有“业务是否启用”的判断。
+开关只在内部装配中判断一次，决定交给使魔哪些依赖、选出哪些路由。图纸、话题、短期与感知的使魔总是各有一个，随这个实例跨启停复用。以图纸为例：启用时，内部装配向书库要来图纸库，交给图纸使魔，并选出它的五对局部与公开路由；关闭时不添加图纸库，使魔没有库，这些路由也不选入，图纸目录不会被访问，已有的文件留在原处。因此使魔、书库和请求的处理路径里都没有“业务是否启用”的判断。
+
+路由跟着提供这项能力的库或引擎，而不是使用它的一方：有话题库时，接收、时间线扫描与按位置读取可用；有进展库时，已写位置的批量查询可用；只有开启进展规划才有规划入口。所以只开话题与短期而不规划时，两座库照常各自读取，别的调用方回读原文也不必开启感知。
+
+选出的局部与公开路由在构造时确定，这时两条总线上都还没有这个实例的处理者；什么时候可以请求，由启停决定（见下文“启动、停止与中断”）。
 
 业务开关与单份图纸里的 `enabled` 是两回事：前者决定系统有没有图纸这项业务，后者决定这一份图纸能不能用于执行。
 
 | 部分 | 职责 |
 |:---|:---|
 | 门面 `PatchouliSystem` | 决定启停的先后，挂载与撤下公开路由，处理启动中断，报告健康状态 |
-| 内部装配 `PatchouliRuntime` | 构造并持有局部总线与书库，按配置逐项装配业务；只建立依赖，不访问磁盘，也不接触全局总线 |
+| 内部装配 `PatchouliRuntime` | 构造并持有局部总线、书库与四个使魔，按配置选用依赖并选出两级路由；只建立依赖，不访问磁盘，构造完成时两条总线上都没有它的处理者。按选出的局部路由挂载与撤下 |
+| 路由绑定 `route_bindings` | 把路由契约与提供它的使魔或公开 API 配成一对，不操作总线、不读配置，也不构造组件 |
 | 书库 `MemoryLibrary` | 按装配方的要求添加库并持有它们，统一开馆与闭馆；同一种库只能添加一次（[MemoryLibrary](./memory-library.md)） |
 | 使魔 `AgentProfileFamiliar` | 图纸业务的规则：合并修改、内置图纸、能否用于执行 |
-| 使魔 `TopicFamiliar` | 核对调用方指定的话题、取新话题的摘要，交给话题库登记或写入；一轮已有的归属由话题库判断 |
+| 使魔 `TopicFamiliar` | 核对调用方指定的话题、取新话题的摘要，交给话题库登记或写入，一轮已有的归属由话题库判断；也交付时间线的增长与按位置读取的整轮 |
+| 使魔 `ShortTermFamiliar` | 交付进展库中各话题已经写到的位置 |
+| 使魔 `PerceptionFamiliar` | 规划进展生成任务，经局部总线向另外两个使魔取材，不持有两座库（[感知](./perception.md#当前实现规划进展生成任务)） |
 | 公开 API `AgentProfilePublicApi`、`TopicPublicApi` | 接收公开路由的请求，经局部总线交给使魔；后者还核对操作身份，只把归属往下传 |
 
 ### 一次请求经过哪里
@@ -111,6 +122,7 @@ async def try_agent_profiles(root_dir: str) -> None:
 ```text
 调用方 -> 全局总线 -> AgentProfilePublicApi -> 局部总线 -> AgentProfileFamiliar -> AgentProfileStore -> 图纸文件
 调用方 -> 全局总线 -> TopicPublicApi        -> 局部总线 -> TopicFamiliar        -> TopicStore        -> 话题文件与索引
+内部调用方          -> 局部总线 -> PerceptionFamiliar -> 局部总线 -> TopicFamiliar、ShortTermFamiliar -> 话题库、进展库
 ```
 
 两项业务的分层相同。图纸的管理与解析走同一条路，读写同一份文件，所以管理者保存之后，执行端下一次取得的就是新内容。公开 API 不持有使魔，也不接触存储：以后别的业务要用图纸时，同样经局部总线请求，不需要拿到图纸库。
@@ -145,29 +157,33 @@ async def try_agent_profiles(root_dir: str) -> None:
 
 ### 启动、停止与中断
 
-启动时先开馆，再挂载公开路由；停止时先撤下路由，再闭馆。这样，能请求到的时候书库一定可用。启用话题业务时，开馆会独占话题库的目录并完成恢复，目录已被另一个实例占用时启动失败；闭馆时释放目录。选中的正式库打不开或格式认不出时启动失败，不换成空库；检索索引离线只让语义搜索报告不可用，不影响启动和其他业务。运行中重复启动没有效果，没有启动过或已经停止时再停止一次也是安全的，停止后的实例可以重新启动。
+同一实例的启停由调用方顺序执行。要中断启动，先取消启动任务并等待它退出。如果在开馆期间并发调用停止方法，原来的启动任务可能在闭馆后恢复执行，重新挂上路由。
 
-总线是借来的，同名路由再次注册会覆盖原来的处理者。所以挂载之前先核对这一批名称，有一个已被占用就启动失败，一条也不挂，原来的处理者不受影响。停止时只撤下自己挂载的路由。
+启动时先开馆，再挂载局部路由，最后挂载公开路由；停止时先撤下公开路由，再撤下局部路由、清空感知的观察，最后闭馆。这样，能请求到的时候书库一定可用；公开路由能请求时，它要用的局部路由已经挂好；停止之后，两条总线上都找不到这个实例的处理者。启用话题业务时，开馆会独占话题库的目录并完成恢复，目录已被另一个实例占用时启动失败；闭馆时释放目录。选中的正式库打不开或格式认不出时启动失败，不换成空库；检索索引离线只让语义搜索报告不可用，不影响启动和其他业务。运行中重复启动没有效果，没有启动过或已经停止时再停止一次也是安全的，停止后的实例可以重新启动。
 
-启动途中失败或被取消，门面先撤下已经挂上的路由并闭馆，再传出原来的错误或取消。收尾自己也出错时只写日志（`reason=release_failed`），不替换原来的原因。
+全局总线是借来的，同名路由再次注册会覆盖原来的处理者。所以挂载之前先核对这一批名称，有一个已被占用就启动失败，一条也不挂，原来的处理者不受影响。停止时只撤下自己挂载的路由。局部总线归这个实例独占，按选出的局部路由逐条挂上、撤下，只挂了一部分时撤下也没有副作用。
 
-停止时没有等待在途请求的步骤。图纸与话题的读写都是同步的，一次请求从进入公开路由到最后一次读写，中途不让出事件循环，撤下路由时不会有请求还在使用书库。同样的理由保证两次同时提交的图纸修改不会互相覆盖，同一轮交互并发交来两次也只写一次。以后有业务在处理途中需要等待，这个前提就不再成立，停止时要先等它们结束。
+启动途中失败或被取消，门面经同一个停止流程撤下已经挂上的两级路由并闭馆，再传出原来的错误或取消，之后同一实例可以再次启动。收尾自己也出错时只写日志（`reason=release_failed`），不替换原来的原因。
+
+停止时没有等待在途请求的步骤。图纸、话题与进展的读写以及进展规划都是同步的，一次请求从进入路由到最后一次读写，中途不让出事件循环，撤下路由时不会有请求还在使用书库。同样的理由保证两次同时提交的图纸修改不会互相覆盖，同一轮交互并发交来两次也只写一次。以后有业务在处理途中需要等待，这个前提就不再成立，停止时要先等它们结束。
 
 ### 没有装配的业务，请求会怎样
 
-只有启用的业务才挂载公开路由。启用图纸时开放五条：新建、修改、列出、删除与按别名解析；启用话题时开放一条，即接收交互（[公开路由](../contracts/routes-and-events.md#24-patchouli-tasks--profiles--topics--readiness)）。请求其余的 `patchouli.public.*` 路由，都以路由未注册失败，包括模型的预热、预取与就绪查询；关闭图纸时，连内置图纸也没有人回答。不为缺少的能力返回空列表、默认值或“已就绪”，是因为调用方分不清那是查过之后没有结果，还是根本没有人查。
+只有启用的业务才挂载公开路由。启用图纸时开放五条：新建、修改、列出、删除与按别名解析；启用话题时开放一条，即接收交互（[公开路由](../contracts/routes-and-events.md#24-patchouli-tasks--profiles--topics--readiness)）。请求其余的 `patchouli.public.*` 路由，都以路由未注册失败，包括模型的预热、预取与就绪查询；关闭图纸时，连内置图纸也没有人回答。局部路由同样只随装配了的依赖挂载，停止之后两级路由都不可寻址。不为缺少的能力返回空列表、默认值或“已就绪”，是因为调用方分不清那是查过之后没有结果，还是根本没有人查。
 
 健康状态只报告装配与运行：书库里没有任何库时为 `empty`，装了库时运行中为 `ok`、未运行为 `stopped`，只开进展库这类没有公开路由的组合也一样。它不访问图纸、话题或数据库，不反映个别话题的停用，不报告模型状态，也不承诺语义搜索可用。配置里的 `patchouli.llm` 照常校验字段，但没有读取方；`patchouli.storage` 只在选中检索索引时读取。
 
 ### 修改时要守住的规则
 
 - 业务开关只在内部装配中判断，书库、使魔与请求的处理路径不检查它。
+- 使魔总是构造。路由跟着提供能力的库或引擎，不跟着使用它的一方的开关。
+- 路由绑定只配对。构造时不注册任何路由，两级路由只在启停中挂载与撤下：先挂局部、后挂公开，撤下的顺序相反。
 - 添加库只发生在构造期间；构造途中失败时可以直接放弃这个实例，没有需要收尾的资源。
 - 没有真实的处理者就不挂载路由，不为调用方准备占位的回答。
 - 图纸的修改从读取到替换之间、接收交互从查重到写成之间，都不能加入等待点；要把文件读写移到别的线程，就要另外防止修改互相覆盖或同一轮写入两次。集成测试会同时提交几次请求来检查这一点。
 - 使魔只解释业务选择。需要在重启或重交之后仍然成立的保证放在书库里，不靠使魔按特定顺序调用来兑现。
 
-代码入口：[`system.py`](../../src/hivememory/patchouli/system.py)、[`runtime.py`](../../src/hivememory/patchouli/runtime.py)、[`application/`](../../src/hivememory/patchouli/application/)、[`services/`](../../src/hivememory/patchouli/services/)、[`local_routes.py`](../../src/hivememory/patchouli/contracts/local_routes.py)、[`library.py`](../../src/hivememory/memory_library/library.py)。测试：启停与装配见 [`test_system.py`](../../tests/unit/patchouli/test_system.py)，独立运行见 [`tests/integration/patchouli/`](../../tests/integration/patchouli/)，完整宿主中的管理与执行见 [`test_agent_profile_management.py`](../../tests/integration/system/test_agent_profile_management.py)；导入契约不加载实现由[包分层测试](../../tests/unit/architecture/test_package_layers.py)守护。
+代码入口：[`system.py`](../../src/hivememory/patchouli/system.py)、[`runtime.py`](../../src/hivememory/patchouli/runtime.py)、[`route_bindings.py`](../../src/hivememory/patchouli/route_bindings.py)、[`application/`](../../src/hivememory/patchouli/application/)、[`services/`](../../src/hivememory/patchouli/services/)、[`local_routes.py`](../../src/hivememory/patchouli/contracts/local_routes.py)、[`library.py`](../../src/hivememory/memory_library/library.py)。测试：启停、装配与两级路由见 [`test_system.py`](../../tests/unit/patchouli/test_system.py)，独立运行与进展规划见 [`tests/integration/patchouli/`](../../tests/integration/patchouli/)，完整宿主中的管理与执行见 [`test_agent_profile_management.py`](../../tests/integration/system/test_agent_profile_management.py)；导入契约不加载实现由[包分层测试](../../tests/unit/architecture/test_package_layers.py)守护。
 
 ## 1. 设计定位
 

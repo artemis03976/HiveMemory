@@ -30,6 +30,7 @@ related_docs:
   - docs/ideas/short-term-memory-and-context-compaction.md
   - docs/ideas/memory-three-tier-architecture.md
   - docs/ideas/memory-compiler-cross-layer-views.md
+  - docs/ideas/memory-perception.md
   - docs/ideas/memory-write-side.md
   - docs/ideas/memory-maintenance.md
   - docs/ideas/gateway-memory-demand-discovery.md
@@ -91,7 +92,7 @@ flowchart TD
     A --> O["观察结果与工作范围的变化"]
     O -->|"工作继续，重新判断需求"| D
     O -->|"工作完成或中止"| E["结束本次工作"]
-    O -.->|"有新决定、验证或纠错依据"| M["交给写入链路判断是否沉淀"]
+    O -.->|"有新决定、验证或纠错依据"| M["感知判断何时复核，生成判断是否写入"]
 ```
 
 第一次查阅只需一行进展，第二次可能要跨多个版本核实。两次之间可以有很长一段时间只做事、不读记忆。工作中的新观测可以直接引出下一次读取，无需先写成正式记忆。
@@ -357,7 +358,7 @@ $$
 
 第 1.3 节里，“可以把预测问法单独用于查找”是读者结合生成原则和改写方法提出的假设。若后来做了对照，能记下的是试验条件、观察到的结果及其局限。若用户据此定下了做法，还可以记下决定和生效范围。每项新认识都应指向支持它的那次工作，不能倒写成原来两份材料的共同结论。
 
-这些结果随新的交互交给[写入链路](./memory-write-side.md#61-对照已有记忆)判断是否值得沉淀。重复回查也可以提示维护者检查某条记忆是否少了适用条件、出处是否有误。一次阅读中的临时联想无需在库里永久建一条关系。
+这些结果随新交互进入时间线。[感知系统](./memory-perception.md#3-按加工目的衡量资料)判断何时值得复核，[生成系统](./memory-write-side.md#41-对照已有记忆)对照已有记忆，决定是否写入。重复回查也可以提示维护者检查某条记忆是否少了适用条件、出处是否有误。一次阅读中的临时联想无需在库里永久建一条关系。
 
 ## 7. 最值得验证的问题
 

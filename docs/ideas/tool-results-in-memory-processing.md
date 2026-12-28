@@ -16,6 +16,7 @@ related_ideas:
   - docs/ideas/topic-system.md
   - docs/ideas/long-running-agent-intra-turn-context-folding.md
   - docs/ideas/short-term-memory-and-context-compaction.md
+  - docs/ideas/memory-perception.md
   - docs/ideas/memory-write-side.md
   - docs/ideas/memory-read-side.md
   - docs/ideas/PatchouliPageFoldingRawEvidenceDesign.md
@@ -88,7 +89,7 @@ last_reviewed: 2026-12-27
 | 对工具结果采用固定权重 | 让持续产生的结果仍能推动进展 | 大量重复输出仍会累积，短而关键的验证也一起降权 |
 | 按明确的资料类型分别计量 | 同一张图片换种编码，触发时机可以更稳定 | 类型可能缺失或错误。要验证如何处理未知格式，以及图片本身就是工作成果的情况 |
 
-计量给空间触发提供依据。降低某份结果的贡献，不减少保留的原文，也不限制以后引用它。已冻结的[加工范围](./memory-write-side.md#33-加工范围与生成材料范围)不随写作时的材料呈现而伸缩。
+计量给[感知的空间触发](./memory-perception.md#32-停顿与积量)提供依据。降低某份结果的贡献，不减少保留的原文，也不限制以后引用它。已冻结的[加工范围](./memory-write-side.md#2-加工范围与生成材料范围)不随写作时的材料呈现而伸缩。
 
 ## 4. 怎样表达一次调用（候选）
 

@@ -6,22 +6,33 @@ from hivememory.components.bus.async_bus import AsyncSystemBus
 from hivememory.components.bus.binding import RouteBinding
 from hivememory.config.patchouli import PatchouliConfig
 from hivememory.config.shared import EmbeddingConfig
+from hivememory.engines.perception import MemoryPerceptionEngine
 from hivememory.memory_library.library import MemoryLibrary
 from hivememory.patchouli.application.agent_profiles import AgentProfilePublicApi
 from hivememory.patchouli.application.topics import TopicPublicApi
-from hivememory.patchouli.contracts.local_routes import PatchouliLocalRoutes
-from hivememory.patchouli.contracts.public_routes import PatchouliRoutes
+from hivememory.patchouli.route_bindings import (
+    perception_local_bindings,
+    profile_local_bindings,
+    profile_public_bindings,
+    short_term_local_bindings,
+    topic_local_bindings,
+    topic_public_bindings,
+)
 from hivememory.patchouli.services.agent_profiles import AgentProfileFamiliar
+from hivememory.patchouli.services.perception import PerceptionFamiliar
+from hivememory.patchouli.services.short_term import ShortTermFamiliar
 from hivememory.patchouli.services.topics import TopicFamiliar
 
 
 class PatchouliRuntime:
-    """构造并持有局部总线与书库，按配置逐项装配启用的业务。
+    """构造并持有局部总线、书库与各业务的使魔，按配置选用依赖并选出两级路由的绑定。
 
-    只建立依赖，不访问磁盘，也不接触全局总线，构造失败时可以直接放弃。启停的先后由
-    PatchouliSystem 决定。
+    只建立依赖，不访问磁盘，构造完成时两条总线上都还没有这个实例的处理者，构造失败时可以直接放弃。
+    何时挂载由 PatchouliSystem 的启停决定。
 
-    ``public_routes`` 是启用的业务要开放的公开路由，由门面挂载；没有启用业务时为空。
+    图纸、话题、短期与感知的使魔总是各有一个，随这个实例跨启停复用；配置只决定交给它们哪些库或
+    引擎。``local_routes`` 与 ``public_routes`` 只含装配了依赖的能力，缺少依赖的能力不挂路由；
+    两份绑定在构造时确定，同一实例重新启动时照原样挂载。
     """
 
     def __init__(
@@ -29,46 +40,56 @@ class PatchouliRuntime:
     ) -> None:
         self.local_bus = AsyncSystemBus()
         self.memory_library = MemoryLibrary(config.memory_library)
-        self.public_routes: tuple[RouteBinding, ...] = ()
+        bus, library = self.local_bus, self.memory_library
 
-        if config.agent_profiles.enabled:
-            self.public_routes += self._assemble_agent_profiles()
-        if config.topics.enabled:
-            self.public_routes += self._assemble_topics()
-        # 进展库与记录库只由书库持有并开闭，不挂载路由。
-        if config.short_term.enabled:
-            self.memory_library.add_short_term()
+        profiles = library.add_agent_profiles() if config.agent_profiles.enabled else None
+        topics = library.add_topics() if config.topics.enabled else None
+        progress = library.add_short_term() if config.short_term.enabled else None
+        # 记录库只由书库持有并开闭，没有使魔，也不挂载路由。
         if config.mid_term.enabled:
             if config.mid_term.index_enabled:
-                self.memory_library.add_mid_term(qdrant=config.storage, embedding=embedding)
+                library.add_mid_term(qdrant=config.storage, embedding=embedding)
             else:
-                self.memory_library.add_mid_term()
+                library.add_mid_term()
 
-    def _assemble_agent_profiles(self) -> tuple[RouteBinding, ...]:
-        """装配图纸库、使魔与公开 API，返回要开放的公开路由。"""
-        familiar = AgentProfileFamiliar(self.memory_library.add_agent_profiles())
-        self.local_bus.register(PatchouliLocalRoutes.AGENT_PROFILE_CREATE, familiar.create)
-        self.local_bus.register(PatchouliLocalRoutes.AGENT_PROFILE_UPDATE, familiar.update)
-        self.local_bus.register(PatchouliLocalRoutes.AGENT_PROFILE_LIST, familiar.list)
-        self.local_bus.register(PatchouliLocalRoutes.AGENT_PROFILE_DELETE, familiar.delete)
-        self.local_bus.register(PatchouliLocalRoutes.AGENT_PROFILE_RESOLVE, familiar.resolve)
+        engine: MemoryPerceptionEngine | None = None
+        if config.perception.enabled:
+            # 不替调用方启用缺少的业务：规划只读它们，开关仍由各自的配置决定。
+            if topics is None or progress is None:
+                raise ValueError("感知需要同时启用话题与短期进展")
+            engine = MemoryPerceptionEngine(
+                after_seconds=config.perception.progress_record_after_seconds,
+                after_tokens=config.perception.progress_record_after_tokens,
+            )
 
-        api = AgentProfilePublicApi(self.local_bus)
-        return (
-            RouteBinding.of(PatchouliRoutes.AGENT_PROFILE_CREATE, api.create_agent_profile),
-            RouteBinding.of(PatchouliRoutes.AGENT_PROFILE_UPDATE, api.update_agent_profile),
-            RouteBinding.of(PatchouliRoutes.AGENT_PROFILE_LIST, api.list_agent_profiles),
-            RouteBinding.of(PatchouliRoutes.AGENT_PROFILE_DELETE, api.delete_agent_profile),
-            RouteBinding.of(PatchouliRoutes.GET_AGENT_PROFILE, api.get_agent_profile),
-        )
+        self.agent_profiles = AgentProfileFamiliar(profiles)
+        self.topics = TopicFamiliar(topics)
+        self.short_term = ShortTermFamiliar(progress)
+        self.perception = PerceptionFamiliar(bus=bus, engine=engine)
 
-    def _assemble_topics(self) -> tuple[RouteBinding, ...]:
-        """装配话题库、使魔与公开 API，返回要开放的公开路由。"""
-        familiar = TopicFamiliar(self.memory_library.add_topics())
-        self.local_bus.register(PatchouliLocalRoutes.TOPIC_RECEIVE, familiar.receive)
+        # 使魔总是存在，是否选入由依赖是否装配决定。公开 API 只持有本实例的局部总线。
+        self.local_routes: tuple[RouteBinding, ...] = ()
+        self.public_routes: tuple[RouteBinding, ...] = ()
+        if profiles is not None:
+            self.local_routes += profile_local_bindings(self.agent_profiles)
+            self.public_routes += profile_public_bindings(AgentProfilePublicApi(bus))
+        if topics is not None:
+            self.local_routes += topic_local_bindings(self.topics)
+            self.public_routes += topic_public_bindings(TopicPublicApi(bus))
+        if progress is not None:
+            self.local_routes += short_term_local_bindings(self.short_term)
+        if engine is not None:
+            self.local_routes += perception_local_bindings(self.perception)
 
-        api = TopicPublicApi(self.local_bus)
-        return (RouteBinding.of(PatchouliRoutes.TOPIC_RECEIVE, api.receive_interaction),)
+    def mount_local_routes(self) -> None:
+        """把选中的局部绑定挂上局部总线。"""
+        for route, handler in self.local_routes:
+            self.local_bus.register(route, handler)
+
+    def unmount_local_routes(self) -> None:
+        """撤下选中的局部绑定；局部总线归这个实例独占，没有挂上或只挂了一部分时也可以调用。"""
+        for route, _ in self.local_routes:
+            self.local_bus.unregister(route)
 
 
 __all__ = ["PatchouliRuntime"]

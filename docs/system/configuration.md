@@ -22,7 +22,7 @@ related_contracts:
 related_docs:
   - docs/workspace/README.md
   - docs/system/import-bus.md
-last_reviewed: 2026-12-27
+last_reviewed: 2026-12-28
 ---
 
 # System 配置与注册表
@@ -49,9 +49,9 @@ last_reviewed: 2026-12-27
 | `memory_compiler` | `config.memory_compiler` | 编译策略 | MemoryCompiler 所有者；由组合根注入 workspace 任务进程（检索结果编译）与 Alice（MTP 输出编译） |
 | `attachment_parser` / `attachment_compiler` | `config.attachments` | 附件解析资源限制；附件编译预算 | 附件解析器 / AttachmentCompiler；`attachment_compiler` 由组合根注入 workspace 任务进程 |
 | `workspace` | `config.workspace` | 读取视图的原子缓存容量、会话容量、任务进程关闭等待与写入句柄登记 | workspace |
-| `patchouli` / `alice` | `config.patchouli` / `config.alice` | 各自的运行时配置；Patchouli 目前有两项业务的开关（`agent_profiles`、`topics`）与两个库的开关（`short_term`、`mid_term`，后者另有检索索引的 `index_enabled`），各自的存储位置在 `memory_library` 下的同名小节；Qdrant 连接（`storage`）只在选中中期检索索引时读取，模型选择（`llm`）没有读取方（第 3 节） | 对应子系统 |
+| `patchouli` / `alice` | `config.patchouli` / `config.alice` | 各自的运行时配置；Patchouli 目前有两项业务的开关（`agent_profiles`、`topics`）、两个库的开关（`short_term`、`mid_term`，后者另有检索索引的 `index_enabled`）与进展规划的开关（`perception`），各自的存储位置在 `memory_library` 下的同名小节；Qdrant 连接（`storage`）只在选中中期检索索引时读取，模型选择（`llm`）没有读取方（第 3 节） | 对应子系统 |
 
-Patchouli 的记忆能力正在重建，`patchouli` 段的其余配置已随旧实现删除。本文对 `patchouli.perception`、`patchouli.generation`、`patchouli.retrieval` 与 `patchouli.lifecycle` 的说明属于拆除之前的实现，现在写进配置会被当作未知键拒绝，启动失败。
+Patchouli 的记忆能力正在重建，`patchouli` 段的其余配置已随旧实现删除。`patchouli.perception` 现在只有 `enabled`、`progress_record_after_seconds` 与 `progress_record_after_tokens` 三项，见下文“进展规划”一段。本文对 `patchouli.perception` 其他键、`patchouli.generation`、`patchouli.retrieval` 与 `patchouli.lifecycle` 的说明属于拆除之前的实现，现在写进配置会被当作未知键拒绝，启动失败；其中提到的两个同名阈值也按旧实现描述，代码缺省与用法以下文为准。
 
 访问登记不在 `HiveMemoryConfig` 中，见下文“访问登记文件”。System 只直接拥有顶层设施、接入登记和 Import Bus 配置；Gateway 的 workflow timeout、Patchouli 的 retrieval 和 Alice 的 MTP 权限仍由各自所有者解释。当前没有用于创建、切换或复制 Workspace 的配置项；默认 `main_workspace` 由入口按用户身份解析，Workspace 资源边界和 AssetStore 生命周期见 [Workspace](../workspace/README.md)。
 
@@ -74,6 +74,8 @@ Patchouli 的记忆能力正在重建，`patchouli` 段的其余配置已随旧�
 Agent Profile 的管理与解析由 `patchouli.agent_profiles.enabled` 启用（代码缺省与随附配置都是 `false`），重启后生效。文件的根目录是 `patchouli.memory_library.agent_profiles.root_dir`（默认 `.hivememory/agent_profiles`，相对工作目录即数据根），一个 Profile 一个文件，不按 Workspace 分目录（[MemoryLibrary](../patchouli/memory-library.md#15-agent-profile人偶图纸)第 1.5 节）。只填位置不会启用业务，关闭业务也不改动已有的文件（[Patchouli](../patchouli/README.md#配置决定装配哪些业务)）。
 
 接收交互由 `patchouli.topics.enabled` 启用（代码缺省与随附配置都是 `false`），重启后生效。话题库的目录是 `patchouli.memory_library.topics.root_dir`（默认 `.hivememory/memory_library/topics`，相对工作目录即数据根），每个话题一个文件，全部 Workspace 共用（[MemoryLibrary](../patchouli/memory-library.md#16-话题库每个话题一份完整的原文)第 1.6 节）。它与旧话题日志的目录 `.hivememory/topics` 不同，不读取也不改动旧日志。启用后，启动时会独占这个目录，两个进程不能指向同一处。对话与外部导入目前还不使用这项业务，启用它不改变对话的结果（[Patchouli](../patchouli/README.md#当前实现)）。
+
+进展规划由 `patchouli.perception.enabled` 开启（代码缺省与随附配置都是 `false`），重启后生效。它要求同时启用 `patchouli.topics` 与 `patchouli.short_term`，缺一项时装配报 `ValueError`、启动失败，不会顺带启用它们；关闭时两座库照常各自读取，只是没有规划入口（[Patchouli](../patchouli/README.md#配置决定装配哪些业务)）。`progress_record_after_seconds`（默认 1800）是一段原文的末轮之后停顿多少秒可以写成一条进展，`progress_record_after_tokens`（默认 32768）是一段原文的估算量超过多少时止于越过的这一轮，两者都要求是正整数，都只在开启规划时使用，随附配置写的是同样的值。两个阈值不在立即生效的字段中，保存后重启生效。规划只交回任务，不写进展（[感知](../patchouli/perception.md#当前实现规划进展生成任务)）。
 
 升级注意（Agent Profile 的开关与位置）：根目录原来的键 `patchouli.agent_profiles.root_dir` 改为 `patchouli.memory_library.agent_profiles.root_dir`，个人覆盖或环境变量中仍写着旧键时启动失败，按新键改写。业务默认关闭，要使用已有的 Profile 文件需要把 `patchouli.agent_profiles.enabled` 设为 `true`。
 
@@ -222,7 +224,7 @@ HIVEMEMORY__PROVIDERS__DEEPSEEK__API_KEY=...
 | 区域 | 字段 |
 |:---|:---|
 | 检索 | `patchouli.retrieval.retriever.top_k`；混合检索的 `retriever.dense.score_threshold`、`enable_time_decay`、`time_decay_days` |
-| 话题与生成 | `patchouli.perception.settle_after_seconds`、`progress_record_after_tokens`、`settle_after_tokens`；`patchouli.generation.deduplicator.high_similarity_threshold`、`low_similarity_threshold` |
+| 生成 | `patchouli.generation.deduplicator.high_similarity_threshold`、`low_similarity_threshold` |
 | 生命周期 | `patchouli.lifecycle.garbage_collector.low_watermark` |
 | 编译 | `memory_compiler.retrieval_context.strategy.max_memory_tokens`；`attachment_compiler.max_total_context_chars` |
 | Alice | `alice.compaction.enabled`、`trigger_ratio`；`alice.runtime.max_loop_iterations`、`default_context_window` |

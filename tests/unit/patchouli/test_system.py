@@ -1,8 +1,9 @@
-"""PatchouliSystem 作为独立入口：空实例与装配了各个库的实例怎样启停、报告健康状态，以及启动中断后的收尾。"""
+"""PatchouliSystem 作为独立入口：空实例与装配了各个库的实例怎样启停、报告健康状态，两级路由只在运行期间可用，启动中断后的收尾，以及感知的装配与重新开馆。"""
 
 from __future__ import annotations
 
 import asyncio
+from itertools import product
 from pathlib import Path
 
 import pytest
@@ -11,14 +12,17 @@ import pytest_asyncio
 from hivememory.components.bus.global_bus import GlobalSystemBus
 from hivememory.config.patchouli import PatchouliConfig
 from hivememory.config.shared import EmbeddingConfig
+from hivememory.core.constants import NEW_TOPIC, SYSTEM_AGENT_ID
 from hivememory.core.contracts.route import Route
 from hivememory.core.errors import StorageOfflineError, StorageReadError
 from hivememory.core.models import OMNI_DOLL_PROFILE, AgentProfile
 from hivememory.memory_library.library import MemoryLibrary
 from hivememory.patchouli.contracts import PatchouliRoutes
-from hivememory.patchouli.runtime import PatchouliRuntime
+from hivememory.patchouli.contracts.local_routes import PatchouliLocalRoutes
 from hivememory.patchouli.system import PatchouliSystem
 from tests.helpers.mid_term_index import install_index_fakes
+from tests.helpers.topics import make_interaction
+from tests.helpers.workspace import make_identity_scope
 
 # 同一总线上其他使用方的路由。
 NEIGHBOUR_PING: Route[[], str] = Route("test.neighbour.ping")
@@ -32,6 +36,47 @@ PROFILE_ROUTES = [
     PatchouliRoutes.AGENT_PROFILE_DELETE,
     PatchouliRoutes.GET_AGENT_PROFILE,
 ]
+
+# 每项业务装配之后在运行期间开放的两级路由；中期没有路由，感知不开放公开路由。
+LOCAL_ROUTES = {
+    "agent_profiles": [
+        PatchouliLocalRoutes.AGENT_PROFILE_CREATE,
+        PatchouliLocalRoutes.AGENT_PROFILE_UPDATE,
+        PatchouliLocalRoutes.AGENT_PROFILE_LIST,
+        PatchouliLocalRoutes.AGENT_PROFILE_DELETE,
+        PatchouliLocalRoutes.AGENT_PROFILE_RESOLVE,
+    ],
+    "topics": [
+        PatchouliLocalRoutes.TOPIC_RECEIVE,
+        PatchouliLocalRoutes.TOPIC_SCAN_TIMELINES,
+        PatchouliLocalRoutes.TOPIC_GET_INTERACTIONS,
+    ],
+    "short_term": [PatchouliLocalRoutes.SHORT_TERM_LAST_POSITIONS],
+    "mid_term": [],
+    "perception": [PatchouliLocalRoutes.PERCEPTION_PLAN_PROGRESS_TASKS],
+}
+PUBLIC_ROUTES = {
+    "agent_profiles": PROFILE_ROUTES,
+    "topics": [PatchouliRoutes.TOPIC_RECEIVE],
+    "short_term": [],
+    "mid_term": [],
+    "perception": [],
+}
+# 五个开关的全部组合；感知缺话题或短期时不能装配。
+COMBINATIONS = [
+    tuple(name for name, on in zip(LOCAL_ROUTES, flags, strict=True) if on)
+    for flags in product((False, True), repeat=len(LOCAL_ROUTES))
+]
+ASSEMBLED = [
+    enabled
+    for enabled in COMBINATIONS
+    if "perception" not in enabled or {"topics", "short_term"} <= set(enabled)
+]
+MISSING_LIBRARY = [enabled for enabled in COMBINATIONS if enabled not in ASSEMBLED]
+
+
+def _combination_id(enabled: tuple[str, ...]) -> str:
+    return "+".join(enabled) or "none"
 
 
 async def _pong() -> str:
@@ -107,24 +152,26 @@ async def test_empty_instance_opens_and_closes_the_library(shared_bus, library_s
 
 
 @pytest.mark.asyncio
-async def test_public_routes_are_served_only_while_the_library_is_open(
+async def test_routes_are_served_only_while_the_library_is_open(
     monkeypatch, shared_bus, profile_config
 ):
-    """开馆之后才挂载，闭馆之前先撤下；同一实例可以重新启动，健康状态随之变化。"""
-    routes_at: list[tuple[str, list[str]]] = []
+    """开馆之后才挂载两级路由，闭馆之前先撤下；同一实例可以重新启动，健康状态随之变化。"""
+    patchouli = PatchouliSystem(config=profile_config, global_bus=shared_bus)
+    # 局部总线只在 Patchouli 内部，从运行时取得。
+    local_bus = patchouli._runtime.local_bus
+    routes_at: list[tuple[str, list[str], list[str]]] = []
 
     def record(name: str) -> None:
         original = getattr(MemoryLibrary, name)
 
         async def step(self):
-            routes_at.append((name, shared_bus.list_routes()))
+            routes_at.append((name, shared_bus.list_routes(), local_bus.list_routes()))
             await original(self)
 
         monkeypatch.setattr(MemoryLibrary, name, step)
 
     record("open")
     record("close")
-    patchouli = PatchouliSystem(config=profile_config, global_bus=shared_bus)
     assert await patchouli.health() == {"status": "stopped"}
 
     for _ in range(2):
@@ -137,9 +184,11 @@ async def test_public_routes_are_served_only_while_the_library_is_open(
         await patchouli.stop()
         assert await patchouli.health() == {"status": "stopped"}
 
-    assert routes_at == [("open", [NEIGHBOUR_PING]), ("close", [NEIGHBOUR_PING])] * 2
+    assert routes_at == [("open", [NEIGHBOUR_PING], []), ("close", [NEIGHBOUR_PING], [])] * 2
     with pytest.raises(KeyError, match="not registered"):
         await shared_bus.request(PatchouliRoutes.GET_AGENT_PROFILE, None)
+    with pytest.raises(KeyError, match="not registered"):
+        await local_bus.request(PatchouliLocalRoutes.AGENT_PROFILE_RESOLVE, None)
 
 
 @pytest.mark.asyncio
@@ -159,36 +208,6 @@ async def test_profile_directory_is_touched_only_by_requests(
     await patchouli.start()
     await patchouli.stop()
     assert not profile_root.exists()
-
-
-@pytest.mark.parametrize(
-    ("enabled", "routes"),
-    [
-        ((), []),
-        (("agent_profiles",), PROFILE_ROUTES),
-        (("topics",), [PatchouliRoutes.TOPIC_RECEIVE]),
-        (("agent_profiles", "topics"), [*PROFILE_ROUTES, PatchouliRoutes.TOPIC_RECEIVE]),
-        (("short_term",), []),
-        (("mid_term",), []),
-        (
-            ("agent_profiles", "topics", "short_term", "mid_term"),
-            [*PROFILE_ROUTES, PatchouliRoutes.TOPIC_RECEIVE],
-        ),
-    ],
-    ids=["none", "profiles", "topics", "both", "short-term", "mid-term", "all"],
-)
-def test_each_business_opens_only_its_own_routes(enabled, routes):
-    """业务各自启用，互不带动；两级处理者的参数标注都能解析，类型不符的请求在总线上就被拒绝。"""
-    runtime = PatchouliRuntime(
-        PatchouliConfig.model_validate({name: {"enabled": True} for name in enabled})
-    )
-    public_bus = GlobalSystemBus()
-    for route, handler in runtime.public_routes:
-        public_bus.register(route, handler)
-
-    assert public_bus.list_routes() == sorted(routes)
-    assert public_bus.list_unresolved_routes() == []
-    assert runtime.local_bus.list_unresolved_routes() == []
 
 
 def _locations(tmp_path: Path) -> dict:
@@ -232,6 +251,169 @@ async def test_only_the_selected_stores_are_opened(shared_bus, tmp_path, enabled
     assert await patchouli.health() == stopped
     assert sorted(path.name for path in tmp_path.iterdir()) == created
     assert shared_bus.list_routes() == [NEIGHBOUR_PING]
+
+
+@pytest.mark.parametrize("enabled", ASSEMBLED, ids=_combination_id)
+@pytest.mark.asyncio
+async def test_each_business_serves_its_routes_only_while_running(shared_bus, tmp_path, enabled):
+    """构造完成与停止之后两条总线上都没有这个实例的处理者；运行期间每项业务只开放自己的两级路由。
+    处理者的参数标注都能解析，类型不符的请求在总线上就被拒绝。"""
+    config = PatchouliConfig.model_validate(
+        {"memory_library": _locations(tmp_path), **{name: {"enabled": True} for name in enabled}}
+    )
+    patchouli = PatchouliSystem(config=config, global_bus=shared_bus)
+    local_bus = patchouli._runtime.local_bus
+    outside = ([], [NEIGHBOUR_PING])
+    assert (local_bus.list_routes(), shared_bus.list_routes()) == outside
+
+    await patchouli.start()
+    assert local_bus.list_routes() == sorted(
+        route for name in enabled for route in LOCAL_ROUTES[name]
+    )
+    assert shared_bus.list_routes() == sorted(
+        [NEIGHBOUR_PING, *(route for name in enabled for route in PUBLIC_ROUTES[name])]
+    )
+    assert local_bus.list_unresolved_routes() == []
+    assert shared_bus.list_unresolved_routes() == []
+    await patchouli.stop()
+
+    assert (local_bus.list_routes(), shared_bus.list_routes()) == outside
+
+
+@pytest.mark.parametrize("enabled", MISSING_LIBRARY, ids=_combination_id)
+def test_perception_without_both_of_its_libraries_fails_the_assembly(shared_bus, enabled):
+    """不替调用方启用缺少的话题或短期进展；构造失败时借用的总线没有变化。"""
+    config = PatchouliConfig.model_validate({name: {"enabled": True} for name in enabled})
+
+    with pytest.raises(ValueError, match="感知需要同时启用话题与短期进展"):
+        PatchouliSystem(config=config, global_bus=shared_bus)
+    assert shared_bus.list_routes() == [NEIGHBOUR_PING]
+
+
+@pytest.mark.asyncio
+async def test_every_route_reaches_its_handler_through_both_buses(shared_bus, tmp_path):
+    """全开时：公开图纸路由经局部路由读写同一份图纸，公开接收交给话题使魔，规划组合其余三条读取；
+    停止后两级都不可寻址，重新启动读回同一批任务。"""
+    config = PatchouliConfig.model_validate(
+        {
+            "memory_library": _locations(tmp_path),
+            "agent_profiles": {"enabled": True},
+            "topics": {"enabled": True},
+            "short_term": {"enabled": True},
+            # 每一轮都越过积量阈值，各成一段。
+            "perception": {"enabled": True, "progress_record_after_tokens": 1},
+        }
+    )
+    before = shared_bus.list_routes()
+    patchouli = PatchouliSystem(config=config, global_bus=shared_bus)
+    local_bus = patchouli._runtime.local_bus
+    scope = make_identity_scope(agent_id=SYSTEM_AGENT_ID)
+    workspace = scope.workspace_identity
+
+    await patchouli.start()
+    try:
+        await patchouli.start()
+        assert len(local_bus.list_routes()) == 10
+        assert len(shared_bus.list_routes()) == len(before) + 6
+
+        await shared_bus.request(PatchouliRoutes.AGENT_PROFILE_CREATE, "reviewer", {})
+        await shared_bus.request(
+            PatchouliRoutes.AGENT_PROFILE_UPDATE, "reviewer", {"title": "审查员"}
+        )
+        listed = await shared_bus.request(PatchouliRoutes.AGENT_PROFILE_LIST)
+        resolved = await shared_bus.request(PatchouliRoutes.GET_AGENT_PROFILE, "reviewer")
+        assert listed[0].profile == resolved and resolved.title == "审查员"
+        assert await shared_bus.request(PatchouliRoutes.AGENT_PROFILE_DELETE, "reviewer")
+
+        receipt = await shared_bus.request(
+            PatchouliRoutes.TOPIC_RECEIVE,
+            identity_scope=scope,
+            requested_topic_id=NEW_TOPIC,
+            interaction=make_interaction("a1"),
+        )
+        tasks = await local_bus.request(
+            PatchouliLocalRoutes.PERCEPTION_PLAN_PROGRESS_TASKS, belong_to=workspace
+        )
+        assert [(t.topic_id, t.first_position, t.last_position) for t in tasks] == [
+            (receipt.topic_id, 1, 1)
+        ]
+    finally:
+        await patchouli.stop()
+
+    await patchouli.stop()
+    assert (local_bus.list_routes(), shared_bus.list_routes()) == ([], before)
+    with pytest.raises(KeyError, match="not registered"):
+        await local_bus.request(PatchouliLocalRoutes.AGENT_PROFILE_RESOLVE, agent_alias=None)
+    with pytest.raises(KeyError, match="not registered"):
+        await shared_bus.request(PatchouliRoutes.GET_AGENT_PROFILE, None)
+
+    await patchouli.start()
+    try:
+        assert await shared_bus.request(PatchouliRoutes.AGENT_PROFILE_LIST) == []
+        assert (
+            await local_bus.request(
+                PatchouliLocalRoutes.PERCEPTION_PLAN_PROGRESS_TASKS, belong_to=workspace
+            )
+            == tasks
+        )
+    finally:
+        await patchouli.stop()
+
+
+@pytest.mark.parametrize("mid_term", [False, True], ids=["without-mid-term", "with-mid-term"])
+@pytest.mark.asyncio
+async def test_restarting_the_same_instance_starts_perception_over(shared_bus, tmp_path, mid_term):
+    """闭馆时清空感知的观察：一次开馆时缺了原文的话题，恢复文件后同一实例重新启动就重新发现它。
+    接收交互不会顺带写进展或开放别的公开路由。"""
+    locations = _locations(tmp_path)
+    config = PatchouliConfig.model_validate(
+        {
+            "memory_library": locations,
+            "topics": {"enabled": True},
+            "short_term": {"enabled": True},
+            "mid_term": {"enabled": mid_term},
+            # 每一轮都越过积量阈值，各成一段。
+            "perception": {"enabled": True, "progress_record_after_tokens": 1},
+        }
+    )
+    patchouli = PatchouliSystem(config=config, global_bus=shared_bus)
+    # 感知还没有公开路由，从内部的局部总线进入。
+    local_bus = patchouli._runtime.local_bus
+    scope = make_identity_scope(agent_id=SYSTEM_AGENT_ID)
+
+    async def planned() -> set[tuple[str, int, int]]:
+        tasks = await local_bus.request(
+            PatchouliLocalRoutes.PERCEPTION_PLAN_PROGRESS_TASKS,
+            belong_to=scope.workspace_identity,
+        )
+        return {(task.topic_id, task.first_position, task.last_position) for task in tasks}
+
+    await patchouli.start()
+    a, b = [
+        (
+            await shared_bus.request(
+                PatchouliRoutes.TOPIC_RECEIVE,
+                identity_scope=scope,
+                requested_topic_id=NEW_TOPIC,
+                interaction=make_interaction(key),
+            )
+        ).topic_id
+        for key in ("a1", "b1")
+    ]
+    assert await planned() == {(a, 1, 1), (b, 1, 1)}
+    assert shared_bus.list_routes() == sorted([NEIGHBOUR_PING, PatchouliRoutes.TOPIC_RECEIVE])
+    await patchouli.stop()
+
+    path = Path(locations["topics"]["root_dir"]) / f"{a}.jsonl"
+    moved = path.rename(path.with_name("moved-aside"))
+    await patchouli.start()
+    assert await planned() == {(b, 1, 1)}
+    await patchouli.stop()
+
+    moved.rename(path)
+    await patchouli.start()
+    assert await planned() == {(a, 1, 1), (b, 1, 1)}
+    await patchouli.stop()
 
 
 @pytest.mark.parametrize("broken", ["short_term", "mid_term"], ids=["short-term", "mid-term"])
@@ -278,6 +460,7 @@ async def test_occupied_route_fails_the_start_and_keeps_its_handler(
     with pytest.raises(RuntimeError, match=PatchouliRoutes.GET_AGENT_PROFILE):
         await patchouli.start()
     assert library_steps == ["open", "close"]
+    assert patchouli._runtime.local_bus.list_routes() == []
 
     await patchouli.stop()
     assert shared_bus.list_routes() == routes_before
@@ -289,23 +472,57 @@ async def test_occupied_route_fails_the_start_and_keeps_its_handler(
 async def test_interrupted_mounting_withdraws_every_route_of_this_start(
     monkeypatch, shared_bus, library_steps, profile_config
 ):
-    """挂载到最后一条时出错，这条路由已经写入总线：前后几条一起撤下，再闭馆。"""
+    """公开路由挂载到最后一条时出错，这条已经写入总线：前后几条一起撤下，再撤下局部路由并闭馆。
+    每一条公开路由写入时，局部路由都已经挂好。"""
+    patchouli = PatchouliSystem(config=profile_config, global_bus=shared_bus)
+    local_bus = patchouli._runtime.local_bus
     register = shared_bus.register
+    local_at_public: list[list[str]] = []
 
     def fail_on_the_last(route, handler):
+        local_at_public.append(local_bus.list_routes())
         register(route, handler)
         if len(shared_bus.list_routes()) == len(PROFILE_ROUTES) + 1:
             raise RuntimeError("mount failed")
 
     monkeypatch.setattr(shared_bus, "register", fail_on_the_last)
-    patchouli = PatchouliSystem(config=profile_config, global_bus=shared_bus)
 
     with pytest.raises(RuntimeError, match="mount failed"):
         await patchouli.start()
 
+    assert local_at_public == [sorted(LOCAL_ROUTES["agent_profiles"])] * len(PROFILE_ROUTES)
     assert library_steps == ["open", "close"]
     assert shared_bus.list_routes() == [NEIGHBOUR_PING]
+    assert patchouli._runtime.local_bus.list_routes() == []
     assert await shared_bus.request(NEIGHBOUR_PING) == "pong"
+
+
+@pytest.mark.asyncio
+async def test_interrupted_local_mounting_withdraws_it_and_the_instance_starts_again(
+    monkeypatch, shared_bus, library_steps, profile_config
+):
+    """局部注册到第三条时出错，这一条已经写入：按局部绑定整批撤下，公开总线没有变动，再闭馆；
+    故障解除之后同一实例照常启动。"""
+    patchouli = PatchouliSystem(config=profile_config, global_bus=shared_bus)
+    local_bus = patchouli._runtime.local_bus
+    register = local_bus.register
+
+    def fail_on_the_third(route, handler):
+        register(route, handler)
+        if len(local_bus.list_routes()) == 3:
+            raise RuntimeError("local mount failed")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(local_bus, "register", fail_on_the_third)
+        with pytest.raises(RuntimeError, match="local mount failed"):
+            await patchouli.start()
+
+    assert library_steps == ["open", "close"]
+    assert (local_bus.list_routes(), shared_bus.list_routes()) == ([], [NEIGHBOUR_PING])
+
+    await patchouli.start()
+    assert await shared_bus.request(PatchouliRoutes.GET_AGENT_PROFILE, None) == OMNI_DOLL_PROFILE
+    await patchouli.stop()
 
 
 @pytest.mark.parametrize("fault", ["failed", "cancelled"])
@@ -333,6 +550,7 @@ async def test_interrupted_opening_still_closes_the_library(
         await starting
 
     assert library_steps == ["close"]
+    assert patchouli._runtime.local_bus.list_routes() == []
     assert await shared_bus.request(NEIGHBOUR_PING) == "pong"
 
     # 宿主收尾时还会再停止一次。
