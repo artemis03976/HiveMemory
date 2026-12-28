@@ -165,6 +165,22 @@ class TopicStore:
         topic, _ = self._read_entry(index, workspace, topic_id)
         return topic
 
+    def scan_timelines(
+        self, workspace: WorkspaceIdentity, *, after: int | None = None
+    ) -> tuple[int, dict[str, int | None]]:
+        """这一归属下时间线增长过的话题及其末位，连同下一次扫描的游标。
+
+        ``after`` 为空时列出全部非空时间线；否则只列出上一次扫描之后有交互写成或补进索引的话题。
+        停用的话题在本次开馆期间每次都列出，末位为 ``None``。游标只对同一次开馆期间、同一归属的
+        下一次扫描有效；其他归属的增长也会让它前进。只读索引，不打开话题文件。
+        """
+        index = self._ready_index()
+        with _reading("read"):
+            upper, ends = index.timeline_ends(workspace, after=after, include=tuple(self._disabled))
+        return upper, {
+            topic_id: None if topic_id in self._disabled else end for topic_id, end in ends.items()
+        }
+
     # ---- 交互归属与原文 ----
 
     def topic_of(self, workspace: WorkspaceIdentity, interaction_id: str) -> str | None:
@@ -189,6 +205,28 @@ class TopicStore:
             return None
         with _reading("read"):
             return self._load_interaction(saved)
+
+    def get_interactions(
+        self,
+        workspace: WorkspaceIdentity,
+        topic_id: str,
+        first_position: int,
+        last_position: int,
+    ) -> tuple[TopicInteraction, ...]:
+        """按位置取得一个话题中首末之间（都包含）的连续整轮，内容与逐轮按标识读取的相同。
+
+        末位超出时间线时抛出 ``ResourceNotFoundError``。只交出完整的一段：索引缺位或原文与索引
+        不符时停用话题，不交出其中能读到的部分。
+        """
+        if first_position < 1 or last_position < first_position:
+            raise ValueError("invalid interaction range")
+        index = self._ready_index()
+        _, row = self._read_entry(index, workspace, topic_id)
+        if last_position > row.last_position:
+            raise ResourceNotFoundError(details={"resource": "interaction"})
+        with _reading("read"):
+            locations = index.interactions_between(topic_id, first_position, last_position)
+            return self._load_interactions(topic_id, locations, first_position, last_position)
 
     def register_interaction(
         self,
@@ -379,43 +417,80 @@ class TopicStore:
     # ---- 按索引读一行并核对 ----
 
     def _load_topic(self, topic_id: str, row: TopicRow) -> Topic:
-        record = self._load(topic_id, 0, None)
+        with self._open_for_read(topic_id) as file:
+            record = self._read_record(file, topic_id, 0, None)
         if (
             not isinstance(record, Topic)
             or record.topic_id != topic_id
             or record.workspace_identity != row.workspace_identity
         ):
-            self._disable(topic_id, _Fault("index_mismatch", 0))
-            self._reject(topic_id)
+            self._reject_index_mismatch(topic_id, 0)
         return record
 
     def _load_interaction(self, row: InteractionRow) -> TopicInteraction:
-        record = self._load(row.topic_id, row.line_offset, row.line_length)
+        with self._open_for_read(row.topic_id) as file:
+            file.seek(row.line_offset)
+            return self._read_indexed_interaction(file, row)
+
+    def _load_interactions(
+        self, topic_id: str, locations: list[InteractionRow], first: int, last: int
+    ) -> tuple[TopicInteraction, ...]:
+        """从第一行起顺读索引记下的各行。
+
+        索引中同一话题的位置不重复，条数相符就说明从首到末一轮不缺；缺了就与话题的末位不符。
+        """
+        if len(locations) != last - first + 1:
+            self._reject_index_mismatch(topic_id, None)
+        with self._open_for_read(topic_id) as file:
+            file.seek(locations[0].line_offset)
+            return tuple(self._read_indexed_interaction(file, row) for row in locations)
+
+    def _read_indexed_interaction(self, file: BinaryIO, row: InteractionRow) -> TopicInteraction:
+        """在当前位置读出索引记下的一轮并逐项对照；当前位置不是这一行的开头也算不符。"""
+        if file.tell() != row.line_offset:
+            self._reject_index_mismatch(row.topic_id, row.line_offset)
+        record = self._read_record(file, row.topic_id, row.line_offset, row.line_length)
         if not isinstance(record, TopicInteraction) or (
             record.interaction.interaction_id,
             record.topic_id,
             record.position,
             record.received_at,
         ) != (row.interaction_id, row.topic_id, row.position, row.received_at):
-            self._disable(row.topic_id, _Fault("index_mismatch", row.line_offset))
-            self._reject(row.topic_id)
+            self._reject_index_mismatch(row.topic_id, row.line_offset)
         return record
 
-    def _load(self, topic_id: str, offset: int, length: int | None) -> TopicRecord:
-        """读出从 ``offset`` 开始的一行；``length`` 为空时读到行尾。读不出合格的一行就停用话题。"""
+    @contextmanager
+    def _open_for_read(self, topic_id: str) -> Iterator[BinaryIO]:
+        """打开话题文件读取；文件不在了就停用话题。"""
         try:
-            with open(self._path(topic_id), "rb") as file:
-                file.seek(offset)
-                line = file.readline() if length is None else file.read(length)
-                cut_short = not line.endswith(b"\n") and not file.read(1)
+            file = open(self._path(topic_id), "rb")
+        except FileNotFoundError:
+            self._disable(topic_id, _Fault("file_missing"))
+            self._reject(topic_id)
+        with file:
+            yield file
+
+    def _read_record(
+        self, file: BinaryIO, topic_id: str, offset: int, length: int | None
+    ) -> TopicRecord:
+        """从当前位置 ``offset`` 读出一行；``length`` 为空时读到行尾。读不出合格的一行就停用话题。
+
+        读完一行之后文件停在下一行的开头。
+        """
+        line = file.readline() if length is None else file.read(length)
+        # 只在这一行没有换行时多读一个字节，判断文件是否到此为止；这时无论如何都不再往下读。
+        cut_short = not line.endswith(b"\n") and not file.read(1)
+        try:
             if not cut_short:
                 return decode_record(line)
             fault = _Fault("file_truncated", offset)
-        except FileNotFoundError:
-            fault = _Fault("file_missing")
         except InvalidRecordError as exc:
             fault = _Fault(exc.reason, offset)
         self._disable(topic_id, fault)
+        self._reject(topic_id)
+
+    def _reject_index_mismatch(self, topic_id: str, offset: int | None) -> NoReturn:
+        self._disable(topic_id, _Fault("index_mismatch", offset))
         self._reject(topic_id)
 
     # ---- 恢复 ----

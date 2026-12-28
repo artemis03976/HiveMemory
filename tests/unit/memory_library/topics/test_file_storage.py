@@ -40,6 +40,7 @@ from tests.helpers.workspace import make_workspace_identity
 pytestmark = pytest.mark.asyncio
 
 HERE = make_workspace_identity()
+ELSEWHERE = make_workspace_identity(workspace_id="other_workspace")
 TOPIC_C = "0c000000-0000-4000-8000-000000000003"
 
 
@@ -121,8 +122,9 @@ def _reason(operation) -> str:
 
 
 def _assert_disabled(store: TopicStore, topic_id: str, reason: str) -> None:
-    """取得、登记与追加都报告同一个原因。"""
+    """取得、按位置读取、登记与追加都报告同一个原因。"""
     assert _reason(lambda: store.get_topic(HERE, topic_id)) == reason
+    assert _reason(lambda: store.get_interactions(HERE, topic_id, 1, 1)) == reason
     assert _reason(lambda: store.register_interaction(HERE, "new", topic_id)) == reason
     turn = make_interaction("new")
     assert _reason(lambda: store.append_interaction(HERE, turn, topic_id)) == reason
@@ -141,11 +143,12 @@ async def test_topic_without_turns_survives_reopening(root, summary):
 
 
 async def test_turns_are_read_back_unchanged_after_reopening(root):
-    """包括没有用户消息、事件序号有间隔、来源时间未知并带附件引用的一轮。"""
+    """包括没有用户消息、事件序号有间隔、来源时间未知并带附件引用的一轮；逐轮按标识读与按位置读一段相同。"""
     records = await _populate(root)
 
     async with _opened(root) as store:
         assert {key: store.get_interaction(HERE, key) for key in records} == records
+        assert store.get_interactions(HERE, TOPIC_A, 1, 2) == (records["a1"], records["a2"])
         following, _ = store.append_interaction(HERE, make_interaction("a3"), TOPIC_A)
     assert following.position == 3
 
@@ -169,6 +172,7 @@ async def test_each_file_is_a_complete_topic_and_restores_the_index(root):
     async with _opened(root) as store:
         assert store.get_topic(HERE, TOPIC_A) == make_topic(TOPIC_A, topic_summary="看看报错")
         assert {key: store.get_interaction(HERE, key) for key in records} == records
+        assert store.scan_timelines(HERE)[1] == {TOPIC_A: 2, TOPIC_B: 1}
         following, _ = store.append_interaction(HERE, make_interaction("a3"), TOPIC_A)
     assert following.position == 3
 
@@ -283,6 +287,8 @@ async def test_clean_reopening_opens_no_topic_file(root, monkeypatch):
 
     monkeypatch.setattr(topic_store, "open", recording_open, raising=False)
     async with _opened(root) as store:
+        # 扫描时间线也只读索引。
+        assert store.scan_timelines(HERE)[1] == {TOPIC_A: 2, TOPIC_B: 1}
         assert [name for name in opened if name.endswith(".jsonl")] == []
         store.get_topic(HERE, TOPIC_B)
     assert [name for name in opened if name.endswith(".jsonl")] == [f"{TOPIC_B}.jsonl"]
@@ -330,6 +336,33 @@ async def test_replaced_owner_is_noticed_when_the_topic_is_read(root):
 
     async with _opened(root) as store:
         assert _reason(lambda: store.get_topic(HERE, TOPIC_A)) == "index_mismatch"
+
+
+def _in_index(statement: str):
+    return lambda root: _alter_index(statement)(root / "index.db")
+
+
+@pytest.mark.parametrize(
+    "damage",
+    [
+        _in_index("DELETE FROM interactions WHERE interaction_id = 'a1'"),
+        _in_index("DELETE FROM interactions WHERE interaction_id = 'a2'"),
+        _in_index("UPDATE interactions SET line_offset = 0 WHERE interaction_id = 'a2'"),
+        lambda root: _replace(
+            _file(root, TOPIC_A), b'"interaction_id":"a2"', b'"interaction_id":"x2"'
+        ),
+    ],
+    ids=["first-not-indexed", "last-not-indexed", "lines-not-adjacent", "line-replaced"],
+)
+async def test_range_unlike_the_index_is_not_delivered_in_part(root, damage):
+    """索引与原文的不符在按位置读取时才发现：不交出读到的几轮，停用话题，其他话题照常读取。"""
+    records = await _populate(root)
+    damage(root)
+
+    async with _opened(root) as store:
+        assert _reason(lambda: store.get_interactions(HERE, TOPIC_A, 1, 2)) == "index_mismatch"
+        assert _reason(lambda: store.get_topic(HERE, TOPIC_A)) == "index_mismatch"
+        assert store.get_interactions(HERE, TOPIC_B, 1, 1) == (records["b1"],)
 
 
 async def test_append_is_refused_when_the_file_grew_while_open(root):
@@ -433,6 +466,45 @@ async def test_lost_text_disables_the_topic_until_the_file_is_restored(root, rea
         assert store.get_interaction(HERE, "a2") == records["a2"]
         following, _ = store.append_interaction(HERE, make_interaction("a3"), TOPIC_A)
     assert following.position == 3
+
+
+async def test_every_scan_reports_a_disabled_topic_without_its_end(root):
+    """开馆时停用的话题在这次开馆期间每次扫描都列出，末位为空；其他话题照常增长，其他归属看不到它。"""
+    await _populate(root)
+    _file(root, TOPIC_A).unlink()
+
+    async with _opened(root) as store:
+        cursor, ends = store.scan_timelines(HERE)
+        assert ends == {TOPIC_A: None, TOPIC_B: 1}
+        store.append_interaction(HERE, make_interaction("b2"), TOPIC_B)
+        cursor, ends = store.scan_timelines(HERE, after=cursor)
+        assert ends == {TOPIC_A: None, TOPIC_B: 2}
+        assert store.scan_timelines(HERE, after=cursor)[1] == {TOPIC_A: None}
+
+        elsewhere, _ = store.scan_timelines(ELSEWHERE)
+        assert store.scan_timelines(ELSEWHERE, after=elsewhere)[1] == {}
+
+
+@pytest.mark.parametrize(
+    ("damage", "reason"),
+    [
+        (lambda path: path.write_bytes(path.read_bytes()[:-10]), "file_truncated"),
+        (Path.unlink, "file_missing"),
+    ],
+    ids=["truncated", "removed"],
+)
+async def test_topic_disabled_while_open_is_reported_by_the_next_scan(root, damage, reason):
+    """读取一段时才发现原文缩短或不在了：不交出读到的部分，之后的扫描列出它且末位为空。"""
+    records = await _populate(root)
+
+    async with _opened(root) as store:
+        cursor, ends = store.scan_timelines(HERE)
+        assert ends == {TOPIC_A: 2, TOPIC_B: 1}
+        damage(_file(root, TOPIC_A))
+
+        assert _reason(lambda: store.get_interactions(HERE, TOPIC_A, 1, 2)) == reason
+        assert store.scan_timelines(HERE, after=cursor)[1] == {TOPIC_A: None}
+        assert store.get_interactions(HERE, TOPIC_B, 1, 1) == (records["b1"],)
 
 
 async def test_removing_the_index_accepts_only_the_remaining_files(root):

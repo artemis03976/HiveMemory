@@ -1,6 +1,6 @@
 ---
 title: 恢复感知系统并组装短期进展生成任务
-status: planned
+status: active
 owner: patchouli
 scope: patchouli-perception-progress-tasks
 updates:
@@ -476,3 +476,22 @@ assert short_term.last_positions(workspace, (a,)) == {a: 10}
 组合复核时，从已有 `TOPIC_RECEIVE` 接收至少一轮，确认没有自动写进展或增加全局路由。用一次有针对性的读取观察核对第 5 节的读取范围和计量次数，避免把私有函数调用次数固定成测试契约。验证同一批任务不随分次检查、重交和感知重建变化。另用同归属的 A、B 验证首次扫描前已停用 A、已有 A 候选后停用 A 两种情况。B 仍能交付，不返回 A 的旧任务，也不泄露其他归属的停用题。跑相关配置、存储、引擎、Patchouli 和[分层测试](../../tests/unit/architecture/test_package_layers.py)，并执行 `python scripts/status_map.py check`、`git diff --check`。
 
 通过[晋升门禁](../DOCUMENTATION.md#27-开发分支设计稿晋升门禁)后按 `updates` 更新当前实现、时间线读法、感知机制和配置说明。区分已恢复的局部能力与旧感知、旧调度及生成流程，按实际实现收尾，不把尚未交付的生成行为写成当前能力。 同步项目概览和路线图，移除这份计划及其活动索引项，在归档索引登记。
+
+## 7. 实施与收尾记录
+
+从 `9f6e6ce4` 开始，在 `codex/patchouli-perception-ideas` 分支上实施。
+
+### 阶段一（已实现并验证，等待 owner 验收）
+
+`TopicStore` 新增 `scan_timelines` 与 `get_interactions`，`TopicIndex` 新增 `timeline_ends` 与 `interactions_between`。原有的 `_load` 拆成打开文件与读一行两部分，首行、单轮与范围读取共用文件缺失、截短、不合格与停用的处理，逐轮对照集中在 `_read_indexed_interaction`。表结构、文件格式与开库流程不变，没有新增持久化数据。
+
+实施时确定的细节：
+
+- 范围读取不逐行比对位置，改为打开文件之前比对条数。同一话题的位置唯一，按首末取出的行数等于首末之差加一，就说明从首到末一轮不缺。缺位时停用话题，停用记录不带字节位置。各行仍逐项对照标识、话题、位置与首次接收时间，并要求在文件中首尾相接。
+- 上界与话题末位分两次查询，同在一次同步调用内，期间没有写入。
+
+验证：
+
+- 离线快速集 `pytest tests/unit tests/integration -m "not live_llm and not e2e and not slow and not real_infra" -n auto --cov=hivememory` 全部通过，覆盖率 95%。ruff、black 与 mypy（`src` 与 `scripts/typecheck_bus_routes.py`）通过。
+- 在工作树中逐个植入 13 处缺陷，测试后还原，均被话题库测试发现：首次扫描列出空话题、忽略所有者、无增长时漏报停用题、停用题不纳入增量、停用题越过归属条件、游标所在行重复列出、停用题仍报末位、扫描不传停用题、畸形区间不拒绝、末位越界不拒绝、缺位时交出短段、不核对各行相接、范围内容不对照索引。脚本未提交。
+- 未运行 `real_infra`、`live_llm` 与 `e2e`。
