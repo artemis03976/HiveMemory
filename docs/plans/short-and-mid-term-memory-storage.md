@@ -166,12 +166,12 @@ if config.mid_term.enabled:
 
 ### 2.3 库的创建、开闭与健康状态
 
-[MemoryLibrary](../../src/hivememory/memory_library/library.py) 不读取 `enabled`。下文直接使用书库的例子和 Runtime 调的是同一组 `add_*` 方法。每个库在开馆前只能添加一次，构造时不取得连接、不创建目录。位置配置可变，书库构造时用配置原有的规则核对当时的路径，保留绝对路径。索引构造时取一份连接与嵌入配置，之后复用配置对象不会改变读写目标。
+[MemoryLibrary](../../src/hivememory/memory_library/library.py) 不读取 `enabled`。下文直接使用书库的例子和 Runtime 调的是同一组 `add_*` 方法。Runtime 在开馆前添加选中的库，每个库只能添加一次。各库在添加时取得配置中的路径，构造时不取得连接、不创建目录。索引构造时取一份连接与嵌入配置，之后复用配置对象不会改变索引的读写目标。
 
 ```python
 # MemoryLibrary。省略与 add_topics 相同的开馆前、只能添加一次的检查。
 def add_short_term(self):
-    self._short = ShortTermMemoryStore(self._short_term_path)
+    self._short = ShortTermMemoryStore(self._config.short_term.db_path)
     return self._short
 
 def add_mid_term(self, *, qdrant=None, embedding=None):
@@ -181,7 +181,7 @@ def add_mid_term(self, *, qdrant=None, embedding=None):
     if qdrant is not None:
         # 只在选中时导入索引实现。构造只接收配置，开馆再取得资源。
         index = QdrantIndex(qdrant, embedding)
-    self._mid = MidTermMemoryStore(self._mid_term_path, index=index)
+    self._mid = MidTermMemoryStore(self._config.mid_term.db_path, index=index)
     return self._mid
 ```
 
@@ -1267,6 +1267,8 @@ finally:
 - 用一次性跟踪核对第 6 节：构造失败不执行 SQL；跨 Workspace 一次查询后停止；只写行时一次查询、一次写回、不访问索引；同值替换与等价修订都只有一次查询；策略与置信度一起改时一次查询、一次写回，再取一次签名、改一次投影。跟踪脚本未提交。
 - `real_infra` 用例未执行：开发实例（6343）与日常实例（6333）的 Qdrant 都没有运行。未运行 `live_llm` 与 `e2e`。
 
-**验收前复核。** 书库拒绝两库占用同一个 SQLite 主文件或伴随文件，装配时确定路径和索引目标，图纸库也只能在开馆前添加。更正了随附配置里的中期能力说明。Qdrant 建集合成功、点写入返回 `COMPLETED` 才确认完成，未完成的回执与无效 JSON 响应沿用已有的索引故障处理。编码接线错误原样传出。没有增加回读、重试或补偿。
+**验收前复核。** 位置配置拒绝两库占用同一个 SQLite 主文件或伴随文件。更正了随附配置里的中期能力说明。Qdrant 建集合成功、点写入返回 `COMPLETED` 才确认完成，未完成的回执与无效 JSON 响应沿用已有的索引故障处理。编码接线错误原样传出。没有增加回读、重试或补偿。
 
-定向测试 119 项通过。离线单元与集成测试 2728 项通过，Windows 跳过 1 项，覆盖率 95.46%。用临时库核对 `-journal`、`-wal`、`-shm` 冲突被拒后原文件不变、重开仍能读取。用内存 Qdrant 和模拟回执核对仅获接收确认的删除，盘点前停止交付搜索，盘点后与正式记录一致。未连接外部 Qdrant，未加载真实 BGE-M3 模型。
+`4d677279` 的离线单元与集成测试 2728 项通过，Windows 跳过 1 项，覆盖率 95.46%。用内存 Qdrant 和模拟回执核对仅获接收确认的删除，盘点前停止交付搜索，盘点后与正式记录一致。未连接外部 Qdrant，未加载真实 BGE-M3 模型。
+
+恢复 `d1637a64` 的 `MemoryLibrary` 和对应单元测试后，定向回归 460 项通过。书库沿用传入的配置，图纸库只检查重复添加。

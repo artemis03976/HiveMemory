@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from contextlib import AsyncExitStack
-from pathlib import Path
 
 from hivememory.config.patchouli import MemoryLibraryConfig, QdrantConfig
 from hivememory.config.shared import EmbeddingConfig
@@ -26,13 +25,7 @@ class MemoryLibrary:
     """
 
     def __init__(self, config: MemoryLibraryConfig) -> None:
-        # 位置配置在构造后仍可修改。按装配时的值核对路径，之后只持有已确定的位置。
-        locations = MemoryLibraryConfig.model_validate(config)
-        root = Path.cwd()
-        self._profiles_dir = root / locations.agent_profiles.root_dir
-        self._topics_dir = root / locations.topics.root_dir
-        self._short_term_path = root / locations.short_term.db_path
-        self._mid_term_path = root / locations.mid_term.db_path
+        self._config = config
         self._agent_profiles: AgentProfileStore | None = None
         self._topics: TopicStore | None = None
         self._short_term: ShortTermMemoryStore | None = None
@@ -49,23 +42,25 @@ class MemoryLibrary:
 
     def add_agent_profiles(self) -> AgentProfileStore:
         """添加图纸库，图纸保存在配置给出的目录；这里不访问目录。"""
-        if self._agent_profiles is not None or self._opened:
-            raise RuntimeError("Agent Profile 库只能在开馆之前添加一次")
-        self._agent_profiles = AgentProfileStore(FileAgentProfileStorage(self._profiles_dir))
+        if self._agent_profiles is not None:
+            raise RuntimeError("书库已经装配过 Agent Profile 库，不能重复添加")
+        self._agent_profiles = AgentProfileStore(
+            FileAgentProfileStorage(self._config.agent_profiles.root_dir)
+        )
         return self._agent_profiles
 
     def add_topics(self) -> TopicStore:
         """添加话题库，话题保存在配置给出的目录；这里不访问目录，开馆之后才能读写。"""
         if self._topics is not None or self._opened:
             raise RuntimeError("话题库只能在开馆之前添加一次")
-        self._topics = TopicStore(self._topics_dir)
+        self._topics = TopicStore(self._config.topics.root_dir)
         return self._topics
 
     def add_short_term(self) -> ShortTermMemoryStore:
         """添加短期进展库，数据库在配置给出的位置；这里不访问它，开馆之后才能读写。"""
         if self._short_term is not None or self._opened:
             raise RuntimeError("短期进展库只能在开馆之前添加一次")
-        self._short_term = ShortTermMemoryStore(self._short_term_path)
+        self._short_term = ShortTermMemoryStore(self._config.short_term.db_path)
         return self._short_term
 
     def add_mid_term(
@@ -85,7 +80,7 @@ class MemoryLibrary:
             from hivememory.memory_library.mid_term.index import QdrantIndex
 
             index = QdrantIndex(qdrant, embedding)
-        self._mid_term = MidTermMemoryStore(self._mid_term_path, index=index)
+        self._mid_term = MidTermMemoryStore(self._config.mid_term.db_path, index=index)
         return self._mid_term
 
     async def open(self) -> None:

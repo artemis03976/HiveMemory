@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import pytest
 import pytest_asyncio
-from pydantic import ValidationError
 
 from hivememory.config.patchouli import (
     AgentProfileStorageConfig,
@@ -51,59 +50,13 @@ def test_agent_profile_store_uses_the_configured_directory_and_is_added_once(tmp
     assert (root / "reviewer.md").is_file()
 
 
-def test_library_rejects_conflicting_paths_set_after_config_creation(tmp_path):
-    config = MemoryLibraryConfig(topics=TopicStorageConfig(root_dir=str(tmp_path)))
-    config.mid_term.db_path = str(tmp_path / "index.db")
-
-    with pytest.raises(ValidationError, match="中期记录库"):
-        MemoryLibrary(config)
-
-
-@pytest.mark.asyncio
-async def test_library_uses_the_locations_at_assembly(tmp_path, monkeypatch):
-    """调用方复用配置、改变工作目录后，书库仍在装配时选定的位置开馆。"""
-    monkeypatch.chdir(tmp_path)
-    config = MemoryLibraryConfig(short_term=ShortTermStorageConfig(db_path="progress.db"))
-    library = MemoryLibrary(config)
-    config.short_term.db_path = "other.db"
-    other = tmp_path / "other"
-    other.mkdir()
-    monkeypatch.chdir(other)
-
-    library.add_short_term()
-    await library.open()
-    await library.close()
-
-    assert (tmp_path / "progress.db").is_file()
-    assert not list(other.iterdir())
-
-
-@pytest.mark.parametrize(
-    "add_store",
-    [
-        MemoryLibrary.add_agent_profiles,
-        MemoryLibrary.add_topics,
-        MemoryLibrary.add_short_term,
-        MemoryLibrary.add_mid_term,
-    ],
-)
-@pytest.mark.asyncio
-async def test_an_open_library_rejects_new_stores(add_store):
-    library = MemoryLibrary(MemoryLibraryConfig())
-    await library.open()
-    with pytest.raises(RuntimeError, match="开馆之前"):
-        add_store(library)
-    assert library.empty
-    await library.close()
-
-
 def _library_with_topics_at(root) -> MemoryLibrary:
     return MemoryLibrary(MemoryLibraryConfig(topics=TopicStorageConfig(root_dir=str(root))))
 
 
 @pytest.mark.asyncio
 async def test_topic_store_is_added_once_before_opening(tmp_path):
-    """添加时不接触目录，重复添加是装配错误。闭馆之后另一座书库能读回话题。"""
+    """添加时不接触目录；重复添加，或开馆之后才添加，都是装配错误。闭馆之后另一座书库能读回话题。"""
     root = tmp_path / "topics"
     workspace = make_workspace_identity()
     library = _library_with_topics_at(root)
@@ -122,6 +75,11 @@ async def test_topic_store_is_added_once_before_opening(tmp_path):
     await again.open()
     assert reopened.get_topic(workspace, topic.topic_id) == topic
     await again.close()
+
+    late = _library_with_topics_at(root)
+    await late.open()
+    with pytest.raises(RuntimeError, match="话题库"):
+        late.add_topics()
 
 
 @pytest.mark.asyncio
