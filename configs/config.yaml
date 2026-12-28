@@ -118,8 +118,8 @@ patchouli:
   short_term:
     enabled: false
 
-  # 中期记忆：正式记忆的记录，按标识或别名读写，可以休眠、复活、删除与合并。关闭时不访问记录库，
-  # 已有记忆留在原处；改动后重启生效。
+  # 中期记忆可按标识或别名读取，支持新增、修订内容、更新元数据和删除。
+  # 关闭时不访问记录库，已有记忆留在原处。改动后重启生效。
   mid_term:
     enabled: false
     # 为记录库装配 Qdrant 检索索引（patchouli.storage 给出地址，嵌入模型见 shared.embedding）。
@@ -138,7 +138,7 @@ patchouli:
       # 进展库是一个 SQLite 文件；不能放在话题目录里。
       db_path: ".hivememory/memory_library/short_term/progress.db"
     mid_term:
-      # 记录库是一个 SQLite 文件；不能放在话题目录里，也不能与进展库共用。
+      # 记录库不能放在话题目录里。两库的数据库和 SQLite 伴随文件都要分开。
       db_path: ".hivememory/memory_library/mid_term/memories.db"
 
 # ========== Workspace 运行时配置 ==========

@@ -7,12 +7,14 @@ Qdrant 用客户端的内存模式代替独立服务，模型用确定性编码�
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
+from json import JSONDecodeError
 from typing import Any
+from unittest.mock import AsyncMock
 from uuid import UUID
 
 import pytest
 import pytest_asyncio
-from qdrant_client.models import PointStruct
+from qdrant_client.models import PointStruct, UpdateResult, UpdateStatus
 
 from hivememory.config.patchouli import QdrantConfig
 from hivememory.config.shared import EmbeddingConfig
@@ -235,6 +237,21 @@ async def test_a_first_claim_creates_the_collection_and_writes_every_record(qdra
 
 
 @pytest.mark.asyncio
+async def test_reusing_the_config_does_not_redirect_writes(index, qdrant):
+    config = QdrantConfig(collection_name="other")
+    other = QdrantIndex(config, EmbeddingConfig())
+    other.open()
+    try:
+        await other.align_all("library-b", [], first=True)
+        config.collection_name = index.target
+        await other.add(_memory("deployment checklist"))
+        assert await qdrant.point_count("other") == 1
+        assert await qdrant.point_count(COLLECTION) == 0
+    finally:
+        await other.close()
+
+
+@pytest.mark.asyncio
 async def test_a_collection_of_another_library_is_left_untouched(index, qdrant):
     """另一座库认领的集合：未认领时不接管，换一个标识盘点时整批拒绝，点保持原样。"""
     atom = _memory("evaluation cache")
@@ -396,6 +413,49 @@ def _qdrant_offline(qdrant, encoder) -> None:
 
 def _model_unavailable(qdrant, encoder) -> None:
     encoder.failing = True
+
+
+@pytest.mark.asyncio
+async def test_an_invalid_response_cannot_confirm_a_collection_is_absent(
+    index, qdrant, monkeypatch
+):
+    failure = JSONDecodeError("invalid response", "<html>", 0)
+    monkeypatch.setattr(qdrant.client, "collection_exists", AsyncMock(side_effect=failure))
+
+    with pytest.raises(StorageOfflineError) as caught:
+        await index.require_new()
+    assert caught.value.__cause__ is failure
+
+
+@pytest.mark.asyncio
+async def test_a_declined_collection_creation_fails_even_for_an_empty_library(qdrant, monkeypatch):
+    monkeypatch.setattr(qdrant.client, "create_collection", AsyncMock(return_value=False))
+    index = _index()
+    try:
+        with pytest.raises(StorageOfflineError) as caught:
+            await index.align_all("library-a", [], first=True)
+        assert caught.value.details["operation"] == "create_collection"
+    finally:
+        await index.close()
+
+
+@pytest.mark.parametrize("operation", ["upsert", "overwrite_payload", "delete"])
+@pytest.mark.asyncio
+async def test_a_write_timeout_is_not_a_completed_sync(index, qdrant, monkeypatch, operation):
+    atom = _memory("evaluation cache")
+    await index.add(atom)
+    _policy(atom)
+    write = {
+        "upsert": lambda: index.add(atom),
+        "overwrite_payload": lambda: index.update(atom),
+        "delete": lambda: index.delete(atom.id),
+    }
+    result = UpdateResult(status=UpdateStatus.WAIT_TIMEOUT)
+    monkeypatch.setattr(qdrant.client, operation, AsyncMock(return_value=result))
+
+    with pytest.raises(StorageOfflineError) as caught:
+        await write[operation]()
+    assert caught.value.details["operation"] == operation
 
 
 @pytest.mark.parametrize(

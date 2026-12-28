@@ -13,6 +13,7 @@ from collections.abc import AsyncIterator, Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
+from unittest.mock import AsyncMock
 from uuid import UUID, uuid4
 
 import pytest
@@ -42,6 +43,7 @@ from hivememory.core.models import (
     PayloadLayer,
 )
 from hivememory.core.models.query import QueryFilters
+from hivememory.infrastructure.embedding import BGEM3EmbeddingService
 from hivememory.memory_library.mid_term import records as records_module
 from hivememory.memory_library.mid_term.index import QdrantIndex
 from hivememory.memory_library.mid_term.models import MetadataChanges
@@ -575,6 +577,20 @@ async def test_a_commit_survives_a_failed_encoding_and_is_found_after_reconcilin
 
     await indexed.reconcile()
     assert await _found(indexed, "evaluation cache") == [memory.id]
+
+
+@pytest.mark.asyncio
+async def test_an_encoding_bug_propagates_after_the_record_is_committed(indexed, monkeypatch):
+    memory = _memory("evaluation cache location")
+    broken = AsyncMock(side_effect=TypeError("incorrect encoder argument"))
+    monkeypatch.setattr(BGEM3EmbeddingService, "encode", broken)
+
+    with pytest.raises(TypeError, match="incorrect encoder argument"):
+        await indexed.create(HERE, memory)
+
+    assert indexed.get(HERE, memory.id, actor=READER) == memory
+    with pytest.raises(StorageOfflineError):
+        await _found(indexed, "evaluation cache")
 
 
 @pytest.mark.asyncio

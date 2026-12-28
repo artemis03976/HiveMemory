@@ -54,8 +54,9 @@ from hivememory.infrastructure.embedding import (
     BGE_M3_DIMENSION,
     BGE_M3_MODEL,
     BGEM3EmbeddingService,
+    is_embedding_failure,
 )
-from hivememory.infrastructure.qdrant import create_client, qdrant_call
+from hivememory.infrastructure.qdrant import create_client, qdrant_call, qdrant_write
 
 SearchMode = Literal["dense", "sparse", "hybrid"]
 
@@ -88,8 +89,9 @@ class QdrantIndex:
     """按记录对齐点、按条件召回键；构造只接收配置，``open`` 之后才取得客户端。"""
 
     def __init__(self, qdrant: QdrantConfig, embedding: EmbeddingConfig) -> None:
-        self._qdrant = qdrant
-        self._embedding = embedding
+        # 认领、盘点和后续读写使用同一份装配参数，调用方可继续修改自己的配置。
+        self._qdrant = qdrant.model_copy()
+        self._embedding = embedding.model_copy()
         self._client: AsyncQdrantClient | None = None
         self._service: BGEM3EmbeddingService | None = None
         self._index_id: str | None = None
@@ -209,21 +211,27 @@ class QdrantIndex:
         client = self._connected()
         if known is None or known.vector != wanted.vector:
             vectors = await self._point_vectors(dense, sparse)
-            with qdrant_call("upsert"):
-                await client.upsert(
+            await qdrant_write(
+                "upsert",
+                client.upsert(
                     self.target,
                     points=[PointStruct(id=str(atom.id), vector=vectors, payload=payload)],
-                )
+                ),
+            )
         elif known.projection != wanted.projection:
-            with qdrant_call("overwrite_payload"):
-                await client.overwrite_payload(self.target, payload=payload, points=[str(atom.id)])
+            await qdrant_write(
+                "overwrite_payload",
+                client.overwrite_payload(self.target, payload=payload, points=[str(atom.id)]),
+            )
 
     async def delete(self, memory_id: UUID) -> None:
         """删除一个点；点不存在时已符合目标。"""
-        with qdrant_call("delete"):
-            await self._connected().delete(
+        await qdrant_write(
+            "delete",
+            self._connected().delete(
                 self.target, points_selector=PointIdsList(points=[str(memory_id)])
-            )
+            ),
+        )
 
     async def search_keys(
         self,
@@ -288,7 +296,8 @@ class QdrantIndex:
         try:
             return await self._service.encode(text)
         except Exception as error:
-            # 模型下载、模型文件与 ONNX Runtime 的故障类型各不相同，都只影响检索；原因留在 __cause__。
+            if not is_embedding_failure(error):
+                raise
             raise StorageOfflineError(
                 details={"resource": "embedding", "operation": "encode"}
             ) from error
@@ -301,8 +310,9 @@ class QdrantIndex:
 
     async def _create_collection(self) -> None:
         """新建集合；同名集合已经存在时创建失败，不接管。"""
-        with qdrant_call("create_collection"):
-            await self._connected().create_collection(
+        await qdrant_write(
+            "create_collection",
+            self._connected().create_collection(
                 self.target,
                 vectors_config={
                     _DENSE: VectorParams(
@@ -313,7 +323,8 @@ class QdrantIndex:
                 sparse_vectors_config={_SPARSE: SparseVectorParams(modifier=Modifier.IDF)},
                 on_disk_payload=self._qdrant.on_disk_payload,
                 optimizers_config=OptimizersConfigDiff(default_segment_number=_SEGMENT_NUMBER),
-            )
+            ),
+        )
 
     def _connected(self) -> AsyncQdrantClient:
         if self._client is None:

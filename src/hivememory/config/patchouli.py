@@ -103,16 +103,21 @@ class MemoryLibraryConfig(BaseModel):
     @model_validator(mode="after")
     def _keep_databases_apart(self) -> Self:
         # 话题目录归话题库独占，它会移除自己用不了的索引并从原文重建；正式库放进去就可能被当作索引。
-        # 两个正式库共用一个文件会互相覆盖。只比较路径，不打开任何库。
         topics = _location(self.topics.root_dir)
-        short = _location(self.short_term.db_path)
-        mid = _location(self.mid_term.db_path)
-        for name, database in (("短期进展库", short), ("中期记录库", mid)):
-            if database == topics or topics in database.parents:
+        short = _database_files(self.short_term.db_path)
+        mid = _database_files(self.mid_term.db_path)
+        for name, files in (("短期进展库", short), ("中期记录库", mid)):
+            if any(path == topics or topics in path.parents for path in files):
                 raise ValueError(f"{name}不能放在话题库的目录里")
-        if short == mid:
-            raise ValueError("短期进展库与中期记录库不能使用同一个文件")
+        if short & mid:
+            raise ValueError("短期进展库与中期记录库的数据库及伴随文件不能使用同一个文件")
         return self
+
+
+def _database_files(path: str) -> set[Path]:
+    """SQLite 会自行创建和清理伴随文件，即使另一个库没有打开，也不能占用它的文件。"""
+    database = _location(path)
+    return {Path(f"{database}{suffix}") for suffix in ("", "-journal", "-wal", "-shm")}
 
 
 def _location(path: str) -> Path:

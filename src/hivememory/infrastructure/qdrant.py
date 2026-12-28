@@ -7,8 +7,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Awaitable, Iterator
 from contextlib import contextmanager
+from json import JSONDecodeError
 
 import httpx
 from grpc import RpcError  # type: ignore[import-untyped]  # SDK 未提供类型标记。
@@ -16,6 +17,7 @@ from pydantic import ValidationError
 from qdrant_client import AsyncQdrantClient
 from qdrant_client.common.client_exceptions import ResourceExhaustedResponse
 from qdrant_client.http.exceptions import ResponseHandlingException, UnexpectedResponse
+from qdrant_client.models import UpdateResult, UpdateStatus
 
 from hivememory.config.patchouli import QdrantConfig
 from hivememory.core.errors import StorageOfflineError
@@ -40,6 +42,7 @@ def qdrant_call(operation: str) -> Iterator[None]:
         yield
     except (
         OSError,
+        JSONDecodeError,
         httpx.TransportError,
         RpcError,
         ResponseHandlingException,
@@ -54,4 +57,15 @@ def qdrant_call(operation: str) -> Iterator[None]:
         raise StorageOfflineError(details={"resource": "qdrant", "operation": operation}) from error
 
 
-__all__ = ["create_client", "qdrant_call"]
+async def qdrant_write(operation: str, request: Awaitable[UpdateResult | bool]) -> None:
+    """建集合返回是否成功，改点返回执行状态。仅已完成的写入可以用于检索。"""
+    with qdrant_call(operation):
+        result = await request
+    completed = result if isinstance(result, bool) else result.status == UpdateStatus.COMPLETED
+    if not completed:
+        raise StorageOfflineError(
+            details={"resource": "qdrant", "operation": operation, "reason": "write_not_completed"}
+        )
+
+
+__all__ = ["create_client", "qdrant_call", "qdrant_write"]

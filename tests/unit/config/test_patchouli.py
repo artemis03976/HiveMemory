@@ -41,11 +41,19 @@ def test_a_database_beside_the_topic_directory_is_accepted(library, name):
     )
 
 
-def test_the_two_databases_cannot_share_a_file():
+@pytest.mark.parametrize(
+    ("short", "mid"),
+    [
+        ("data/memory.db", "./data/../data/memory.db"),
+        ("data/memory.db", "data/memory.db-journal"),
+        ("data/memory.db-wal", "data/memory.db"),
+        ("data/memory.db", "./data/../data/memory.db-shm"),
+    ],
+    ids=["same-file", "journal", "wal-of-mid-term", "shm"],
+)
+def test_the_two_databases_cannot_share_a_file(short, mid):
+    """只开其中一个库时，SQLite 也可能清理它的伴随文件。"""
     with pytest.raises(ValidationError, match="同一个文件"):
         MemoryLibraryConfig.model_validate(
-            {
-                "short_term": {"db_path": "data/memory.db"},
-                "mid_term": {"db_path": "./data/../data/memory.db"},
-            }
+            {"short_term": {"db_path": short}, "mid_term": {"db_path": mid}}
         )

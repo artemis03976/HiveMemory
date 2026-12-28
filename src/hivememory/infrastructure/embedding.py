@@ -24,6 +24,13 @@ _CUSTOM_BGE_M3_FILE = "onnx/model_int8.onnx"
 _MAX_INPUT_TOKENS = 1024
 
 
+def is_embedding_failure(error: Exception) -> bool:
+    """FastEmbed 取不到模型时抛 ValueError。ONNX 的原生异常没有共同的专用基类。"""
+    if isinstance(error, (OSError, RuntimeError, ValueError)):
+        return True
+    return type(error).__module__.startswith("onnxruntime.")
+
+
 class BGEM3EmbeddingService(SingletonModelService["TextEmbedding"]):
     """把一段文本编码为 1024 维的稠密向量。"""
 
@@ -70,4 +77,4 @@ def _embed(model: TextEmbedding, text: str) -> list[float]:
     return values
 
 
-__all__ = ["BGE_M3_DIMENSION", "BGE_M3_MODEL", "BGEM3EmbeddingService"]
+__all__ = ["BGE_M3_DIMENSION", "BGE_M3_MODEL", "BGEM3EmbeddingService", "is_embedding_failure"]

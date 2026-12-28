@@ -166,12 +166,12 @@ if config.mid_term.enabled:
 
 ### 2.3 库的创建、开闭与健康状态
 
-[MemoryLibrary](../../src/hivememory/memory_library/library.py) 不读取 `enabled`。下文直接使用书库的例子和 Runtime 调的是同一组 `add_*` 方法。每个库在开馆前只能添加一次，构造时不取得连接、不创建目录。
+[MemoryLibrary](../../src/hivememory/memory_library/library.py) 不读取 `enabled`。下文直接使用书库的例子和 Runtime 调的是同一组 `add_*` 方法。每个库在开馆前只能添加一次，构造时不取得连接、不创建目录。位置配置可变，书库构造时用配置原有的规则核对当时的路径，保留绝对路径。索引构造时取一份连接与嵌入配置，之后复用配置对象不会改变读写目标。
 
 ```python
 # MemoryLibrary。省略与 add_topics 相同的开馆前、只能添加一次的检查。
 def add_short_term(self):
-    self._short = ShortTermMemoryStore(self._config.short_term.db_path)
+    self._short = ShortTermMemoryStore(self._short_term_path)
     return self._short
 
 def add_mid_term(self, *, qdrant=None, embedding=None):
@@ -181,7 +181,7 @@ def add_mid_term(self, *, qdrant=None, embedding=None):
     if qdrant is not None:
         # 只在选中时导入索引实现。构造只接收配置，开馆再取得资源。
         index = QdrantIndex(qdrant, embedding)
-    self._mid = MidTermMemoryStore(self._config.mid_term.db_path, index=index)
+    self._mid = MidTermMemoryStore(self._mid_term_path, index=index)
     return self._mid
 ```
 
@@ -1250,7 +1250,7 @@ finally:
 
 ### 阶段五（已实现并验证，等待 owner 验收）
 
-从 `257c12cb`（计划补充第五阶段）开始实施，核对基线是 `96bbceb8`。配置、书库装配、库格式与认领不变，没有迁移。
+从 `257c12cb`（计划补充第五阶段）开始实施，核对基线是 `96bbceb8`。配置项、库格式与认领方式不变，没有迁移。
 
 - 中期更新收敛为两种，每次只涉及一条记忆：`revise` 改索引内容与正文，`update_metadata(ws, memory_id, changes)` 改读取策略与生命周期状态。移除 `commit_merge`、记录存储的 `absorb` 与 `_absorb`，以及 `patch_payload`、记录存储的 `patch` 与点分路径白名单，不保留转发。
 - 新增与修订在进入存储时按字段值重新构造一次（新增整份原子，修订只是 `IndexLayer`），沿用模型的规范化，也与调用方的对象分开。直接改动标签列表绕过的去空白、转小写与去重因此在入库前生效，等价修订不再推进版本，重开盘点也不再重新编码。修订只在别名改变时检查保留前缀。
@@ -1266,3 +1266,7 @@ finally:
 - 在源码中逐个植入 17 处缺陷，全部被测试发现：新增或修订不规范化、修订不查保留前缀、同值仍写库、投影未变仍同步或投影改变不同步、新增/修订/删除不同步、可以清空任意字段、允许空请求或未知字段、应用时共用请求里的策略、应用全部字段、生命周期时间不查时区、置信度范围放宽、访问次数可为负。第一轮未知字段一项未被发现：测试只给了未知字段，被空请求的拒绝掩盖，改为与合法字段一起提交后发现。
 - 用一次性跟踪核对第 6 节：构造失败不执行 SQL；跨 Workspace 一次查询后停止；只写行时一次查询、一次写回、不访问索引；同值替换与等价修订都只有一次查询；策略与置信度一起改时一次查询、一次写回，再取一次签名、改一次投影。跟踪脚本未提交。
 - `real_infra` 用例未执行：开发实例（6343）与日常实例（6333）的 Qdrant 都没有运行。未运行 `live_llm` 与 `e2e`。
+
+**验收前复核。** 书库拒绝两库占用同一个 SQLite 主文件或伴随文件，装配时确定路径和索引目标，图纸库也只能在开馆前添加。更正了随附配置里的中期能力说明。Qdrant 建集合成功、点写入返回 `COMPLETED` 才确认完成，未完成的回执与无效 JSON 响应沿用已有的索引故障处理。编码接线错误原样传出。没有增加回读、重试或补偿。
+
+定向测试 119 项通过。离线单元与集成测试 2728 项通过，Windows 跳过 1 项，覆盖率 95.46%。用临时库核对 `-journal`、`-wal`、`-shm` 冲突被拒后原文件不变、重开仍能读取。用内存 Qdrant 和模拟回执核对仅获接收确认的删除，盘点前停止交付搜索，盘点后与正式记录一致。未连接外部 Qdrant，未加载真实 BGE-M3 模型。
