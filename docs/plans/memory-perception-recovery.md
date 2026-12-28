@@ -481,7 +481,7 @@ assert short_term.last_positions(workspace, (a,)) == {a: 10}
 
 从 `9f6e6ce4` 开始，在 `codex/patchouli-perception-ideas` 分支上实施。
 
-### 阶段一（已实现并验证，等待 owner 验收）
+### 阶段一（已验收）
 
 `TopicStore` 新增 `scan_timelines` 与 `get_interactions`，`TopicIndex` 新增 `timeline_ends` 与 `interactions_between`。原有的 `_load` 拆成打开文件与读一行两部分，首行、单轮与范围读取共用文件缺失、截短、不合格与停用的处理，逐轮对照集中在 `_read_indexed_interaction`。表结构、文件格式与开库流程不变，没有新增持久化数据。
 
@@ -495,3 +495,18 @@ assert short_term.last_positions(workspace, (a,)) == {a: 10}
 - 离线快速集 `pytest tests/unit tests/integration -m "not live_llm and not e2e and not slow and not real_infra" -n auto --cov=hivememory` 全部通过，覆盖率 95%。ruff、black 与 mypy（`src` 与 `scripts/typecheck_bus_routes.py`）通过。
 - 在工作树中逐个植入 13 处缺陷，测试后还原，均被话题库测试发现：首次扫描列出空话题、忽略所有者、无增长时漏报停用题、停用题不纳入增量、停用题越过归属条件、游标所在行重复列出、停用题仍报末位、扫描不传停用题、畸形区间不拒绝、末位越界不拒绝、缺位时交出短段、不核对各行相接、范围内容不对照索引。脚本未提交。
 - 未运行 `real_infra`、`live_llm` 与 `e2e`。
+
+### 阶段二（已实现并验证，等待 owner 验收）
+
+在 `engines/perception/` 恢复 `MemoryPerceptionEngine`、`estimate_turn_tokens` 与划分模型 `ProgressRange`、`PendingProgress`、`ProgressPlan`。计量规则与原型相同，改为在感知侧按原文现算，不随话题保存。引擎直接接收话题库交付的 `TopicInteraction`，不持有书库、总线或跨调用状态，没有装入 Patchouli，也没有新增配置。
+
+实施时确定的细节：
+
+- 引擎构造时只接收两个阈值 `after_seconds`、`after_tokens`，不接收配置段。`perception` 配置段到第三阶段才建立，届时由装配处传入其中的两个阈值，引擎签名不变。
+- `ProgressPlan.remaining_after` 只判断剩下的第一段是否从已写位置的下一轮开始，相符时保留其余各段与尾段，不符时返回空的划分。已写位置落在段内、落在尾段内或早于划分起点，都按这一条重算。
+- 不再核对输入的位置是否连续，也不再拒绝不连续的输入。整轮由话题库按范围交付，感知只接上未计算的后缀。
+
+验证：
+
+- 新增 `tests/unit/engines/perception/` 的 22 项测试，覆盖率 100%。时间线沿用原型样例，覆盖结构化参数、缺失结果、完整工具结果、整轮只估算一次、两个阈值的严格大于、单轮超量、同位触发、时间回拨、空增量、明确截止，以及 18 轮各 7,006 时一次、分三批与逐轮计量得到相同的划分。
+- 在工作树中逐个植入 18 处缺陷，测试后还原，均被发现：逐段取整、计入指令原文、漏计目标、参数转义非 ASCII、漏计结果、停顿与积量的等号、回拨算作停顿、积量止住后继续累计、以观察时刻代替新一轮判断停顿、丢弃上一次的范围、不核对截止、截止优先于停顿、按观察或截止结束的尾段写进划分、写满的段仍保留、写到段内仍复用、末轮忽略尾段。脚本未提交。
