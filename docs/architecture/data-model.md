@@ -151,9 +151,9 @@ Alice 在请求内用 `ExecutionProgress` 等对象累积事件，Perception 在
 Memory 持久化契约已收敛到 schema `"2.1"`（codec 只解码 `"2.1"`，fail closed；旧整数 `2` 存量已于 2026-09-23 全量迁移，兼容入口已移除）：
 
 - `meta.provenance`（`MemoryProvenance`）与 `meta.lifecycle`（`MemoryLifecycleState`：access_count、last_accessed_at、event_vitality_boost、vitality_score、confidence_score、verification_status、decay_anchor_at）取代旧平铺字段；`session_id` 与 `payload.history_summary` 已从 schema 删除。
-- 四个时间字段职责互不替代：`created_at` 仅创建时设置；`updated_at` 仅由实际内容修订推进；`lifecycle.last_accessed_at` 记录最近访问/引用；`lifecycle.decay_anchor_at` 是遗忘衰减唯一基准（创建时等于 created_at，CITATION 与内容修订推进）。全部持久化时间为 UTC-aware，naive 值在模型校验与 codec 边界 fail closed；领域模型开启 `validate_assignment`，就地赋值同样执行约束。
-- 写入口只有两类：完整内容提交（`MemoryGenerationFamiliar` 构造完整原子，经中期存储 `upsert` 提交，合并经 `commit_merge` 在一个事务内写回保留记忆并删除被吸收记忆；版本记录是成功前置条件，是否重算向量由提交后的索引同步判断）与受限局部更新（`MidTermMemoryStore.patch_payload()`，仅允许 `meta.lifecycle.*` 白名单字段与 `meta.access_policy` 整体替换，不写版本）。访问、反馈、评分、策略修改不得走整原子回写。
-- 中期记忆的真相保存在记录系统（一个 SQLite 文件）中：每条一行，保存完整原子的 canonical JSON 与活跃/休眠状态，提取列由同一个原子派生；向量索引只存预过滤投影与向量，从记录系统派生、可以随时重建。`MemoryAtom` 不再有 `relations`：它从未被写入或读取，与记录系统一起删除（[MemoryLibrary](../patchouli/memory-library.md#12-中期记录系统与派生索引)第 1.2 节）。
+- 四个时间字段职责互不替代：`created_at` 仅创建时设置；`updated_at` 仅由实际内容修订推进；`lifecycle.last_accessed_at` 记录最近访问/引用；`lifecycle.decay_anchor_at` 是遗忘衰减唯一基准（创建时等于 created_at，CITATION 与内容修订推进）。全部持久化时间为 UTC-aware，naive 值在模型校验与 codec 边界 fail closed；领域模型开启 `validate_assignment`，就地赋值同样执行约束。生命周期字段的取值约束（访问次数、事件加成、生命力、置信度与生命周期时间）在 `core.models.memory` 定义一次，完整状态与中期库的元数据变更共用。
+- 中期记录库的写入有四种，每次只涉及一条记忆：新增（内容版本为 1）、内容修订（以读到的版本为底稿替换索引内容与正文，过期即拒绝）、元数据更新（`MetadataChanges` 只替换给出的读取策略或生命周期字段，不推进内容版本）与手动删除。新增与修订按字段值重新构造一次，模型的规范化因此在入库前生效，写下的值与调用方的对象分开。访问、反馈、评分、策略修改走元数据更新，不得整原子回写。休眠、复活与合并没有重建（[MemoryLibrary](../patchouli/memory-library.md#12-中期记录系统与派生索引)第 1.2 节）。
+- 中期记忆的真相保存在记录库（一个 SQLite 文件）中：每条一行，保存完整原子的 canonical JSON，提取列由同一个原子写出；检索索引只存预过滤投影、签名与向量，从记录库派生、可以随时重建。`MemoryAtom` 不再有 `relations`：它从未被写入或读取，与记录系统一起删除（[MemoryLibrary](../patchouli/memory-library.md#12-中期记录系统与派生索引)第 1.2 节）。
 - 版本历史由 schema `"2"` 的 `MemoryVersionArtifact` 承载，`snapshot_before/after` 直接嵌入捕获时完整原子的 canonical JSON；旧裁剪快照模型已删除。生成的内容版本另带 `cited_segments`：模型引用的交互段，每段是轮次标识加首尾都包含的事件序号区间（`CitedSegment`），只留在版本记录中，不进入原子与 `ArtifactRef`（[Artifacts 与来源追踪](../patchouli/artifacts.md)）。
 
 事实细节与失败语义见 [MemoryLibrary](../patchouli/memory-library.md)、[Memory 生命周期](../patchouli/lifecycle.md)、[Artifacts 与来源追踪](../patchouli/artifacts.md)与[记忆生成](../patchouli/generation.md)。

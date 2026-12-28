@@ -302,3 +302,37 @@ async def test_failed_prefetch_is_logged_and_retried_by_next_load(make_service, 
     assert "推理模型预取失败" in caplog.text
     assert len(service.load_threads) == 2
     assert service.is_ready() is True
+
+
+@pytest.mark.asyncio
+async def test_a_shared_service_keeps_running_until_its_last_user_releases_it(make_service):
+    """一个使用者归还时，另一个使用者排队中的调用照常完成；最后一个归还时才关闭，排队的调用被取消。"""
+    service, _ = make_service()
+    service.acquire()
+    service.acquire()
+
+    async def queued_behind_a_running_call() -> tuple[asyncio.Task[None], asyncio.Task[str]]:
+        started = threading.Event()
+        release = threading.Event()
+
+        def blocking(_model: _FakeModel) -> None:
+            started.set()
+            release.wait(_WAIT_SECONDS)
+
+        running = asyncio.create_task(service.infer(blocking))
+        assert await asyncio.to_thread(started.wait, _WAIT_SECONDS)
+        queued = asyncio.create_task(service.infer(lambda _model: "done"))
+        await asyncio.sleep(0)
+        asyncio.get_running_loop().call_later(_ABSENCE_WINDOW_SECONDS, release.set)
+        return running, queued
+
+    running, queued = await queued_behind_a_running_call()
+    await service.release()
+    await running
+    assert await queued == "done"
+
+    running, queued = await queued_behind_a_running_call()
+    await service.release()
+    await running
+    with pytest.raises(asyncio.CancelledError):
+        await queued

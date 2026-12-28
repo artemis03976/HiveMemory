@@ -1,4 +1,4 @@
-"""PatchouliSystem 作为独立入口：空实例与装配了图纸的实例怎样启停，以及启动中断后的收尾。"""
+"""PatchouliSystem 作为独立入口：空实例与装配了各个库的实例怎样启停、报告健康状态，以及启动中断后的收尾。"""
 
 from __future__ import annotations
 
@@ -6,16 +6,19 @@ import asyncio
 from pathlib import Path
 
 import pytest
+import pytest_asyncio
 
 from hivememory.components.bus.global_bus import GlobalSystemBus
 from hivememory.config.patchouli import PatchouliConfig
+from hivememory.config.shared import EmbeddingConfig
 from hivememory.core.contracts.route import Route
-from hivememory.core.errors import StorageReadError
+from hivememory.core.errors import StorageOfflineError, StorageReadError
 from hivememory.core.models import OMNI_DOLL_PROFILE, AgentProfile
 from hivememory.memory_library.library import MemoryLibrary
 from hivememory.patchouli.contracts import PatchouliRoutes
 from hivememory.patchouli.runtime import PatchouliRuntime
 from hivememory.patchouli.system import PatchouliSystem
+from tests.helpers.mid_term_index import install_index_fakes
 
 # 同一总线上其他使用方的路由。
 NEIGHBOUR_PING: Route[[], str] = Route("test.neighbour.ping")
@@ -165,8 +168,14 @@ async def test_profile_directory_is_touched_only_by_requests(
         (("agent_profiles",), PROFILE_ROUTES),
         (("topics",), [PatchouliRoutes.TOPIC_RECEIVE]),
         (("agent_profiles", "topics"), [*PROFILE_ROUTES, PatchouliRoutes.TOPIC_RECEIVE]),
+        (("short_term",), []),
+        (("mid_term",), []),
+        (
+            ("agent_profiles", "topics", "short_term", "mid_term"),
+            [*PROFILE_ROUTES, PatchouliRoutes.TOPIC_RECEIVE],
+        ),
     ],
-    ids=["none", "profiles", "topics", "both"],
+    ids=["none", "profiles", "topics", "both", "short-term", "mid-term", "all"],
 )
 def test_each_business_opens_only_its_own_routes(enabled, routes):
     """业务各自启用，互不带动；两级处理者的参数标注都能解析，类型不符的请求在总线上就被拒绝。"""
@@ -180,6 +189,77 @@ def test_each_business_opens_only_its_own_routes(enabled, routes):
     assert public_bus.list_routes() == sorted(routes)
     assert public_bus.list_unresolved_routes() == []
     assert runtime.local_bus.list_unresolved_routes() == []
+
+
+def _locations(tmp_path: Path) -> dict:
+    return {
+        "agent_profiles": {"root_dir": str(tmp_path / "agent_profiles")},
+        "topics": {"root_dir": str(tmp_path / "topics")},
+        "short_term": {"db_path": str(tmp_path / "short_term" / "progress.db")},
+        "mid_term": {"db_path": str(tmp_path / "mid_term" / "memories.db")},
+    }
+
+
+@pytest.mark.parametrize(
+    ("enabled", "created"),
+    [
+        ((), []),
+        (("short_term",), ["short_term"]),
+        (("mid_term",), ["mid_term"]),
+        (("short_term", "mid_term"), ["mid_term", "short_term"]),
+        (("topics", "short_term"), ["short_term", "topics"]),
+        (
+            ("agent_profiles", "topics", "short_term", "mid_term"),
+            ["mid_term", "short_term", "topics"],
+        ),
+    ],
+    ids=["none", "short-term", "mid-term", "short-and-mid-term", "topics-and-short-term", "all"],
+)
+@pytest.mark.asyncio
+async def test_only_the_selected_stores_are_opened(shared_bus, tmp_path, enabled, created):
+    """装了库就报告运行状态，即使没有公开路由；只有选中的库出现在磁盘上，图纸目录到请求时才访问。"""
+    config = PatchouliConfig.model_validate(
+        {"memory_library": _locations(tmp_path), **{name: {"enabled": True} for name in enabled}}
+    )
+    patchouli = PatchouliSystem(config=config, global_bus=shared_bus)
+    stopped = {"status": "empty"} if not enabled else {"status": "stopped"}
+    assert await patchouli.health() == stopped
+
+    await patchouli.start()
+    assert await patchouli.health() == ({"status": "ok"} if enabled else {"status": "empty"})
+    await patchouli.stop()
+
+    assert await patchouli.health() == stopped
+    assert sorted(path.name for path in tmp_path.iterdir()) == created
+    assert shared_bus.list_routes() == [NEIGHBOUR_PING]
+
+
+@pytest.mark.parametrize("broken", ["short_term", "mid_term"], ids=["short-term", "mid-term"])
+@pytest.mark.asyncio
+async def test_unopenable_database_fails_the_start_until_it_is_fixed(shared_bus, tmp_path, broken):
+    """选中的正式库打不开时启动失败，不留下路由，也放开已经取得的话题目录与另一个数据库；修正后同一实例可以启动。"""
+    locations = _locations(tmp_path)
+    config = PatchouliConfig.model_validate(
+        {
+            "memory_library": locations,
+            "topics": {"enabled": True},
+            "short_term": {"enabled": True},
+            "mid_term": {"enabled": True},
+        }
+    )
+    database = Path(locations[broken]["db_path"])
+    database.parent.mkdir(parents=True)
+    database.write_bytes(b"not a database" * 100)
+    patchouli = PatchouliSystem(config=config, global_bus=shared_bus)
+
+    with pytest.raises(StorageOfflineError):
+        await patchouli.start()
+    assert shared_bus.list_routes() == [NEIGHBOUR_PING]
+
+    database.unlink()
+    await patchouli.start()
+    assert await patchouli.health() == {"status": "ok"}
+    await patchouli.stop()
 
 
 @pytest.mark.asyncio
@@ -281,3 +361,74 @@ async def test_failed_cleanup_does_not_replace_the_original_error(
 
     logged = [str(record.exc_info[1]) for record in caplog.records if record.exc_info]
     assert logged == ["close failed"]
+
+
+@pytest_asyncio.fixture
+async def index_fakes(monkeypatch):
+    service, encoder = install_index_fakes(monkeypatch)
+    yield service, encoder
+    await service.client.close()
+
+
+def _indexed_config(tmp_path: Path, *extra: str) -> PatchouliConfig:
+    return PatchouliConfig.model_validate(
+        {
+            "memory_library": _locations(tmp_path),
+            "storage": {"host": "storage.invalid", "port": 1, "collection_name": "test_memories"},
+            "mid_term": {"enabled": True, "index_enabled": True},
+            **{name: {"enabled": True} for name in extra},
+        }
+    )
+
+
+def test_a_selected_index_without_an_embedding_configuration_fails_the_assembly(
+    shared_bus, tmp_path
+):
+    with pytest.raises(ValueError):
+        PatchouliSystem(config=_indexed_config(tmp_path), global_bus=shared_bus)
+
+    PatchouliSystem(
+        config=_indexed_config(tmp_path), global_bus=shared_bus, embedding=EmbeddingConfig()
+    )
+
+
+@pytest.mark.asyncio
+async def test_an_offline_index_leaves_the_other_libraries_working(
+    shared_bus, tmp_path, index_fakes
+):
+    """四库全开、索引离线时照常启动：图纸照常解析，话题照常挂载，停止后不留下路由。"""
+    qdrant, _ = index_fakes
+    qdrant.offline = True
+    patchouli = PatchouliSystem(
+        config=_indexed_config(tmp_path, "agent_profiles", "topics", "short_term"),
+        global_bus=shared_bus,
+        embedding=EmbeddingConfig(),
+    )
+
+    await patchouli.start()
+    try:
+        assert await patchouli.health() == {"status": "ok"}
+        assert await shared_bus.request(PatchouliRoutes.GET_AGENT_PROFILE, None) == (
+            OMNI_DOLL_PROFILE
+        )
+        assert PatchouliRoutes.TOPIC_RECEIVE in shared_bus.list_routes()
+    finally:
+        await patchouli.stop()
+
+    assert qdrant.connections == 1
+    assert shared_bus.list_routes() == [NEIGHBOUR_PING]
+
+
+@pytest.mark.asyncio
+async def test_an_unselected_index_is_never_connected(shared_bus, tmp_path, index_fakes):
+    """只开记录库时，Qdrant 地址不可达也照常启停，不连接也不编码。"""
+    qdrant, encoder = index_fakes
+    config = _indexed_config(tmp_path)
+    config.mid_term.index_enabled = False
+    patchouli = PatchouliSystem(config=config, global_bus=shared_bus)
+
+    await patchouli.start()
+    assert await patchouli.health() == {"status": "ok"}
+    await patchouli.stop()
+
+    assert (qdrant.connections, encoder.encodings) == (0, 0)

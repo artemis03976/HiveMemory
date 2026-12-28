@@ -22,7 +22,7 @@ related_contracts:
 related_docs:
   - docs/workspace/README.md
   - docs/system/import-bus.md
-last_reviewed: 2026-12-25
+last_reviewed: 2026-12-27
 ---
 
 # System 配置与注册表
@@ -49,7 +49,7 @@ last_reviewed: 2026-12-25
 | `memory_compiler` | `config.memory_compiler` | 编译策略 | MemoryCompiler 所有者；由组合根注入 workspace 任务进程（检索结果编译）与 Alice（MTP 输出编译） |
 | `attachment_parser` / `attachment_compiler` | `config.attachments` | 附件解析资源限制；附件编译预算 | 附件解析器 / AttachmentCompiler；`attachment_compiler` 由组合根注入 workspace 任务进程 |
 | `workspace` | `config.workspace` | 读取视图的原子缓存容量、会话容量、任务进程关闭等待与写入句柄登记 | workspace |
-| `patchouli` / `alice` | `config.patchouli` / `config.alice` | 各自的运行时配置；Patchouli 目前有两项业务的开关（`agent_profiles`、`topics`）与各自的存储位置（`memory_library` 下的同名小节），以及没有读取方的模型选择（`llm`）与 Qdrant 连接（`storage`）（第 3 节） | 对应子系统 |
+| `patchouli` / `alice` | `config.patchouli` / `config.alice` | 各自的运行时配置；Patchouli 目前有两项业务的开关（`agent_profiles`、`topics`）与两个库的开关（`short_term`、`mid_term`，后者另有检索索引的 `index_enabled`），各自的存储位置在 `memory_library` 下的同名小节；Qdrant 连接（`storage`）只在选中中期检索索引时读取，模型选择（`llm`）没有读取方（第 3 节） | 对应子系统 |
 
 Patchouli 的记忆能力正在重建，`patchouli` 段的其余配置已随旧实现删除。本文对 `patchouli.perception`、`patchouli.generation`、`patchouli.retrieval` 与 `patchouli.lifecycle` 的说明属于拆除之前的实现，现在写进配置会被当作未知键拒绝，启动失败。
 
@@ -69,7 +69,7 @@ Patchouli 的记忆能力正在重建，`patchouli` 段的其余配置已随旧�
 
 话题停下多久按驻留话题的访问时间计（接收交互、为写入或读当前话题预先确定话题，以及启动读回，都会刷新它），沉淀与写进展记录两个阈值都看它：话题停下 `patchouli.perception.settle_after_seconds`（代码缺省与随附配置都是 3600）秒之后，把上次沉淀之后的新交互交给记忆生成，话题仍留在话题池；停下 `progress_record_after_seconds`（默认 1800，大于 0，随附配置 1800）秒之后，有还没整理的交互时写一条进展记录，这个阈值比沉淀的短，沉淀时通常已经写过一条。话题一直不停时，两件事也按积了多少触发：进展记录写到的位置之后各轮写入时估算的 token 之和超过 `progress_record_after_tokens`（代码缺省 8192，随附配置 32768）时写一条，已完成与在途的沉淀中较远的那个位置之后超过 `settle_after_tokens`（代码缺省 16384，随附配置 65536）时沉淀，两个键都要求大于 0；停下与积量满足一个就触发。两个按量的键与折叠阈值之间没有大小要求，加载时不校验；写进展记录的量比沉淀的量小时，沉淀时通常已经写过一条。写一条与用模型写的折叠摘要用同一个模型与时限（`summary_timeout_seconds`），只在 `summary_writer.type` 为 `llm`、且 `patchouli.llm` 配置了模型时写。两件事由同一个话题扫描检查：每个话题先看写进展记录、再看沉淀，周期与开关在 `scheduler.tasks.perception_scan_interval_seconds`、`enable_perception_scan`（周期默认 30 秒，默认开启）；关闭时既不写进展记录，也不按停下或积量沉淀。`patchouli.perception.max_resident_topics`（默认 5，随附配置 5）是每个 Workspace 同时驻留的话题数：建新话题时池满，最久没用的话题先沉淀再退役。语义见[短期记忆](../architecture/short-term-memory.md#3-基本概念)第 3 节。
 
-推理模型的驻留方式按模型配置：`shared.embedding.default` 与 `patchouli.retrieval.reranker` 各有 `residency` 与 `idle_timeout_seconds`。`residency` 取 `resident`（加载后一直驻留到进程结束）或 `idle_unload`（空闲超过时限即卸载，下一次使用时重新加载），两处默认都是 `idle_unload`；`idle_timeout_seconds` 是空闲时限（大于 0），嵌入模型默认 1800 秒、重排模型默认 600 秒。检查周期与开关在 `scheduler.tasks.model_idle_unload_interval_seconds`（默认 60 秒）与 `enable_model_idle_unload`（默认开启）；关闭该任务时模型不卸载。内存充足的机器可以把两处 `residency` 设为 `resident`。语义见 [Patchouli](../patchouli/README.md#41-模型驻留与空闲卸载)。
+推理模型的驻留方式按模型配置：`shared.embedding.default` 与 `patchouli.retrieval.reranker` 各有 `residency` 与 `idle_timeout_seconds`。`residency` 取 `resident`（加载后一直驻留到进程结束）或 `idle_unload`（空闲超过时限即卸载，下一次使用时重新加载），两处默认都是 `idle_unload`；`idle_timeout_seconds` 是空闲时限（大于 0），嵌入模型默认 1800 秒、重排模型默认 600 秒。检查周期与开关在 `scheduler.tasks.model_idle_unload_interval_seconds`（默认 60 秒）与 `enable_model_idle_unload`（默认开启）；关闭该任务时模型不卸载。内存充足的机器可以把两处 `residency` 设为 `resident`。语义见 [Patchouli](../patchouli/README.md#41-模型驻留与空闲卸载)。重建分支上没有调度这项检查：中期检索索引第一次编码时加载嵌入模型，之后一直驻留到进程结束，`idle_unload` 与 `idle_timeout_seconds` 不会自动计时卸载。
 
 Agent Profile 的管理与解析由 `patchouli.agent_profiles.enabled` 启用（代码缺省与随附配置都是 `false`），重启后生效。文件的根目录是 `patchouli.memory_library.agent_profiles.root_dir`（默认 `.hivememory/agent_profiles`，相对工作目录即数据根），一个 Profile 一个文件，不按 Workspace 分目录（[MemoryLibrary](../patchouli/memory-library.md#15-agent-profile人偶图纸)第 1.5 节）。只填位置不会启用业务，关闭业务也不改动已有的文件（[Patchouli](../patchouli/README.md#配置决定装配哪些业务)）。
 
@@ -89,7 +89,7 @@ Agent Profile 的管理与解析由 `patchouli.agent_profiles.enabled` 启用（
 
 会话配置为 `workspace.sessions.max_sessions_per_workspace=128` 与 `max_turns_per_session=512`，均要求至少 1。达到上限时显式拒绝创建或进程认领，不清理历史。`gateway.context_preparation.session_turn_limit=3` 控制 Gateway 的近期会话轮数（至少 1；任务进程从会话轮次截取，Import Bus 从请求的 `recent_turns` 截取）；Alice 始终接收全量原文，自行按 `alice.compaction` 构建预算受限的视图，不受该项与 Topic 的 `context_block_limit` 影响。`workspace.process.shutdown_wait_seconds=10`（至少 0）是 System 关闭时以 `system_shutdown` 停止在途任务进程后、等待进程 task 结束的上限，超时后硬取消进程 task 并等待它收尾。
 
-写入句柄登记由 `workspace.write_intents` 配置：`record_file`（默认 `.hivememory/write_intents.json`，相对工作目录）是正常关闭时写盘、启动时读回的文件，`retention_days`（默认 7，至少 1）是句柄自登记起保留的天数（[读取视图与写入意图](../workspace/read-view-and-write-intents.md#31-写盘读回与保留期)）。记忆生成任务的历史在 `patchouli.shutdown`：`task_history_file`（默认 `.hivememory/memory_tasks.json`）是正常关闭时写入已结束任务的文件，`task_history_retention_days`（默认 7，至少 1）是已结束任务自结束起保留的天数，条数另受最近 100 条限制（[Patchouli 生成](../patchouli/generation.md#6-后台任务与终态)第 6 节）。短期话题的日志在 `patchouli.perception.topic_dir`（默认 `.hivememory/topics`）：每个话题一个只追加的文件，随时落盘、启动时重放读回（[短期记忆](../architecture/short-term-memory.md#7-保存与重启)第 7 节）。五项都有默认值，随仓库发布的 `configs/config.yaml` 不写它们。中期记忆的记录系统在 `patchouli.record_store.db_path`（默认 `.hivememory/memory.db`，随仓库发布的配置写出了这一项）：一个 SQLite 文件，连同它的 `-wal`、`-shm` 伴生文件是记忆的唯一真相，Qdrant 中的向量索引从它派生、可以重建（[MemoryLibrary](../patchouli/memory-library.md#12-中期记录系统与派生索引)第 1.2 节）。`patchouli.lifecycle.archiver.archive_dir`（默认 `data/archived`）是旧版本冷归档的目录，只在第一次启动新版本时读取，把其中的休眠记忆迁入记录系统；`compression` 已没有读取方，为让既有配置继续合法而保留。
+写入句柄登记由 `workspace.write_intents` 配置：`record_file`（默认 `.hivememory/write_intents.json`，相对工作目录）是正常关闭时写盘、启动时读回的文件，`retention_days`（默认 7，至少 1）是句柄自登记起保留的天数（[读取视图与写入意图](../workspace/read-view-and-write-intents.md#31-写盘读回与保留期)）。记忆生成任务的历史在 `patchouli.shutdown`：`task_history_file`（默认 `.hivememory/memory_tasks.json`）是正常关闭时写入已结束任务的文件，`task_history_retention_days`（默认 7，至少 1）是已结束任务自结束起保留的天数，条数另受最近 100 条限制（[Patchouli 生成](../patchouli/generation.md#6-后台任务与终态)第 6 节）。短期话题的日志在 `patchouli.perception.topic_dir`（默认 `.hivememory/topics`）：每个话题一个只追加的文件，随时落盘、启动时重放读回（[短期记忆](../architecture/short-term-memory.md#7-保存与重启)第 7 节）。五项都有默认值，随仓库发布的 `configs/config.yaml` 不写它们。短期进展库与中期记录库的位置在 `patchouli.memory_library.short_term.db_path`（默认 `.hivememory/memory_library/short_term/progress.db`）与 `patchouli.memory_library.mid_term.db_path`（默认 `.hivememory/memory_library/mid_term/memories.db`），随仓库发布的配置写出了这两项：各是一个 SQLite 文件，连同写入时的伴随文件就是唯一的记录，Qdrant 中的检索索引从记录库派生、可以重建（[MemoryLibrary](../patchouli/memory-library.md#11-短期进展库)第 1.1、1.2 节）。加载配置时按路径检查：两个库都不能放进话题目录，彼此的数据库与 `-journal`、`-wal`、`-shm` 伴随文件也不能重合。`patchouli.lifecycle.archiver.archive_dir`（默认 `data/archived`）是旧版本冷归档的目录，只在第一次启动新版本时读取，把其中的休眠记忆迁入记录系统；`compression` 已没有读取方，为让既有配置继续合法而保留。
 
 会话升级后 `session_id` 实际绑定资源；缺省仍自动新建。SSE 首个事件回传会话 ID，done 以 `topic_id` 标注本轮材料归属；`topic_info` 与 `pool_topics` 已删除。Interaction codec 5 增加 `outcome`，旧版本不重放；会话仅在内存中，后端重启后前端需重新新建。
 

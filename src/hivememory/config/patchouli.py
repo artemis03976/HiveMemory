@@ -1,4 +1,8 @@
-from pydantic import BaseModel, ConfigDict, Field
+import os
+from pathlib import Path
+from typing import Self
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from hivememory.core.models.model_definition import ModelSelection
 
@@ -37,6 +41,27 @@ class TopicsConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+class ShortTermConfig(BaseModel):
+    """短期记忆：话题的进展。"""
+
+    # 是否装配短期进展库，重启后生效。关闭时不访问它的数据库，已有进展留在原处。
+    enabled: bool = Field(default=False)
+
+    model_config = ConfigDict(extra="forbid")
+
+
+class MidTermConfig(BaseModel):
+    """中期记忆：正式记忆的记录。"""
+
+    # 是否装配中期记录库，重启后生效。关闭时不访问它的数据库，已有记忆留在原处。
+    enabled: bool = Field(default=False)
+    # 是否为记录库装配 Qdrant 检索索引，只在 enabled 时生效。撤下时不连接 Qdrant、不加载嵌入模型，
+    # 记录照常读写；重新启用时按全部记录盘点，期间写入的记忆也能搜到。
+    index_enabled: bool = Field(default=False)
+
+    model_config = ConfigDict(extra="forbid")
+
+
 class AgentProfileStorageConfig(BaseModel):
     # 每份图纸是目录下的 <agent_id>.md；相对路径按工作目录（数据根）解析。
     root_dir: str = Field(default=".hivememory/agent_profiles")
@@ -51,13 +76,53 @@ class TopicStorageConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+class ShortTermStorageConfig(BaseModel):
+    # 进展库是一个 SQLite 文件，写入时旁边会有同名的日志文件；相对路径按工作目录（数据根）解析。
+    db_path: str = Field(default=".hivememory/memory_library/short_term/progress.db")
+
+    model_config = ConfigDict(extra="forbid")
+
+
+class MidTermStorageConfig(BaseModel):
+    # 记录库是一个 SQLite 文件，写入时旁边会有同名的日志文件；相对路径按工作目录（数据根）解析。
+    db_path: str = Field(default=".hivememory/memory_library/mid_term/memories.db")
+
+    model_config = ConfigDict(extra="forbid")
+
+
 class MemoryLibraryConfig(BaseModel):
     """书库中每个库的位置与介质参数；是否装配某个库由使用它的业务决定，这里不放开关。"""
 
     agent_profiles: AgentProfileStorageConfig = Field(default_factory=AgentProfileStorageConfig)
     topics: TopicStorageConfig = Field(default_factory=TopicStorageConfig)
+    short_term: ShortTermStorageConfig = Field(default_factory=ShortTermStorageConfig)
+    mid_term: MidTermStorageConfig = Field(default_factory=MidTermStorageConfig)
 
     model_config = ConfigDict(extra="forbid")
+
+    @model_validator(mode="after")
+    def _keep_databases_apart(self) -> Self:
+        # 话题目录归话题库独占，它会移除自己用不了的索引并从原文重建；正式库放进去就可能被当作索引。
+        topics = _location(self.topics.root_dir)
+        short = _database_files(self.short_term.db_path)
+        mid = _database_files(self.mid_term.db_path)
+        for name, files in (("短期进展库", short), ("中期记录库", mid)):
+            if any(path == topics or topics in path.parents for path in files):
+                raise ValueError(f"{name}不能放在话题库的目录里")
+        if short & mid:
+            raise ValueError("短期进展库与中期记录库的数据库及伴随文件不能使用同一个文件")
+        return self
+
+
+def _database_files(path: str) -> set[Path]:
+    """SQLite 会自行创建和清理伴随文件，即使另一个库没有打开，也不能占用它的文件。"""
+    database = _location(path)
+    return {Path(f"{database}{suffix}") for suffix in ("", "-journal", "-wal", "-shm")}
+
+
+def _location(path: str) -> Path:
+    """按工作目录解析出的绝对路径，大小写按所在平台的文件系统规整；不访问文件系统。"""
+    return Path(os.path.normcase(os.path.abspath(path)))
 
 
 class PatchouliConfig(BaseModel):
@@ -68,6 +133,8 @@ class PatchouliConfig(BaseModel):
     storage: QdrantConfig = Field(default_factory=QdrantConfig)
     agent_profiles: AgentProfilesConfig = Field(default_factory=AgentProfilesConfig)
     topics: TopicsConfig = Field(default_factory=TopicsConfig)
+    short_term: ShortTermConfig = Field(default_factory=ShortTermConfig)
+    mid_term: MidTermConfig = Field(default_factory=MidTermConfig)
     memory_library: MemoryLibraryConfig = Field(default_factory=MemoryLibraryConfig)
 
     model_config = ConfigDict(extra="forbid")

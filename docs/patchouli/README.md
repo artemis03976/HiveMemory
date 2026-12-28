@@ -9,6 +9,8 @@ code_paths:
   - src/hivememory/engines/memory_compiler/
   - src/hivememory/infrastructure/inference_worker.py
   - src/hivememory/infrastructure/model_service.py
+  - src/hivememory/infrastructure/embedding.py
+  - src/hivememory/infrastructure/qdrant.py
 related_contracts:
   - docs/contracts/subsystem-contracts.md
   - docs/contracts/routes-and-events.md
@@ -36,15 +38,15 @@ Patchouli 在公开入口核对本次调用的 `IdentityScope`。例如，[接�
 - **Agent Profile 的管理与解析。** Agent Profile（下文称“图纸”）写明一个 Agent 的名字、人设与模型设置，管理者在 Agent 页编辑它，执行端在运行 Agent 之前按标识取得它。
 - **接收交互。** 调用方交来已经结束的一轮交互，并指明放进哪个话题或新开一个，Patchouli 把原文写进这个话题的时间线，再交回它实际所在的位置。
 
-两项业务各自独立，默认都关闭。都不启用时 Patchouli 只是一个外壳：可以启动、查看健康状态、停止，书库里没有任何库。
+两项业务各自独立，默认都关闭。此外书库还能按配置装配短期进展库与中期记录库，中期还可以带一个检索索引。这两个库只由书库持有并开闭，没有公开路由，进展的写作与记忆的生成、检索也还没有接到它们（[MemoryLibrary](./memory-library.md#11-短期进展库)）。什么都不选时 Patchouli 只是一个外壳：可以启动、查看健康状态、停止，书库里没有任何库。
 
 **宿主尚未将对话和外部导入接到交互接收入口。** chat 有输出且进入收尾时，进程保存会话原文和执行结局，`topic_id` 为空，随后报告交互交付失败。Import Bus 尚未提供整轮交付。单独启用话题业务不会恢复上述链路，也不会自动判断话题、检索或写入正式记忆。参见[会话与话题的分工](../architecture/decisions/0013-sessions-interactions-and-topics.md)和[外部接入](../architecture/decisions/0011-native-and-external-integration.md)。
 
-本节之后的内容，以及本目录的其他文档，描述的是拆除之前的实现。它们保留下来供重建时核对行为与取舍，其中的代码入口与配置项大多已经不存在，不能当作当前实现。例外是下面三节，它们描述当前实现：[图纸怎样保存](./memory-library.md#15-agent-profile人偶图纸)、[图纸怎样解析](./retrieval.md#24-agent-profile-解析)与[话题怎样保存](./memory-library.md#16-话题库每个话题一份完整的原文)。
+本节之后的内容，以及本目录的其他文档，描述的是拆除之前的实现。它们保留下来供重建时核对行为与取舍，其中的代码入口与配置项大多已经不存在，不能当作当前实现。例外是下面五节，它们描述当前实现：[进展怎样保存](./memory-library.md#11-短期进展库)、[正式记忆怎样保存与检索](./memory-library.md#12-中期记录系统与派生索引)、[图纸怎样保存](./memory-library.md#15-agent-profile人偶图纸)、[图纸怎样解析](./retrieval.md#24-agent-profile-解析)与[话题怎样保存](./memory-library.md#16-话题库每个话题一份完整的原文)。
 
 ### 独立运行与接入宿主是同一个入口
 
-Patchouli 应当离开 HiveMemory 的其余部分也能运行：实验和测试只想观察它的某一项能力时，不必先启动 Gateway、Alice 和 Workspace。所以两种用法都构造同一个 `PatchouliSystem`，它只要两样东西：自己的配置段，以及一条借用的全局总线。下面的例子只启用图纸业务，新建一份图纸，再按标识取回它。
+Patchouli 应当离开 HiveMemory 的其余部分也能运行：实验和测试只想观察它的某一项能力时，不必先启动 Gateway、Alice 和 Workspace。所以两种用法都构造同一个 `PatchouliSystem`，它只要两样东西：自己的配置段，以及一条借用的全局总线。选了中期检索索引时还要第三样，即嵌入模型的配置，缺了在构造时报错。下面的例子只启用图纸业务，新建一份图纸，再按标识取回它。
 
 ```python
 from hivememory.components.bus.global_bus import GlobalSystemBus
@@ -73,7 +75,7 @@ async def try_agent_profiles(root_dir: str) -> None:
         await patchouli.stop()
 ```
 
-这段代码只写下一个文件，不下载模型，也不需要 Qdrant。换成缺省的 `PatchouliConfig()`，得到的是空的 Patchouli，启停都不创建目录或文件。在完整的宿主里，组合根传入同样的两项，启停交给 `HiveMemorySystem`（[System 组合根](../system/composition.md)）。
+这段代码只写下一个文件，不下载模型，也不需要 Qdrant。换成缺省的 `PatchouliConfig()`，得到的是空的 Patchouli，启停都不创建目录或文件。在完整的宿主里，组合根传入同样的两项，再从 `shared.embedding.default` 补上嵌入配置，启停交给 `HiveMemorySystem`（[System 组合根](../system/composition.md)）。
 
 其他子系统只导入公开契约 `patchouli/contracts`。导入契约不会连带加载 Patchouli 的实现，包的 `__init__` 因此不导入门面。
 
@@ -85,8 +87,11 @@ async def try_agent_profiles(root_dir: str) -> None:
 |:---|:---|:---|
 | 图纸 | `patchouli.agent_profiles.enabled` | `patchouli.memory_library.agent_profiles.root_dir` |
 | 接收交互 | `patchouli.topics.enabled` | `patchouli.memory_library.topics.root_dir` |
+| 短期进展库 | `patchouli.short_term.enabled` | `patchouli.memory_library.short_term.db_path` |
+| 中期记录库 | `patchouli.mid_term.enabled` | `patchouli.memory_library.mid_term.db_path` |
+| 中期检索索引 | `patchouli.mid_term.index_enabled`，只在记录库选中时生效 | Qdrant 地址在 `patchouli.storage`，嵌入配置由组合根传入 |
 
-开关与位置分开，是因为关掉一项业务时，它的数据仍在原来的地方：位置照常保留，再次启用就能接着用，只填位置也不会启用业务。
+开关与位置分开，是因为关掉一项业务时，它的数据仍在原来的地方：位置照常保留，再次启用就能接着用，只填位置也不会启用业务。撤下检索索引时记录照常读写，重新启用时按全部记录盘点一次，期间写入的记忆也能搜到。两个正式库的数据库与伴随文件不能互相占用，也不能放进话题目录，这一点在加载配置时按路径检查。
 
 开关只在装配这项业务的地方判断一次。以图纸为例，启用时，内部装配向书库要来图纸库，交给负责图纸的使魔，再准备好它的公开路由。关闭时整段跳过，这些组件都不会构造，图纸目录不会被访问，已有的文件留在原处。因此使魔、书库和请求的处理路径里都没有“业务是否启用”的判断。
 
@@ -140,7 +145,7 @@ async def try_agent_profiles(root_dir: str) -> None:
 
 ### 启动、停止与中断
 
-启动时先开馆，再挂载公开路由；停止时先撤下路由，再闭馆。这样，能请求到的时候书库一定可用。启用话题业务时，开馆会独占话题库的目录并完成恢复，目录已被另一个实例占用时启动失败；闭馆时释放目录。运行中重复启动没有效果，没有启动过或已经停止时再停止一次也是安全的，停止后的实例可以重新启动。
+启动时先开馆，再挂载公开路由；停止时先撤下路由，再闭馆。这样，能请求到的时候书库一定可用。启用话题业务时，开馆会独占话题库的目录并完成恢复，目录已被另一个实例占用时启动失败；闭馆时释放目录。选中的正式库打不开或格式认不出时启动失败，不换成空库；检索索引离线只让语义搜索报告不可用，不影响启动和其他业务。运行中重复启动没有效果，没有启动过或已经停止时再停止一次也是安全的，停止后的实例可以重新启动。
 
 总线是借来的，同名路由再次注册会覆盖原来的处理者。所以挂载之前先核对这一批名称，有一个已被占用就启动失败，一条也不挂，原来的处理者不受影响。停止时只撤下自己挂载的路由。
 
@@ -152,7 +157,7 @@ async def try_agent_profiles(root_dir: str) -> None:
 
 只有启用的业务才挂载公开路由。启用图纸时开放五条：新建、修改、列出、删除与按别名解析；启用话题时开放一条，即接收交互（[公开路由](../contracts/routes-and-events.md#24-patchouli-tasks--profiles--topics--readiness)）。请求其余的 `patchouli.public.*` 路由，都以路由未注册失败，包括模型的预热、预取与就绪查询；关闭图纸时，连内置图纸也没有人回答。不为缺少的能力返回空列表、默认值或“已就绪”，是因为调用方分不清那是查过之后没有结果，还是根本没有人查。
 
-健康状态只报告装配与运行：没有装配业务时为 `empty`，装配了业务时运行中为 `ok`、未运行为 `stopped`。它不访问图纸或话题的目录，不反映个别话题的停用，也不报告模型状态。配置里的 `patchouli.llm` 与 `patchouli.storage` 照常校验字段，但没有读取方，填写它们不会启用任何能力。
+健康状态只报告装配与运行：书库里没有任何库时为 `empty`，装了库时运行中为 `ok`、未运行为 `stopped`，只开进展库这类没有公开路由的组合也一样。它不访问图纸、话题或数据库，不反映个别话题的停用，不报告模型状态，也不承诺语义搜索可用。配置里的 `patchouli.llm` 照常校验字段，但没有读取方；`patchouli.storage` 只在选中检索索引时读取。
 
 ### 修改时要守住的规则
 

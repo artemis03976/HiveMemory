@@ -13,7 +13,7 @@ related_contracts:
   - docs/contracts/routes-and-events.md
   - docs/contracts/mtp.md
   - docs/contracts/mcp.md
-last_reviewed: 2026-12-26
+last_reviewed: 2026-12-27
 ---
 
 # HiveMemory 项目总览
@@ -221,7 +221,7 @@ Gateway 把原始入口消息投影为命令终态或稳定 `GatewayDecision`。
 
 话题、记忆和来源资料属于各自的 [Workspace](./workspace/README.md)，管理这些资源的系统属于 Patchouli。Patchouli 负责接收交互、组织话题、生成和检索记忆、维护版本与来源。全局 Agent 图纸也由 Patchouli 管理，按 Agent 标识解析。
 
-[当前重建分支](./patchouli/README.md#当前实现)已接入图纸管理与解析、按指定话题接收交互。主动对话与外部导入尚未接通交互交付，正式记忆的检索和写入也尚未恢复。
+[当前重建分支](./patchouli/README.md#当前实现)已接入图纸管理与解析、按指定话题接收交互，书库还能按配置装配短期进展库与带可选检索索引的中期记录库。主动对话与外部导入尚未接通交互交付，进展的写作、记忆的生成与检索编排也尚未接到这两个库。
 
 当前代码见 [Patchouli 宿主](../src/hivememory/patchouli/system.py)、[业务装配](../src/hivememory/patchouli/runtime.py)与[书库](../src/hivememory/memory_library/library.py)。
 

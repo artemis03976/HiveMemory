@@ -11,6 +11,7 @@ from typing import Any
 
 from hivememory.components.bus.global_bus import GlobalSystemBus
 from hivememory.config.patchouli import PatchouliConfig
+from hivememory.config.shared import EmbeddingConfig
 from hivememory.core.contracts.subsystem import SubsystemProtocol
 from hivememory.patchouli.runtime import PatchouliRuntime
 
@@ -20,10 +21,17 @@ logger = logging.getLogger(__name__)
 class PatchouliSystem(SubsystemProtocol):
     """协调书库的开闭与公开路由的挂载并报告健康状态，内部装配交给 PatchouliRuntime。"""
 
-    def __init__(self, config: PatchouliConfig, global_bus: GlobalSystemBus) -> None:
+    def __init__(
+        self,
+        config: PatchouliConfig,
+        global_bus: GlobalSystemBus,
+        *,
+        embedding: EmbeddingConfig | None = None,
+    ) -> None:
+        """``embedding`` 只在中期记录库选用检索索引时使用，选用时必须给出。"""
         # 借用的总线：只撤下自己挂载的路由，不关闭它。
         self._global_bus = global_bus
-        self._runtime = PatchouliRuntime(config)
+        self._runtime = PatchouliRuntime(config, embedding=embedding)
         self._mounted_routes: list[str] = []
         self._started = False
 
@@ -63,8 +71,8 @@ class PatchouliSystem(SubsystemProtocol):
         await self._runtime.memory_library.close()
 
     async def health(self) -> dict[str, Any]:
-        """``empty`` 表示没有装配业务；装配了业务时区分运行中（``ok``）与未运行（``stopped``）。"""
-        if not self._runtime.public_routes:
+        """``empty`` 表示书库里没有任何库；装配了库时区分运行中（``ok``）与未运行（``stopped``）。"""
+        if self._runtime.memory_library.empty:
             return {"status": "empty"}
         return {"status": "ok" if self._started else "stopped"}
 

@@ -10,6 +10,7 @@ from hivememory.core.errors import ModelNotFoundError
 from hivememory.core.models.model_definition import ModelSelection
 from hivememory.i18n import get_language, set_language
 from hivememory.system.assembler import SystemAssembler
+from tests.helpers.mid_term_index import install_index_fakes
 
 
 def test_assemble_sets_process_language_from_runtime_config():
@@ -93,6 +94,35 @@ async def test_host_starts_without_resolving_the_patchouli_configuration():
 
     assert health["status"] == "ok"
     assert health["subsystems"]["patchouli"] == {"status": "empty"}
+
+
+@pytest.mark.asyncio
+async def test_host_hands_the_shared_embedding_configuration_to_a_selected_index(
+    tmp_path, monkeypatch
+):
+    """宿主与独立实例用同一份配置：选了中期检索索引时，宿主补上共享的嵌入配置，开馆即盘点。"""
+    qdrant, _ = install_index_fakes(monkeypatch)
+    config = HiveMemoryConfig(
+        runtime_events={"enabled": False},
+        patchouli=PatchouliConfig.model_validate(
+            {
+                "mid_term": {"enabled": True, "index_enabled": True},
+                "storage": {"collection_name": "test_memories"},
+                "memory_library": {"mid_term": {"db_path": str(tmp_path / "memories.db")}},
+            }
+        ),
+    )
+    system = SystemAssembler(config).assemble()
+
+    await system.start()
+    try:
+        health = await system.health()
+    finally:
+        await system.stop()
+
+    assert health["subsystems"]["patchouli"] == {"status": "ok"}
+    assert await qdrant.client.collection_exists("test_memories")
+    await qdrant.client.close()
 
 
 @pytest.mark.parametrize("enabled", [True, False])

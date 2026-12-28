@@ -91,9 +91,11 @@ class AgentProfileExistsError(WorkspaceDomainError):
 
 
 class TopicConflictError(WorkspaceDomainError):
-    """重复交付的一轮与已经保存的内容不同，原记录保持不变。
+    """话题或它的进展与已经保存的内容对不上，原记录保持不变。
 
-    ``details["reason"]``：``interaction_differs``（同一交互标识、不同的封口内容）。
+    ``details["reason"]``：``interaction_differs``（重交的一轮与首次收下的封口内容不同）、
+    ``progress_not_contiguous``（新的一条进展没有从已有进展的末轮之后接上，``recorded_until`` 是
+    当前覆盖到的位置）。
     """
 
     code = "workspace.topic.conflict"
