@@ -10,10 +10,10 @@ HiveMemory 核心数据模型 - 记忆领域
 
 from datetime import datetime
 from enum import Enum
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 from uuid import UUID, uuid4
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from hivememory.core.constants import SYSTEM_AGENT_ID
 from hivememory.core.models.artifact import ArtifactRef, MemoryEventLog
@@ -120,42 +120,40 @@ class VerificationStatus(str, Enum):
     HALLUCINATION = "HALLUCINATION"  # 确认为幻觉
 
 
+# 生命周期字段的取值约束。完整状态与只替换其中几项的变更共用它们，默认值与必填性由各模型声明。
+AccessCount = Annotated[int, Field(ge=0)]
+EventVitalityBoost = Annotated[float, Field(ge=-100.0, le=100.0)]
+VitalityScore = Annotated[float, Field(ge=0.0, le=100.0)]
+ConfidenceScore = Annotated[float, Field(ge=0.0, le=1.0)]
+# 非空的生命周期时间：必须带时区，统一转为 UTC。
+LifecycleTime = Annotated[datetime, AfterValidator(require_utc)]
+
+
 class MemoryLifecycleState(BaseModel):
     """Memory 生命周期动态状态（schema 2.1 的 ``meta.lifecycle`` 聚合）。
 
     只收纳可在资源存续期间独立变化的动态字段；内容事实（``meta.version``、
-    ``created_at``、``updated_at``）与归属/策略不在其中。全部字段仅允许经
-    受限 ``patch_payload()`` 白名单路径更新，任何一次 patch 按字段提交完整
-    替换值。
+    ``created_at``、``updated_at``）与归属/策略不在其中。这些字段经元数据更新
+    按字段替换，每次提交完整的替换值。
 
     ``decay_anchor_at`` 是遗忘衰减的唯一时间基准：创建时等于 ``created_at``，
     仅 CITATION 与内容修订推进；HIT、普通反馈和评分刷新不推进，也不得用
     ``last_accessed_at`` 替代（两者语义不可互换）。
     """
 
-    access_count: int = Field(default=0, ge=0, description="被引用次数")
-    last_accessed_at: datetime | None = Field(
+    access_count: AccessCount = Field(default=0, description="被引用次数")
+    last_accessed_at: LifecycleTime | None = Field(
         default=None, description="最近一次成功访问/引用事件时间"
     )
-    event_vitality_boost: float = Field(
-        default=0.0, ge=-100.0, le=100.0, description="事件累积加成 (B 项)"
+    event_vitality_boost: EventVitalityBoost = Field(default=0.0, description="事件累积加成 (B 项)")
+    vitality_score: VitalityScore = Field(
+        default=100.0, description="最近一次计算并保存的生命力分数"
     )
-    vitality_score: float = Field(
-        default=100.0, ge=0.0, le=100.0, description="最近一次计算并保存的生命力分数"
-    )
-    confidence_score: float = Field(default=0.6, ge=0.0, le=1.0, description="置信度分数")
+    confidence_score: ConfidenceScore = Field(default=0.6, description="置信度分数")
     verification_status: VerificationStatus = Field(
         default=VerificationStatus.UNVERIFIED, description="验证状态"
     )
-    decay_anchor_at: datetime = Field(description="遗忘衰减的计算基准（创建时等于创建时间）")
-
-    @field_validator("last_accessed_at", "decay_anchor_at")
-    @classmethod
-    def _require_utc(cls, value: datetime | None) -> datetime | None:
-        """生命周期时间必须是 timezone-aware 并规范化为 UTC；可空字段跳过。"""
-        if value is None:
-            return None
-        return require_utc(value)
+    decay_anchor_at: LifecycleTime = Field(description="遗忘衰减的计算基准（创建时等于创建时间）")
 
     # 写入路径通过属性赋值维护状态；赋值同样执行字段约束，非法值不能进入对象。
     model_config = ConfigDict(validate_assignment=True)
@@ -193,7 +191,7 @@ class MetaData(BaseModel):
         default=1, ge=1, description="内容修订序号，同一资源每次实际内容提交推进一次"
     )
 
-    lifecycle: MemoryLifecycleState = Field(description="生命周期动态状态（受限 patch 维护）")
+    lifecycle: MemoryLifecycleState = Field(description="生命周期动态状态（经元数据更新替换）")
 
     @field_validator("created_at", "updated_at")
     @classmethod

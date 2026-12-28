@@ -104,7 +104,7 @@ class QdrantIndex:
         return BGE_M3_MODEL
 
     def open(self) -> None:
-        """取得客户端；构建时 SDK 会查询一次服务版本，不可达时只告警。"""
+        """取得客户端；不等服务应答，服务是否可用要到第一次调用才知道。"""
         self._client = create_client(self._qdrant)
 
     async def close(self) -> None:
@@ -146,7 +146,7 @@ class QdrantIndex:
             await self.delete(orphan)
 
     def affects_projection(self, before: MetaData, after: MetaData) -> bool:
-        """局部更新前后的元数据是否改变了点上的投影。"""
+        """元数据更新前后的元数据是否改变了点上的投影。"""
         return _mutable_projection(before) != _mutable_projection(after)
 
     async def _verified_signatures(self, index_id: str) -> dict[UUID, Signatures]:
@@ -338,7 +338,7 @@ def _compiled_inputs(atom: MemoryAtom) -> tuple[str, str]:
 
 
 def _mutable_projection(meta: MetaData) -> tuple[MemoryAccessPolicy, float]:
-    """投影中可以经局部更新改变的值。"""
+    """投影中可以经元数据更新改变的值。"""
     return meta.access_policy, meta.lifecycle.confidence_score
 
 

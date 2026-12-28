@@ -25,6 +25,7 @@ from hivememory.core.models import (
 )
 from hivememory.core.models.query import QueryFilters
 from hivememory.memory_library.library import MemoryLibrary
+from hivememory.memory_library.mid_term.models import MetadataChanges
 from hivememory.memory_library.mid_term.store import MidTermMemoryStore
 from hivememory.memory_library.short_term.store import ShortTermMemoryStore
 from tests.helpers.memory import make_memory_metadata
@@ -160,10 +161,14 @@ async def test_mid_term_store_is_added_once_and_reads_back_on_its_own(tmp_path):
     await alone.open()
     old = reopened.get(workspace, "eval_cache", actor=reader)
     saved = await reopened.revise(workspace, old, index=old.index, content="放在 .cache/eval")
+    scored = await reopened.update_metadata(
+        workspace, saved.id, MetadataChanges(confidence_score=0.8)
+    )
     await alone.close()
 
     assert old == created
     assert (saved.id, saved.meta.version) == (created.id, 2)
+    assert (scored.id, scored.meta.version) == (created.id, 2)
     assert (tmp_path / "short" / "progress.db").read_bytes() == progress
 
 

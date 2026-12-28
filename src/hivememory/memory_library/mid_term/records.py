@@ -4,27 +4,22 @@
 查询用到的列（归属、别名、类型、置信度、读取策略、版本）在同一次写入中由同一个原子写出，不单独
 修改。记忆标识在全库唯一，正式别名在所属 Workspace 内唯一，占用由唯一约束在写入时裁定。
 
-这里只交付按归属定位到的行或已经提交的结果，不判断读者能否看见，也不认识检索索引。每次写入在
-一个事务内定位当前行、核对前提并写回；交付的值是本次写下的独立副本，调用方之后改动传入的对象不会
-改变它。
+这里只交付按归属定位到的行或已经提交的结果，不判断读者能否看见，也不认识检索索引。每次写入只涉及
+一条记忆，在一个事务内定位当前行、核对前提并写回；交付的值就是本次写下的值，与调用方传入的对象
+分开，调用方之后改动那些对象不会改变它。
 """
 
 from __future__ import annotations
 
 import sqlite3
-from collections.abc import Callable, Iterator, Mapping
-from copy import deepcopy
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Any
 from uuid import UUID
-
-from pydantic import ValidationError
 
 from hivememory.core.errors import (
     MemoryAliasConflictError,
-    MemoryMergeAbortedError,
     MemoryUpdateBaseChangedError,
     ResourceNotFoundError,
     StorageOfflineError,
@@ -39,6 +34,7 @@ from hivememory.core.models import (
 )
 from hivememory.core.models.query import QueryFilters
 from hivememory.infrastructure.sqlite_database import open_database, reading, writing
+from hivememory.memory_library.mid_term.models import MetadataChanges
 
 _RESOURCE = "mid_term"
 
@@ -106,20 +102,6 @@ _OWNER_WHERE = "owner_user_id = ? AND workspace_key = ? AND workspace_id = ?"
 
 # 盘点时每批读取的记录数。
 _BATCH_SIZE = 256
-
-# 局部更新可以替换的字段：生命周期的七个动态字段，以及整体替换的读取策略。
-_PATCHABLE_PATHS = frozenset(
-    {
-        "meta.lifecycle.access_count",
-        "meta.lifecycle.last_accessed_at",
-        "meta.lifecycle.event_vitality_boost",
-        "meta.lifecycle.vitality_score",
-        "meta.lifecycle.confidence_score",
-        "meta.lifecycle.verification_status",
-        "meta.lifecycle.decay_anchor_at",
-        "meta.access_policy",
-    }
-)
 
 
 @dataclass(frozen=True)
@@ -238,17 +220,19 @@ class SQLiteMemoryRecords:
     # ---- 写入 ----
 
     def insert(self, workspace: WorkspaceIdentity, atom: MemoryAtom) -> MemoryAtom:
-        """保存一条新记忆，返回写下的副本。
+        """保存一条新记忆，返回写下的值。
 
         原子必须属于 ``workspace``，内容版本为 1。标识已被使用时以 ``ValueError`` 拒绝，正式别名被
         同一 Workspace 的其他记忆占用或使用保留前缀时以 ``MemoryAliasConflictError`` 拒绝，都不写入。
         """
-        if atom.workspace_identity != workspace:
+        # 按字段值重新构造一次：沿用模型的规范化（如标签），也与调用方的对象分开。只把模型实例交给
+        # model_validate 可能原样返回。
+        saved = MemoryAtom.model_validate(atom.model_dump())
+        if saved.workspace_identity != workspace:
             raise WorkspaceMismatchError(details={"resource": "memory"})
-        if atom.meta.version != 1:
+        if saved.meta.version != 1:
             raise ValueError("a new memory starts at content version 1")
-        _require_usable_alias(atom.index.alias)
-        saved = atom.model_copy(deep=True)
+        _require_usable_alias(saved.index.alias)
         with writing(self._connection(), _RESOURCE) as conn:
             _write(
                 conn,
@@ -261,82 +245,60 @@ class SQLiteMemoryRecords:
         return saved
 
     def replace_content(
-        self,
-        workspace: WorkspaceIdentity,
-        base: MemoryAtom,
-        index: IndexLayer,
-        content: str,
-        *,
-        absorb: MemoryAtom | None = None,
+        self, workspace: WorkspaceIdentity, base: MemoryAtom, index: IndexLayer, content: str
     ) -> tuple[MemoryAtom, bool]:
         """以新的索引内容与正文修订 ``base`` 指向的记忆，返回写下的值与内容是否改变。
 
         ``base`` 只提供此前读到的标识与内容版本；当前版本不同时以 ``MemoryUpdateBaseChangedError``
-        拒绝，即使正文相同。内容相同时不推进版本。给出 ``absorb`` 时在同一事务里先删除这条被吸收的
-        记忆，保留的一条因此可以接过它的正式别名：它已不存在时以 ``MemoryMergeAbortedError``
-        （``memory_missing``）拒绝，版本已变时为 ``version_changed``，任一失败两条都不变。
+        拒绝，即使给出的内容恰好等于最新版。规范化之后内容相同就交付当前记录，不推进版本。
         """
-        if absorb is not None and absorb.id == base.id:
-            raise ValueError("cannot merge a memory into itself")
         with writing(self._connection(), _RESOURCE) as conn:
-            if absorb is not None:
-                _absorb(conn, workspace, absorb)
             current = _current(conn, workspace, base.id)
             if current.meta.version != base.meta.version:
                 raise MemoryUpdateBaseChangedError(
                     details={"memory_id": str(base.id), "base_version": base.meta.version}
                 )
-            if (current.index, current.payload.content) == (index, content):
-                # 有吸收时，删除照样随事务提交。
+            # 与新增一样按字段值重新构造，比较、写入与交付用同一份规范值。
+            candidate = IndexLayer.model_validate(index.model_dump())
+            if (current.index, current.payload.content) == (candidate, content):
                 return current, False
-            _require_usable_alias(index.alias)
-            current.index = index.model_copy(deep=True)
+            if candidate.alias != current.index.alias:
+                _require_usable_alias(candidate.alias)
+            current.index = candidate
             current.payload.content = content
             current.meta.version += 1
             now = self._clock()
             current.meta.updated_at = now
             current.meta.lifecycle.decay_anchor_at = now
             _replace(conn, current)
-            return current, True
+        return current, True
 
-    def patch(
-        self, workspace: WorkspaceIdentity, memory_id: UUID, changes: Mapping[str, Any]
-    ) -> tuple[MetaData, MemoryAtom]:
-        """替换一条记忆的生命周期动态字段或读取策略，返回修改前的元数据与写下的值。
+    def replace_metadata_fields(
+        self, workspace: WorkspaceIdentity, memory_id: UUID, changes: MetadataChanges
+    ) -> tuple[MetaData | None, MemoryAtom]:
+        """按 ``changes`` 替换一条记忆的元数据，返回被替换前的元数据与当前值。
 
-        ``changes`` 是字段路径到完整替换值的映射。空的更新、不允许的路径或不合规的值以
-        ``ValueError`` 拒绝；不推进内容版本，也不改正文、别名或身份。
+        替换之后与原值相同时不写回，被替换前的元数据为 ``None``。不推进内容版本，也不改正文、
+        别名或身份。
         """
-        if not changes:
-            raise ValueError("patch must change at least one field")
-        unknown = set(changes) - _PATCHABLE_PATHS
-        if unknown:
-            raise ValueError(f"fields that cannot be patched: {sorted(unknown)}")
         with writing(self._connection(), _RESOURCE) as conn:
-            saved = _current(conn, workspace, memory_id)
-            before = saved.meta.model_copy(deep=True)
-            try:
-                for path, value in changes.items():
-                    if path == "meta.access_policy":
-                        # 写下的策略与调用方的对象分开，之后改动那个对象不影响记录与索引。
-                        saved.meta.access_policy = deepcopy(value)
-                    else:
-                        setattr(saved.meta.lifecycle, path.rsplit(".", 1)[1], value)
-            except ValidationError as exc:
-                raise ValueError(f"patch value rejected: {exc}") from exc
-            _replace(conn, saved)
-        return before, saved
+            current = _current(conn, workspace, memory_id)
+            before = current.meta.model_copy(deep=True)
+            changes.apply_to(current.meta)
+            if current.meta == before:
+                return None, current
+            _replace(conn, current)
+        return before, current
 
     def remove_manually(self, workspace: WorkspaceIdentity, memory_id: UUID) -> bool:
         """手动删除一条记忆，同时留下删除记录；没有这条记忆时返回 ``False``，也不留记录。"""
         with writing(self._connection(), _RESOURCE) as conn:
-            removed = _delete(
-                conn,
-                workspace,
-                memory_id,
-                "alias, json_extract(payload_json, '$.index.title'), "
+            removed = conn.execute(
+                f"DELETE FROM memories WHERE {_OWNER_WHERE} AND memory_id = ? "
+                "RETURNING alias, json_extract(payload_json, '$.index.title'), "
                 "json_extract(payload_json, '$.index.summary'), memory_type",
-            )
+                (*_owner(workspace), str(memory_id)),
+            ).fetchone()
             if removed is None:
                 return False
             conn.execute(
@@ -406,30 +368,6 @@ def _current(conn: sqlite3.Connection, workspace: WorkspaceIdentity, memory_id: 
     if row is None:
         raise ResourceNotFoundError(details={"resource": "memory", "memory_id": str(memory_id)})
     return MemoryAtom.model_validate_json(row[0])
-
-
-def _delete(
-    conn: sqlite3.Connection, workspace: WorkspaceIdentity, memory_id: UUID, returning: str
-) -> tuple[Any, ...] | None:
-    """删除本 Workspace 的这一条，交付 ``returning`` 选出的值；没有命中时为 ``None``。"""
-    row = conn.execute(
-        f"DELETE FROM memories WHERE {_OWNER_WHERE} AND memory_id = ? RETURNING {returning}",
-        (*_owner(workspace), str(memory_id)),
-    ).fetchone()
-    return None if row is None else tuple(row)
-
-
-def _absorb(conn: sqlite3.Connection, workspace: WorkspaceIdentity, drop: MemoryAtom) -> None:
-    """合并时删除被吸收的一条，用删掉的版本区分缺失与冲突；在事务内抛出，删除随之回滚。"""
-    removed = _delete(conn, workspace, drop.id, "version")
-    if removed is None:
-        raise MemoryMergeAbortedError(
-            details={"reason": "memory_missing", "memory_id": str(drop.id)}
-        )
-    if removed[0] != drop.meta.version:
-        raise MemoryMergeAbortedError(
-            details={"reason": "version_changed", "memory_id": str(drop.id)}
-        )
 
 
 def _replace(conn: sqlite3.Connection, atom: MemoryAtom) -> None:

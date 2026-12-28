@@ -1,7 +1,8 @@
-"""MidTermMemoryStore：正式记忆的身份与归属、按读者交付的读取、内容修订与局部更新、删除与合并，以及装配检索索引时的同步、搜索与盘点。
+"""MidTermMemoryStore：正式记忆的身份与归属、按读者交付的读取、内容修订与元数据更新、手动删除，以及装配检索索引时的同步、搜索与盘点。
 
 使用临时目录中的真实 SQLite。前几节不配置向量服务；检索索引一节用进程内的 Qdrant 与确定性编码
-（见 ``tests.helpers.mid_term_index``）。手动删除记录没有读取方法，直接查看数据库文件。
+（见 ``tests.helpers.mid_term_index``）。手动删除记录没有读取方法，直接查看数据库文件；是否写过库看
+文件头的修改计数。
 """
 
 from __future__ import annotations
@@ -12,16 +13,16 @@ from collections.abc import AsyncIterator, Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import pytest
 import pytest_asyncio
+from qdrant_client.models import PointIdsList
 
 from hivememory.config.patchouli import QdrantConfig
 from hivememory.config.shared import EmbeddingConfig
 from hivememory.core.errors import (
     MemoryAliasConflictError,
-    MemoryMergeAbortedError,
     MemoryUpdateBaseChangedError,
     ResourceNotFoundError,
     StorageOfflineError,
@@ -43,6 +44,7 @@ from hivememory.core.models import (
 from hivememory.core.models.query import QueryFilters
 from hivememory.memory_library.mid_term import records as records_module
 from hivememory.memory_library.mid_term.index import QdrantIndex
+from hivememory.memory_library.mid_term.models import MetadataChanges
 from hivememory.memory_library.mid_term.store import MidTermMemoryStore
 from hivememory.memory_library.short_term.store import ShortTermMemoryStore
 from tests.helpers.memory import make_memory_metadata
@@ -127,6 +129,11 @@ def _ids(memories: list[MemoryAtom]) -> list[UUID]:
     return [memory.id for memory in memories]
 
 
+def _change_counter(db_path: Path) -> bytes:
+    """文件头里的修改计数，只有真正改动数据库的事务提交时才增加。"""
+    return db_path.read_bytes()[24:28]
+
+
 def _deleted_rows(db_path: Path) -> list[tuple]:
     with sqlite3.connect(db_path) as conn:
         return conn.execute(
@@ -158,8 +165,8 @@ async def test_an_id_used_in_one_workspace_cannot_be_created_in_another(mid):
 
 _FROM_ELSEWHERE: dict[str, Callable[[MidTermMemoryStore, MemoryAtom], Any]] = {
     "revise": lambda mid, atom: mid.revise(ELSEWHERE, atom, index=atom.index, content="转走"),
-    "patch": lambda mid, atom: mid.patch_payload(
-        ELSEWHERE, atom.id, {"meta.lifecycle.access_count": 9}
+    "update_metadata": lambda mid, atom: mid.update_metadata(
+        ELSEWHERE, atom.id, MetadataChanges(access_count=9)
     ),
 }
 
@@ -359,67 +366,106 @@ async def test_revision_replaces_the_content_and_keeps_everything_else(mid, cloc
     assert await mid.revise(HERE, revised, index=index, content="放在 .cache/eval") == revised
 
 
+@pytest.mark.parametrize(
+    ("alias", "reason"),
+    [("topic:x", "alias_reserved"), ("taken", "alias_occupied")],
+    ids=["reserved-prefix", "held-by-another"],
+)
 @pytest.mark.asyncio
-async def test_a_revision_cannot_take_a_reserved_alias(mid):
+async def test_a_revision_into_an_unusable_alias_changes_nothing(mid, alias, reason):
+    """别名不能用时，同一次提交的正文也不写入。"""
+    await mid.create(HERE, _memory("另一条", alias="taken"))
     created = await mid.create(HERE, _memory(alias="eval_cache"))
 
     with pytest.raises(MemoryAliasConflictError) as caught:
         await mid.revise(
-            HERE, created, index=created.index.model_copy(update={"alias": "topic:x"}), content="x"
+            HERE,
+            created,
+            index=created.index.model_copy(update={"alias": alias}),
+            content="新的正文",
         )
 
-    assert caught.value.details["reason"] == "alias_reserved"
+    assert caught.value.details["reason"] == reason
     assert mid.get(HERE, created.id, actor=READER) == created
 
 
 @pytest.mark.asyncio
-async def test_policy_changes_and_revisions_interleave_without_undoing_each_other(mid, clock):
-    """从第 1 版改写时，期间只改过的策略保留；内容已经改过的旧底稿被拒绝。"""
+async def test_metadata_updates_and_revisions_interleave_without_undoing_each_other(mid, clock):
+    """修订保留期间改过的策略；元数据更新保留刚修订的正文、版本与内容时间；旧底稿即使内容相同也拒绝。"""
     read = await mid.create(HERE, _memory())
-    await mid.patch_payload(HERE, read.id, {"meta.access_policy": PRIVATE_TO_READER})
+    await mid.update_metadata(HERE, read.id, MetadataChanges(access_policy=PRIVATE_TO_READER))
 
+    clock.advance()
     second = await mid.revise(HERE, read, index=read.index, content="第二版")
     assert (second.meta.version, second.meta.access_policy) == (2, PRIVATE_TO_READER)
 
+    clock.advance()
+    scored = await mid.update_metadata(HERE, read.id, MetadataChanges(confidence_score=0.9))
+    assert (scored.payload.content, scored.meta.version) == ("第二版", 2)
+    assert scored.meta.updated_at == scored.meta.lifecycle.decay_anchor_at == second.meta.updated_at
+
     with pytest.raises(MemoryUpdateBaseChangedError):
-        await mid.revise(HERE, read, index=read.index, content="基于第一版的另一种改法")
-    assert mid.get(HERE, read.id, actor=READER) == second
+        await mid.revise(HERE, read, index=second.index, content="第二版")
+    assert mid.get(HERE, read.id, actor=READER) == scored
 
 
 @pytest.mark.asyncio
-async def test_patch_replaces_only_the_given_fields(mid):
-    """不推进内容版本、不改正文；改过的置信度随即用于过滤。"""
+async def test_a_metadata_update_replaces_only_the_given_fields(mid, clock, db_path):
+    """不推进内容版本，不改正文或内容时间；改过的置信度随即用于过滤；同值替换不写库。"""
     created = await mid.create(HERE, _memory(confidence=0.5))
-    seen = created.meta.lifecycle.model_copy(update={"access_count": 3, "confidence_score": 0.9})
+    clock.advance()
 
-    patched = await mid.patch_payload(
-        HERE, created.id, {"meta.lifecycle.access_count": 3, "meta.lifecycle.confidence_score": 0.9}
+    updated = await mid.update_metadata(
+        HERE, created.id, MetadataChanges(access_count=3, confidence_score=0.9)
     )
 
-    assert patched.meta.lifecycle == seen
-    assert patched.model_dump(exclude={"meta": {"lifecycle"}}) == created.model_dump(
+    assert updated.meta.lifecycle == created.meta.lifecycle.model_copy(
+        update={"access_count": 3, "confidence_score": 0.9}
+    )
+    assert updated.model_dump(exclude={"meta": {"lifecycle"}}) == created.model_dump(
         exclude={"meta": {"lifecycle"}}
     )
-    assert mid.get(HERE, created.id, actor=READER) == patched
+    assert mid.get(HERE, created.id, actor=READER) == updated
     assert mid.count(HERE, QueryFilters(min_confidence=0.8), actor=READER) == 1
 
+    counter = _change_counter(db_path)
+    assert await mid.update_metadata(HERE, created.id, MetadataChanges(access_count=3)) == updated
+    assert _change_counter(db_path) == counter
+    with pytest.raises(ResourceNotFoundError):
+        await mid.update_metadata(HERE, uuid4(), MetadataChanges(access_count=1))
 
-@pytest.mark.parametrize(
-    "changes",
-    [{}, {"payload.content": "改正文"}, {"meta.lifecycle.confidence_score": 2.0}],
-    ids=["empty", "outside-the-whitelist", "invalid-value"],
-)
+
 @pytest.mark.asyncio
-async def test_patch_refuses_what_it_cannot_change(mid, changes):
-    created = await mid.create(HERE, _memory())
+async def test_tags_are_normalized_once_on_the_way_in(db_path, clock, qdrant, encoder):
+    """直接改动标签列表会绕过赋值校验；新增与修订都按模型规则规范化，等价的修订不推进版本，重开盘点也不重新编码。"""
+    store = _indexed(db_path, clock)
+    await store.open()
+    atom = _memory()
+    atom.index.tags.extend(["  Eval  ", "eval", " "])
+    created = await store.create(HERE, atom)
+    assert (created.index.tags, created.meta.version) == (["eval"], 1)
+    assert store.get(HERE, created.id, actor=READER) == created
 
-    with pytest.raises(ValueError):
-        await mid.patch_payload(HERE, created.id, changes)
+    clock.advance()
+    candidate = created.index.model_copy(deep=True)
+    candidate.tags.append(" EVAL ")
+    same = await store.revise(HERE, created, index=candidate, content=created.payload.content)
+    assert same == created
 
-    assert mid.get(HERE, created.id, actor=READER) == created
+    candidate.tags.extend([" Cache ", "cache"])
+    tagged = await store.revise(HERE, same, index=candidate, content=same.payload.content)
+    assert (tagged.index.tags, tagged.meta.version) == (["eval", "cache"], 2)
+    await store.close()
+
+    encoded = encoder.encodings
+    again = _indexed(db_path, clock)
+    await again.open()
+    assert again.get(HERE, created.id, actor=READER) == tagged
+    await again.close()
+    assert encoder.encodings == encoded
 
 
-# ---- 删除与合并 ----
+# ---- 删除 ----
 
 
 @pytest.mark.asyncio
@@ -434,86 +480,6 @@ async def test_manual_delete_leaves_a_record_and_a_miss_leaves_none(mid, clock, 
     assert _deleted_rows(db_path) == [
         (str(memory.id), "eval_cache", "评测缓存", "", "FACT", deleted_at.isoformat(), "manual")
     ]
-
-
-@pytest.mark.asyncio
-async def test_merge_removes_the_absorbed_memory_and_lets_the_kept_one_take_its_alias(mid, db_path):
-    keep = await mid.create(HERE, _memory("保留", alias="kept"))
-    drop = await mid.create(HERE, _memory("吸收", alias="absorbed"))
-    index = IndexLayer(title="合并后", memory_type=MemoryType.FACT, alias="absorbed")
-
-    merged = await mid.commit_merge(HERE, keep, drop, index=index, content="合并的正文")
-
-    assert (merged.id, merged.meta.version, merged.index) == (keep.id, 2, index)
-    assert mid.get(HERE, drop.id, actor=READER) is None
-    assert mid.get(HERE, "absorbed", actor=READER) == merged
-    assert _deleted_rows(db_path) == []
-
-
-async def _drop_is_deleted(mid, keep, drop):
-    await mid.delete(HERE, drop.id)
-
-
-async def _drop_is_revised(mid, keep, drop):
-    await mid.revise(HERE, drop, index=drop.index, content="吸收之前改过")
-
-
-async def _keep_is_deleted(mid, keep, drop):
-    await mid.delete(HERE, keep.id)
-
-
-async def _keep_is_revised(mid, keep, drop):
-    await mid.revise(HERE, keep, index=keep.index, content="合并之前改过")
-
-
-async def _target_alias_is_taken(mid, keep, drop):
-    await mid.create(HERE, _memory("第三条", alias="target"))
-
-
-@pytest.mark.parametrize(
-    ("meanwhile", "error", "reason"),
-    [
-        (_drop_is_deleted, MemoryMergeAbortedError, "memory_missing"),
-        (_drop_is_revised, MemoryMergeAbortedError, "version_changed"),
-        (_keep_is_deleted, ResourceNotFoundError, None),
-        (_keep_is_revised, MemoryUpdateBaseChangedError, None),
-        (_target_alias_is_taken, MemoryAliasConflictError, "alias_occupied"),
-    ],
-    ids=[
-        "absorbed-gone",
-        "absorbed-changed",
-        "kept-gone",
-        "kept-changed",
-        "alias-held-by-a-third",
-    ],
-)
-@pytest.mark.asyncio
-async def test_a_merge_that_cannot_complete_changes_neither_memory(
-    mid, db_path, meanwhile, error, reason
-):
-    """两条记录与删除历史都保持合并之前的样子。"""
-    keep = await mid.create(HERE, _memory("保留", alias="kept"))
-    drop = await mid.create(HERE, _memory("吸收", alias="absorbed"))
-    await meanwhile(mid, keep, drop)
-    before = {memory.id: mid.get(HERE, memory.id, actor=READER) for memory in (keep, drop)}
-    deletions = _deleted_rows(db_path)
-    index = IndexLayer(title="合并后", memory_type=MemoryType.FACT, alias="target")
-
-    with pytest.raises(error) as caught:
-        await mid.commit_merge(HERE, keep, drop, index=index, content="合并的正文")
-
-    if reason is not None:
-        assert caught.value.details["reason"] == reason
-    assert {memory_id: mid.get(HERE, memory_id, actor=READER) for memory_id in before} == before
-    assert _deleted_rows(db_path) == deletions
-
-
-@pytest.mark.asyncio
-async def test_a_memory_cannot_be_merged_into_itself(mid):
-    memory = await mid.create(HERE, _memory())
-
-    with pytest.raises(ValueError, match="itself"):
-        await mid.commit_merge(HERE, memory, memory, index=memory.index, content="自己")
 
 
 # ---- 打开与关闭 ----
@@ -669,7 +635,7 @@ async def test_search_refuses_what_it_does_not_support(indexed, filters, limit):
 
 
 async def _revoke(other: MidTermMemoryStore, memory: MemoryAtom) -> None:
-    await other.patch_payload(HERE, memory.id, {"meta.access_policy": PRIVATE_TO_READER})
+    await other.update_metadata(HERE, memory.id, MetadataChanges(access_policy=PRIVATE_TO_READER))
 
 
 async def _delete(other: MidTermMemoryStore, memory: MemoryAtom) -> None:
@@ -677,7 +643,7 @@ async def _delete(other: MidTermMemoryStore, memory: MemoryAtom) -> None:
 
 
 async def _lower_confidence(other: MidTermMemoryStore, memory: MemoryAtom) -> None:
-    await other.patch_payload(HERE, memory.id, {"meta.lifecycle.confidence_score": 0.1})
+    await other.update_metadata(HERE, memory.id, MetadataChanges(confidence_score=0.1))
 
 
 @pytest.mark.parametrize(
@@ -703,7 +669,7 @@ async def test_policy_changes_and_revisions_reach_the_index(indexed, qdrant):
     """搜索按记录复核会掩盖没有同步的点，所以投影直接看点，正文变化用只在旧标题里的词检验。"""
     memory = await indexed.create(HERE, _memory("evaluation cache location"))
 
-    await indexed.patch_payload(HERE, memory.id, {"meta.access_policy": PRIVATE_TO_READER})
+    await indexed.update_metadata(HERE, memory.id, MetadataChanges(access_policy=PRIVATE_TO_READER))
     (point,) = await qdrant.client.retrieve(COLLECTION, ids=[str(memory.id)], with_payload=True)
     assert point.payload["meta"]["access_policy"]["visibility"] == "PRIVATE"
     assert await _found(indexed, "evaluation cache", actor=READER) == [memory.id]
@@ -730,19 +696,77 @@ async def test_policy_changes_and_revisions_reach_the_index(indexed, qdrant):
 
 
 @pytest.mark.asyncio
-async def test_merge_and_delete_remove_the_points_of_the_memories_they_remove(indexed, qdrant):
-    keep = await indexed.create(HERE, _memory("evaluation cache location"))
-    drop = await indexed.create(HERE, _memory("evaluation cache directory"))
+async def test_a_deletion_removes_its_point_and_a_miss_touches_nothing(indexed, qdrant):
+    kept = await indexed.create(HERE, _memory("evaluation cache location"))
     gone = await indexed.create(HERE, _memory("evaluation cache notes"))
 
-    merged = await indexed.commit_merge(
-        HERE, keep, drop, index=keep.index.model_copy(update={"title": "merged cache"}), content="m"
-    )
-    await indexed.delete(HERE, gone.id)
+    assert await indexed.delete(ELSEWHERE, gone.id) is False
+    assert await qdrant.point_count(COLLECTION) == 2
+    assert await indexed.delete(HERE, gone.id) is True
 
-    assert await _found(indexed, "evaluation cache merged") == [merged.id]
+    assert await _found(indexed, "evaluation cache") == [kept.id]
     # 搜索按记录复核会让残留的点不可见，所以直接数点。
     assert await qdrant.point_count(COLLECTION) == 1
+
+
+@pytest.mark.parametrize(
+    ("change", "encodes"),
+    [
+        ({"content": "只改正文"}, 0),
+        ({"title": "evaluation cache directory"}, 1),
+        ({"title": "evaluation cache directory", "summary": "where", "content": "都改"}, 1),
+    ],
+    ids=["content-only", "title-only", "several-fields"],
+)
+@pytest.mark.asyncio
+async def test_a_revision_moves_the_version_once_and_reencodes_only_changed_inputs(
+    indexed, clock, encoder, change, encodes
+):
+    created = await indexed.create(HERE, _memory("evaluation cache location"))
+    index = created.index.model_copy(
+        update={key: value for key, value in change.items() if key != "content"}
+    )
+    later = clock.advance()
+    encoded = encoder.encodings
+
+    revised = await indexed.revise(
+        HERE, created, index=index, content=change.get("content", created.payload.content)
+    )
+
+    assert revised.meta.version == 2
+    assert revised.meta.updated_at == revised.meta.lifecycle.decay_anchor_at == later
+    assert encoder.encodings - encoded == encodes
+
+
+@pytest.mark.asyncio
+async def test_an_equivalent_revision_does_not_touch_the_index(indexed, qdrant, encoder):
+    """规范化之后内容相同的修订不写库也不访问索引：这期间索引不可达也不会停用语义搜索。"""
+    created = await indexed.create(HERE, _memory("evaluation cache location"))
+    candidate = created.index.model_copy(deep=True)
+    candidate.tags.append(" ")
+
+    qdrant.offline = True
+    same = await indexed.revise(HERE, created, index=candidate, content=created.payload.content)
+    qdrant.offline = False
+
+    assert same == created
+    assert await _found(indexed, "evaluation cache") == [created.id]
+
+
+@pytest.mark.asyncio
+async def test_a_projection_change_restores_a_missing_point(indexed, qdrant):
+    """策略与置信度一起改只对齐这一个点；点已经不在时按提交值完整补写。"""
+    memory = await indexed.create(HERE, _memory("evaluation cache location"))
+    await qdrant.client.delete(COLLECTION, points_selector=PointIdsList(points=[str(memory.id)]))
+
+    await indexed.update_metadata(
+        HERE, memory.id, MetadataChanges(access_policy=PRIVATE_TO_READER, confidence_score=0.8)
+    )
+
+    (point,) = await qdrant.client.retrieve(COLLECTION, ids=[str(memory.id)], with_payload=True)
+    assert point.payload["meta"]["access_policy"]["visibility"] == "PRIVATE"
+    assert point.payload["meta"]["lifecycle"]["confidence_score"] == 0.8
+    assert await _found(indexed, "evaluation cache", actor=READER) == [memory.id]
 
 
 async def _sparse(store: MidTermMemoryStore, query: str) -> list[UUID]:
@@ -768,6 +792,7 @@ async def test_reconciling_catches_up_with_records_changed_without_the_index(
     await bare.open()
     added = await bare.create(HERE, _memory("evaluation cache location"))
     await bare.delete(HERE, removed.id)
+    await bare.update_metadata(HERE, changed.id, MetadataChanges(access_policy=PRIVATE_TO_READER))
     await bare.revise(
         HERE,
         changed,
@@ -781,6 +806,8 @@ async def test_reconciling_catches_up_with_records_changed_without_the_index(
     assert await _sparse(again, "evaluation cache") == [added.id]
     assert await _sparse(again, "checklist") == [changed.id]
     assert await _sparse(again, "notes") == []
+    (point,) = await qdrant.client.retrieve(COLLECTION, ids=[str(changed.id)], with_payload=True)
+    assert point.payload["meta"]["access_policy"]["visibility"] == "PRIVATE"
     assert await qdrant.point_count(COLLECTION) == 2
     await again.close()
 
@@ -817,19 +844,41 @@ async def test_a_new_library_does_not_take_over_a_collection_it_does_not_own(
 
 
 @pytest.mark.asyncio
-async def test_a_patch_outside_the_projection_leaves_the_index_alone(indexed, qdrant):
-    """只改访问次数不访问索引：这期间索引不可达，也不会因此停用语义搜索。"""
+async def test_an_update_outside_the_projection_neither_waits_for_nor_touches_the_index(
+    indexed, qdrant, encoder, db_path
+):
+    """给出的置信度与原值相同，只有生命力变了：写行，不等索引锁，也不访问索引。"""
     memory = await indexed.create(HERE, _memory("evaluation cache location"))
+    gate = asyncio.Event()
+    encoder.gate = gate
+    holding = asyncio.create_task(indexed.create(HERE, _memory("release checklist")))
+    await asyncio.wait_for(encoder.entered.wait(), timeout=5)
+    counter = _change_counter(db_path)
 
     qdrant.offline = True
-    await indexed.patch_payload(HERE, memory.id, {"meta.lifecycle.access_count": 3})
+    updated = await asyncio.wait_for(
+        indexed.update_metadata(
+            HERE,
+            memory.id,
+            MetadataChanges(
+                confidence_score=memory.meta.lifecycle.confidence_score, vitality_score=90
+            ),
+        ),
+        timeout=5,
+    )
     qdrant.offline = False
+    gate.set()
+    await holding
 
-    assert await _found(indexed, "evaluation cache") == [memory.id]
+    assert updated.meta.lifecycle.vitality_score == 90
+    assert _change_counter(db_path) != counter
+    assert await _found(indexed, "evaluation cache location") == [memory.id, holding.result().id]
 
 
 @pytest.mark.asyncio
-async def test_a_patch_waiting_for_its_sync_keeps_the_policy_it_committed(indexed, encoder):
+async def test_a_metadata_update_waiting_for_its_sync_keeps_the_policy_it_committed(
+    indexed, encoder
+):
     """策略在提交前就与调用方的对象分开：等待同步期间改动那个对象，返回值、直读与搜索都不受影响。"""
     memory = await indexed.create(HERE, _memory("evaluation cache location"))
     policy = MemoryAccessPolicy(visibility=MemoryVisibility.PRIVATE, target_agent_id="reader")
@@ -839,7 +888,7 @@ async def test_a_patch_waiting_for_its_sync_keeps_the_policy_it_committed(indexe
     holding = asyncio.create_task(indexed.create(HERE, _memory("deployment checklist")))
     await asyncio.wait_for(encoder.entered.wait(), timeout=5)
     patching = asyncio.create_task(
-        indexed.patch_payload(HERE, memory.id, {"meta.access_policy": policy})
+        indexed.update_metadata(HERE, memory.id, MetadataChanges(access_policy=policy))
     )
     while indexed.get(HERE, memory.id, actor=OUTSIDER) is not None:
         await asyncio.sleep(0)

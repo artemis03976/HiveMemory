@@ -228,6 +228,23 @@ def test_meta_time_offset_inputs_normalized_to_utc() -> None:
     assert meta.created_at.utcoffset() == timedelta(0)
 
 
+@pytest.mark.parametrize("field", ["last_accessed_at", "decay_anchor_at"])
+def test_lifecycle_times_must_carry_a_zone_and_are_kept_in_utc(field) -> None:
+    """构造与赋值都拒绝无时区的时间，带偏移的时间转为 UTC。"""
+    local = datetime(2026, 9, 22, 20, 0, 0, tzinfo=timezone(timedelta(hours=8)))
+    naive = datetime(2026, 9, 22, 12, 0, 0)
+
+    assert getattr(_lifecycle(**{field: local}), field) == NOW
+    with pytest.raises(ValidationError):
+        _lifecycle(**{field: naive})
+
+    lifecycle = _lifecycle()
+    setattr(lifecycle, field, local)
+    assert getattr(lifecycle, field).utcoffset() == timedelta(0)
+    with pytest.raises(ValidationError):
+        setattr(lifecycle, field, naive)
+
+
 def test_lifecycle_decay_anchor_is_required() -> None:
     """decay_anchor_at 是衰减唯一基准，创建路径必须显式提供。"""
     with pytest.raises(ValidationError):

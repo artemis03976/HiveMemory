@@ -13,23 +13,18 @@ from __future__ import annotations
 import asyncio
 import logging
 import uuid
-from collections.abc import Callable, Mapping
+from collections.abc import Awaitable, Callable
 from datetime import datetime
 from itertools import islice
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 from uuid import UUID
 
 from hivememory.core.errors import StorageOfflineError
 from hivememory.core.memory_access import access_policy_permits
-from hivememory.core.models import (
-    ActorIdentity,
-    IndexLayer,
-    MemoryAtom,
-    MetaData,
-    WorkspaceIdentity,
-)
+from hivememory.core.models import ActorIdentity, IndexLayer, MemoryAtom, WorkspaceIdentity
 from hivememory.core.models.query import QueryFilters
+from hivememory.memory_library.mid_term.models import MetadataChanges
 from hivememory.memory_library.mid_term.records import MemoryRow, SQLiteMemoryRecords
 from hivememory.utils.time import utc_now
 
@@ -43,7 +38,11 @@ _INDEX_RESOURCES = frozenset({"qdrant", "embedding"})
 
 
 class MidTermMemoryStore:
-    """正式记忆的读取、创建、修订、局部更新、删除与合并，装配了索引时还有语义搜索与盘点。"""
+    """正式记忆的读取、新增、内容修订、元数据更新与删除，装配了索引时还有语义搜索与盘点。
+
+    每次更新只涉及一条记忆：改索引内容或正文用 ``revise``，改读取策略或生命周期状态用
+    ``update_metadata``。
+    """
 
     def __init__(
         self,
@@ -133,13 +132,14 @@ class MidTermMemoryStore:
     # ---- 写入 ----
 
     async def create(self, workspace: WorkspaceIdentity, atom: MemoryAtom) -> MemoryAtom:
-        """保存一条新记忆，返回写下的值。
+        """保存一条新记忆，返回写下的值；它按模型规则规范化过，可能与传入的对象不同。
 
         原子必须属于 ``workspace``，内容版本为 1。标识已被使用时以 ``ValueError`` 拒绝，正式别名被
         同一 Workspace 的其他记忆占用或使用保留前缀时以 ``MemoryAliasConflictError`` 拒绝，都不写入。
         """
         saved = self._records.insert(workspace, atom)
-        await self._sync(add=saved)
+        if self._index is not None:
+            await self._sync(self._index.add, saved)
         return saved
 
     async def revise(
@@ -148,51 +148,36 @@ class MidTermMemoryStore:
         """以新的索引内容与正文修订 ``base`` 指向的记忆，返回写下的值。
 
         ``base`` 只提供此前读到的标识与内容版本。当前记录的内容版本已经不同时以
-        ``MemoryUpdateBaseChangedError`` 拒绝；只改过读取策略等其他字段时照常修订并保留它们。内容
-        相同就原样返回、不推进版本。
+        ``MemoryUpdateBaseChangedError`` 拒绝，即使给出的内容恰好等于最新版；只改过读取策略等其他
+        字段时照常修订并保留它们。规范化之后内容相同就原样返回、不推进版本。
         """
         saved, changed = self._records.replace_content(workspace, base, index, content)
-        if changed:
-            await self._sync(update=saved)
+        if changed and self._index is not None:
+            await self._sync(self._index.update, saved)
         return saved
 
-    async def patch_payload(
-        self, workspace: WorkspaceIdentity, memory_id: UUID, changes: Mapping[str, Any]
+    async def update_metadata(
+        self, workspace: WorkspaceIdentity, memory_id: UUID, changes: MetadataChanges
     ) -> MemoryAtom:
-        """替换一条记忆的生命周期动态字段或读取策略，返回写下的值。
+        """按 ``changes`` 替换一条记忆的读取策略或生命周期状态，返回当前值。
 
-        ``changes`` 是字段路径到完整替换值的映射。空的更新、不允许的路径或不合规的值以
-        ``ValueError`` 拒绝；不推进内容版本，也不改正文、别名或身份。
+        不推进内容版本，也不改正文、别名或身份。没有这条记忆时以 ``ResourceNotFoundError`` 拒绝。
         """
-        before, saved = self._records.patch(workspace, memory_id, changes)
-        await self._sync(update=saved, before_patch=before)
+        before, saved = self._records.replace_metadata_fields(workspace, memory_id, changes)
+        index = self._index
+        if before is None or index is None:
+            return saved
+        if index.affects_projection(before, saved.meta):
+            await self._sync(index.update, saved)
         return saved
 
     async def delete(self, workspace: WorkspaceIdentity, memory_id: UUID) -> bool:
         """手动删除一条记忆，同时留下删除记录；没有这条记忆时返回 ``False``。"""
         if not self._records.remove_manually(workspace, memory_id):
             return False
-        await self._sync(remove=memory_id)
+        if self._index is not None:
+            await self._sync(self._index.delete, memory_id)
         return True
-
-    async def commit_merge(
-        self,
-        workspace: WorkspaceIdentity,
-        keep: MemoryAtom,
-        drop: MemoryAtom,
-        *,
-        index: IndexLayer,
-        content: str,
-    ) -> MemoryAtom:
-        """把 ``drop`` 并入 ``keep``：删除被吸收的一条，按给出的内容修订保留的一条，同一事务提交。
-
-        被吸收的一条已不存在时以 ``MemoryMergeAbortedError``（``memory_missing``）拒绝，内容版本已变
-        时为 ``version_changed``。保留的一条按 ``revise`` 的条件核对并以同样的错误拒绝。任一不满足时
-        两条都不变。被吸收的一条不留删除记录，保留的一条可以接过它的正式别名。
-        """
-        saved, changed = self._records.replace_content(workspace, keep, index, content, absorb=drop)
-        await self._sync(remove=drop.id, update=saved if changed else None)
-        return saved
 
     # ---- 检索索引 ----
 
@@ -231,7 +216,7 @@ class MidTermMemoryStore:
         if not hits:
             return []
         # 索引可能落后于记录：按当前行核对筛选列，再按本次读者判断，已删除或已撤权的命中落空。
-        # 来源不随修订与局部更新改变，索引里的来源条件就是当前事实，这里不再核对。
+        # 来源不随修订与元数据更新改变，索引里的来源条件就是当前事实，这里不再核对。
         found: dict[UUID, MemoryAtom] = {}
         for row in self._records.matching(workspace, filters, ids=[key for key, _ in hits]):
             atom = _visible(row, actor)
@@ -262,36 +247,14 @@ class MidTermMemoryStore:
             await index.align_all(binding, self._records.scan(), first=first)
             self._ready = object()
 
-    async def _sync(
-        self,
-        *,
-        add: MemoryAtom | None = None,
-        update: MemoryAtom | None = None,
-        remove: UUID | None = None,
-        before_patch: MetaData | None = None,
-    ) -> None:
-        """在事务提交之后同步受影响的点；索引没有就绪时等下一次盘点。"""
-        index = self._index
-        if index is None:
-            return
+    async def _sync[T](self, write: Callable[[T], Awaitable[None]], value: T) -> None:
+        """在事务提交之后用索引的一项写入同步这一次的值；索引没有就绪时等下一次盘点。"""
         try:
-            if (
-                before_patch is not None
-                and update is not None
-                and not index.affects_projection(before_patch, update.meta)
-            ):
-                # 只改了不进投影的字段：不等索引锁，也不访问外部服务。
-                return
             async with self._index_lock:
                 if self._ready is None:
                     # 前一次可能刚失败，交给盘点补齐。
                     return
-                if remove is not None:
-                    await index.delete(remove)
-                if add is not None:
-                    await index.add(add)
-                if update is not None:
-                    await index.update(update)
+                await write(value)
         except StorageOfflineError as error:
             self._ready = None
             _report_index_lag(error)
