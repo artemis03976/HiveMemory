@@ -35,6 +35,7 @@ related_docs:
   - docs/ideas/VitalityScoringLongTermEvolutionIdeas.md
   - docs/ideas/PatchouliPageFoldingRawEvidenceDesign.md
   - docs/research/memory-core-external-references.md
+  - docs/ideas/memory-perception.md
   - docs/ideas/memory-write-side.md
   - docs/ideas/memory-compiler-cross-layer-views.md
   - docs/ideas/cross-layer-artifact-evidence.md
@@ -163,7 +164,7 @@ Agent 不应对书中的所有内容抱持同一种态度。书页本身应表�
 
 ### 3.4 短期库与中期库分别保存什么
 
-一个话题收下了 13 轮交互，进展写到第 8 轮，中期沉淀只处理到第 6 轮。接手工作时，可以读进展和第 9～13 轮。下一次沉淀仍要考虑第 7～13 轮。即使中期判断这七轮没有新知识，处理范围也可以前进。**原文的末轮、进展的覆盖范围、沉淀任务处理到的位置，分别由三种事实给出。** 任务怎样记下进度见[写入链路](./memory-write-side.md#33-加工范围与生成材料范围)。
+一个话题收下了 13 轮交互，进展写到第 8 轮，中期沉淀只处理到第 6 轮。接手工作时，可以读进展和第 9～13 轮。下一次沉淀仍要考虑第 7～13 轮。即使中期判断这七轮没有新知识，处理范围也可以前进。**原文的末轮、进展的覆盖范围、沉淀任务处理到的位置，分别由三种事实给出。** [感知系统](./memory-perception.md#5-离线与重启后怎样接上)据此找出各层还没处理的材料。
 
 #### 冻结原型留下的依据
 
@@ -186,7 +187,7 @@ memory = await mid_term.get(ws, memory_id, from_actor=actor)
 
 - **提交和检索。** `mid_term/sqlite_record_store.py` 用事务提交正式记录，`mid_term/store.py` 再同步索引。同步失败不回滚记录，可以按当前记录重建索引。搜索先取候选键，再批量取回仍然活跃的正文，按[资源访问规则](../architecture/decisions/0008-resource-access-and-authorization.md)核对归属和[可读性](../../src/hivememory/core/memory_access.py)。索引可能落后，单凭命中不能交付记忆。
 - **休眠、删除和合并。** 同一 Workspace 内活跃记忆的别名唯一。休眠释放别名，复活时可能撞名。显式删除会留下删除记录。[合并](#中期记忆合并候选)在一次事务中更新保留项、移除被吸收项，后者不记作手动删除。休眠只改变中期状态，未产生新的长期记忆。
-- **版本和证据。** 记录中的版本号能标明当前内容修订到哪一版。仅凭当前行无法还原历次正文，也无法从一条进展的覆盖范围推断哪段原文支持了哪一版结论。[版本与来源](./memory-write-side.md#71-版本与来源)、[跨层证据](./cross-layer-artifact-evidence.md)与[阅读视图](./memory-compiler-cross-layer-views.md)分别讨论这些缺口。
+- **版本和证据。** 记录中的版本号能标明当前内容修订到哪一版。仅凭当前行无法还原历次正文，也无法从一条进展的覆盖范围推断哪段原文支持了哪一版结论。[版本与来源](./memory-write-side.md#51-版本与来源)、[跨层证据](./cross-layer-artifact-evidence.md)与[阅读视图](./memory-compiler-cross-layer-views.md)分别讨论这些缺口。
 
 #### 中期记忆合并（候选）
 
@@ -279,7 +280,7 @@ flowchart TB
 - **[记忆核心：v0.8.2 之后的候选演进切片](./memory-core-evolution-slices.md)**：承接本文理念，将落地路径拆分为可独立验证的候选切片与升级为 Plan 的门槛。
 - **[读取链路](./memory-read-side.md)** 说明如何按工作的需要选择、展开和核实材料，怎样在短期与中期之间双向回查，以及如何观察使用效果。
 - **[记忆的维护与演化](./memory-maintenance.md)** 讨论如何复核既有知识，判断哪些结论需要纠正、哪些只在特定条件下成立。
-- [写入链路](./memory-write-side.md)讨论从新增交互到进展和知识的加工范围、取材与交接。[写入链路草稿](../plans/memory-flow-write-path.md)保留已提取的问题。
+- [感知系统](./memory-perception.md)讨论各层什么时候需要加工哪些材料。[生成系统](./memory-write-side.md)讨论如何取材、写进展、复核知识并留下证据。[写入链路草稿](../plans/memory-flow-write-path.md)保留已提取的问题。
 - [话题系统](./topic-system.md)讨论怎样独立接收、接续和查阅交互。[短期记忆](./short-term-memory-and-context-compaction.md)讨论何时整理进展、怎样在有限预算内恢复工作状态。
 - **[记忆核心：类型体系](./memory-type-system.md)** 与 **[记忆置信度](./memory-confidence.md)**：承担记忆认识论地位与可信信号的具体表达。
 - **[生命力分数长期演进](./VitalityScoringLongTermEvolutionIdeas.md)** 讨论使用与衰减怎样影响生命力。知识的跨层沉淀与存储的冷热变化见本文第 3、4 节。

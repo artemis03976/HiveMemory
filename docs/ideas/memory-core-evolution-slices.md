@@ -55,7 +55,7 @@ last_reviewed: 2026-12-27
 | 切片 0 | 补齐馆长（编辑集版）的 HaluMem 复测、MERIT 评测与日常花费基线（已完成） | 无（仅基于现状运行） | [HaluMem 复测](../evaluation/halumem-2026-12-09.md)、[MERIT 评测](../evaluation/merit-2026-12-11.md)、[馆长花费基线](../governance/baselines/librarian-cost-and-model-usage-observation-2026-12-09.md) |
 | 切片 1 | SQLite 保存中期记录，Qdrant 提供可重建的热索引，冷热用记录状态表达 | 无 | [旧系统已实施，重建尚未装配](./memory-three-tier-architecture.md#34-短期库与中期库分别保存什么) |
 | 切片 2 | 话题退役后找回进展，在记忆版本与历史交互之间双向回查 | 切片 1 | [读取链路](./memory-read-side.md#4-切片-2-如何接通短期与中期候选)、[原始资料保存](./PatchouliPageFoldingRawEvidenceDesign.md) |
-| 切片 3 | 补齐馆长生产缺口并评估替代 `one_shot`，对齐主动写入与被动结算 | 切片 0 | [写入链路](./memory-write-side.md#6-两条写入路径在哪里汇合)和[原有草稿](../plans/memory-flow-write-path.md) |
+| 切片 3 | 补齐馆长生产缺口并评估替代 `one_shot`，对齐主动写入与被动结算 | 切片 0 | [生成系统](./memory-write-side.md#4-主动写入与被动沉淀在哪里汇合)和[原有草稿](../plans/memory-flow-write-path.md) |
 | 切片 4 | 让维护能区分选读、采纳与纠错，利用修订、删除与取代记录 | 切片 1、3 | [置信度](./memory-confidence.md)、[记忆的维护与演化](./memory-maintenance.md)、[读取反馈](./memory-read-side.md#6-怎样从读取中学习候选) |
 | 切片 5 | 验证结合当前工作选择和交付记忆是否改善行动 | 生产检索的对照数据，按需使用切片 2 的来源或切片 4 的反馈 | [读取链路](./memory-read-side.md#5-从线索到交付候选) |
 | 切片 6 | 从相关中期记忆提炼长期原则，验证工作态驱动在 controller / Alice 中的作用 | 切片 4、5 及长程数据 | [三层架构 Idea](./memory-three-tier-architecture.md) |

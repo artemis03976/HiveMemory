@@ -14,9 +14,10 @@ related_docs:
   - docs/VISION.md
   - docs/architecture/boundaries.md
   - docs/ideas/topic-system.md
+  - docs/ideas/memory-perception.md
   - docs/ideas/short-term-memory-and-context-compaction.md
   - docs/ideas/memory-three-tier-architecture.md
-last_reviewed: 2026-12-23
+last_reviewed: 2026-12-27
 ---
 
 # Patchouli 的最小架构与组件职责
@@ -66,11 +67,11 @@ PatchouliSystem
 | 公开 API 与应用服务 | 需要解释外部请求、校验边界或组合公开结果 | 将话题信息与可读的进展组装成概况 |
 | 使魔（Familiar） | 有一项需要独立执行的领域业务 | 确认交互归属，决定何时沿用已有话题 |
 | 领域运行时（Runtime） | 有跨调用存活的状态或执行资源需要专门管理 | 保管待写回的归属、维护话题池、跟踪在途操作 |
-| 引擎（Engine） | 有可以独立计算、替换或比较的算法与策略 | 给定交互计量、时刻与规则，划出加工范围 |
+| 引擎（Engine） | 有可以独立计算、替换或比较的算法与策略 | 感知引擎按加工目的衡量交互，结合观察时刻和规则划出范围 |
 | Store | 需要在重启、重交或换介质后仍成立的持久化语义 | 核对交互唯一性，保存首次归属和时间线位置 |
 | Storage | 需要在具体介质上兑现存储语义 | 定位文件、执行事务、维护可重建的索引 |
 
-`PatchouliRuntime` 负责把组件装配起来。领域运行时只在一项业务确实需要时出现。例如感知使魔可以自己保管扫描游标和候选话题，划批交给引擎。仅凭有三层记忆，推不出需要三个运行时。
+`PatchouliRuntime` 负责把组件装配起来。领域运行时只在一项业务确实需要时出现。例如[感知使魔](./memory-perception.md#1-感知的职责)可以自己保管发现游标、候选话题与未结束段的积量，计算交给引擎。仅凭有三层记忆，推不出需要三个运行时。
 
 **业务与存储共用一次装配决定。** 例如只需要读取短期进展时，装配短期库和使魔即可，写作者和写作队列都可以省去。书库根据这次选择和存储配置构造 Storage，经存储端口注入 Store。Store 管理自己持有的 Storage，无须读配置挑选后端。
 
