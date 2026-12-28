@@ -222,7 +222,7 @@ Workspace 错误在资源所有者、访问边界或身份交接边界产生，�
 |:---|:---|
 | `workspace.scope_required` | 缺少完整 `IdentityScope`，或执行线程的接线缺陷（登记的不是这一个线程句柄、子线程试图派生、CPU 结束主线程） |
 | `workspace.mismatch` | 资源与请求 Workspace 不一致，例如同一 `interaction_id` 的交互已由另一个 Workspace 提交，话题属于另一个 Workspace，或 Artifact、记忆生成任务的归属与请求的 Workspace 不符 |
-| `workspace.topic.conflict` | 话题库中同一交互标识已经保存了不同的内容（`TopicConflictError`，`details.reason` 为 `interaction_differs`）：重交的一轮与首次收下的不同，原记录不变 |
+| `workspace.topic.conflict` | 话题库中同一交互标识已经保存了不同的内容（`TopicConflictError`，`details.reason` 为 `interaction_differs`），或一条进展没有接上这个话题已有进展的末端（`progress_not_contiguous`，`details.recorded_until` 给出已经覆盖到的位置，已写成的进展不变）：重交的一轮与首次收下的不同，原记录不变 |
 | `workspace.admission_denied` | 统一认证网关的接入/准入拒绝（`details.reason` 区分阶段：`unknown_principal`、`adapter_mismatch`、`invalid_credential`、`actor_not_allowed_for_principal`、`agent_not_allowed_for_principal`、`system_actor_not_allowed`、`actor_not_owner`、`actor_not_admitted`、`authentication_gateway_closed`） |
 | `workspace.operation_denied` | 第 3 阶段授权失败（`details.reason` 区分：`actor_not_admitted`、`target_workspace_not_resident`、`target_owner_mismatch`、`operation_not_allowed`、`root_required`） |
 | `workspace.resource.not_found` | 当前 Workspace 作用域内不存在目标资源 |
@@ -297,9 +297,9 @@ WRITE/UPDATE 登记后的派发错误携带 `pending_alias` 与 `intent_id`，�
 | 异常 | 产生位置 | HTTP 呈现 | 语义 |
 |:---|:---|:---|:---|
 | `InvalidMemoryFieldError` | 接收外部输入的 Memory 构造/编辑点（管理创建、外部编辑），包装 Pydantic `ValidationError` | 422 | 调用方提交的字段取值不满足领域约束；内部保留字段诊断，HTTP 返回固定安全提示，与程序错误区分 |
-| `StorageWriteError` | Qdrant 写入路径（向量索引的点写入、payload 覆盖与删除）；Agent Profile 文件的写入与删除；话题库的写入 | 5xx | 存储写入失败的结构化表达，与 `StorageOfflineError`/`StorageReadError` 同族；失败沿调用链传播，不能被吞成成功或空结果。例外是记忆写入提交后的索引同步与后台对账：索引从记录系统派生，失败只记告警、留待对账，不让已提交的写入报错 |
-| `MemoryAliasConflictError`（`workspace.memory.alias_conflict`） | 中期库 `upsert` 与手动创建、编辑写版本记录之前的 alias 校验、记录系统的活跃 alias 唯一约束（并发写入与 revive）、生成侧 `AliasGenerator`、存量迁移 | 409（Memory 管理 HTTP 入口） | 同一 Workspace 活跃记忆中的 alias 不能使用：`details.reason` 区分 `alias_occupied`（被其他活跃 Memory 占用，本次不写入；存量迁移遇到时拒绝启动）、`alias_reserved`（以话题句柄的前缀 `topic:` 开头，本次不写入）与 `alias_candidates_exhausted`（消歧候选耗尽） |
-| `MemoryUpdateBaseChangedError`（`workspace.memory.update_base_changed`） | Familiar 修订提交前的重读 | 不经 HTTP 呈现；UPDATE 任务以该原因码失败收尾，写入意图的失败事件带上它，读取句柄时提示重新读取后再更新 | 基础记忆在模型计算修订期间被修改，且改到了编辑集引用的原文，编辑集无法重放到当前版本；修订不写回，期间的修改保留；`details` 带 `memory_id` 与计算时读到的 `base_version` |
+| `StorageWriteError` | Agent Profile 文件的写入与删除；话题库、短期进展库与中期记录库的写入 | 5xx | 存储写入失败的结构化表达，与 `StorageOfflineError`/`StorageReadError` 同族；失败沿调用链传播，不能被吞成成功或空结果。例外是中期记录提交之后的索引同步：索引从记录库派生，失败只记告警并停用语义搜索，等下一次盘点补齐，不让已提交的写入报错 |
+| `MemoryAliasConflictError`（`workspace.memory.alias_conflict`） | 中期记录库的新增与内容修订：正式别名的唯一约束在写入时裁定，保留前缀在设置别名时检查 | 409（Memory 管理 HTTP 入口） | 同一 Workspace 的记忆中这个别名不能使用：`details.reason` 区分 `alias_occupied`（被其他记忆占用，占用者对读者不可见时同样算，错误不带占用者；本次不写入）与 `alias_reserved`（以话题句柄的前缀 `topic:` 开头，本次不写入）；`alias_candidates_exhausted`（生成侧消歧候选耗尽）随生成侧一起保留 |
+| `MemoryUpdateBaseChangedError`（`workspace.memory.update_base_changed`） | 中期记录库的内容修订：底稿的内容版本与当前记录不同，即使给出的内容恰好等于最新版；Familiar 修订提交前的重读 | 不经 HTTP 呈现；UPDATE 任务以该原因码失败收尾，写入意图的失败事件带上它，读取句柄时提示重新读取后再更新 | 基础记忆在模型计算修订期间被修改，且改到了编辑集引用的原文，编辑集无法重放到当前版本；修订不写回，期间的修改保留；`details` 带 `memory_id` 与计算时读到的 `base_version` |
 | `MemoryMergeAbortedError`（`workspace.memory.merge_aborted`） | Familiar 的合并路径 | 不经 HTTP 呈现；合并任务以 `merge_aborted.<details.reason>` 失败收尾，任务快照的公开 error 仍是固定说明 | 两条记忆的合并在读取、条件、版本或模型输出上不满足要求，两条记忆都保持不变，不回退为追加或覆盖；`details.reason` 区分 `memory_missing`（任一记忆缺失或对发起者不可见，保留记忆沿吸收关系改指之后也找不到）、`not_mergeable`（访问策略不同，或吸收自身）、`version_changed`（写回前保留记忆的编辑集重放不了，或被吸收记忆的内容版本已变）与 `model_output_invalid`（模型输出为空、无法解析，或编辑集带着错误重试一次后仍不能应用） |
 | `InvalidAgentProfileError`（`workspace.agent_profile.invalid`） | AgentProfileStore 的保存与读取；Agent Profile 使魔的修改与删除 | 422（Agent 管理 HTTP 入口；`reason` 只公开 `invalid_agent_id`、`unknown_field`、`invalid_value`、`unreadable`） | Agent Profile 的标识或字段不合格，或目标是保留名：新建与修改时拒绝写入，删除时只拒绝保留名；读取时列出跳过这个文件，按 `agent_id` 解析时转为 `ProfileResolutionError(invalid_config)`；`details.reason` 另有读取文件时的 `missing_frontmatter`、`invalid_frontmatter` |
 | `AgentProfileExistsError`（`workspace.agent_profile.exists`） | AgentProfileStore 的新建 | 409 | 同名的 Profile 文件已经存在，内容损坏时同样算占用；`agent_id` 创建后不可改，新建不覆盖 |
@@ -318,6 +318,16 @@ Memory 领域模型的 `validate_assignment` 使构造与就地赋值执行同�
 | `StorageReadError` | 这个话题的原文有问题，已经停用 | `reason`，例如 `file_missing`、`file_truncated`、`invalid_record`、`interaction_conflict`；不带话题标识，因为请求方可能属于另一个 Workspace，标识与位置只写进日志 |
 | `StorageReadError` | 开馆期间文件被别的程序追加，这一次没有写入 | `reason`：`file_changed`；`topic_id` |
 | `StorageOfflineError` | 目录已被另一个实例占用，或话题库没有打开 | `reason`：`locked` 或 `not_open` |
+
+短期进展库与中期记录库（[MemoryLibrary](../patchouli/memory-library.md#11-短期进展库)第 1.1、1.2 节）各是一个 SQLite 文件，同样不把故障说成“没有进展”或“没有记忆”。`details.resource` 是 `short_term` 或 `mid_term`；中期检索索引的故障另用 `qdrant`、`embedding` 或 `mid_term_index`：
+
+| 错误 | 什么时候 | `details` |
+|:---|:---|:---|
+| `StorageOfflineError` | 数据库打不开；不是数据库、由别的库建的、格式版本不同，或中期记录库缺少认领表；库没有打开 | `stage`：`open`；`reason`：`unknown_format` 或 `not_open` |
+| `StorageReadError`、`StorageWriteError` | 读取或写事务失败，写入可能没有完成 | `stage`：`read` 或 `write` |
+| `StorageOfflineError` | 语义搜索不可用：没有装配索引、索引失效还没有盘点成功，或召回期间索引失效过 | `resource`：`mid_term_index`；`reason`：`not_ready` 或 `not_assembled` |
+| `StorageOfflineError` | 检索索引本身的故障：Qdrant 不可达、写入没有完成、集合不属于本库，或模型加载与编码失败。写入之后的同步遇到它只记告警，开馆时遇到它照常开馆 | `resource`：`qdrant` 或 `embedding`；`operation`；`reason` 可能为 `write_not_completed` 或 `collection_not_bound` |
+| `WorkspaceMismatchError` | 进展或记忆属于另一个 Workspace | `resource`：`progress` 或 `memory`；不带话题或记忆的内容 |
 
 Profile 缺失（文件不存在，或目录还没有建立）为 `ResourceNotFoundError`；目录或文件读不出来是存储故障，不当作缺失。文件不合格或已停用时为 `ProfileResolutionError`，reason 仅为 `invalid_config` / `profile_disabled`（`AgentProfile.enabled` 为假），必须携带 `agent_alias`。CALL 在出口转为既有 MTP 类别（停用映射为目标不可用，第 4.4 节），CPU 分配按失败收尾，两者都不回退默认 Profile。`ProfileResolutionError` 是 Workspace 领域错误：chat 中 SSE `error` 事件的 `code` 与 `chat.run.failed` 的 `reason` 都是 `patchouli.profile.resolution_failed`，原因在事件的 `data.error_reason`，不按系统错误呈现。
 

@@ -47,7 +47,7 @@ last_reviewed: 2026-12-27
 
 本文是记忆核心的上位架构 Idea：界定短期、中期、长期三层各自解决的问题，将“冷热存储归档”从“长期记忆层”中剥离出来，建立短 → 中 → 长的同构代谢模型与“向上沉淀 + 向下工作态驱动”的双向联动，并明确“书本”隐喻下内部结构与文本阅览面的分工。
 
-本文保留三层记忆的候选设计。[重建分支的书库](../../src/hivememory/memory_library/library.py)目前只装配 Agent 图纸库与话题库。原型实现到哪一步、恢复时有哪些差异，见[短期库与中期库分别保存什么](#34-短期库与中期库分别保存什么)。[候选演进切片](./memory-core-evolution-slices.md)保留早期评测与问题背景。
+本文保留三层记忆的候选设计。[重建分支的书库](../../src/hivememory/memory_library/library.py)已能按配置装配图纸库、话题库、短期进展库与中期记录库，中期可带检索索引，当前存储见 [MemoryLibrary](../patchouli/memory-library.md#11-短期进展库)。原型实现到哪一步、恢复时有哪些差异，见[短期库与中期库分别保存什么](#34-短期库与中期库分别保存什么)。[候选演进切片](./memory-core-evolution-slices.md)保留早期评测与问题背景。
 
 ## 1. 观察到的问题与架构张力
 
@@ -202,7 +202,7 @@ memory = await mid_term.get(ws, memory_id, from_actor=actor)
 
 #### 与重建边界的差异
 
-[书库独立运行](../architecture/decisions/0004-memory-library-custody-criteria-and-independence-contract.md)允许每层单独开闭和读写。原型的中期精确读取只查记录库，但构造 `MidTermMemoryStore` 仍需传入向量索引，记录库的开闭也未纳入书库。一个可以单独验证的问题是，只装配中期记录库，能否在不启动向量服务、感知和生成的条件下写入、关馆、重开并按标识读回。短期库也可以用已有进展验证独立读取。
+[书库独立运行](../architecture/decisions/0004-memory-library-custody-criteria-and-independence-contract.md)允许每层单独开闭和读写。原型的中期精确读取只查记录库，但构造 `MidTermMemoryStore` 仍需传入向量索引，记录库的开闭也未纳入书库。重建分支已经让两库各自独立装配：只开中期记录库时不启动向量服务也能写入、关馆、重开并按标识读回，短期库也能独立读回已有进展（[MemoryLibrary](../patchouli/memory-library.md#11-短期进展库)第 1.1、1.2 节）。
 
 两套 SQLite 实现都引用了原型的 `src/hivememory/infrastructure/storage/sqlite.py`。该事务工具已随旧存储包移除。中期索引另依赖原型的 Qdrant 客户端和检索过滤转换器。核对记录读写时可以单独看事务边界，核对索引时再比较向量输入和过滤字段的变化。原型 `mid_term/qdrant_vector_index.py` 能在向量输入未变时只更新过滤字段，省去重新生成向量的开销。
 

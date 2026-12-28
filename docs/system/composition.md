@@ -21,7 +21,7 @@ related_contracts:
 related_docs:
   - docs/workspace/README.md
   - docs/system/import-bus.md
-last_reviewed: 2026-12-26
+last_reviewed: 2026-12-27
 ---
 
 # System 组合根与生命周期
@@ -131,7 +131,7 @@ Gateway、Patchouli 和 Alice 由 System 平级装配。System 协调它们的�
 | 子系统 | System 负责的部分 | 子系统自己负责的部分 |
 |:---|:---|:---|
 | Gateway | 注入 `gateway` 配置段、共享 LLM 服务与 Gateway 请求参数、全局总线和观测 sink | GatewayRuntime、命令、上下文、workflow 与公共 process route |
-| Patchouli | 注入 `patchouli` 配置段与全局总线 | 按配置装配各项业务、书库的开闭与健康状态；目前有 Agent Profile 与接收交互两项业务，默认都关闭（[Patchouli](../patchouli/README.md#当前实现)） |
+| Patchouli | 注入 `patchouli` 配置段、全局总线与 `shared.embedding.default` 的嵌入配置 | 按配置装配各项业务与书库里的库、书库的开闭与健康状态；目前有 Agent Profile 与接收交互两项业务，以及没有公开路由的短期进展库与中期记录库，默认都关闭；嵌入配置只在选中中期检索索引时使用（[Patchouli](../patchouli/README.md#当前实现)） |
 | Alice | 注入 `alice` / `memory_compiler` 配置段、共享 LLM 服务、全局总线、模型解析端口（`ModelRegistry` 实现 `ModelResolver`）、操作入口（`WorkspaceOperationEntry` 实现 `OperationEntry`）和观测 sink | Agent run、frame、MTP 生成与执行、工具与 ACK alias 集合 |
 
 子系统之间通过 `GlobalSystemBus` 调用公开路由。任务进程从组合根取得 Alice 的 CPU 端口，执行者通过 Workspace 的操作入口发起请求。
