@@ -1,6 +1,6 @@
 """PatchouliSystem：Patchouli 的门面，独立调用方与完整宿主使用同一个入口。
 
-只挂载启用的业务的公开路由；经全局总线请求其余契约，以路由未注册失败。
+只在运行期间挂载启用的业务的两级路由；经全局总线请求其余契约，以路由未注册失败。
 """
 
 from __future__ import annotations
@@ -19,7 +19,7 @@ logger = logging.getLogger(__name__)
 
 
 class PatchouliSystem(SubsystemProtocol):
-    """协调书库的开闭与公开路由的挂载并报告健康状态，内部装配交给 PatchouliRuntime。"""
+    """协调书库的开闭与两级路由的挂载并报告健康状态，内部装配交给 PatchouliRuntime。"""
 
     def __init__(
         self,
@@ -40,14 +40,15 @@ class PatchouliSystem(SubsystemProtocol):
         return "patchouli"
 
     async def start(self) -> None:
-        """先开馆，再挂载公开路由；运行中重复调用没有效果。
+        """先开馆，再挂载局部路由，最后才对外挂载公开路由；运行中重复调用没有效果。
 
-        途中失败或被取消时，先撤下已挂载的路由并闭馆，再传出原来的错误或取消。
+        途中失败或被取消时，先撤下已挂载的两级路由并闭馆，再传出原来的错误或取消。
         """
         if self._started:
             return
         try:
             await self._runtime.memory_library.open()
+            self._runtime.mount_local_routes()
             self._mount_public_routes()
         except BaseException:
             try:
@@ -60,14 +61,15 @@ class PatchouliSystem(SubsystemProtocol):
         logger.info("Patchouli 已启动: public_routes=%d", len(self._mounted_routes))
 
     async def stop(self) -> None:
-        """先撤下公开路由，再清空感知的观察，最后闭馆；没有启动或已经停止时也可以调用。
+        """先切断新的公开请求，再撤下局部路由、清空感知的观察，最后闭馆；没有启动、已经停止或
+        启动到一半时都可以调用。
 
-        图纸与话题的请求从进入公开路由到最后一次读写文件都不让出事件循环，撤下路由时没有还在
-        使用书库的请求。感知的游标与候选只对这一次开馆有效，重新开馆后从首次扫描开始。
+        各项请求从进入路由到最后一次读写文件都不让出事件循环，撤下路由时没有还在使用书库的请求。
+        感知的游标与候选只对这一次开馆有效，重新开馆后从首次扫描开始。
         """
         self._started = False
-        while self._mounted_routes:
-            self._global_bus.unregister(self._mounted_routes.pop())
+        self._unmount_public_routes()
+        self._runtime.unmount_local_routes()
         self._runtime.perception.clear()
         await self._runtime.memory_library.close()
 
@@ -89,6 +91,11 @@ class PatchouliSystem(SubsystemProtocol):
             # 先记下再注册：注册途中出错时，这条路由可能已经写入总线，同样要撤下。
             self._mounted_routes.append(binding.route)
             self._global_bus.register(binding.route, binding.handler)
+
+    def _unmount_public_routes(self) -> None:
+        """按挂载的逆序撤下这个实例挂上的公开路由；借用总线上别人的处理者不动。"""
+        while self._mounted_routes:
+            self._global_bus.unregister(self._mounted_routes.pop())
 
 
 __all__ = ["PatchouliSystem"]

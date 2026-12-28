@@ -1,8 +1,8 @@
 """感知经真实的局部总线读取话题库与进展库，按时间线与已写的进展交回现在可以写的各段；不规划时两座库
 照常各自读取。
 
-由 PatchouliRuntime 装配，话题库与感知使魔改用测试时钟；进展由测试在感知之外写入。关闭之后重新装配
-代表重启，感知从首次扫描开始。
+经 PatchouliSystem 启停，局部总线取自它的运行时；话题库与感知使魔改用测试时钟，进展由测试在感知
+之外写入。停止之后重新装配并启动代表重启，感知从首次扫描开始。
 """
 
 from __future__ import annotations
@@ -14,6 +14,7 @@ from pathlib import Path
 
 import pytest
 
+from hivememory.components.bus.global_bus import GlobalSystemBus
 from hivememory.config.patchouli import PatchouliConfig
 from hivememory.core.constants import NEW_TOPIC
 from hivememory.core.errors import StorageReadError, TopicConflictError
@@ -25,6 +26,7 @@ from hivememory.patchouli import runtime as runtime_module
 from hivememory.patchouli.contracts.local_routes import PatchouliLocalRoutes as R
 from hivememory.patchouli.runtime import PatchouliRuntime
 from hivememory.patchouli.services.perception import PerceptionFamiliar
+from hivememory.patchouli.system import PatchouliSystem
 from tests.helpers.topics import make_interaction
 from tests.helpers.workspace import make_workspace_identity
 
@@ -132,18 +134,21 @@ def _config(tmp_path: Path, enabled: tuple[str, ...], **perception) -> Patchouli
 
 @pytest.fixture
 def running(tmp_path, assembled):
-    """开馆一次，结束时闭馆；再次进入代表重启。``enabled`` 选择开启的业务，缺省三项全开；
+    """启动一次，结束时停止；再次进入代表重启。``enabled`` 选择开启的业务，缺省三项全开；
     ``perception`` 覆盖感知段的阈值。"""
 
     @asynccontextmanager
     async def run(*, enabled: tuple[str, ...] = _ALL, **perception) -> AsyncIterator[_Harness]:
         before = len(assembled)
-        runtime = PatchouliRuntime(_config(tmp_path, enabled, **perception))
-        await runtime.memory_library.open()
+        system = PatchouliSystem(
+            config=_config(tmp_path, enabled, **perception), global_bus=GlobalSystemBus()
+        )
+        await system.start()
         try:
-            yield _Harness(runtime, assembled[-1] if len(assembled) > before else None)
+            # 局部总线只在 Patchouli 内部，从运行时取得。
+            yield _Harness(system._runtime, assembled[-1] if len(assembled) > before else None)
         finally:
-            await runtime.memory_library.close()
+            await system.stop()
 
     return run
 
