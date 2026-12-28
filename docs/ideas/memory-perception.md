@@ -25,7 +25,7 @@ related_docs:
   - docs/ideas/memory-operation-echo.md
   - docs/ideas/PatchouliPageFoldingRawEvidenceDesign.md
   - docs/plans/memory-generation-task-recovery.md
-last_reviewed: 2026-12-27
+last_reviewed: 2026-12-28
 ---
 
 # 记忆核心：感知系统
@@ -50,7 +50,7 @@ last_reviewed: 2026-12-27
 
 旧感知只扫描池内未被占用的话题（`0d304b3f`）。冻结原型 `18154947` 已能从话题库发现池外的新增交互，但只接通了从话题到短期进展的自主触发。主动意图由 `MemoryIntentSubmissionService` 直接提交给生成侧，中期沉淀没有随感知装配。
 
-[重建分支](../patchouli/README.md#当前实现)已能接收封口原文、独立装配短期与中期存储，尚未接通感知。下文的代码展示候选能力如何组合。按 [ADR-0004](../architecture/decisions/0004-memory-library-custody-criteria-and-independence-contract.md#书库独立开闭馆)，撤下感知后，各库仍能独立开闭和读写。
+[重建分支](../patchouli/README.md#当前实现)已能接收封口原文、独立装配短期与中期存储，感知已能按需[规划短期进展的生成任务](../patchouli/perception.md#当前实现规划进展生成任务)，中期沉淀与任务的接纳还没有接通。下文的代码展示候选能力如何组合。按 [ADR-0004](../architecture/decisions/0004-memory-library-custody-criteria-and-independence-contract.md#书库独立开闭馆)，撤下感知后，各库仍能独立开闭和读写。
 
 ### 1.1 感知引擎怎样组合三项能力
 
@@ -140,40 +140,9 @@ settlement = engine.plan_settlement_ranges(rows, observed_at=now)  # 已沉淀�
 
 **在短期进展中，触发给出本段的结束位置，划分决定下一次触发从哪里开始累计。** 按冻结原型的规则，第 5 轮计入后积量为 35,030，整轮归入第一段。第 6 轮从零开始累计，超过阈值的部分也已随第 5 轮处理。停顿与积量落在同一位置时只划一次。明确截止只结束余下的尾段。这样，触发与划分可以共用时空两维的判定规则，逐轮检查和一次补读都能得到相同的范围。
 
-### 3.3 复用未结束段的计算（候选）
+### 3.3 复用未结束段的计算
 
-按整轮相加时，`PendingProgress` 只需保留未结束段的首末位置、末轮首次接收时间与累计量。感知使魔保管它，引擎用它接着算。下面推演引擎内部的自然触发，假设新增原文连续读到了本次观察确认的末轮。判断停顿时取两次接收之间的间隔，最后一段才用观察时刻。两项阈值都取严格大于。
-
-```python
-def plan_progress_ranges(self, rows, *, observed_at, pending=None):
-    ranges = []
-    for row in rows:
-        # 新一轮可以证明上一段已经停顿，先结束上一段。
-        if pending is not None and self.idle(pending.last_received_at, row.received_at):
-            ranges.append(pending.span("idle_timeout"))
-            pending = None
-
-        amount = self.measure_progress(row.interaction.turn_events)
-        pending = accumulate(pending, row.position, row.received_at, amount)
-        if pending.amount > self.after_amount:
-            ranges.append(pending.span("volume_threshold"))
-            pending = None
-
-    # 即使没有新增原文，时间推移也可能让尾段结束。
-    if pending is not None and self.idle(pending.last_received_at, observed_at):
-        ranges.append(pending.span("idle_timeout"))
-        pending = None
-    return ProgressPlan(tuple(ranges), pending)
-```
-
-一次遍历中每个新增整轮只衡量一次。若先对整批计算是否触发，再从头寻找每个切点，就要重新检查同一批材料。以评测话题 A 为例，假设第 9～10 轮合计 7,000，积量阈值为 32,768，停顿阈值为 30 分钟。
-
-```python
-first = engine.plan_progress_ranges(rows_9_to_10, observed_at=t10)
-later = engine.plan_progress_ranges(rows_11_to_13, pending=first.pending, observed_at=t13)
-```
-
-第 10、11 轮相隔 55 分钟，其他相邻轮次间隔都很短。第 11～13 轮分别贡献 12,000、15,000、9,000。只读新增三轮，就能按停顿划出第 9～10 轮，按积量划出第 11～13 轮。若始终没有第 11 轮，向引擎交入空增量和新的观察时刻，也能判断前一段是否已经停顿。加工起点改变后，旧累计量可能包含已经写成的轮次，需从新起点重算。
+短期进展已经按这种做法实现：感知按话题保存划分，接着它只计量新增的整轮，进展写到旧段中间时才从新起点重算（[感知](../patchouli/perception.md#当前实现规划进展生成任务)）。因观察时刻才结束的尾段只交付，不写进划分，下一次仍按当时的原文与观察判断。中期沉淀若采用同样的复用，还要另行确定它的衡量规则与起点。
 
 这里的 `PendingProgress` 只记录尚未满足触发条件的积累。它可以从原文重算，与生成侧讨论的[待物化原子草稿](./memory-write-side.md#43-待物化的记忆原子候选)处在不同阶段。
 

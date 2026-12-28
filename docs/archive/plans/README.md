@@ -3,7 +3,7 @@ title: Archived Plans
 status: current
 owner: project
 scope: completed-or-superseded-plans
-last_reviewed: 2026-12-27
+last_reviewed: 2026-12-28
 ---
 
 # Archived Plans
@@ -18,6 +18,7 @@ last_reviewed: 2026-12-27
 - 话题系统与短期记忆的分离，2026-12-23。旧库拆分方案作废，职责边界并入[话题与记忆加工](../../ideas/topic-system.md#7-让记忆加工成为可插拔的能力)。删除前最后一版 `a66b8d92`。
 - 话题历史的持续保存，2026-12-23。保留与重交约定并入[话题系统](../../ideas/topic-system.md#43-回执丢失后怎样认出重交)。删除前最后一版 `a66b8d92`。
 
+- 恢复感知系统并组装短期进展生成任务：话题库按归属扫描时间线的增长、按位置交付连续整轮；感知按原文估算量、停顿与积量划分进展范围，复用未写原文的划分，按需交回进展生成任务；使魔总是装配，局部路由随提供能力的库接通，两级路由只在运行期间挂载：2026-12-28，PR 待补；计划与实施在同一个 PR 中，计划正文在该 PR 的提交 `de5f9d84`；[感知](../../patchouli/perception.md#当前实现规划进展生成任务)、[MemoryLibrary](../../patchouli/memory-library.md#16-话题库每个话题一份完整的原文)、[Patchouli](../../patchouli/README.md#配置决定装配哪些业务)
 - 短期记忆库与中期记忆库的存储恢复：进展库与中期记录库按配置单独或组合装配，中期可选 Qdrant 检索索引；记录库是唯一的事实，记录与索引各自封装，中期更新收敛为内容修订与元数据更新，休眠、复活与合并留在三层架构 Idea：2026-12-27，PR #308；计划与实施在同一个 PR 中，计划正文在该 PR 的提交 `0624ec34`；[MemoryLibrary](../../patchouli/memory-library.md#11-短期进展库)、[Patchouli](../../patchouli/README.md#当前实现)
 - 交互归属的统一确认与写回：话题标识独立生成，话题库在开馆期间登记原文到达前的归属，整轮交付不必先登记，重启后只凭写成的原文认定归属；话题库合并为一个具体的 `TopicStore`，移除存储端口：2026-12-27，PR #307；计划与实施在同一个 PR 中，计划正文在该 PR 的提交 `c33b182c`；[MemoryLibrary](../../patchouli/memory-library.md#16-话题库每个话题一份完整的原文)、[Patchouli](../../patchouli/README.md#接收一轮交互)、[子系统契约](../../contracts/subsystem-contracts.md#37-接收一轮交互)
 - 话题库的重建与交互接收：每个话题一份 JSONL 原文，全库一份可重建的索引；独立运行的 Patchouli 按调用方明确的目标接收一轮交互，中断或丢失回执后重交，仍只有一个话题、一轮原文：2026-12-25，PR #304；计划与实施在同一个 PR 中，计划正文在该 PR 的提交 `18840408`；[MemoryLibrary](../../patchouli/memory-library.md#16-话题库每个话题一份完整的原文)、[Patchouli](../../patchouli/README.md#接收一轮交互)、[数据模型](../../architecture/data-model.md#410-话题时间线interaction-与-topicinteraction)

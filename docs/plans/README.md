@@ -12,7 +12,7 @@ last_reviewed: 2026-12-28
 
 ## 实施中（`active`）
 
-- [恢复感知系统并组装短期进展生成任务](./memory-perception-recovery.md) | 发现时间线增长，复用未写材料的积量，按停顿和积量划出范围并返回任务
+当前没有。
 
 ## 已成型（`planned`）
 
