@@ -60,6 +60,10 @@ class ProgressPlan:
         每个积量边界都随起点改变，无法由旧段的总量推出，返回空的划分，由调用方从 ``covered`` 之后
         重新计量。
         """
+        first = self.ranges[0] if self.ranges else self.pending
+        if first is None or first.first_position == covered + 1:
+            return self
+
         ranges = tuple(item for item in self.ranges if item.last_position > covered)
         first = ranges[0] if ranges else self.pending
         if first is None or first.first_position != covered + 1:

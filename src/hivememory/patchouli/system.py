@@ -19,7 +19,10 @@ logger = logging.getLogger(__name__)
 
 
 class PatchouliSystem(SubsystemProtocol):
-    """协调书库的开闭与两级路由的挂载并报告健康状态，内部装配交给 PatchouliRuntime。"""
+    """协调书库的开闭与两级路由的挂载并报告健康状态，内部装配交给 PatchouliRuntime。
+
+    调用方须顺序执行同一实例的 ``start()`` 和 ``stop()``。要中断启动，先取消启动任务并等待它退出。
+    """
 
     def __init__(
         self,
@@ -61,8 +64,9 @@ class PatchouliSystem(SubsystemProtocol):
         logger.info("Patchouli 已启动: public_routes=%d", len(self._mounted_routes))
 
     async def stop(self) -> None:
-        """先切断新的公开请求，再撤下局部路由、清空感知的观察，最后闭馆；没有启动、已经停止或
-        启动到一半时都可以调用。
+        """先切断新的公开请求，再撤下局部路由、清空感知的观察，最后闭馆。
+
+        启动失败或被取消后可以再次调用。实例尚未启动或已经停止时也可以安全调用。
 
         各项请求从进入路由到最后一次读写文件都不让出事件循环，撤下路由时没有还在使用书库的请求。
         感知的游标与候选只对这一次开馆有效，重新开馆后从首次扫描开始。
