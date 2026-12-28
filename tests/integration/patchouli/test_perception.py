@@ -1,4 +1,5 @@
-"""感知经真实的局部总线读取话题库与进展库，按时间线与已写的进展交回现在可以写的各段。
+"""感知经真实的局部总线读取话题库与进展库，按时间线与已写的进展交回现在可以写的各段；不规划时两座库
+照常各自读取。
 
 由 PatchouliRuntime 装配，话题库与感知使魔改用测试时钟；进展由测试在感知之外写入。关闭之后重新装配
 代表重启，感知从首次扫描开始。
@@ -41,9 +42,9 @@ class _Clock:
 
 
 class _Harness:
-    """一次装配：局部总线，以及装配时建出、供测试在感知之外写进展的进展库。"""
+    """一次装配：局部总线，以及装配时建出、供测试在感知之外写进展的进展库（没有开启时为空）。"""
 
-    def __init__(self, runtime: PatchouliRuntime, short_term: ShortTermMemoryStore) -> None:
+    def __init__(self, runtime: PatchouliRuntime, short_term: ShortTermMemoryStore | None) -> None:
         self.bus = runtime.local_bus
         self.short_term = short_term
 
@@ -112,12 +113,15 @@ def assembled(monkeypatch, clock) -> list[ShortTermMemoryStore]:
     return built
 
 
-def _config(tmp_path: Path, **perception) -> PatchouliConfig:
+_ALL = ("topics", "short_term", "perception")
+
+
+def _config(tmp_path: Path, enabled: tuple[str, ...], **perception) -> PatchouliConfig:
     return PatchouliConfig.model_validate(
         {
-            "topics": {"enabled": True},
-            "short_term": {"enabled": True},
-            "perception": {"enabled": True, **perception},
+            "topics": {"enabled": "topics" in enabled},
+            "short_term": {"enabled": "short_term" in enabled},
+            "perception": {"enabled": "perception" in enabled, **perception},
             "memory_library": {
                 "topics": {"root_dir": str(tmp_path / "topics")},
                 "short_term": {"db_path": str(tmp_path / "short_term" / "progress.db")},
@@ -128,14 +132,16 @@ def _config(tmp_path: Path, **perception) -> PatchouliConfig:
 
 @pytest.fixture
 def running(tmp_path, assembled):
-    """开馆一次，结束时闭馆；再次进入代表重启。``perception`` 覆盖感知段的阈值。"""
+    """开馆一次，结束时闭馆；再次进入代表重启。``enabled`` 选择开启的业务，缺省三项全开；
+    ``perception`` 覆盖感知段的阈值。"""
 
     @asynccontextmanager
-    async def run(**perception) -> AsyncIterator[_Harness]:
-        runtime = PatchouliRuntime(_config(tmp_path, **perception))
+    async def run(*, enabled: tuple[str, ...] = _ALL, **perception) -> AsyncIterator[_Harness]:
+        before = len(assembled)
+        runtime = PatchouliRuntime(_config(tmp_path, enabled, **perception))
         await runtime.memory_library.open()
         try:
-            yield _Harness(runtime, assembled[-1])
+            yield _Harness(runtime, assembled[-1] if len(assembled) > before else None)
         finally:
             await runtime.memory_library.close()
 
@@ -226,6 +232,45 @@ async def test_progress_written_inside_a_range_starts_the_range_over(running, cl
         assert await harness.plan() == {}
         clock.now = 4020 + 1801
         assert await harness.plan() == {a: [(13, 14)]}
+
+
+# ---- 不规划时两座库照常各自读取 ----
+
+
+async def _timeline_reads(harness: _Harness, a: str) -> tuple[int, list[int]]:
+    """A 的时间线末位，以及按位置读回的第 11～14 轮。"""
+    _, ends = await harness.bus.request(R.TOPIC_SCAN_TIMELINES, belong_to=HERE)
+    rows = await harness.bus.request(
+        R.TOPIC_GET_INTERACTIONS, belong_to=HERE, topic_id=a, first_position=11, last_position=14
+    )
+    return ends[a], [row.position for row in rows]
+
+
+async def _progress_read(harness: _Harness, a: str) -> dict[str, int]:
+    return await harness.bus.request(R.SHORT_TERM_LAST_POSITIONS, belong_to=HERE, topic_ids=(a,))
+
+
+async def test_each_library_reads_back_without_planning(running, clock):
+    """A 有 14 轮、进展写到第 10 轮。只开话题、只开短期、两库同开而不规划时，读取都由各自的库回答，
+    规划入口没有接通；之后开启规划，从同一份数据得出与时间线相同的任务。"""
+    async with running(enabled=("topics", "short_term")) as harness:
+        a, _ = await _written_until_8(harness, clock)
+        await _deliver_a(harness, clock, a, 9, 10, 11, 12, 13, 14)
+        await harness.write_progress(a, 9, 10)
+
+    async with running(enabled=("topics",)) as harness:
+        assert await _timeline_reads(harness, a) == (14, [11, 12, 13, 14])
+    async with running(enabled=("short_term",)) as harness:
+        assert await _progress_read(harness, a) == {a: 10}
+    async with running(enabled=("topics", "short_term")) as harness:
+        assert await _timeline_reads(harness, a) == (14, [11, 12, 13, 14])
+        assert await _progress_read(harness, a) == {a: 10}
+        with pytest.raises(KeyError, match="not registered"):
+            await harness.plan()
+
+    clock.now = 4200
+    async with running() as harness:
+        assert await harness.plan() == {a: [(11, 13)]}
 
 
 # ---- 归属与异常：每一轮都越过积量阈值，各成一段 ----

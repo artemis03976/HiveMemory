@@ -19,7 +19,8 @@ class PerceptionFamiliar:
     """经局部总线读取话题库与进展库，按 Workspace 归属保存扫描游标与仍有未写原文的话题的划分。
 
     只读两座库，不写进展，也不接纳、排队或记住交出过的任务：原文、已写位置与观察条件相同时，重复
-    调用得到同样的任务。观察只在开馆期间有效，闭馆时清空，重新开馆后从首次扫描开始。
+    调用得到同样的任务。观察只在开馆期间有效，闭馆时清空，重新开馆后从首次扫描开始。没有划分引擎
+    时不挂载规划入口，清空照常可以调用。
 
     处理链只有同步的存储读取与内存计算，一次规划从头到尾不让出事件循环。
     """
@@ -28,10 +29,11 @@ class PerceptionFamiliar:
         self,
         *,
         bus: AsyncSystemBus,
-        engine: MemoryPerceptionEngine,
+        engine: MemoryPerceptionEngine | None,
         clock: Callable[[], float] = time.time,
     ) -> None:
         self._bus = bus
+        # 没有开启进展规划时为空。
         self._engine = engine
         self._clock = clock
         self._observations: dict[WorkspaceIdentity, tuple[int, dict[str, ProgressPlan]]] = {}
@@ -50,6 +52,8 @@ class PerceptionFamiliar:
         已写位置越过话题末轮时以 ``TopicConflictError``（``progress_timeline_mismatch``）拒绝，不截短
         进展也不补造原文。扫描、查进度或读原文失败时传出原来的错误，这次观察不记下。
         """
+        engine = self._engine
+        assert engine is not None
         cursor, old = self._observations.get(belong_to, (None, {}))
         now = self._clock()
         upper, changed = await self._bus.request(
@@ -89,9 +93,7 @@ class PerceptionFamiliar:
                     last_position=end,
                 )
 
-            plan, ready = self._engine.plan_progress_ranges(
-                rows, previous=previous, observed_at=now
-            )
+            plan, ready = engine.plan_progress_ranges(rows, previous=previous, observed_at=now)
             candidates[topic_id] = plan
             tasks.extend(
                 ProgressTask(

@@ -43,7 +43,7 @@ assert [(t.topic_id, t.first_position, t.last_position) for t in tasks] == [
 
 本次不挂全局路由、不启动周期扫描，不接队列、生成、写回、话题池、宿主、Lab 或中长期加工。保留[工具结果计量](../ideas/tool-results-in-memory-processing.md#3-怎样计量工具结果候选)与[记忆回声](../ideas/memory-operation-echo.md#3-同一份历史在不同环节怎样使用)的原型行为，不引入降权、语义切分或新触发信号。
 
-- [ADR-0004](../architecture/decisions/0004-memory-library-custody-criteria-and-independence-contract.md) 与 [ADR-0006](../architecture/decisions/0006-resource-ownership-and-workspace.md) 确定书库独立运行、资源属于 Workspace。感知撤下后各库照常读写，任务只携带资源归属，不带工作身份或授权快照。
+- [ADR-0004](../architecture/decisions/0004-memory-library-custody-criteria-and-independence-contract.md) 与 [ADR-0006](../architecture/decisions/0006-resource-ownership-and-workspace.md) 确定书库独立运行、资源属于 Workspace。关闭感知规划后各库照常读写，任务只携带资源归属，不带工作身份或授权快照。
 - [ADR-0012](../architecture/decisions/0012-memory-assets-and-consumption-views.md)、[ADR-0013](../architecture/decisions/0013-sessions-interactions-and-topics.md) 与[客观性和确定性原则](../VISION.md#51-设计原则)要求沿实际收下的原文定位。模型、提示词、工具展示长度和后台检查频率不决定范围。
 - 按[组件设计与能力组合](../governance/design/component-design.md)和[边界交付](../governance/data-model/mutability.md)复用有效结果。话题管原文，短期管已写位置，感知使魔保管可重算的候选，引擎编排[衡量、触发与划分](../ideas/memory-perception.md#11-感知引擎怎样组合三项能力)。
 
@@ -300,38 +300,16 @@ patchouli:
 
 [PatchouliRuntime](../../src/hivememory/patchouli/runtime.py) 在装配时检查显式启用的依赖，缺话题或短期任一项就明确报配置错误，不暗中启库。单独开启某个库仍合法。保留 Profile、中期及现有公开路由的独立装配。无需解析 LLM、构造短期写作者、增设感知运行时或改动 [MemoryLibrary](../../src/hivememory/memory_library/library.py)。
 
-[局部路由](../../src/hivememory/patchouli/contracts/local_routes.py) 采用现有类型化异步契约，关键字参数与下表一致。只在启用感知时接通这四条协作路径。
+[局部路由](../../src/hivememory/patchouli/contracts/local_routes.py) 采用现有类型化异步契约。下表列出第四阶段修正后的处理者，装配条件见[第 6.1 节](#61-依赖与路由)。
 
 | 路由 | 处理者与输入 | 输出 |
 |---|---|---|
 | `TOPIC_SCAN_TIMELINES` | `TopicFamiliar.scan_timelines(*, belong_to, after=None)` | `tuple[int, dict[str, int \| None]]` |
 | `TOPIC_GET_INTERACTIONS` | `TopicFamiliar.get_interactions(*, belong_to, topic_id, first_position, last_position)` | `tuple[TopicInteraction, ...]` |
-| `SHORT_TERM_LAST_POSITIONS` | 进展读取入口 `last_positions(*, belong_to, topic_ids)` | `dict[str, int]` |
+| `SHORT_TERM_LAST_POSITIONS` | `ShortTermFamiliar.last_positions(*, belong_to, topic_ids)` | `dict[str, int]` |
 | `PERCEPTION_PLAN_PROGRESS_TASKS` | `PerceptionFamiliar.plan_progress_tasks(*, belong_to)` | `tuple[ProgressTask, ...]` |
 
-`belong_to` 使用 `WorkspaceIdentity`，`after` 为 `int | None`，位置用正整数，批量话题为 `tuple[str, ...]`。话题使魔的异步入口直接调用相应 Store 方法。进展库只有一个同步批读需要适配 [AsyncSystemBus](../../src/hivememory/components/bus/async_bus.py) 的异步签名，直接在现有装配处绑定。不要为此另造存储端口、通用转发层或短期运行时。
-
-```python
-# 在原有装配点取回同一个实例。替换原来的对应语句，不能再 add 一次。
-if config.topics.enabled:
-    topic_familiar = TopicFamiliar(self.memory_library.add_topics())
-    # 沿用 _assemble_topics 中 TOPIC_RECEIVE 与公开 API 的绑定。
-if config.short_term.enabled:
-    short_term = self.memory_library.add_short_term()
-
-self.perception = None
-if config.perception.enabled:  # 依赖已在装配前核对
-    async def last_positions(*, belong_to, topic_ids):
-        return short_term.last_positions(belong_to, topic_ids)
-
-    self.perception = PerceptionFamiliar(
-        bus=self.local_bus, engine=MemoryPerceptionEngine(config.perception)
-    )
-    self.local_bus.register(R.TOPIC_SCAN_TIMELINES, topic_familiar.scan_timelines)
-    self.local_bus.register(R.TOPIC_GET_INTERACTIONS, topic_familiar.get_interactions)
-    self.local_bus.register(R.SHORT_TERM_LAST_POSITIONS, last_positions)
-    self.local_bus.register(R.PERCEPTION_PLAN_PROGRESS_TASKS, self.perception.plan_progress_tasks)
-```
+`belong_to` 使用 `WorkspaceIdentity`，`after` 为 `int | None`，位置用正整数，批量话题为 `tuple[str, ...]`。话题使魔的异步入口直接调用相应 Store 方法。
 
 ```python
 # TopicFamiliar 的两个局部读取入口。接收与提前登记路径不调用感知。
@@ -342,7 +320,7 @@ async def get_interactions(self, *, belong_to, topic_id, first_position, last_po
     return self._store.get_interactions(belong_to, topic_id, first_position, last_position)
 ```
 
-[PatchouliSystem](../../src/hivememory/patchouli/system.py) 继续管理开闭馆。局部规划限开馆期间按需调用，现有处理链只使用同步存储和内存计算，不增加后台等待点。在 `stop()` 撤下公开路由之后、关闭书库之前，若已装配感知，调用 `self._runtime.perception.clear()`。同一实例再启动也从首次扫描开始，书库无需感知这些状态。
+[PatchouliSystem](../../src/hivememory/patchouli/system.py) 继续管理开闭馆。局部规划限开馆期间按需调用，现有处理链只使用同步存储和内存计算，不增加后台等待点。在 `stop()` 撤下公开路由之后、关闭书库之前，调用 `self._runtime.perception.clear()`。同一实例再启动也从首次扫描开始，书库无需感知这些状态。
 
 ### 4.2 感知使魔的完整路径
 
@@ -463,7 +441,100 @@ assert [(t.first_position, t.last_position) for t in tasks if t.topic_id == a] =
 assert short_term.last_positions(workspace, (a,)) == {a: 10}
 ```
 
-## 6. 分阶段验收与回退
+## 6. 第四阶段　使魔始终装配，局部路由随提供方接通
+
+第三阶段的 `8f42a921` 把三条读取路由都放进了 [`_assemble_perception`](../../src/hivememory/patchouli/runtime.py)，还用其中的闭包直接访问进展库。只开启话题和短期时，两库仍能读，局部总线却只剩话题接收。另一个调用方想回读原文也得开启感知。
+
+冻结原型 `18154947` 的 `src/hivememory/patchouli/runtime/core.py` 始终构造短期与感知使魔，短期库与写作者按需提供。这样即使没有写作者，已有进展仍能读。本阶段将**使魔始终装配、依赖按需提供**落实到图纸、话题、短期和感知。每个 Patchouli 实例各持有一份，跨启停复用。中期沿用现有的独立存储装配，不为它增设空使魔。
+
+### 6.1 依赖与路由
+
+在 [PatchouliRuntime](../../src/hivememory/patchouli/runtime.py) 中，先按配置取得各自的依赖，再把局部路由绑定到提供这项能力的使魔。使魔可以没有对应的库或引擎。缺少依赖的能力不挂路由，业务方法无需读取配置。感知只能通过局部总线取材，装配感知时无需传入话题使魔或进展库。
+
+```python
+# PatchouliRuntime.__init__ 中的相关部分。沿用原有书库、局部总线和中期装配。
+library, bus = self.memory_library, self.local_bus
+profiles = library.add_agent_profiles() if config.agent_profiles.enabled else None
+topics = library.add_topics() if config.topics.enabled else None
+progress = library.add_short_term() if config.short_term.enabled else None
+
+engine = None
+if config.perception.enabled:
+    if topics is None or progress is None:
+        raise ValueError("感知需要同时启用话题与短期进展")
+    engine = MemoryPerceptionEngine(
+        after_seconds=config.perception.progress_record_after_seconds,
+        after_tokens=config.perception.progress_record_after_tokens,
+    )
+
+self.agent_profiles = AgentProfileFamiliar(profiles)
+self.topics = TopicFamiliar(topics)
+self.short_term = ShortTermFamiliar(progress)
+self.perception = PerceptionFamiliar(bus=bus, engine=engine)
+
+if profiles is not None:
+    self.public_routes += self._assemble_agent_profiles(self.agent_profiles)
+if topics is not None:
+    bus.register(R.TOPIC_RECEIVE, self.topics.receive)
+    bus.register(R.TOPIC_SCAN_TIMELINES, self.topics.scan_timelines)
+    bus.register(R.TOPIC_GET_INTERACTIONS, self.topics.get_interactions)
+    api = TopicPublicApi(bus)
+    self.public_routes += (RouteBinding.of(PatchouliRoutes.TOPIC_RECEIVE, api.receive_interaction),)
+if progress is not None:
+    bus.register(R.SHORT_TERM_LAST_POSITIONS, self.short_term.last_positions)
+if engine is not None:
+    bus.register(R.PERCEPTION_PLAN_PROGRESS_TASKS, self.perception.plan_progress_tasks)
+```
+
+上例展开了话题绑定，替换原有的 `_assemble_topics` 调用。图纸绑定保留原有的五对局部与公开入口，直接使用传入的使魔。两处都不再添加库或构造第二份使魔。公开 API 继续只持有局部总线，公开路由仍由门面在开馆后挂载。
+
+短期使魔承担[局部总线](../../src/hivememory/components/bus/async_bus.py)的异步入口。把装配处的闭包移到这里，由同一座进展库批量给出已写位置。归属核对、缺记录时返回 0 都沿用库的语义。
+
+```python
+class ShortTermFamiliar:
+    def __init__(self, store):
+        self._store = store
+
+    async def last_positions(self, *, belong_to: WorkspaceIdentity,
+                             topic_ids: tuple[str, ...]) -> dict[str, int]:
+        return self._store.last_positions(belong_to, topic_ids)
+```
+
+示例省略可选依赖的类型收窄。配置项及缺省值不变，在 `PerceptionConfig` 与随附配置中写明 `perception.enabled` 控制进展规划。关闭时不创建引擎，`stop()` 仍可直接清空感知使魔的观察。保留第 4.2 节的规划路径，不增加探测请求、短期运行时或存储端口。
+
+### 6.2 撤下感知后实际读取
+
+沿用第 5 节中 A 有 14 轮、短期写到 10 的两座库。各次装配共用文件，前一个实例闭馆后再启动下一个。下面的 `bus` 是各次开馆后的局部总线。
+
+只开话题。公开接收与局部读取使用同一座库。
+
+```python
+_, ends = await bus.request(R.TOPIC_SCAN_TIMELINES, belong_to=workspace)
+assert ends[a] == 14
+rows = await bus.request(
+    R.TOPIC_GET_INTERACTIONS, belong_to=workspace, topic_id=a,
+    first_position=11, last_position=14,
+)
+assert [row.position for row in rows] == [11, 12, 13, 14]
+```
+
+只开短期。沿用已知话题标识，无需打开话题库或查询时间线。
+
+```python
+written = await bus.request(R.SHORT_TERM_LAST_POSITIONS, belong_to=workspace, topic_ids=(a,))
+assert written == {a: 10}
+```
+
+两库同开、感知关闭时，在同一个实例上重复以上三次请求，结果相同，规划路由未注册。最后启用感知重新装配，沿用集成测试的时钟，将观察时刻设为 4,200 秒，直接请求规划。
+
+```python
+tasks = await bus.request(R.PERCEPTION_PLAN_PROGRESS_TASKS, belong_to=workspace)
+assert [(t.topic_id, t.first_position, t.last_position) for t in tasks] == [(a, 11, 13)]
+```
+
+前面三次读取用于独立验收。实际规划只走第 4.2 节的一次扫描、一次批读和 A 的一次范围读取。再次规划时复用划分，保留第 5 节的读取与计量结果。
+
+## 7. 分阶段验收与回退
 
 按[阶段验收](./README.md#分阶段实施与验收)逐阶段独立验证、提交并等待验收。下列示例和路径用于说明行为，内部命名与拆分可调整。遵循[测试设计规范](../governance/testing/test-design-standards.md)，每条判断在负责它的最低层完整验证。
 
@@ -471,13 +542,14 @@ assert short_term.last_positions(workspace, (a,)) == {a: 10}
 |---|---|---|
 | 一　话题库 | 扩展 [话题库测试](../../tests/unit/memory_library/topics/)。真实 SQLite 与多 JSONL 覆盖空库、首次与增量、不同所有者同名 Workspace、单轮与区间、越界、重交、补读入索引、停用和重建。对照单轮与范围读取交付相同原文 | 只交付两项同步读能力。无新增持久化数据，撤下读法即可回退 |
 | 二　引擎 | 在 `tests/unit/engines/perception/` 固定原文、接收时间和旧规则的预期结果。覆盖结构化参数、缺失结果、完整工具结果、严格等号、单轮超量、同位触发、时间回拨、空增量、明确截止。连续 18 轮各 7,006，无停顿时整批和分批都得到 1～5、6～10、11～15，16～18 留待以后。显式截止才加尾段。无需测试环境检出原型 | 算法可直接使用第一阶段交付的整轮，尚未装入 Patchouli。撤下算法不改变库 |
-| 三　真实组合 | [配置](../../tests/unit/config/test_patchouli.py)与[装配](../../tests/unit/patchouli/test_system.py)验证缺省关闭、开启缺依赖、两库各自单开、同开但无感知、感知启用、同实例重启。中期独立开关不影响结果。在[集成测试](../../tests/integration/patchouli/)中按第 5 节经真实局部总线和两库取得任务，核对旧候选、跨归属隔离、部分覆盖与重建 | 不需要 LLM、Qdrant 或后台任务。关闭感知即可撤下这条路径，再回退代码时移除新增配置段，已有文件仍可直接使用 |
+| 三　真实组合 | [配置](../../tests/unit/config/test_patchouli.py)与[装配](../../tests/unit/patchouli/test_system.py)验证缺省关闭、开启缺依赖、两库各自单开、同开但无感知、感知启用、同实例重启。中期独立开关不影响结果。在[集成测试](../../tests/integration/patchouli/)中按第 5 节经真实局部总线和两库取得任务，核对旧候选、跨归属隔离、部分覆盖与重建 | 不需要 LLM、Qdrant 或后台任务。关闭感知即可撤下规划入口，再回退代码时移除新增配置段，已有文件仍可直接使用 |
+| 四　使魔与装配 | 自审空配置与组合配置的构造路径，核对四个使魔始终存在、每个处理者归属正确。改写[装配测试](../../tests/unit/patchouli/test_system.py)将四条路由统归感知的断言，按第 6.2 节经[真实局部总线与两库](../../tests/integration/patchouli/test_perception.py)独立读回，再组合规划 | 空书库仍可启停且不创建文件。图纸与话题公开路由集合不变。保持显式启用感知缺库时的装配错误。回退本阶段只恢复第三阶段的装配和绑定，配置与存量资料不变 |
 
 组合复核时，从已有 `TOPIC_RECEIVE` 接收至少一轮，确认没有自动写进展或增加全局路由。用一次有针对性的读取观察核对第 5 节的读取范围和计量次数，避免把私有函数调用次数固定成测试契约。验证同一批任务不随分次检查、重交和感知重建变化。另用同归属的 A、B 验证首次扫描前已停用 A、已有 A 候选后停用 A 两种情况。B 仍能交付，不返回 A 的旧任务，也不泄露其他归属的停用题。跑相关配置、存储、引擎、Patchouli 和[分层测试](../../tests/unit/architecture/test_package_layers.py)，并执行 `python scripts/status_map.py check`、`git diff --check`。
 
-通过[晋升门禁](../DOCUMENTATION.md#27-开发分支设计稿晋升门禁)后按 `updates` 更新当前实现、时间线读法、感知机制和配置说明。区分已恢复的局部能力与旧感知、旧调度及生成流程，按实际实现收尾，不把尚未交付的生成行为写成当前能力。 同步项目概览和路线图，移除这份计划及其活动索引项，在归档索引登记。
+通过[晋升门禁](../DOCUMENTATION.md#27-开发分支设计稿晋升门禁)后按 `updates` 更新当前实现、时间线读法、感知机制和配置说明。修订[业务装配说明](../patchouli/README.md#配置决定装配哪些业务)中关闭业务时整段跳过的描述，区分常驻使魔、选用的依赖与可调用的路由。按实际实现收尾，不把尚未交付的调度或生成行为写成当前能力。同步项目概览和路线图，移除这份计划及其活动索引项，在归档索引登记。
 
-## 7. 实施与收尾记录
+## 8. 实施与收尾记录
 
 从 `9f6e6ce4` 开始，在 `codex/patchouli-perception-ideas` 分支上实施。
 
@@ -511,7 +583,7 @@ assert short_term.last_positions(workspace, (a,)) == {a: 10}
 - 新增 `tests/unit/engines/perception/` 的 22 项测试，覆盖率 100%。时间线沿用原型样例，覆盖结构化参数、缺失结果、完整工具结果、整轮只估算一次、两个阈值的严格大于、单轮超量、同位触发、时间回拨、空增量、明确截止，以及 18 轮各 7,006 时一次、分三批与逐轮计量得到相同的划分。
 - 在工作树中逐个植入 18 处缺陷，测试后还原，均被发现：逐段取整、计入指令原文、漏计目标、参数转义非 ASCII、漏计结果、停顿与积量的等号、回拨算作停顿、积量止住后继续累计、以观察时刻代替新一轮判断停顿、丢弃上一次的范围、不核对截止、截止优先于停顿、按观察或截止结束的尾段写进划分、写满的段仍保留、写到段内仍复用、末轮忽略尾段。脚本未提交。
 
-### 阶段三（已实现并验证，等待 owner 验收）
+### 阶段三（已实现，装配问题转入第四阶段，待验收）
 
 新增 `patchouli.perception` 配置段（缺省关闭，停顿 1,800 秒、积量 32,768，两个阈值都须为正整数），随附配置同步。`PatchouliRuntime` 在启用感知时核对话题与短期进展都已启用，缺任一项以 `ValueError` 拒绝装配，然后在局部总线上接通 `TOPIC_SCAN_TIMELINES`、`TOPIC_GET_INTERACTIONS`、`SHORT_TERM_LAST_POSITIONS` 与 `PERCEPTION_PLAN_PROGRESS_TASKS`，不挂载公开路由。新增 `ProgressTask` 与 `PerceptionFamiliar`，`TopicFamiliar` 增加 `scan_timelines` 与 `get_interactions` 两个异步入口，进展库的同步批读在装配处绑成异步处理者。`PatchouliSystem.stop` 撤下公开路由之后、闭馆之前清空感知的观察。`TopicConflictError` 的说明补上 `progress_timeline_mismatch`。
 
@@ -528,4 +600,23 @@ assert short_term.last_positions(workspace, (a,)) == {a: 10}
 - 配置测试覆盖缺省关闭、随附配置与缺省值一致、阈值须为正。装配测试覆盖各库单开、话题与短期同开但无感知、感知启用、缺依赖拒绝、同实例重启（带与不带中期），并核对感知不增加公开路由、局部路径只在启用时接通、处理者标注都能解析。集成测试按第 5 节的时间线经真实局部总线与两库取得任务，覆盖重交、重复检查、部分覆盖、写到段内重算、重启、跨归属隔离、首次扫描前与已有候选后停用、失败时不记下观察，以及进展越过时间线的冲突。
 - 用一次性脚本重放第 5 节，逐次记录批读的话题、读取的范围与计量轮数，与第 5 节的表逐行一致。脚本未提交。
 - 在工作树中逐个植入 14 处缺陷，测试后还原。12 处被发现：闭馆不清空观察、缺依赖仍装配、停用题仍保留、写满的题仍保留、进展越过末轮不报错、失败前先记下观察、写满的段不移除、两个阈值接反、范围末位传错、阈值可以为零、随附积量不同、缺省开启。另两处是总从已写位置重读、总做全量扫描，任务不变，只多读原文；按计划不把读取次数写成测试契约，由上一条的重放核对。
+- 未运行 `real_infra`、`live_llm` 与 `e2e`。
+
+### 阶段四（已实现并验证，等待 owner 验收）
+
+第三阶段复核时，两库同开、感知关闭，三个读取请求均因路由未注册失败。按第 6 节修正装配，复核第 5 节的组合结果。进展越过时间线时整批报错的语义和积压原文的同步计算方式保持现状。
+
+`PatchouliRuntime` 先按配置取得图纸库、话题库、进展库与划分引擎，再始终构造 `agent_profiles`、`topics`、`short_term` 与 `perception` 四个使魔，局部路由随提供能力的依赖接通：话题库接通接收、扫描与范围读取，进展库接通 `SHORT_TERM_LAST_POSITIONS`，只有开启规划时才接通 `PERCEPTION_PLAN_PROGRESS_TASKS`。新增 `ShortTermFamiliar` 取代装配处的闭包，删去 `_assemble_topics` 与 `_assemble_perception`，`_assemble_agent_profiles` 改为接收图纸使魔。`PatchouliSystem.stop` 无条件清空感知的观察。`PerceptionConfig` 与随附配置写明 `perception.enabled` 只控制进展规划。
+
+实施时确定的细节：
+
+- 图纸与话题使魔的可选库在一个私有属性里收窄，各方法照旧使用 `self._store`；短期与感知使魔只有一个方法用到依赖，就在方法开头收窄。依赖缺失时对应路由没有挂载，收窄只服务类型检查。
+- 中期记录库仍只由书库持有，没有使魔。
+
+验证：
+
+- 离线快速集 `pytest tests/unit tests/integration -m "not live_llm and not e2e and not slow and not real_infra" -n auto --cov=hivememory` 全部通过，覆盖率 96%，`patchouli/runtime.py`、`patchouli/system.py` 与 `patchouli/services/` 均为 100%。ruff、black、mypy（`src` 与 `scripts/typecheck_bus_routes.py`）通过。
+- 装配测试改为逐个组合写明应接通的局部路由，不再把四条路由统归感知。集成测试按第 6.2 节先只开话题、只开短期、两库同开而不规划，分别读回时间线末位、第 11～14 轮与已写位置，确认规划路由未注册，再开启规划在 4,200 秒得到 A 的 11～13。把运行时、门面与三个使魔换回 `8f42a921` 的版本时，这项集成测试与装配测试中只开话题、只开短期、两库同开的四个组合都失败。
+- 用一次性脚本按新装配重放第 5 节，批读的话题、读取的范围与计量轮数仍与第 5 节的表逐行一致。脚本未提交。
+- 在工作树中逐个植入 8 处缺陷，测试后还原，均被发现：扫描或范围读取只随规划接通、进展读取依赖话题库、没有引擎也接通规划、缺依赖仍装配、没有引擎就不构造感知使魔、闭馆不清空观察、没有图纸库也挂载图纸路由。
 - 未运行 `real_infra`、`live_llm` 与 `e2e`。

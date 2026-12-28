@@ -37,13 +37,14 @@ PROFILE_ROUTES = [
     PatchouliRoutes.GET_AGENT_PROFILE,
 ]
 
-# 装配了感知时在局部总线上接通的路径。
-PERCEPTION_LOCAL_ROUTES = {
+# 感知用到的局部读取与规划入口，各随提供它的库或引擎接通。
+TIMELINE_READS = [
     PatchouliLocalRoutes.TOPIC_SCAN_TIMELINES,
     PatchouliLocalRoutes.TOPIC_GET_INTERACTIONS,
-    PatchouliLocalRoutes.SHORT_TERM_LAST_POSITIONS,
-    PatchouliLocalRoutes.PERCEPTION_PLAN_PROGRESS_TASKS,
-}
+]
+PROGRESS_READS = [PatchouliLocalRoutes.SHORT_TERM_LAST_POSITIONS]
+PLANNING = [PatchouliLocalRoutes.PERCEPTION_PLAN_PROGRESS_TASKS]
+PERCEPTION_LOCAL_ROUTES = {*TIMELINE_READS, *PROGRESS_READS, *PLANNING}
 
 
 async def _pong() -> str:
@@ -174,19 +175,32 @@ async def test_profile_directory_is_touched_only_by_requests(
 
 
 @pytest.mark.parametrize(
-    ("enabled", "routes"),
+    ("enabled", "routes", "local"),
     [
-        ((), []),
-        (("agent_profiles",), PROFILE_ROUTES),
-        (("topics",), [PatchouliRoutes.TOPIC_RECEIVE]),
-        (("agent_profiles", "topics"), [*PROFILE_ROUTES, PatchouliRoutes.TOPIC_RECEIVE]),
-        (("short_term",), []),
-        (("mid_term",), []),
-        (("topics", "short_term"), [PatchouliRoutes.TOPIC_RECEIVE]),
-        (("topics", "short_term", "perception"), [PatchouliRoutes.TOPIC_RECEIVE]),
+        ((), [], []),
+        (("agent_profiles",), PROFILE_ROUTES, []),
+        (("topics",), [PatchouliRoutes.TOPIC_RECEIVE], TIMELINE_READS),
+        (
+            ("agent_profiles", "topics"),
+            [*PROFILE_ROUTES, PatchouliRoutes.TOPIC_RECEIVE],
+            TIMELINE_READS,
+        ),
+        (("short_term",), [], PROGRESS_READS),
+        (("mid_term",), [], []),
+        (
+            ("topics", "short_term"),
+            [PatchouliRoutes.TOPIC_RECEIVE],
+            [*TIMELINE_READS, *PROGRESS_READS],
+        ),
+        (
+            ("topics", "short_term", "perception"),
+            [PatchouliRoutes.TOPIC_RECEIVE],
+            [*TIMELINE_READS, *PROGRESS_READS, *PLANNING],
+        ),
         (
             ("agent_profiles", "topics", "short_term", "mid_term", "perception"),
             [*PROFILE_ROUTES, PatchouliRoutes.TOPIC_RECEIVE],
+            [*TIMELINE_READS, *PROGRESS_READS, *PLANNING],
         ),
     ],
     ids=[
@@ -201,9 +215,9 @@ async def test_profile_directory_is_touched_only_by_requests(
         "all",
     ],
 )
-def test_each_business_opens_only_its_own_routes(enabled, routes):
-    """业务各自启用，互不带动；感知不开放公开路由，只在启用时接通局部路径。两级处理者的参数标注都能
-    解析，类型不符的请求在总线上就被拒绝。"""
+def test_each_business_opens_only_its_own_routes(enabled, routes, local):
+    """业务各自启用，互不带动。话题与进展的读取随各自的库接通，规划入口只随感知接通，感知不开放公开
+    路由。两级处理者的参数标注都能解析，类型不符的请求在总线上就被拒绝。"""
     runtime = PatchouliRuntime(
         PatchouliConfig.model_validate({name: {"enabled": True} for name in enabled})
     )
@@ -212,9 +226,7 @@ def test_each_business_opens_only_its_own_routes(enabled, routes):
         public_bus.register(route, handler)
 
     assert public_bus.list_routes() == sorted(routes)
-    assert PERCEPTION_LOCAL_ROUTES.intersection(runtime.local_bus.list_routes()) == (
-        PERCEPTION_LOCAL_ROUTES if "perception" in enabled else set()
-    )
+    assert PERCEPTION_LOCAL_ROUTES.intersection(runtime.local_bus.list_routes()) == set(local)
     assert public_bus.list_unresolved_routes() == []
     assert runtime.local_bus.list_unresolved_routes() == []
 

@@ -65,7 +65,8 @@ class MidTermConfig(BaseModel):
 class PerceptionConfig(BaseModel):
     """感知：发现话题中新增的原文，对照已写的进展，划出要写成进展的范围。"""
 
-    # 是否装配感知，重启后生效。需要同时启用话题与短期进展，缺任一项时装配报错，不顺带启用它们。
+    # 是否开启进展规划，重启后生效。需要同时启用话题与短期进展，缺任一项时装配报错，不顺带启用它们；
+    # 关闭时两库照常各自读取，只是不提供规划入口。
     enabled: bool = Field(default=False)
     # 一段原文的末轮之后停顿超过这么多秒，这一段就可以写成一条进展。
     progress_record_after_seconds: int = Field(default=1800, gt=0)

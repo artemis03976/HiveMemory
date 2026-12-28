@@ -19,8 +19,14 @@ class TopicFamiliar:
     各个方法从头到尾都没有等待点：同一轮的两次并发请求依次执行，后一次看到的是前一次的结果。
     """
 
-    def __init__(self, store: TopicStore) -> None:
-        self._store = store
+    def __init__(self, store: TopicStore | None) -> None:
+        # 没有装配话题库时为空，这时不挂载这里的任何入口。
+        self._optional_store = store
+
+    @property
+    def _store(self) -> TopicStore:
+        assert self._optional_store is not None
+        return self._optional_store
 
     def determine_topic(
         self,

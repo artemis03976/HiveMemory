@@ -68,8 +68,7 @@ class PatchouliSystem(SubsystemProtocol):
         self._started = False
         while self._mounted_routes:
             self._global_bus.unregister(self._mounted_routes.pop())
-        if self._runtime.perception is not None:
-            self._runtime.perception.clear()
+        self._runtime.perception.clear()
         await self._runtime.memory_library.close()
 
     async def health(self) -> dict[str, Any]:

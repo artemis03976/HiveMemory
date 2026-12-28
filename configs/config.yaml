@@ -126,9 +126,10 @@ patchouli:
     # 撤下索引不影响记录；重新启用时按全部记录盘点。
     index_enabled: false
 
-  # 感知：发现话题中新增的原文，对照已写的进展，划出要写成进展的范围。需要同时启用 topics 与
-  # short_term，缺任一项时启动报错。只在 Patchouli 内部按需划分，不写进展、不排队，改动后重启生效。
+  # 感知：发现话题中新增的原文，对照已写的进展，划出要写成进展的范围。
   perception:
+    # 是否开启进展规划。需要同时启用 topics 与 short_term，缺任一项时启动报错；关闭时两库照常
+    # 各自读取。只在 Patchouli 内部按需划分，不写进展、不排队，改动后重启生效。
     enabled: false
     # 一段原文的末轮之后停顿超过这么多秒，这一段就可以写成一条进展。
     progress_record_after_seconds: 1800
