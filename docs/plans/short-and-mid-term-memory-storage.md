@@ -10,12 +10,15 @@ code_paths:
   - src/hivememory/memory_library/topics/index.py
   - src/hivememory/memory_library/short_term/store.py
   - src/hivememory/memory_library/mid_term/store.py
+  - src/hivememory/memory_library/mid_term/records.py
   - src/hivememory/memory_library/mid_term/index.py
   - src/hivememory/infrastructure/sqlite_database.py
+  - src/hivememory/infrastructure/qdrant.py
   - src/hivememory/config/patchouli.py
   - src/hivememory/config/shared.py
   - src/hivememory/core/models/memory.py
   - src/hivememory/core/memory_access.py
+  - src/hivememory/utils/time.py
   - src/hivememory/engines/memory_compiler/handlers/embedding.py
   - configs/config.yaml
   - src/hivememory/system/assembler.py
@@ -27,6 +30,7 @@ code_paths:
   - tests/unit/system/test_assembler.py
   - tests/integration/patchouli/test_agent_profiles.py
   - tests/integration/patchouli/test_topics.py
+  - tests/unit/core/models/test_memory.py
   - tests/unit/memory_library/test_library.py
   - tests/unit/memory_library/short_term/test_store.py
   - tests/unit/memory_library/mid_term/test_store.py
@@ -71,7 +75,7 @@ last_reviewed: 2026-12-27
 
 **短期库与中期库分别按配置启用，既能单独运行，也能和图纸、话题任意组合。中期索引可选。** 用给定的进展正文和记忆内容验证存储。怎样发现待办、生成正文、追踪沉淀进度、保存历次版本的证据，分别见[写入链路](../ideas/memory-write-side.md#33-加工范围与生成材料范围)与[读取链路](../ideas/memory-read-side.md)。独立实例与完整宿主走同一条生产装配路径。本次不增加记忆使魔、生成任务、检索编排、公开路由或读取缓存，也不迁移旧实例数据。暂停加工、任务接续和跨系统能力查询留给相关业务。
 
-**第四阶段已实现，等待验收。** 根据 `1845fbc9` 的核对结果，调整中期库分工并修复读写问题。第 3～6 节给出目标路径，第 7 节列出[第四阶段的验收](#阶段四-中期库内部重构与核对问题修复)。各阶段的实际交付与偏差记在第 8 节。
+**第四阶段已实现，等待验收。第五阶段待实施。** 根据 `96bbceb8` 的复核结果，[第五阶段](#阶段五-中期记忆的单条更新)将中期更新收敛到内容修订和元数据更新，处理标签规范化与客户端说明两处问题。第 3～6 节给出目标路径，第 7 节列出验收方法，第 8 节保留各阶段的实际交付记录。
 
 ### 1.1 从哪里恢复
 
@@ -81,7 +85,7 @@ last_reviewed: 2026-12-27
 |---|---|---|
 | [现有话题库](../../src/hivememory/memory_library/topics/store.py) | 调用方只拿到具体 Store。登记复用归属查询，追加复用单轮读取，库内共用定位结果 | 话题的 JSONL 是原文，SQLite 索引可以重建。下面两库的 SQLite 是正式记录，损坏时不能删掉重建 |
 | `memory_library/short_term/` | 已接入原型书库与写作。按话题连续编号和覆盖，支持从末尾读、批量查位置 | `ShortTermMemoryStore` 和唯一的 SQLite 实现合为一个具体库。端口上同名的四项操作不用再实现一次 |
-| `memory_library/mid_term/` | 原型把记录事务与派生索引分开，运行时没有装配。阶段二、三用具体库接通了两者 | 保留独立的记录存储与可撤下的索引，只向书库交付一个 Store。去掉镜像端口、别名预查和提交后重读。休眠与复活等生命周期维护重新接入时再考虑，见[三层架构 Idea](../ideas/memory-three-tier-architecture.md#休眠与复活候选) |
+| `memory_library/mid_term/` | 原型把记录事务与派生索引分开，运行时没有装配。阶段二、三用具体库接通了两者 | 保留独立的记录存储与可撤下的索引，只向书库交付一个 Store。去掉镜像端口、别名预查和提交后重读。[休眠与复活](../ideas/memory-three-tier-architecture.md#休眠与复活候选)、[合并](../ideas/memory-three-tier-architecture.md#中期记忆合并候选)留在 Idea |
 
 [组件设计与能力组合](../governance/design/component-design.md)在这里有两个直接的检验。拿掉某个上层调用方，剩下的操作仍然能按资料的含义说清楚。已经拿到一份足以完成操作的记录，就沿调用链交下去。下文代码演示数据和调用顺序，省略 SQL 绑定、行解码和结构化报错的细节。名字和私有函数的拆分可以调整。
 
@@ -450,16 +454,19 @@ if entry is not None:
 
 **第四阶段恢复记录存储的封装。** 在 `1845fbc9` 中，[Store](../../src/hivememory/memory_library/mid_term/store.py) 为搜索拼 `IN` 条件，为更新取点签名，还得和[索引](../../src/hivememory/memory_library/mid_term/index.py)一起维护哪些字段进入投影。话题库的 SQLite 可以从原文重建，中期的 SQLite 本身就能独立完成正式记忆的读写。原型最值得保留的是这条记录边界。
 
-书库仍构造 `MidTermMemoryStore(db_path, index=...)`，它在内部创建具体的 `SQLiteMemoryRecords`。只有 Store 知道一次记录提交如何对应到零个、一个或两个索引点。记录存储持有连接、事务、行编解码与约束，索引持有集合、投影、签名和编码。两者互不持有，均不向调用方开放。第 4、5 节用候选的私有方法推演，沿用现有 Store 的参数、同步或异步方式、返回值和领域错误。
+书库构造 `MidTermMemoryStore(db_path, index=...)`，由它创建具体的 [SQLiteMemoryRecords](../../src/hivememory/memory_library/mid_term/records.py)。记录存储持有连接、事务、行编解码与约束，索引持有集合、投影、签名和编码。两者互不持有，均不向调用方开放。Store 用已提交的结果决定是否同步索引。
+
+**每次更新只涉及一条正式记忆。** 改 `IndexLayer`（标题、摘要、标签、类型、别名）或 `payload.content` 要知道修订基于哪一版，用 `revise`。改读取策略或生命周期状态，用 `MetadataChanges` 声明本次要替换的字段，交给 `update_metadata`。两者都以事务内的当前记录为准，一次至多影响一个索引点。
 
 | 交给 Store 的请求 | 实际复用的记录能力 | Store 还要完成什么 |
 |---|---|---|
-| `get` | 与事务内取当前行共用按键定位 | 按这次读者决定是否交付 |
+| `get` | 按标识或正式别名取一行 | 按这次读者决定是否交付 |
 | `list_memories`、`count` | 同一组筛选条件，分别取候选行、策略列 | 只对可见项分页或计数 |
 | `search` | 与列表共用筛选，限定一组命中标识 | 核对索引有效期，按得分顺序交付当前值 |
-| `create`、`patch_payload` | 插入、局部替换，各自一次提交 | 新建点或只同步影响召回的变更 |
-| `revise`、`commit_merge` | 同一条内容修订路径，合并在事务内先移除被吸收项 | 只同步实际改变的点 |
-| `delete`、`commit_merge` | 同一条按归属删除的语句，取回字段不同 | 仅成功移除后删点 |
+| `create` | 插入一条规范化后的初版 | 直接用插入值建点 |
+| `revise` | 取当前行，核对版本，按内容差异决定是否替换 | 内容改变才交给索引比对 |
+| `update_metadata` | 取当前行，应用 `MetadataChanges`，交还被替换的元数据与当前值 | 有实质变化且装配了索引时，由索引判断是否影响投影 |
+| `delete` | 按归属删除，命中才记手动删除 | 成功后按标识删点 |
 | `reconcile` | 读取本地绑定，分批遍历全部当前记录 | 与写后同步串行，只在盘点成功后开放搜索 |
 
 若 `mid.get(...) → records.get(...)` 两边都接收读者并返回最终结果，外层就只剩转发。即使内层改名为 `load`，职责也没有变化。这里记录存储只交付本次定位到的数据或已提交的结果。它不接收上层传入的 SQL 片段、`actor` 或“跳过授权”的开关。已有的[数据库基础设施](../../src/hivememory/infrastructure/sqlite_database.py)继续负责通用开库与事务机制。
@@ -481,6 +488,8 @@ if entry is not None:
 | `get`、`get_by_key`、`get_by_alias` | 已知标识或正式别名用一次精确查询，持有复合键直接取其归属和标识。不给上层附带一个省略可见性判断的读法 |
 | `ensure_alias_available`、`list_alias_holders` | 写入时由唯一约束裁定。单独的候选别名生成等到确有使用方时再设计 |
 | `archive`、`revive`、`is_archived` | 等生命周期维护重新接入、有了发起休眠的一方再设计，候选做法见[三层架构 Idea](../ideas/memory-three-tier-architecture.md#休眠与复活候选) |
+| `patch_payload` | 改为[更新元数据](#44-更新元数据)，不再接收沿模型层次拼出的字符串路径 |
+| `commit_merge` | 原型先独立写入再去重的前提尚未确立。[合并两个已存在的身份](../ideas/memory-three-tier-architecture.md#中期记忆合并候选)退回 Idea，单条修订不接收第二个对象 |
 | `list_all_for_maintenance`、`prepare_index` | 由库在盘点时分批读取和准备选中的索引，不向普通读者开放跨 Workspace 全量读取 |
 | 记录与索引的健康汇总、`MemoryChangePublisher` | 真实错误照常报告。现阶段没有接通健康汇总或缓存失效的消费路径，不引入空发布器。恢复读取缓存前要重新核对所有变更路径 |
 
@@ -542,160 +551,323 @@ def policies(self, ws, filters):
     for row in self._rows(ws, *_conditions(filters), columns=POLICY_ONLY):
         yield row.policy
 
-def _current(self, ws, memory_id):                      # 只在写事务内使用
-    row = self.find(ws, memory_id)
+def _current(conn, ws, memory_id):                    # 只在写事务内使用
+    row = conn.execute(
+        f"SELECT payload_json FROM memories WHERE {_OWNER_WHERE} AND memory_id = ?",
+        (*_owner(ws), str(memory_id)),
+    ).fetchone()
     if row is None:
         raise ResourceNotFoundError(details={"resource": "memory", "memory_id": str(memory_id)})
-    return row.atom()
+    return MemoryAtom.model_validate_json(row[0])
 ```
 
-- `_rows` 统一按 Workspace 三列限定范围，按标识排序并逐行交付值。`row.policy` 和 `row.atom()` 代表从这些值中还原策略和原子，不持有游标，也不再查库。`find` 按键取至多一行，读者路径按[统一谓词](../../src/hivememory/core/memory_access.py)判断一次，写事务按当前行核对更新前提。别名命中不再按标识查一次。
+- `_rows` 与 `_current` 共用 Workspace 三列条件。`_rows` 按标识排序并逐行交付值。`row.policy` 和 `row.atom()` 代表从这些值中还原策略和原子，不持有游标，也不再查库。`find` 按键取至多一行，读者路径按[统一谓词](../../src/hivememory/core/memory_access.py)判断一次。写事务用已有连接直接取当前原子，无须取读者策略列或先做一次 `get`。别名命中不再按标识查一次。
 - 列表和计数只接受类型、排除类型和最低置信度。先跳过不可见行再截页，多看一条可见记录决定下一页，游标取最后交付的标识。计数只读策略列，不取正文、不逐页调用列表。可见记录少时要经过更多候选，两次调用不承诺同一快照。
 - 取到正文便可直接给[编译器](../../src/hivememory/engines/memory_compiler/handlers/embedding.py)或同一次调用中的其他使用者。新一次操作重新授权、重新读取。库不在调用之间持有原子。
 
 ### 4.3 新增与内容修订
 
+**先确定准备提交的值。** [IndexLayer](../../src/hivememory/core/models/memory.py) 会去掉空标签、去首尾空白、转小写并保序去重。直接修改 `tags` 列表会绕过字段赋值。第四阶段深拷贝保留了原样，从 SQLite 读回并还原模型时却会重新规范化。拿刚交付的值原样修订，版本就可能从 1 变成 2，重开盘点时还可能重新编码。
+
 ```python
-created = await mid.create(ws, atom)              # 已形成的 MemoryAtom，初版为 1
-updated = await mid.revise(ws, created, index=new_index, content=new_text)
-assert updated.id == created.id
-assert updated.meta.version == created.meta.version + 1
+# 初始标签为空。新增、等价修订、真正的标签变化依次发生在同一条记忆上。
+atom.index.tags.extend(["  Eval  ", "eval", " "])
+created = await mid.create(ws, atom)
+assert created.index.tags == ["eval"]
+assert created.meta.version == 1
+
+candidate = created.index.model_copy(deep=True)
+candidate.tags.append(" EVAL ")
+same = await mid.revise(ws, created, index=candidate, content=created.payload.content)
+assert same == created                                # 不写回，不查点
+
+candidate.tags.extend([" Cache ", "cache"])
+tagged = await mid.revise(ws, same, index=candidate, content=same.payload.content)
+assert tagged.index.tags == ["eval", "cache"]
+assert tagged.meta.version == 2
+
+# 新材料只修正同一条结论。沿用已交付的标题、类型、别名与标签。
+revised = await mid.revise(ws, tagged, index=tagged.index, content="仅输入版本相同时可以复用")
+assert revised.id == created.id
+assert revised.meta.version == 3
+
+# 同时改索引内容和正文仍是一次修订。别名被占用时，两处都不写。
+renamed = revised.index.model_copy(deep=True)
+renamed.alias = occupied_alias
+with pytest.raises(MemoryAliasConflictError):
+    await mid.revise(ws, revised, index=renamed, content=expanded_text)
+renamed.alias = available_alias
+expanded = await mid.revise(ws, revised, index=renamed, content=expanded_text)
+assert expanded.meta.version == 4
 ```
 
 ```python
 # MidTermMemoryStore
 async def create(self, ws, atom):
     saved = self._records.insert(ws, atom)
-    await self._sync(add=saved)
+    if self._index is not None:
+        await self._sync(self._index.add, saved)
     return saved
 
 async def revise(self, ws, base, *, index, content):
     saved, changed = self._records.replace_content(ws, base, index, content)
-    if changed:
-        await self._sync(update=saved)
+    if changed and self._index is not None:
+        await self._sync(self._index.update, saved)
     return saved
 
-# SQLiteMemoryRecords。退出写事务且提交成功后，调用方才能取得结果。
+# SQLiteMemoryRecords。事务提交成功后 Store 才取得结果。
 def insert(self, ws, atom):
-    require_workspace(ws, atom.workspace_identity)
-    require_initial_version(atom)
-    saved = atom.model_copy(deep=True)
-    with self._transaction():
-        self._insert(saved)
+    saved = MemoryAtom.model_validate(atom.model_dump())
+    require_workspace(ws, saved.workspace_identity)
+    require_initial_version(saved)
+    _require_usable_alias(saved.index.alias)
+    with writing(self._connection(), _RESOURCE) as conn:
+        _insert(conn, saved)
     return saved
 
-def replace_content(self, ws, base, index, content, *, absorb=None):
-    if absorb is not None and absorb.id == base.id:
-        raise ValueError("cannot merge a memory into itself")
-    with self._transaction():
-        if absorb is not None:
-            self._absorb(ws, absorb)                  # 第 4.5 节，先释放别名
-        current = self._current(ws, base.id)
+def replace_content(self, ws, base, index, content):
+    with writing(self._connection(), _RESOURCE) as conn:
+        current = _current(conn, ws, base.id)
         require_version(current, base.meta.version)
-        if (current.index, current.payload.content) == (index, content):
-            return current, False                     # 如有吸收，删除仍要提交
-        current.index = index.model_copy(deep=True)
+        candidate = IndexLayer.model_validate(index.model_dump())
+        if (current.index, current.payload.content) == (candidate, content):
+            return current, False
+        if candidate.alias != current.index.alias:
+            _require_usable_alias(candidate.alias)
+        current.index = candidate
         current.payload.content = content
         current.meta.version += 1
         now = self._clock()
         current.meta.updated_at = current.meta.lifecycle.decay_anchor_at = now
-        self._replace(current)
-        return current, True
+        _replace(conn, current)
+    return current, True
 ```
 
-`_insert` 和 `_replace` 从同一原子写出筛选列、版本与正文，共用保留前缀判断与唯一冲突映射。只在设置别名时检查前缀，局部更新不重验未变的别名。新增无需先查占用者。`_replace` 只更新本事务已经定位的行，不再检查存在性。`changed` 仅表示保留项的内容是否改变。
+- 新增接收整份外部原子，修订只接收外部的 `IndexLayer` 和正文。各自按输入范围从字段值重新构造一次，复用模型的规范化规则，同时隔离可变对象。仅传已有模型实例给 `model_validate` 可能原样返回。比较、落库、索引编译和返回都用同一份规范值，不再另做一次深拷贝或提交后重读。
+- `_current` 同时限定归属和标识，未命中按 `ResourceNotFoundError` 停止。`base` 只给出标识与预期版本。先核对版本，过期即报 `MemoryUpdateBaseChangedError`，即使提交的内容恰好等于最新版也一样。同版且等价时返回事务里的当前值，保留期间发生的元数据变化。
+- `_insert` 和 `_replace` 从一个原子写出正文与各列，共用唯一冲突映射。只在新增或别名改变时检查保留前缀，不预查占用者。别名冲突整笔回滚，不触碰索引。`_replace` 只更新事务中已定位的行，不再检查存在性。
+- 实际修订同时改多个内容字段也只推进一次内容版本，`updated_at` 与 `decay_anchor_at` 取同一时刻。身份、创建时间、来源、读取策略、其他生命周期值以及已有引用和事件沿用当前行。版本快照与来源追加留给写入链路。
 
-`base` 只提供此前读到的标识和版本。实际修订保留身份、创建时间、读取策略、来源事实、已有引用与事件，只推进一次内容版本与内容时间，按[生命周期模型](../../src/hivememory/core/models/memory.py)更新衰减锚点。版本已变即使正文相同也拒绝。本文只处理当前行，编写者如何追加来源、生成版本快照另行处理。
+### 4.4 更新元数据
 
-**为什么修订时还要取一次当前行？** 读出第 3 版准备修改后，另一项操作可能只将 PUBLIC 改为 PRIVATE，内容仍是第 3 版。仅比较版本再整条写回旧副本会撤销这次改权。若内容已变则拒绝旧底稿，若只改了策略则保留新策略。两次读取之间允许工作发生变化。取得事务内的当前行以后，校验、修订与写回共用它。
+已知一条记忆的标识，只想把置信度调到 0.8。调用方不必读出完整状态，也不应把默认的访问次数、生命力或读取策略写回。第五阶段在 `memory_library/mid_term/models.py` 定义正式的 `MetadataChanges` 模型。它只表达一次替换，字段范围由中期库决定。Core 继续持有完整状态与字段取值规则，不依赖中期库。
 
-### 4.4 局部更新
+#### 共享字段约束，分别定义完整状态和变更
+
+将[现有生命周期字段](../../src/hivememory/core/models/memory.py)的数值范围与[时间校验](../../src/hivememory/utils/time.py)提取为 `core/models/memory.py` 内的类型别名。只让共享类型描述单个值是否合法。默认值与必填性由各模型声明。
 
 ```python
-changed = await mid.patch_payload(ws, memory_id, {
-    "meta.access_policy": private_policy,
-    "meta.lifecycle.confidence_score": 0.8,
-})
+# core/models/memory.py。省略字段说明，保留原默认值和赋值校验。
+from typing import Annotated
+from pydantic.functional_validators import AfterValidator
+
+AccessCount = Annotated[int, Field(ge=0)]
+EventVitalityBoost = Annotated[float, Field(ge=-100, le=100)]
+VitalityScore = Annotated[float, Field(ge=0, le=100)]
+ConfidenceScore = Annotated[float, Field(ge=0, le=1)]
+LifecycleTime = Annotated[datetime, AfterValidator(require_utc)]
+
+class MemoryLifecycleState(BaseModel):
+    model_config = ConfigDict(validate_assignment=True)
+
+    access_count: AccessCount = 0
+    last_accessed_at: LifecycleTime | None = None
+    event_vitality_boost: EventVitalityBoost = 0.0
+    vitality_score: VitalityScore = 100.0
+    confidence_score: ConfidenceScore = 0.6
+    verification_status: VerificationStatus = VerificationStatus.UNVERIFIED
+    decay_anchor_at: LifecycleTime
 ```
+
+`LifecycleTime` 只处理非空时间，拒绝无时区值并将带偏移的时间转成 UTC。它替代 `MemoryLifecycleState` 原来两个字段上的时间校验器，避免一次赋值内部重复规范化。`MetaData` 的创建和修订时间不在本次更新范围内。验证状态与读取策略直接复用已有枚举和模型。
+
+```python
+# memory_library/mid_term/models.py。下列字段类型从 core.models.memory 导入。
+class MetadataChanges(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    access_policy: MemoryAccessPolicy | None = None
+    access_count: AccessCount | None = None
+    last_accessed_at: LifecycleTime | None = None
+    event_vitality_boost: EventVitalityBoost | None = None
+    vitality_score: VitalityScore | None = None
+    confidence_score: ConfidenceScore | None = None
+    verification_status: VerificationStatus | None = None
+    decay_anchor_at: LifecycleTime | None = None
+
+    @model_validator(mode="after")
+    def _check_replacements(self) -> Self:
+        supplied = self.model_fields_set
+        if not supplied:
+            raise ValueError("empty metadata update")
+        for name in supplied - {"last_accessed_at"}:
+            if getattr(self, name) is None:
+                raise ValueError(f"{name} cannot be cleared")
+        return self
+
+    def apply_to(self, meta: MetaData) -> None:
+        for name in self.model_fields_set:
+            value = getattr(self, name)
+            if name == "access_policy":
+                meta.access_policy = deepcopy(value)
+            else:
+                setattr(meta.lifecycle, name, value)
+```
+
+`model_fields_set` 只含调用方明确给出的字段。衰减锚点在完整状态中必填，普通评分可以省略它，显式清空则失败。允许清空的只有 `last_accessed_at`。`apply_to` 直接用模型中的值，不靠真假判断或过滤空值挑字段。新增一个生命周期字段也不会自动开放写入。
+
+#### 构造失败不进入存储
+
+```python
+# 各自独立失败，连合法的 access_count 也不会部分写入。
+for fields in (
+    {}, {"version": 2}, {"meta.lifecycle.access_count": 1},
+    {"access_count": 4, "confidence_score": 1.5},
+    {"access_policy": None}, {"decay_anchor_at": None},
+    {"last_accessed_at": datetime(2026, 12, 1)},
+    {"access_policy": {"visibility": "PRIVATE"}},       # 缺少目标 Agent
+):
+    with pytest.raises(ValidationError):
+        MetadataChanges.model_validate(fields)
+```
+
+[第四阶段的记录存储](../../src/hivememory/memory_library/mid_term/records.py)会先读出当前行，再在赋值时拒绝越界分数。第五阶段把这类错误提前到构造时。整份生命周期对象、标识、归属、来源、内容版本和内容时间均未声明，按未知字段拒绝。Store 只接收构造好的 `MetadataChanges`，不再接收字典或解析点分路径。
+
+#### 调用方只交付本次要改的字段
+
+```python
+# 已知标识和本次引用确定的替换值，无须先取正文。以下两次操作都不改变检索投影。
+state = await mid.update_metadata(ws, memory_id, MetadataChanges(
+    access_count=3, last_accessed_at=cited_at, decay_anchor_at=cited_at,
+))
+cleared = await mid.update_metadata(ws, memory_id, MetadataChanges(
+    last_accessed_at=None, event_vitality_boost=0, vitality_score=85,
+    verification_status=VerificationStatus.VERIFIED,
+))
+assert cleared.meta.lifecycle.access_count == 3
+assert cleared.meta.lifecycle.last_accessed_at is None
+assert cleared.meta.lifecycle.event_vitality_boost == 0
+
+# 原记录公开，置信度 0.6。两项投影一起改，至多同步一个点。
+changes = MetadataChanges(access_policy=private_policy, confidence_score=0.8)
+restricted = await mid.update_metadata(ws, memory_id, changes)
+assert restricted.meta.access_policy == private_policy
+assert restricted.meta.lifecycle.confidence_score == 0.8
+assert restricted.meta.lifecycle.decay_anchor_at == cited_at
+assert restricted.meta.version == state.meta.version
+assert restricted.meta.updated_at == state.meta.updated_at
+
+# 相同替换值再提交，仍要看当前行。期间没有其他提交时，不写行也不查点。
+same = await mid.update_metadata(ws, memory_id, changes)
+assert same == restricted
+
+# 请求里出现了置信度，但这次只有生命力变化。写行，不查点。
+rescored = await mid.update_metadata(ws, memory_id, MetadataChanges(
+    confidence_score=0.8, vitality_score=90,
+))
+assert rescored.meta.lifecycle.vitality_score == 90
+
+# 值合法仍可能找不到目标。归属不符与记录缺失都在同一次定位停止。
+with pytest.raises(ResourceNotFoundError):
+    await mid.update_metadata(other_ws, memory_id, changes)
+```
+
+#### 从当次变更到正式记录与索引
 
 ```python
 # MidTermMemoryStore
-async def patch_payload(self, ws, memory_id, changes):
-    old_meta, saved = self._records.patch(ws, memory_id, changes)
-    await self._sync(update=saved, before_patch=old_meta)
+async def update_metadata(self, ws, memory_id, changes: MetadataChanges):
+    before, saved = self._records.replace_metadata_fields(ws, memory_id, changes)
+    index = self._index
+    if before is None or index is None:
+        return saved
+    if index.affects_projection(before, saved.meta):
+        await self._sync(index.update, saved)
     return saved
 
 # SQLiteMemoryRecords
-def patch(self, ws, memory_id, changes):
-    validate_patch_paths(changes)
-    with self._transaction():
-        saved = self._current(ws, memory_id)
-        old_meta = saved.meta.model_copy(deep=True)    # 不复制正文与附属资料
-        for path, value in changes.items():
-            if path == "meta.access_policy":
-                saved.meta.access_policy = deepcopy(value)
-            else:
-                setattr(saved.meta.lifecycle, path.rsplit(".", 1)[1], value)
-        self._replace(saved)
-    return old_meta, saved
+def replace_metadata_fields(
+    self, ws, memory_id, changes: MetadataChanges,
+) -> tuple[MetaData | None, MemoryAtom]:
+    with writing(self._connection(), _RESOURCE) as conn:
+        current = _current(conn, ws, memory_id)
+        before = current.meta.model_copy(deep=True)
+        changes.apply_to(current.meta)
+        if current.meta == before:
+            return None, current                       # 没有被替换的元数据
+        _replace(conn, current)
+    return before, current
 ```
 
-路径白名单只在记录存储维护，允许 `MemoryLifecycleState` 的七个动态字段和整份读取策略。拒绝空更新与其他路径，赋值沿用模型校验。只改指定字段，不推进内容版本。旧元数据和新记录来自同一次定位，索引可以直接比较两者，记录存储无需知道哪些字段参与检索。
+#### 同一个分数在哪里校验
 
-**复制时点决定同步是否可信。** 阶段三的 `_patched` 复制了旧原子，随后又把外部 `MemoryAccessPolicy` 直接赋进去。在等待索引锁时把传入对象的目标从 `reader` 改为 `outsider`，SQLite 仍允许 `reader`，索引与返回值却指向 `outsider`。因此替换值须在提交前隔离。新增隔离整份外部原子，修订隔离外部 `IndexLayer`，局部更新只需隔离新引入的可变值。不能靠提交后重读来补救。见[边界交付](../governance/data-model/mutability.md#2-边界交付)。
+| 时点 | 检查什么 | 哪些工作可以省掉 |
+|---|---|---|
+| 构造 `MetadataChanges` | 已提供至少一项，名称与清空语义合法。按 `ConfidenceScore` 校验新分数 0.8 | 不查库。Store 和记录存储沿用同一实例，不再维护白名单或重建请求 |
+| `_current` | 在事务中按归属与标识取一次，解码当前记录时校验的是旧分数 0.6 | 不预读，不另查存在性、内容版本或别名 |
+| `apply_to` | 写入 `current.meta.lifecycle` 时，`validate_assignment` 会再次用 `ConfidenceScore` 检查新分数 | 保留[状态模型的赋值保护](../../tests/unit/core/models/test_memory.py)，只赋值本次提供的字段。不另跑整份原子校验，不用 `model_copy(update=...)` 绕过赋值 |
+| 写回与同步 | 比较元数据决定是否写行。实际写回且装配索引时，再由[索引](#51-提交后同步)比较检索投影 | 未变化直接返回。投影未变不等索引锁。投影改变只交付一次提交值，索引点缺失时可据此补齐，无须重读 SQLite |
 
-### 4.5 手动删除与合并
+**分数范围只定义一次，新分数会校验两次。** 构造校验让非法请求在读库前失败。赋值校验保护所有修改完整状态的路径，包括内容修订直接写入衰减锚点。这里接受少量重复的内存计算。赋值中途失败时丢弃本次解码的原子，`_replace` 尚未执行，不会留下部分更新。
+
+**隔离发生在应用时。** `frozen=True` 限制外层字段重新赋值，嵌套的 `MemoryAccessPolicy` 仍可变。`apply_to` 在提交前复制整份新策略，传入的策略之后变化不会影响已写入的原子、返回值或等待同步的点。比较所需的旧元数据来自同一行，只复制 `meta`，不复制正文与附属资料。见[边界交付](../governance/data-model/mutability.md#2-边界交付)。
+
+**示例核对。** 用第四阶段的表结构、`_current` 和 `_replace` 在内存 SQLite 中运行上面的六次调用，索引写入用替身记录。每次只查询一次，共四次写回。同值替换与跨 Workspace 请求都没有写回，只有同时改变策略与置信度的那次调用触发了索引更新。构造失败的示例没有执行 SQL。第五阶段实施后还要在实际 Store 上复验。
+
+#### 两种更新交错时以哪份数据为准
+
+```python
+# 另一条初始公开的记忆。读出底稿后，读取策略先变为仅 reader 可读。
+base = mid.get(ws, key, actor=reader)
+await mid.update_metadata(ws, base.id, MetadataChanges(access_policy=private_policy))
+latest = await mid.revise(ws, base, index=base.index, content=corrected_text)
+assert latest.meta.access_policy == private_policy
+assert latest.meta.version == base.meta.version + 1
+
+# 反过来，元数据更新落在刚修订的版本上，不覆盖正文和修订时间。
+scored = await mid.update_metadata(ws, base.id, MetadataChanges(confidence_score=0.9))
+assert scored.payload.content == corrected_text
+assert scored.meta.version == latest.meta.version
+assert scored.meta.updated_at == latest.meta.updated_at
+
+# 旧底稿即使提交相同结果也已过期。拒绝这一次，不写记录或点。
+with pytest.raises(MemoryUpdateBaseChangedError):
+    await mid.revise(ws, base, index=latest.index, content=corrected_text)
+```
+
+底稿读取与修订之间允许发生其他提交。只核对版本再写回整份底稿会把 PRIVATE 改回 PUBLIC，因此事务内还要取当前行。两种更新共用 `_current` 和 `_replace`，都不再额外查归属、版本或最新结果。一次修订明确写入的衰减锚点随内容时间推进，后续只改分数会保留它。
+
+**替换值的边界。** `access_count=3` 表示写入 3。两个调用方各自从 2 算出 3，不能据此累计为 4。按现有模型只有引用（CITATION）与内容修订推进衰减锚点，普通命中和评分刷新都不带 `decay_anchor_at`。迟到的旧引用若直接写入旧时间仍可能使锚点倒退。等接入生命周期维护时再定事件次序与累加方式，本阶段不抢先实现事件处理。
+
+### 4.5 手动删除
 
 ```python
 deleted = await mid.delete(ws, unwanted_id)
-kept = await mid.commit_merge(ws, retained, absorbed,
-                              index=merged_index, content=merged_text)
-```
 
-```python
 # MidTermMemoryStore
 async def delete(self, ws, memory_id):
     if not self._records.remove_manually(ws, memory_id):
         return False
-    await self._sync(remove=memory_id)
+    if self._index is not None:
+        await self._sync(self._index.delete, memory_id)
     return True
-
-async def commit_merge(self, ws, keep, drop, *, index, content):
-    saved, changed = self._records.replace_content(ws, keep, index, content, absorb=drop)
-    await self._sync(remove=drop.id, update=saved if changed else None)
-    return saved
 
 # SQLiteMemoryRecords
 def remove_manually(self, ws, memory_id):
-    with self._transaction():
-        fields = self._delete(ws, memory_id, returning=DELETION_FIELDS)
+    with writing(self._connection(), _RESOURCE) as conn:
+        fields = conn.execute(
+            f"""DELETE FROM memories WHERE {_OWNER_WHERE} AND memory_id = ?
+                RETURNING alias, json_extract(payload_json, '$.index.title'),
+                          json_extract(payload_json, '$.index.summary'), memory_type""",
+            (*_owner(ws), str(memory_id)),
+        ).fetchone()
         if fields is None:
             return False
-        self._record_manual_deletion(ws, memory_id, fields, self._clock())
+        _record_manual_deletion(conn, ws, memory_id, fields, self._clock())
     return True
-
-def _absorb(self, ws, drop):                           # 已在 replace_content 的事务内
-    row = self._delete(ws, drop.id, returning=VERSION_ONLY)
-    if row is None:
-        raise MemoryMergeAbortedError(details={"reason": "memory_missing", "memory_id": str(drop.id)})
-    if row.version != drop.meta.version:
-        raise MemoryMergeAbortedError(details={"reason": "version_changed", "memory_id": str(drop.id)})
 ```
 
-`_delete` 共用 `DELETE FROM memories WHERE <归属三列> AND memory_id = ?`。两种 `RETURNING` 投影都由记录存储内部选定。
-
-```sql
--- 手动删除。归属和标识已有，删除时间与 manual 来源由本次操作给出。
-RETURNING alias, json_extract(payload_json, '$.index.title'),
-          json_extract(payload_json, '$.index.summary'), memory_type
-
--- 合并只用已有的版本列
-RETURNING version
-```
-
-- 手动删除同事务写 `deleted_memories`，未命中不记账、不删点。提取标题和摘要仍需 SQLite 解析 JSON，但不会把整份正文传回 Python 再构造 `MemoryAtom`。
-- 合并先释放被吸收项的别名，用刚删掉的版本区分缺失与冲突，免去第二次查询。保留项复用第 4.3 节的定位、版本核对与写回。任一项缺失、版本变化或第三条占名时整个事务回滚，不触碰索引。成功后只删除被吸收点，保留项确有变化才同步。
-- 直接串行调用公开的 `delete` 和 `revise` 会分成两次提交，还会错写手动删除记录。这里共用的是同一事务内的删除与修订能力。是否值得合并由上层决定。
+同一事务内直接用删除返回的四列写 `deleted_memories`，不预读正文，不再选择不同的 `RETURNING` 列。未命中不记账、不删点。删除后再提交旧底稿或元数据都会因找不到原记录而失败，不重建记忆。
 
 ## 5. 按需装配中期检索索引
 
@@ -714,6 +886,8 @@ finally:
 
 独立实例里对应的选择是 `mid_term.enabled` 与 `mid_term.index_enabled` 同时开启，并在构造 `PatchouliSystem` 时传入 `embedding=embedding_config`。`QdrantIndex` 取得并关闭[客户端](../../src/hivememory/infrastructure/qdrant.py)，按需取得[嵌入服务](../../src/hivememory/infrastructure/embedding.py)。`MidTermMemoryStore` 确定何时同步、怎样回取，不接触签名、向量或投影字段。重排、查询规划和多轮阅读不进入库。
 
+**客户端版本检查。** 本地安装的 `qdrant-client 1.19.1` 在构建远程异步客户端时会启动后台线程查询服务版本。离线复核时暂停版本查询，客户端构造仍先返回。开馆期间的盘点需要实际访问集合，构造返回不能证明服务可用。第五阶段只校正说明，保留 SDK 默认行为。
+
 **嵌入服务。** 只有确实要编码时，索引才通过基础设施取得 BGE 模型服务。沿用[进程内同名模型复用](../../src/hivememory/infrastructure/model_service.py)，同一进程中首次取得服务时的配置生效。基础设施记录哪些索引仍在使用该服务。索引闭馆时归还自己取得的使用权，最后一个使用者退出后，服务才调用 `close` 释放[推理线程](../../src/hivememory/infrastructure/inference_worker.py)。关闭一个实例不能取消另一个实例的请求。独立实例与宿主均走这条路径。现有 `close` 会保留已加载的模型。本次不恢复后台空闲检查，`idle_unload` 和 `idle_timeout_seconds` 不会仅靠选择存储层就自动开始计时卸载。
 
 ### 5.1 提交后同步
@@ -721,23 +895,13 @@ finally:
 点以正式 `memory_id` 定位。最小投影包含归属、读取策略、类型、置信度和贡献者等筛选字段，点上不保存可供交付的记忆正文。用[现有编译目标](../../src/hivememory/engines/memory_compiler/handlers/embedding.py)分别得到稠密、稀疏输入。两份输入与所用模型确定向量签名，过滤字段确定投影签名。
 
 ```python
-# MidTermMemoryStore。事务已经提交，直接交付本次确定的值。
-async def _sync(self, *, add=None, update=None, remove=None, before_patch=None):
-    index = self._index
-    if index is None:
-        return
+# MidTermMemoryStore。第 4 节各入口已经选定操作和唯一的目标。
+async def _sync(self, write, value):
     try:
-        if before_patch is not None and not index.affects_projection(before_patch, update.meta):
-            return                                    # 不等索引锁，不访问外部服务
         async with self._index_lock:
             if self._ready is None:
                 return                                # 前一笔可能刚失败，交给盘点补齐
-            if remove is not None:
-                await index.delete(remove)
-            if add is not None:
-                await index.add(add)
-            if update is not None:
-                await index.update(update)
+            await write(value)
     except StorageOfflineError as error:
         self._ready = None
         _report_index_lag(error)
@@ -746,8 +910,10 @@ async def _sync(self, *, add=None, update=None, remove=None, before_patch=None):
         raise
 ```
 
+`write` 是已经绑定到该索引的 `add`、`update` 或 `delete`。传入方法与提交值，取得锁且索引就绪后才发起调用。新增和更新传原子，删除只传标识。同步过程无需接收一组可能同时发生的增删改，也无需识别更新来自哪个入口。
+
 ```python
-# QdrantIndex。投影构造也从这里取可局部更新的值，Store 不维护第二张字段表。
+# QdrantIndex。投影构造也从这里取可变的值，Store 不维护第二张字段表。
 def _mutable_projection(meta):
     return meta.access_policy, meta.lifecycle.confidence_score
 
@@ -772,7 +938,7 @@ async def _align(self, atom, known):
 ```
 
 - 新增已由正式记录的唯一约束裁定，直接写完整点。更新已有记录只取一次点签名。盘点已经取过签名，直接复用 `_align`。三条路径都只编译一次，用同一份文本比较与编码。删点按键直接删除，不先确认存在。
-- 只改访问次数不读点。局部更新只涉及策略和生命周期，不影响编译输入，因此只需比较可变投影。改策略或置信度且向量仍相符时只写投影，点已缺失仍能完整补写。正文修订可能不改向量。合并的两个变化在一次持锁期间处理，索引侧没有跨点事务承诺。
+- 访问次数等非投影字段不改变编译输入，也不改变过滤条件，在 Store 就能借助 `affects_projection` 跳过等待和查点。策略或置信度改变且向量仍相符时只写投影。若点缺失，仍用提交值完整补写。只改正文时现有编译输入与投影均未变，核对签名后不写点。改标题或有效标签会改变编译输入，需重新编码。
 - 原型在取得索引锁后再读 SQLite 当前行，以防较早发起的同步晚到。这里沿用单事件循环，提交到按序申请索引写入权之间不让出执行、不另起任务。等待者按提交顺序同步，前一笔不能覆盖后一笔。只串行化修改索引的过程，SQLite 事务在等待前已经结束。调用方等本次同步完成或明确失败后才返回，选择索引会增加写入延迟。若改为脱离请求的异步派发，这个复用前提就失效。
 - 沿用阶段三的 [StorageOfflineError](../../src/hivememory/core/errors/storage.py)。索引已知故障记告警并停止语义搜索，精确读写照常。取消与程序错误使索引失效后继续传播。三者都不撤回 SQLite 提交。下一次盘点按当前行补齐，不新建补偿队列。
 
@@ -886,7 +1052,7 @@ async def align_all(self, binding, atoms, *, first):
 
 ## 6. 各条路径的读取与复用
 
-第四阶段要核对以下正常路径。一次查询可能经过多行，短期末条还要检查实际扫描量。表内索引一栏假定已就绪，未装配或等待盘点时写入到正式记录提交为止。
+按第五阶段目标核对以下路径。一次查询可能经过多行，短期末条还要检查实际扫描量。表内索引一栏假定已就绪，未装配或失效时仍以正式记录为准。
 
 | 调用 | 正式库读写 | 派生索引与结果复用 |
 |---|---|---|
@@ -894,11 +1060,11 @@ async def align_all(self, binding, atoms, *, first):
 | 进展单条、范围、批量覆盖 | 正数直接取行，负端点共用一次末条定位，批量一次按键取末条 | 不重读话题或扫描全部进展，空输入不查 |
 | 中期标识、别名 | 按键一次定位，命中再判断可见性 | 无 |
 | 列表、计数 | 各一次查询，分别按可见项截页、只取策略计数 | 无，不为一页自动求总数 |
-| 新增 | 一次插入，由唯一约束裁定 | 不查签名，直接写点 |
-| 修订 | 一次取当前行，有变化才写回 | 无变化不碰索引。否则一次取签名，按差异处理 |
-| 局部更新 | 一次取当前行，一次写回，提交值与外部对象隔离 | 投影未变不查点。变化时取一次签名，点缺失补写 |
+| 新增 | 规范化外部原子，一次插入，由唯一约束裁定 | 不查签名，直接用提交值建点 |
+| 内容修订 | 取一次当前行，核对版本，规范化后比较，变化才写回 | 等价或冲突不查点，实际改变取一次签名，按差异处理 |
+| 元数据变更构造失败 | 未进入 Store，不开事务 | 无 |
+| 元数据更新 | 按归属取一次当前行，应用全部替换。值相同不写，变化只写一次 | 复用被替换的元数据与提交值。投影未变不查点，改变取一次签名 |
 | 手动删除 | 一次条件删除，命中才写一条删除记录 | 命中直接删点，不读点 |
-| 合并 | 删除返回版本，保留项取一次、至多写一次，同事务 | 删被吸收点，仅保留项改变才查它的签名 |
 | 搜索 | 非空命中一次批量回取，按当前策略交付 | 一次召回，失效或空命中都不回库 |
 | 盘点 | 每个目标取一次绑定，首次认领写一次，记录分批遍历 | 一次存在性查询。新集合不扫点，已有集合一次遍历，不逐点重取签名 |
 
@@ -915,14 +1081,15 @@ try:
 finally:
     await library.close()
 
-# 只开中期记录库。按别名读一次，用同一结果修订。
+# 只开中期记录库。按别名读一次，用同一结果修订，再用返回的标识更新分数。
 library = MemoryLibrary(config)
 mid = library.add_mid_term()
 try:
     await library.open()
     old = mid.get(ws, "eval_cache", actor=actor)
     saved = await mid.revise(ws, old, index=old.index, content=corrected_text)
-    assert saved.id == old.id
+    scored = await mid.update_metadata(ws, saved.id, MetadataChanges(confidence_score=0.8))
+    assert scored.id == old.id and scored.meta.version == saved.meta.version
 finally:
     await library.close()
 ```
@@ -939,7 +1106,7 @@ finally:
 
 ### 阶段二　中期记录库
 
-交付正式记录、筛选与读取、各项写入事务和 `mid_term.enabled`。按第 2 节验证只开中期、短期与中期并存、四库组合。让中期数据库打开失败，验证已取得的话题目录可再次打开，原总线不留下本次路由。先重现原型跨 Workspace 同标识的案例，验证第二次创建失败、原记录未变、不同标识仍可各自同名。用 PUBLIC、PRIVATE、TEAM 核对直读、分页和计数。交错修改策略和正文，核对内容版本与当前策略。验证合并接管别名、被吸收项或保留项缺失、版本变化和第三方占名时的回滚。区分手动删除和合并。完全不配置向量服务也应通过。
+交付正式记录、筛选与读取、各项写入事务和 `mid_term.enabled`。按第 2 节验证只开中期、短期与中期并存、四库组合。让中期数据库打开失败，验证已取得的话题目录可再次打开，原总线不留下本次路由。先重现原型跨 Workspace 同标识的案例，验证第二次创建失败、原记录未变、不同标识仍可各自同名。用 PUBLIC、PRIVATE、TEAM 核对直读、分页和计数。交错修改策略和正文，核对内容版本与当前策略。验证别名冲突时的回滚与手动删除的记账。完全不配置向量服务也应通过。
 
 ### 阶段三　中期派生索引与组合复验
 
@@ -949,22 +1116,44 @@ finally:
 
 ### 阶段四 中期库内部重构与核对问题修复
 
-已实现，记录见第 8 节。以 `1845fbc9` 为核对基线，保持配置、书库装配、Store 的调用方式和正式记忆的语义。先恢复记录事务与查询的封装，再把点同步与盘点的细节收回索引，最后用并发交错、实际查询和独立装配复核组合。不接入使魔、路由、休眠或数据迁移。
+已实现，记录见第 8 节。以 `1845fbc9` 为核对基线，保持配置、书库装配、Store 的调用方式和正式记忆的语义。先恢复记录事务与查询的封装，再把点同步与盘点的细节收回索引，最后用并发交错、实际查询和独立装配复核组合。不接入使魔、路由、休眠或数据迁移。阶段二、四已经交付的合并行为留在第 8 节作历史记录，第五阶段起不再要求保留。
 
 | 复验场景 | 应观察到的结果 |
 |---|---|
-| [记录读写](../../tests/unit/memory_library/mid_term/test_store.py) | 撤下索引，按第 4 节完成全部非搜索读写。改策略后用旧底稿修订保留新策略。合并接管别名、保留项不变、任一项版本冲突都核对两条记录与删除历史 |
+| [记录读写](../../tests/unit/memory_library/mid_term/test_store.py) | 撤下索引完成非搜索读写。改策略后用旧底稿修订保留新策略。修订冲突不改当前行和删除历史 |
 | 更新等待同步 | 让前一笔编码暂停，提交仅 `reader` 可读的策略，确认已能直读后修改外部策略对象，再放行。返回值、直读与搜索均仍允许 `reader`，拒绝 `outsider`，无需盘点 |
 | 搜索跨过失效 | 暂停召回，让另一笔同步失败，再恢复召回。有命中、无命中以及期间重新盘点成功三种情况，旧请求都报告不可用。新搜索只在成功盘点后恢复 |
 | [集合认领与盘点](../../tests/unit/memory_library/mid_term/test_index.py) | 分别验证首次、新库遇同名集合、原库重开、集合丢失及后续页有异主点。核对全部页之前无点变更。关闭再装回索引能补齐期间增删改 |
 | 版本 1 的两种文件 | 用阶段二缺绑定表的结构复现。索引开关两种情况都在打开时报告格式不识别，文件不变。阶段三的库可带数据重开、撤下和重装索引 |
 | [短期末条](../../tests/unit/memory_library/short_term/test_store.py) | 复验连续追加、正负区间、缺行与跨 Workspace 拒绝。单个长话题与多话题混合时，用查询计划或 SQLite 执行步数确认定位末端的工作量不再随已有条目数线性增长 |
 
-沿第 6 节复查实际复用。Store 内没有 SQL、点签名或投影字段清单，记录存储不认识检索服务。把列表改成按命中标识批取时只需换查询条件，合并也不会另写一份修订规则。修改原有索引测试中直接安排取签名、传签名的用法，通过点的变化和编码结果验证。不为测试保留旧接口。
+沿第 6 节复查实际复用。Store 内没有 SQL、点签名或投影字段清单，记录存储不认识检索服务。把列表改成按命中标识批取时只需换查询条件。修改原有索引测试中直接安排取签名、传签名的用法，通过点的变化和编码结果验证。不为测试保留旧接口。
 
 第四阶段沿用阶段三的正式文件布局与绑定，回退实现时保留原文件。若暴露新的索引故障，可单独撤下索引后继续读写。阶段二缺表文件留在原处，不能当作可重建的派生索引处理。
 
-#### 各阶段共同检查
+### 阶段五 中期记忆的单条更新
+
+**待实施。** 基线 `96bbceb8`。原型的去重流程需要同时处理两条已经入库的记忆，重建分支上只有测试调用 `commit_merge`。尚未入库的材料可以直接用于修订原记忆，无需先创造第二个身份。将[合并](../ideas/memory-three-tier-architecture.md#中期记忆合并候选)和休眠、复活一样留在 Idea。
+
+1. 按[第 4.3 节](#43-新增与内容修订)保留 `revise(ws, base, *, index, content)`，让新增和修订在进入存储时得到规范值。去掉 `commit_merge`、记录事务的 `absorb` 参数和 `_absorb`。不向修订补参数，不用先删再改代替合并。
+2. 按[第 4.4 节](#44-更新元数据)在 Core 复用生命周期字段约束，在中期库定义 `MetadataChanges` 和 `apply_to`。`update_metadata` 只接受该模型。移除 `patch_payload`、记录存储的 `patch`、点分路径白名单与模型中的旧说明，不保留兼容转发。
+3. [手动删除](#45-手动删除)只取记账所需的列，取消可选返回列。[索引同步](#51-提交后同步)只接收本次的一项写入。删除合并专用测试，组合用例保留手动删除及实际删点验证。移除中期库对 `MemoryMergeAbortedError` 的依赖，核对共享错误导出与[错误契约](../contracts/error-model.md)，不借此改动其他子系统的公开承诺。
+4. 按[第 5 节](#5-按需装配中期检索索引)更正 [Qdrant 客户端](../../src/hivememory/infrastructure/qdrant.py)关于同步等待版本检查的说明，核对 `QdrantIndex.open` 的表述。无需关闭检查、调整超时或增加启动流程。
+
+| 复验场景 | 应观察到的结果 |
+|---|---|
+| 可变标签 | 新增前、修订前分别原地追加大小写、空白与重复标签。返回值、按键读回及重开后的值一致，等价修订不升版、不改时间、不触碰索引。真实标签变化只升一版，重开盘点不重复编码 |
+| 内容修订 | 分别只改正文、只改标题、同时改多项。核对版本、内容时间、衰减锚点和第 5.1 节的编码差异。过期底稿即使内容相同也拒绝，保留前缀或别名占用不改变原记录 |
+| [字段约束复用](../../tests/unit/core/models/test_memory.py) | 核对完整状态的默认值、必填锚点和赋值保护。用同一组数值边界、越界值、无时区与带偏移时间对照两种模型。非空时间统一转为 UTC，原有持久化字段与格式不变 |
+| 变更构造 | 空请求、未知字段、非法清空、无效策略、合法值和越界值混合均在进入 Store 前失败。逐项覆盖七个动态字段与整份策略，区分省略、清空和零值 |
+| 元数据写回 | 同值替换不写行。提交的投影字段未变而其他字段变化时只写行。交错执行两类更新，核对当前策略、正文、版本及时间。等待同步时修改外部策略不改变已提交结果 |
+| 投影与删除 | 单改非投影字段不等索引。单改策略、置信度或一并提交都至多对齐一个点，索引点缺失时补齐。删除命中才记账和删点，缺失或跨 Workspace 更新不能改动任何记录或点 |
+| 组合与回退 | 撤下索引重复两种更新，重新装配按当前行补齐。复验索引离线、恢复与提交顺序。沿用第四阶段的库格式、绑定和配置，回退无需改写文件，不追溯既往合并 |
+| 客户端说明 | 在本地暂停版本查询，分别观察查询线程与构造返回时机。只核对本次安装版本的行为，不把 SDK 线程安排固化为项目测试 |
+
+沿第 6 节用一次性跟踪复核构造失败、目标缺失、同值替换、仅写行、写行并同步的实际读写。检查共享约束只定义一处，不把校验器调用次数写成测试契约。以[中期库测试](../../tests/unit/memory_library/mid_term/test_store.py)覆盖调用结果，移除合并后再检查生产调用方、测试与模型说明。短期库、装配开关、生成与生命周期维护均不扩展。
+
+### 各阶段共同检查
 
 **共同复核。** 每阶段在临时数据目录检查空书库、单库、组合、关闭重开与未选中库不访问。回归 [书库](../../tests/unit/memory_library/test_library.py)、[话题库](../../tests/unit/memory_library/topics/test_store.py)和[已有接收路径](../../tests/integration/patchouli/test_topics.py)。用一次性 SQL 跟踪和索引访问记录核对第 6 节的重复工作，不把私有方法调用次数写成测试契约。收尾时运行包分层与文档检查，按最终实现更新 `updates` 所列文档。
 
@@ -1048,7 +1237,7 @@ finally:
 - 同一格式版本早先建出、没有 `index_bindings` 的记录库在打开时按 `StorageOfflineError`（`unknown_format`）拒绝，与是否装配索引无关，关掉刚取得的连接，不补表、不改文件。
 - 正式别名的保留前缀只在设置别名时（新增、修订与合并）检查，局部更新不再重验。手动删除用 `DELETE … RETURNING` 直接取别名、标题、摘要与类型；合并删除被吸收项时只取回版本。
 - 短期库的末条按主键 `(topic_id, entry_number)` 从尾部定位：单个话题一条 `ORDER BY entry_number DESC LIMIT 1`，多个话题去重后用一个 CTE 每个话题定位一次。负端点读空话题直接返回空，已经在末条处核对过归属的范围读取不再逐行核对。
-- 核对中发现：qdrant-client 1.19 的 `AsyncQdrantClient` 构建时会同步向服务查询一次版本，服务不可达时只告警，但要等到连接失败或超时，开馆时这段等待发生在事件循环上。阶段三与原型都如此。这次只把 `infrastructure/qdrant.py` 与索引里“构建不连接服务”的说明改为实情，是否关闭这项检查留给 owner 决定。
+- 当时把客户端构造时的版本查询记为同步等待，并据此改写了客户端说明。后续核对本地 `qdrant-client 1.19.1` 的线程和返回顺序，确认这一判断有误。见[客户端版本检查](#5-按需装配中期检索索引)，更正源码说明列入第五阶段。
 
 验证：
 
