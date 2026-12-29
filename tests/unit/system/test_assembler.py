@@ -1,4 +1,4 @@
-"""组合根的装配：进程默认语言，共享 LLM 服务与 Gateway 的请求参数，以及插件代为安装的开关。"""
+"""组合根的装配：进程默认语言，共享 LLM 服务与 Gateway、Patchouli 的模型解析，以及插件代为安装的开关。"""
 
 from types import SimpleNamespace
 
@@ -6,11 +6,18 @@ import pytest
 
 from hivememory.config.app import HiveMemoryConfig
 from hivememory.config.patchouli import PatchouliConfig, QdrantConfig
+from hivememory.core.constants import NEW_TOPIC
 from hivememory.core.errors import ModelNotFoundError
 from hivememory.core.models.model_definition import ModelSelection
 from hivememory.i18n import get_language, set_language
+from hivememory.infrastructure.llm import LiteLLMService
+from hivememory.infrastructure.llm.base import LLMCompletion, LLMRequestParams
+from hivememory.patchouli.contracts.local_routes import PatchouliLocalRoutes
+from hivememory.patchouli.contracts.progress_tasks import ProgressTask
 from hivememory.system.assembler import SystemAssembler
 from tests.helpers.mid_term_index import install_index_fakes
+from tests.helpers.topics import make_interaction
+from tests.helpers.workspace import make_workspace_identity
 
 
 def test_assemble_sets_process_language_from_runtime_config():
@@ -76,7 +83,7 @@ def test_gateway_without_model_gets_no_request_params():
 
 @pytest.mark.asyncio
 async def test_host_starts_without_resolving_the_patchouli_configuration():
-    """配置里写着清单外的模型和连不上的存储，也不影响完整宿主启停：没有能力读取它们。"""
+    """配置里写着清单外的模型和连不上的存储，也不影响完整宿主启停：没有选用写作与检索索引，就不读取它们。"""
     config = HiveMemoryConfig(
         runtime_events={"enabled": False},
         patchouli=PatchouliConfig(
@@ -123,6 +130,77 @@ async def test_host_hands_the_shared_embedding_configuration_to_a_selected_index
     assert health["subsystems"]["patchouli"] == {"status": "ok"}
     assert await qdrant.client.collection_exists("test_memories")
     await qdrant.client.close()
+
+
+def _writing_patchouli(tmp_path, model_id: str) -> PatchouliConfig:
+    """独立实例与宿主共用的配置：话题、短期与写作，用 ``model_id`` 选模型。"""
+    return PatchouliConfig.model_validate(
+        {
+            "llm": {"model_id": model_id},
+            "topics": {"enabled": True},
+            "short_term": {"enabled": True, "generation_enabled": True},
+            "memory_library": {
+                "topics": {"root_dir": str(tmp_path / "topics")},
+                "short_term": {"db_path": str(tmp_path / "short_term" / "progress.db")},
+            },
+        }
+    )
+
+
+def test_a_selected_writer_with_an_unknown_model_fails_the_host_assembly(tmp_path):
+    """选用写作时，宿主交给 Patchouli 的注册表解析配置的模型：清单外的模型名在装配时报错。"""
+    config = HiveMemoryConfig(
+        runtime_events={"enabled": False},
+        patchouli=_writing_patchouli(tmp_path, "not-in-the-registry"),
+    )
+
+    with pytest.raises(ModelNotFoundError, match="not-in-the-registry"):
+        SystemAssembler(config).assemble()
+
+
+@pytest.mark.asyncio
+async def test_host_writes_progress_with_the_shared_service_and_the_registry_model(
+    tmp_path, monkeypatch
+):
+    """宿主只交出共享的模型服务与注册表的解析入口：写作经它们按注册表的模型请求 JSON 输出。"""
+    requests: list[LLMRequestParams] = []
+
+    async def complete(self, messages, params):
+        requests.append(params)
+        return LLMCompletion(text='{"entry": "第一轮的进展"}')
+
+    monkeypatch.setattr(LiteLLMService, "_complete", complete)
+    config = HiveMemoryConfig(
+        runtime_events={"enabled": False},
+        patchouli=_writing_patchouli(tmp_path, "deepseek-chat"),
+    )
+    assembler = SystemAssembler(config)
+    system = assembler.assemble()
+    workspace = make_workspace_identity()
+
+    await system.start()
+    try:
+        local_bus = system._patchouli._runtime.local_bus
+        receipt = await local_bus.request(
+            PatchouliLocalRoutes.TOPIC_RECEIVE,
+            belong_to=workspace,
+            requested_topic_id=NEW_TOPIC,
+            interaction=make_interaction("a1"),
+        )
+        entry = await local_bus.request(
+            PatchouliLocalRoutes.SHORT_TERM_WRITE_PROGRESS,
+            task=ProgressTask(
+                belong_to=workspace, topic_id=receipt.topic_id, first_position=1, last_position=1
+            ),
+        )
+    finally:
+        await system.stop()
+
+    expected = assembler._build_registries().model_registry.resolve(
+        ModelSelection(model_id="deepseek-chat")
+    )
+    assert requests == [expected.model_copy(update={"json_output": True})]
+    assert entry.text == "第一轮的进展"
 
 
 @pytest.mark.parametrize("enabled", [True, False])

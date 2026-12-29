@@ -57,6 +57,10 @@ def short_term_local_bindings(familiar: ShortTermFamiliar) -> tuple[RouteBinding
     return (RouteBinding.of(R.SHORT_TERM_LAST_POSITIONS, familiar.last_positions),)
 
 
+def progress_write_bindings(familiar: ShortTermFamiliar) -> tuple[RouteBinding, ...]:
+    return (RouteBinding.of(R.SHORT_TERM_WRITE_PROGRESS, familiar.write_progress),)
+
+
 def perception_local_bindings(familiar: PerceptionFamiliar) -> tuple[RouteBinding, ...]:
     return (RouteBinding.of(R.PERCEPTION_PLAN_PROGRESS_TASKS, familiar.plan_progress_tasks),)
 
@@ -65,6 +69,7 @@ __all__ = [
     "perception_local_bindings",
     "profile_local_bindings",
     "profile_public_bindings",
+    "progress_write_bindings",
     "short_term_local_bindings",
     "topic_local_bindings",
     "topic_public_bindings",

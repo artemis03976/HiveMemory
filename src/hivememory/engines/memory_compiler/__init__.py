@@ -15,6 +15,7 @@ from hivememory.engines.memory_compiler.models import (
     MemoryEnvelopeSection,
     MemoryEnvelopeTarget,
 )
+from hivememory.engines.memory_compiler.progress import compile_progress_material
 
 __all__ = [
     "MemoryCompiler",
@@ -25,5 +26,6 @@ __all__ = [
     "CompiledMemoryEnvelope",
     "MemoryEnvelopeSection",
     "MemoryCompileOptions",
+    "compile_progress_material",
     "readable_source",
 ]

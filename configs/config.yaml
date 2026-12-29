@@ -117,6 +117,11 @@ patchouli:
   # 改动后重启生效。启用话题不会顺带写进展。
   short_term:
     enabled: false
+    # 是否装配进展的写作：按给定范围取已有进展与这段原文，用 patchouli.llm 写成一条。需要同时
+    # 启用 topics 与 short_term，缺任一项时启动报错；开启后才解析模型。改动后重启生效。
+    generation_enabled: false
+    # 写一条进展时一次模型调用的时限（秒）。
+    generation_timeout_seconds: 60
 
   # 中期记忆可按标识或别名读取，支持新增、修订内容、更新元数据和删除。
   # 关闭时不访问记录库，已有记忆留在原处。改动后重启生效。

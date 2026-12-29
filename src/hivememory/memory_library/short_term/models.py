@@ -1,10 +1,24 @@
-"""短期库保存的领域模型：话题的一条进展。"""
+"""短期库保存的领域模型：话题的一条进展，以及一条新进展从哪里接上。"""
 
 from __future__ import annotations
 
 from typing import Self
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from hivememory.core.errors import TopicConflictError
+
+
+def check_progress_start(covered: int, first_position: int) -> None:
+    """新的一条必须从已有进展覆盖到的 ``covered`` 之后接上，还没有进展时为 0。
+
+    不接上时以 ``TopicConflictError``（``progress_not_contiguous``）拒绝，并带回当时覆盖到的位置。
+    写作取材之前与追加写入之时各用一次，``covered`` 是各自那一刻读到的末条。
+    """
+    if first_position != covered + 1:
+        raise TopicConflictError(
+            details={"reason": "progress_not_contiguous", "recorded_until": covered}
+        )
 
 
 class ProgressEntry(BaseModel):
@@ -37,4 +51,4 @@ class ProgressEntry(BaseModel):
         return self
 
 
-__all__ = ["ProgressEntry"]
+__all__ = ["ProgressEntry", "check_progress_start"]

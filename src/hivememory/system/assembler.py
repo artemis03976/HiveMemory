@@ -289,8 +289,8 @@ class SystemAssembler:
         """创建唯一的 LLM 服务，并把 Gateway 的模型选择经注册表解析为请求参数。
 
         服务无状态、可被全部使用方共享；``gateway.llm`` 为 None 时没有请求参数，Gateway
-        按无 LLM 运行。``patchouli.llm`` 不在这里解析：Patchouli 目前没有使用模型的能力，
-        其中的模型名不在清单里也不影响装配。请求参数带有提供商密钥，只交给组件，不写回
+        按无 LLM 运行。``patchouli.llm`` 不在这里解析：Patchouli 拿到服务与注册表的解析入口，
+        只在开启了用到模型的能力时自己解析。请求参数带有提供商密钥，只交给组件，不写回
         配置对象：主配置接口读写的是配置文件的内容，写回会让密钥进入 config.yaml。
         """
         gateway = self._config.gateway.llm
@@ -418,6 +418,8 @@ class SystemAssembler:
             config=self._config.patchouli,
             global_bus=runtime.global_bus,
             embedding=self._config.shared.embedding.default,
+            llm_service=llm.service,
+            resolve_model=registries.model_registry.resolve,
         )
 
         alice = AliceSystem(

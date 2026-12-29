@@ -7,12 +7,15 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Callable
 from typing import Any
 
 from hivememory.components.bus.global_bus import GlobalSystemBus
 from hivememory.config.patchouli import PatchouliConfig
 from hivememory.config.shared import EmbeddingConfig
 from hivememory.core.contracts.subsystem import SubsystemProtocol
+from hivememory.core.models.model_definition import ModelSelection
+from hivememory.infrastructure.llm.base import BaseLLMService, LLMRequestParams
 from hivememory.patchouli.runtime import PatchouliRuntime
 
 logger = logging.getLogger(__name__)
@@ -30,11 +33,19 @@ class PatchouliSystem(SubsystemProtocol):
         global_bus: GlobalSystemBus,
         *,
         embedding: EmbeddingConfig | None = None,
+        llm_service: BaseLLMService | None = None,
+        resolve_model: Callable[[ModelSelection], LLMRequestParams] | None = None,
     ) -> None:
-        """``embedding`` 只在中期记录库选用检索索引时使用，选用时必须给出。"""
+        """``embedding`` 只在中期记录库选用检索索引时使用，选用时必须给出。
+
+        ``llm_service`` 与把模型选择解析为请求参数的 ``resolve_model`` 只在选用进展的写作时使用，
+        选用时都必须给出。借来的模型服务不由这里关闭。
+        """
         # 借用的总线：只撤下自己挂载的路由，不关闭它。
         self._global_bus = global_bus
-        self._runtime = PatchouliRuntime(config, embedding=embedding)
+        self._runtime = PatchouliRuntime(
+            config, embedding=embedding, llm_service=llm_service, resolve_model=resolve_model
+        )
         self._mounted_routes: list[str] = []
         self._started = False
 
@@ -68,7 +79,8 @@ class PatchouliSystem(SubsystemProtocol):
 
         启动失败或被取消后可以再次调用。实例尚未启动或已经停止时也可以安全调用。
 
-        各项请求从进入路由到最后一次读写文件都不让出事件循环，撤下路由时没有还在使用书库的请求。
+        除进展的写作之外，各项请求从进入路由到最后一次读写文件都不让出事件循环，撤下路由时没有
+        还在使用书库的请求。写作会等待模型：经局部总线请求写作的调用方要等请求退出再停止。
         感知的游标与候选只对这一次开馆有效，重新开馆后从首次扫描开始。
         """
         self._started = False

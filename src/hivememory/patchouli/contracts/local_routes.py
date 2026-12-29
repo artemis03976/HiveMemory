@@ -19,6 +19,7 @@ if TYPE_CHECKING:
         StoredAgentProfile,
         WorkspaceIdentity,
     )
+    from hivememory.memory_library.short_term.models import ProgressEntry
     from hivememory.memory_library.topics.models import TopicInteraction
     from hivememory.patchouli.contracts.interaction_submission import InteractionReceipt
     from hivememory.patchouli.contracts.progress_tasks import ProgressTask
@@ -84,6 +85,15 @@ class PatchouliLocalRoutes:
         *, belong_to: WorkspaceIdentity, topic_ids: tuple[str, ...]
     ) -> dict[str, int]:
         """各话题的进展已经覆盖到的位置，还没有进展的话题为 0。"""
+        raise NotImplementedError  # 仅声明签名，不执行此函数。
+
+    @route("patchouli.local.short_term.write_progress")
+    async def SHORT_TERM_WRITE_PROGRESS(*, task: ProgressTask) -> ProgressEntry:
+        """把任务的一段整轮写成话题的下一条进展，返回写成的条目。
+
+        不从已有进展的末轮之后接上时以 ``TopicConflictError``（``progress_not_contiguous``）拒绝，
+        不读原文也不调用模型；模型调用或解析失败时不写入，原样传出错误。
+        """
         raise NotImplementedError  # 仅声明签名，不执行此函数。
 
     @route("patchouli.local.perception.plan_progress_tasks")

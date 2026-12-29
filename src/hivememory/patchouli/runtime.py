@@ -2,11 +2,16 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 from hivememory.components.bus.async_bus import AsyncSystemBus
 from hivememory.components.bus.binding import RouteBinding
 from hivememory.config.patchouli import PatchouliConfig
 from hivememory.config.shared import EmbeddingConfig
+from hivememory.core.models.model_definition import ModelSelection
+from hivememory.engines.generation import Librarian
 from hivememory.engines.perception import MemoryPerceptionEngine
+from hivememory.infrastructure.llm.base import BaseLLMService, LLMRequestParams
 from hivememory.memory_library.library import MemoryLibrary
 from hivememory.patchouli.application.agent_profiles import AgentProfilePublicApi
 from hivememory.patchouli.application.topics import TopicPublicApi
@@ -14,6 +19,7 @@ from hivememory.patchouli.route_bindings import (
     perception_local_bindings,
     profile_local_bindings,
     profile_public_bindings,
+    progress_write_bindings,
     short_term_local_bindings,
     topic_local_bindings,
     topic_public_bindings,
@@ -33,18 +39,27 @@ class PatchouliRuntime:
     图纸、话题、短期与感知的使魔总是各有一个，随这个实例跨启停复用；配置只决定交给它们哪些库或
     引擎。``local_routes`` 与 ``public_routes`` 只含装配了依赖的能力，缺少依赖的能力不挂路由；
     两份绑定在构造时确定，同一实例重新启动时照原样挂载。
+
+    进展的写作是唯一用到模型的能力：选用它时才解析 ``patchouli.llm``，在构造时解析一次，找不到
+    模型或缺少模型依赖都在开馆之前失败。
     """
 
     def __init__(
-        self, config: PatchouliConfig, *, embedding: EmbeddingConfig | None = None
+        self,
+        config: PatchouliConfig,
+        *,
+        embedding: EmbeddingConfig | None = None,
+        llm_service: BaseLLMService | None = None,
+        resolve_model: Callable[[ModelSelection], LLMRequestParams] | None = None,
     ) -> None:
         self.local_bus = AsyncSystemBus()
         self.memory_library = MemoryLibrary(config.memory_library)
         bus, library = self.local_bus, self.memory_library
+        short = config.short_term
 
         profiles = library.add_agent_profiles() if config.agent_profiles.enabled else None
         topics = library.add_topics() if config.topics.enabled else None
-        progress = library.add_short_term() if config.short_term.enabled else None
+        progress = library.add_short_term() if short.enabled else None
         # 记录库只由书库持有并开闭，没有使魔，也不挂载路由。
         if config.mid_term.enabled:
             if config.mid_term.index_enabled:
@@ -52,19 +67,37 @@ class PatchouliRuntime:
             else:
                 library.add_mid_term()
 
+        # 不替调用方启用缺少的业务：规划与写作都读写这两座库，开关仍由各自的配置决定。
+        if (config.perception.enabled or short.generation_enabled) and (
+            topics is None or progress is None
+        ):
+            raise ValueError("进展的规划与写作都需要同时启用话题与短期进展")
+
         engine: MemoryPerceptionEngine | None = None
         if config.perception.enabled:
-            # 不替调用方启用缺少的业务：规划只读它们，开关仍由各自的配置决定。
-            if topics is None or progress is None:
-                raise ValueError("感知需要同时启用话题与短期进展")
             engine = MemoryPerceptionEngine(
                 after_seconds=config.perception.progress_record_after_seconds,
                 after_tokens=config.perception.progress_record_after_tokens,
             )
 
+        librarian: Librarian | None = None
+        params: LLMRequestParams | None = None
+        if short.generation_enabled:
+            if config.llm is None or llm_service is None or resolve_model is None:
+                raise ValueError("进展的写作需要模型选择、模型服务与模型解析")
+            # 进展专用的请求参数要求 JSON 输出；原配置与其他使用方的参数不变。
+            params = resolve_model(config.llm).model_copy(update={"json_output": True})
+            librarian = Librarian(llm_service)
+
         self.agent_profiles = AgentProfileFamiliar(profiles)
         self.topics = TopicFamiliar(topics)
-        self.short_term = ShortTermFamiliar(progress)
+        self.short_term = ShortTermFamiliar(
+            progress,
+            bus=bus,
+            librarian=librarian,
+            params=params,
+            timeout=short.generation_timeout_seconds,
+        )
         self.perception = PerceptionFamiliar(bus=bus, engine=engine)
 
         # 使魔总是存在，是否选入由依赖是否装配决定。公开 API 只持有本实例的局部总线。
@@ -80,6 +113,8 @@ class PatchouliRuntime:
             self.local_routes += short_term_local_bindings(self.short_term)
         if engine is not None:
             self.local_routes += perception_local_bindings(self.perception)
+        if librarian is not None:
+            self.local_routes += progress_write_bindings(self.short_term)
 
     def mount_local_routes(self) -> None:
         """把选中的局部绑定挂上局部总线。"""

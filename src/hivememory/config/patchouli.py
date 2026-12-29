@@ -46,6 +46,11 @@ class ShortTermConfig(BaseModel):
 
     # 是否装配短期进展库，重启后生效。关闭时不访问它的数据库，已有进展留在原处。
     enabled: bool = Field(default=False)
+    # 是否装配进展的写作：按给定范围取已有进展与这段原文，用 patchouli.llm 写成一条，重启后生效。
+    # 需要同时启用话题与短期进展，缺任一项时装配报错；开启后才解析模型。
+    generation_enabled: bool = Field(default=False)
+    # 写一条进展时一次模型调用的时限（秒）。
+    generation_timeout_seconds: float = Field(default=60, gt=0)
 
     model_config = ConfigDict(extra="forbid")
 
@@ -140,7 +145,8 @@ def _location(path: str) -> Path:
 
 
 class PatchouliConfig(BaseModel):
-    # Patchouli 选用的模型；None 表示不使用 LLM。目前没有使用模型的能力，装配时不解析它。
+    # Patchouli 选用的模型；None 表示不使用 LLM。只有开启了用到模型的能力（目前是进展的写作）时
+    # 才在装配时解析它，否则模型名不在清单里也不影响装配。
     llm: ModelSelection | None = Field(
         default_factory=lambda: ModelSelection(temperature=0.3, max_tokens=32768)
     )
