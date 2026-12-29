@@ -17,7 +17,7 @@ code_paths:
   - src/hivememory/patchouli/runtime/core.py
 related_docs:
   - docs/patchouli/README.md
-  - docs/patchouli/retrieval.md
+  - docs/archive/legacy-architecture/patchouli/retrieval.md
   - docs/todo/reranker-int8-and-onnx-memory.md
   - docs/archive/plans/v0.7.1-model-idle-unload.md
 last_reviewed: 2026-10-27
@@ -25,7 +25,7 @@ last_reviewed: 2026-10-27
 
 # 模型推理移出事件循环
 
-> 已完成并归档（2026-10-27）。当前事实见 [Patchouli](../../patchouli/README.md) 第 4 节；实施结果见文末实施记录。
+> 已完成并归档（2026-10-27）。当前事实见 [Patchouli](../legacy-architecture/patchouli/overview.md) 第 4 节；实施结果见文末实施记录。
 
 ## 问题
 
@@ -64,13 +64,13 @@ Owner 决定（2026-10-27）：本项先于[重排模型 int8 与 ONNX 内存池
 - 取消正确传播：调用方取消时 `CancelledError` 照常向上；已经开始的推理在线程中跑完后结果被丢弃，不再产生后续写入；
 - 服务关闭时不留下未结束的推理任务，生成队列 drain 期间的编码仍能完成；
 - 归属层测试以会阻塞的假模型验证推理期间事件循环仍能调度其他协程，并覆盖取消与关闭，不以固定 sleep 等待状态；
-- 核对 [Patchouli 检索](../../patchouli/retrieval.md)与 [Patchouli](../../patchouli/README.md) 中有关模型调用与预热的描述，与实现不符的随之更新。
+- 核对 [Patchouli 检索](../legacy-architecture/patchouli/retrieval.md)与 [Patchouli](../legacy-architecture/patchouli/overview.md) 中有关模型调用与预热的描述，与实现不符的随之更新。
 
 ## 相关文档
 
 - [重排模型 int8 与 ONNX 内存池](../../todo/reranker-int8-and-onnx-memory.md)：同批登记的推理内存事项；
 - [推理模型的空闲卸载与按需加载](../plans/v0.7.1-model-idle-unload.md)：以本项完成为进入条件；
-- [Patchouli 检索](../../patchouli/retrieval.md)：召回与重排阶段。
+- [Patchouli 检索](../legacy-architecture/patchouli/retrieval.md)：召回与重排阶段。
 
 ## 实施记录（2026-10-27）
 

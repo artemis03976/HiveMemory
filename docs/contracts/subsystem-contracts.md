@@ -123,7 +123,9 @@ Patchouli 的公开面分为交互提交、记忆、任务、Agent Profile、话
 
 附件租借由任务进程持有并在进程结束时释放，交互提交不负责。
 
-交互提交是执行事务与记忆事务的分界。交互记录由提交方封口：主动链路由任务进程封口，Import Bus 由 System 的 Import Bus 编排器封口，两者调用 core 中同一个 `seal_interaction`，交给 Patchouli 的载荷同形（Import Bus 没有附件，`used_attachments` 为空）；Patchouli 的公开路由因此不必读懂任何执行者的运行结果，换一个 CPU 也不需要 Patchouli 随之改变。封口只组装、不解析事件：序号 0 的用户消息事件由提交方写出，一轮的不变量在载荷构造时校验，对事件的解析只在感知层进行一次（见[感知](../patchouli/perception.md)）。Patchouli 负责判断已封口的交互如何进入长期知识（提交、感知、生成与 lifecycle）；有输出的三种结局都封口提交，无输出或进入 FINALIZE 前交付方离开不提交；显式写入始终按自己的派发结果独立生成。两条链路的提交都经 root API 的同一个提交入口（第 3.6 节）。
+交付方负责封口，Patchouli 接收整轮。任务进程与 Import Bus 经同一个 `seal_interaction` 构造 `InteractionPayload`，当前还没有把它转换为第 3.7 节接收的 `Interaction`。两种模型的差异见[话题时间线](../architecture/data-model.md#410-话题时间线interaction-与-topicinteraction)。[感知](../patchouli/perception.md)从已保存的原文规划进展，不负责封口或接收交互。
+
+按保留的交付契约，两条链路都经 root API 的同一个提交入口（第 3.6 节）。有输出的三种结局都封口提交，无输出或进入 FINALIZE 前交付方离开不提交。显式写入按自己的派发结果独立处理。
 
 ### 3.2 话题准备
 
@@ -136,9 +138,9 @@ topic.prepare(
 ) -> str
 ```
 
-为一轮确认或建立目标话题，返回真实话题标识；不检索、不读取记忆。`target_topic_id` 为已有话题时确认它存在并刷新驻留，话题不存在时以 `ResourceNotFoundError` 拒绝；为 `NEW_TOPIC` 时以命名之前的样子建立新话题：标题“新建话题”，摘要是 `user_message`（这一轮的用户消息）压成一行、截到 200 字，话题在这一轮的交互应用之后命名（[短期记忆](../architecture/short-term-memory.md)第 4.7 节）；活跃池已满时先按 LRU 结算一个未被占用的话题，候选都被占用时抛 `TopicBusyError`。归属取 scope 的 Workspace。
+为一轮确认或建立目标话题，返回真实话题标识；不检索、不读取记忆。`target_topic_id` 为已有话题时确认它存在并刷新驻留，话题不存在时以 `ResourceNotFoundError` 拒绝；为 `NEW_TOPIC` 时以命名之前的样子建立新话题：标题“新建话题”，摘要是 `user_message`（这一轮的用户消息）压成一行、截到 200 字，话题在这一轮的交互应用之后命名（[短期记忆（重建前）](../archive/legacy-architecture/patchouli/short-term-memory.md)第 4.7 节）；活跃池已满时先按 LRU 结算一个未被占用的话题，候选都被占用时抛 `TopicBusyError`。归属取 scope 的 Workspace。
 
-唯一的生产调用方是 root API 的为一轮确定话题（`RootTopicService.determine_topic`）：任务进程在 PREPARE 确认 Gateway 指向的已有话题，在本轮第一次写入时建立 Gateway 指向的新话题，Gateway 的决定不带原始消息，`user_message` 由任务进程以请求的消息给出；Import Bus 为外部 harness 写入与读当前话题时的一轮确定话题，`user_message` 取这一轮待路由交互的用户消息（第 6 节）。写入需要一个已存在的话题作为派发话题，交互本身不需要：没有写入的轮次以 `NEW_TOPIC` 提交，话题在交互应用时建立（第 3.6 节）。新话题因此只在第一次写入或交互应用时进入话题池，池满时的退役随之发生在这两个时点；建立之后没有接收交互的话题不另行补偿，停下超过沉淀阈值时直接退役，或在池满时退役，都不生成（[短期记忆](../architecture/short-term-memory.md#41-建立)）。
+唯一的生产调用方是 root API 的为一轮确定话题（`RootTopicService.determine_topic`）：任务进程在 PREPARE 确认 Gateway 指向的已有话题，在本轮第一次写入时建立 Gateway 指向的新话题，Gateway 的决定不带原始消息，`user_message` 由任务进程以请求的消息给出；Import Bus 为外部 harness 写入与读当前话题时的一轮确定话题，`user_message` 取这一轮待路由交互的用户消息（第 6 节）。写入需要一个已存在的话题作为派发话题，交互本身不需要：没有写入的轮次以 `NEW_TOPIC` 提交，话题在交互应用时建立（第 3.6 节）。新话题因此只在第一次写入或交互应用时进入话题池，池满时的退役随之发生在这两个时点；建立之后没有接收交互的话题不另行补偿，停下超过沉淀阈值时直接退役，或在池满时退役，都不生成（[短期记忆（重建前）](../archive/legacy-architecture/patchouli/short-term-memory.md#41-建立)）。
 
 ### 3.3 检索命中与存储健康
 
@@ -147,7 +149,7 @@ memory.record_retrieval_hits(memory_ids, *, identity_scope: IdentityScope, sourc
 storage.available() -> bool
 ```
 
-- **检索命中**：为一批检索到的记忆逐条记录 HIT 强化事件，同一批按记忆去重，归属取 scope 的 Workspace；尽力而为，单条失败只记日志、不影响其余记忆，也不交回调用方，取消照常传播。唯一的调用方是 actor API 的检索（`ActorMemoryService.retrieve`）：`memory.search` 授权、读取视图交付结果之后，以授权返回的 scope 为这一批记忆记录命中，来源为 `workspace.search`，没有结果时不调用。任务进程的预检索、Alice 的 SEARCH 与 MCP 的 `memory_search` 都经它，命中与检索同时记录，不依赖本轮之后的结局；root API 的管理读取不记录命中（[记忆检索](../patchouli/retrieval.md#7-访问与生命力副作用)）。
+- **检索命中**：为一批检索到的记忆逐条记录 HIT 强化事件，同一批按记忆去重，归属取 scope 的 Workspace；尽力而为，单条失败只记日志、不影响其余记忆，也不交回调用方，取消照常传播。唯一的调用方是 actor API 的检索（`ActorMemoryService.retrieve`）：`memory.search` 授权、读取视图交付结果之后，以授权返回的 scope 为这一批记忆记录命中，来源为 `workspace.search`，没有结果时不调用。任务进程的预检索、Alice 的 SEARCH 与 MCP 的 `memory_search` 都经它，命中与检索同时记录，不依赖本轮之后的结局；root API 的管理读取不记录命中（[记忆检索（重建前）](../archive/legacy-architecture/patchouli/retrieval.md#7-访问与生命力副作用)）。
 - **存储健康**：返回记忆存储是否可用。任务进程在 PREPARE 经 root API（`RootMemoryService.storage_available`）读取，不可用时提示词注入离线提示。路由本身不接收身份，授权在 root API 的方法入口。
 
 ### 3.4 其他公开能力
@@ -157,7 +159,7 @@ storage.available() -> bool
 | Interaction | 提交 `InteractionPayload` 到指定或新话题并等待应用，查询交互进度与等待应用（第 3.6 节）；提交接收 scope（归属）与显式的参与者（发起者），进入 submission lane 时由 `InteractionSubmission.belong_to/from_actor` 独立携带 |
 | Memory | 携带 `IdentityScope` 的 create/list/get/update/delete、feedback、retrieve、retrieve_by_aliases；create/update 在提交边界生成完整版本记录（无历史不成功），无变化的编辑不创建版本 |
 | Memory Task | 携带 `IdentityScope` 的 list/get/cancel；按 task 的 `belong_to` 检查归属，get/cancel 对越域与不存在统一抛 `ResourceNotFoundError` |
-| Agent Profile | create/update/delete/list/get，读写 AgentProfileStore 中的文件；Profile 是全局的、没有可见性，路由不接收 `IdentityScope`，授权在调用方一侧的 root API 或 actor API 完成；get 解析可以执行的 Profile（[检索](../patchouli/retrieval.md#24-agent-profile-解析)第 2.4 节） |
+| Agent Profile | create/update/delete/list/get，读写 AgentProfileStore 中的文件；Profile 是全局的、没有可见性，路由不接收 `IdentityScope`，授权在调用方一侧的 root API 或 actor API 完成；get 解析可以执行的 Profile（[图纸解析](../patchouli/README.md#图纸管理与解析)） |
 | Topic | 接收一轮交互（第 3.7 节）；携带 `IdentityScope` 的 list active、topic data、prepare（第 3.2 节）、settle and retire（`patchouli.public.topic.settle_and_retire`）、delete（`patchouli.public.topic.delete`）；Patchouli owner 拒绝越域 topic |
 | Citation 与命中 | 记录正式记忆引用，workspace 引用交付统一使用 `workspace.reference_read` 来源；为 actor 的检索记录命中（第 3.3 节） |
 | Readiness | 模型 warmup、预取与 ready 查询；存储健康（第 3.3 节） |
@@ -433,7 +435,7 @@ Import Bus 由 System 拥有：`ImportBusService` 只认证系统的 root 工作
 `InteractionPayload.used_attachments` 携带任务进程的 `AttachmentCompiler` 确认实际进入上下文的 bound ref 快照（由任务进程封口时写入）：submission handler 把这份快照以 `asset_refs` 形参一次性传给感知的 `receive_interaction`，不回查原始选择、asset 列表或当前 UI 状态。retry 重放同一份快照，不能替换 ref。
 
 1. **Interaction 内全序由生产者冻结。** `TurnEvent.sequence` 只在所属 interaction 内有效；payload 一旦进入 submission queue，retry、dedup 和 handler 都不得改写既有事件顺序或生成新的语义身份。
-2. **Topic append 顺序由 Patchouli 拥有。** 以成功写入的实际 append 顺序作为 topic-local 权威投影。话题库在写入时为每一轮分配从 1 开始的 `position`，与原文写在同一行（[话题库](../patchouli/memory-library.md#16-话题库每个话题一份完整的原文)），调用方不能根据时间戳自行计算。
+2. **Topic append 顺序由 Patchouli 拥有。** 以成功写入的实际 append 顺序作为 topic-local 权威投影。话题库在写入时为每一轮分配从 1 开始的 `position`，与原文写在同一行（[话题库](../patchouli/memory-library.md#话题原文)），调用方不能根据时间戳自行计算。
 3. **Queue FIFO 只是执行约束。** ordering key 只串行化已经入队的 work，不代表源事件发生时间，也不表达 Agent 因果关系。话题的维护（写进展记录与命名）不进队列，也不占用话题；一轮写入时话题正被沉淀（等待生成队列接纳）或删除占着，感知让这一轮排队等它做完。一次性沉淀在生成任务里写回的折叠只往后追加一条折叠记录，不改写交互内容与交互之间的先后。队列的幂等接纳只防止重复副作用，不参与排序。
 4. **外部轮次的先后由提交方保证。** Import Bus 只保证同一外部会话内按到达顺序接纳与应用；连接器按会话顺序提交、确认后才推进，Patchouli 不按外部时间缓存、等待或重排晚到的轮次。导入与主动链路落到同一话题时，由同一个按话题的排序键保证先后。
 5. **一轮执行读取的是某一时刻的 topic snapshot。** Gateway 路由读取候选话题的快照，写入的生成材料读取派发时话题的进展记录与最近几轮；apply 的先后位置只能证明提交顺序，不能证明某个 run 在生成 LLM input 时看见过中间提交。多个 run 可以基于同一 revision 并发执行。

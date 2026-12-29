@@ -6,12 +6,12 @@ scope: unwired-runtime-configuration-fields
 archived_at: 2026-07-30
 superseded_by:
   - docs/system/configuration.md
-  - docs/patchouli/retrieval.md
-  - docs/patchouli/lifecycle.md
+  - docs/archive/legacy-architecture/patchouli/retrieval.md
+  - docs/archive/legacy-architecture/patchouli/lifecycle.md
 related_docs:
   - docs/system/configuration.md
-  - docs/patchouli/retrieval.md
-  - docs/patchouli/lifecycle.md
+  - docs/archive/legacy-architecture/patchouli/retrieval.md
+  - docs/archive/legacy-architecture/patchouli/lifecycle.md
   - docs/patchouli/perception.md
 last_reviewed: 2026-07-30
 ---

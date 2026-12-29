@@ -21,7 +21,7 @@ last_reviewed: 2026-10-30
 
 ## 问题与证据
 
-模型的加载与卸载都在推理线程中执行，但 onnxruntime 创建推理会话时持有 GIL，卸载时的 `gc.collect()` 同样持有 GIL，这段时间里事件循环几乎得不到运行：同一进程内的其他请求、流式输出、导入与维护任务都停住，结束后再一起继续，请求本身不失败。空闲卸载（[Patchouli](../patchouli/README.md#41-模型驻留与空闲卸载)）让这种停顿从只在启动时出现，变为每个空闲周期之后都可能出现一次。
+模型的加载与卸载都在推理线程中执行，但 onnxruntime 创建推理会话时持有 GIL，卸载时的 `gc.collect()` 同样持有 GIL，这段时间里事件循环几乎得不到运行：同一进程内的其他请求、流式输出、导入与维护任务都停住，结束后再一起继续，请求本身不失败。空闲卸载（[Patchouli（重建前）](../archive/legacy-architecture/patchouli/overview.md#41-模型驻留与空闲卸载)）让这种停顿从只在启动时出现，变为每个空闲周期之后都可能出现一次。
 
 2026-10-29 空闲卸载计划实测验收（[实施记录](../archive/plans/v0.7.1-model-idle-unload.md#12-实施记录)；16 核开发机，以每 10 ms 一次 `GET /health` 的响应时间估计）：
 
@@ -51,7 +51,7 @@ last_reviewed: 2026-10-30
 
 - 重新加载与卸载期间，其他请求的最长等待降到 owner 认可的水平，按验收时的同一方法实测并记录；
 - 驻留语义不变：推理进行中不卸载，加载与卸载互斥，卸载后内存归还操作系统；
-- [Patchouli](../patchouli/README.md) 第 7 节的已知限制按最终行为更新。
+- [Patchouli（重建前）](../archive/legacy-architecture/patchouli/overview.md) 第 7 节的已知限制按最终行为更新。
 
 ## 追踪
 

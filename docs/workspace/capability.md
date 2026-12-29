@@ -48,7 +48,7 @@ Workspace 的 root API 服务系统操作，actor API 经操作入口向使用�
 
 | operation | MTP 动词 | 请求 | actor API 方法 | 说明 |
 |:---|:---|:---|:---|:---|
-| `memory.read` | READ（CALL 的 `context_refs` 也以此请求逐项解析） | `ResolveReferencesRequest` | `ActorMemoryService.resolve_references` | 交付正式原子时记录引用；也解析话题句柄，读话题不记录引用；请求级提交给出确定话题的回调时，`topic:current` 在授权之后为这一轮确定话题再读（[短期记忆](../architecture/short-term-memory.md#61-拉取按句柄读话题)） |
+| `memory.read` | READ（CALL 的 `context_refs` 也以此请求逐项解析） | `ResolveReferencesRequest` | `ActorMemoryService.resolve_references` | 交付正式原子时记录引用；也解析话题句柄，读话题不记录引用；请求级提交给出确定话题的回调时，`topic:current` 在授权之后为这一轮确定话题再读（[短期记忆（重建前）](../archive/legacy-architecture/patchouli/short-term-memory.md#61-拉取按句柄读话题)） |
 | `memory.search` | SEARCH | `RetrieveRequest` | `ActorMemoryService.retrieve` | 结果预热原子缓存；为交付的记忆记录检索命中（第 7 节），不记录引用 |
 | `memory.run` | RUN 的记忆目标 | `ResolveRunTargetRequest` | `ActorMemoryService.resolve_run_target` | 交付中立解析结果，不记录引用：解析到的记忆一律被 Actor 的工具运行时以不可运行拒绝；`sys_*` 系统工具在 Alice 本地执行，不经能力层 |
 | `memory.write` | WRITE | `SubmitWriteIntentRequest` | `ActorMemoryService.submit_write_intent` | ACK 表示已登记并被生成队列接纳 |
@@ -116,7 +116,7 @@ CALL 的派生与子线程的结束是入口的另外两个生命周期方法 `d
 
 引用读取的副作用由 actor API 拥有：READ（`resolve_references`）对实际交付的可读正式 atom 或 redirect 目标记录 `source="workspace.reference_read"` 的 citation，同次请求按正式 UUID 去重，缓存命中仍计数；pending、failed、discarded、expired、not_found、无可读目标的 redirect 与读到的话题不计数：话题不是记忆，读话题不构成对哪条记忆的使用。RUN（`resolve_run_target`）与 READ 共用同一读取视图解析目标，但不记录引用：没有记忆可以运行，解析到的记忆都会被 Actor 的工具运行时拒绝，不构成一次使用；CALL context_refs 经 READ 请求，是一次独立读取。UPDATE 基础校验与 SEARCH 不属于引用交付，不因此记录 citation。引用记录的普通失败只记录日志，不改变读取结果；取消继续传播，已经完成的 citation 不回滚。
 
-检索命中同样由 actor API 记录：SEARCH（`retrieve`）在读取视图交付结果之后，以授权返回的 scope 把这一批记忆整批交给 Patchouli 的检索命中路由（来源 `workspace.search`），没有结果时不记录，同一批的去重由 Patchouli 完成。任务进程的预检索、Alice 的 SEARCH 与 MCP 的 `memory_search` 都经这里，命中与检索同时记录，不等 Actor 有输出，本轮之后失败、停止或没有输出也不撤回（[记忆检索](../patchouli/retrieval.md#7-访问与生命力副作用)）。root API 的管理读取是 owner 的管理，不记录命中。命中记录的普通失败只记录日志，不改变检索结果；取消继续传播。
+检索命中同样由 actor API 记录：SEARCH（`retrieve`）在读取视图交付结果之后，以授权返回的 scope 把这一批记忆整批交给 Patchouli 的检索命中路由（来源 `workspace.search`），没有结果时不记录，同一批的去重由 Patchouli 完成。任务进程的预检索、Alice 的 SEARCH 与 MCP 的 `memory_search` 都经这里，命中与检索同时记录，不等 Actor 有输出，本轮之后失败、停止或没有输出也不撤回（[记忆检索（重建前）](../archive/legacy-architecture/patchouli/retrieval.md#7-访问与生命力副作用)）。root API 的管理读取是 owner 的管理，不记录命中。命中记录的普通失败只记录日志，不改变检索结果；取消继续传播。
 
 ## 8. 结构守护
 

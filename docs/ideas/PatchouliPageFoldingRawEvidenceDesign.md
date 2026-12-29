@@ -9,7 +9,6 @@ scope: session-topic-artifact-raw-evidence-lifecycle
 related_current:
   - docs/workspace/README.md
   - docs/patchouli/perception.md
-  - docs/patchouli/artifacts.md
   - docs/patchouli/generation.md
   - docs/system/import-bus.md
 related_ideas:
@@ -22,6 +21,7 @@ related_ideas:
   - docs/ideas/tool-results-in-memory-processing.md
   - docs/ideas/memory-operation-echo.md
 related_docs:
+  - docs/archive/legacy-architecture/patchouli/artifacts.md
   - docs/archive/plans/v0.7.2-generation-material-and-raw-evidence.md
   - docs/archive/todo/generation-material-filtering-and-truncation.md
 last_reviewed: 2026-12-27
@@ -35,7 +35,7 @@ last_reviewed: 2026-12-27
 
 ## 0. Topic 之后的原始证据保存与生成材料
 
-旧系统用[短期记忆的话题日志](../architecture/short-term-memory.md)保存原文与进展，又在每次沉淀时捕获[交互快照](../patchouli/artifacts.md#21-interactionartifact)。同一批原文可能重复保存，进展目录却随日志清理而消失。保存工作历史和固定某次生成的来源范围需要分别考虑。
+旧系统用[短期记忆的话题日志（重建前）](../archive/legacy-architecture/patchouli/short-term-memory.md)保存原文与进展，又在每次沉淀时捕获[交互快照（重建前）](../archive/legacy-architecture/patchouli/artifacts.md#21-interactionartifact)。同一批原文可能重复保存，进展目录却随日志清理而消失。保存工作历史和固定某次生成的来源范围需要分别考虑。
 
 ### 0.1 已定的设计
 
@@ -44,7 +44,7 @@ last_reviewed: 2026-12-27
 - **R-1 不分片**：完整材料超出提取模型的窗口时，不按范围分片生成。话题本来就是用来聚合同一语义的片段，再按范围分片生成，相当于人为打散这一结构；按范围分片、再由后台异步 refinement 的做法同样不采用。单个超大轮次照常接收；一次性生成在沉淀时照常折叠，读各次折叠的摘要与最后一次折叠之后的原文，完整资料只做保存。
 - **R-2 交互原文的保全**。Patchouli 全量保存成功交给话题的每轮交互及其首次归属。进展与折叠是后来根据原文写成的记录，也要保留各自的覆盖范围。即使没有产出任何中期知识，工作历史仍可核对。
 
-旧系统的一次性生成遇到单轮上百次工具调用时，输入仍可能超出提取模型的窗口，任务以 `model_context_window_exceeded` 失败，原文留在来源 InteractionArtifact 中但没有记忆引用它（[记忆生成](../patchouli/generation.md#8-当前限制)）。[轮内的事件边界](./long-running-agent-intra-turn-context-folding.md#23-turnsegment不可随意拆分的容量单元)可以帮助[生成取材](./short-term-memory-and-context-compaction.md#61-折叠)控制预算。是否提前写出短期进展是另一项判断。
+旧系统的一次性生成遇到单轮上百次工具调用时，输入仍可能超出提取模型的窗口，任务以 `model_context_window_exceeded` 失败，原文留在来源 InteractionArtifact 中但没有记忆引用它（[记忆生成（重建前）](../archive/legacy-architecture/patchouli/generation.md#8-当前限制)）。[轮内的事件边界](./long-running-agent-intra-turn-context-folding.md#23-turnsegment不可随意拆分的容量单元)可以帮助[生成取材](./short-term-memory-and-context-compaction.md#61-折叠)控制预算。是否提前写出短期进展是另一项判断。
 
 ## 1. 问题与范围
 
@@ -67,10 +67,10 @@ last_reviewed: 2026-12-27
 |:---|:---|:---|
 | Session | [ConversationSessionService](../../src/hivememory/workspace/sessions/service.py)按封口顺序保存 `ConversationTurn` 与 payload 深拷贝；有容量限制，同会话只允许一个进程认领；删除不级联 Topic/Memory，关闭时清空（[会话资源](../workspace/sessions.md)） | 进程内记录，没有编辑、回退、分支或会话持久化；保存范围受 payload 与生产者实际输出约束 |
 | 主动交接 | [交互封口](../../src/hivememory/core/protocol/sealing.py)组装 `InteractionPayload`。任务进程对有输出的 completed/cancelled/failed 轮次封口，提交交互后写入会话 | 只在轮次封口时交接。Session 写入与 Patchouli 应用没有跨系统原子事务 |
-| 旧话题日志 | [短期库](../architecture/short-term-memory.md#7-保存与重启)一起保存交互、进展与折叠记录 | 原文能否跨重启取回取决于退役时是否清理日志 |
-| [话题原文](../patchouli/memory-library.md#16-话题库每个话题一份完整的原文)与[短期进展](./short-term-memory-and-context-compaction.md#原型的存储与读取) | 重建分支按话题独立保存已收下的交互。原型另存进展及其原文坐标 | 有了进展覆盖范围，仍不能推断哪段被某个中期版本实际引用 |
-| 旧沉淀与生成 | [沉淀](../patchouli/generation.md#21-材料与渲染)取交互、折叠与进展，主动写入另取进展与最近几轮 | 冻结时可能还没有这批交互的进展 |
-| 旧来源 Artifact | [交互快照](../patchouli/artifacts.md#21-interactionartifact)保存交互与折叠，未保存进展 | 捕获失败时生成仍能继续，版本记录成功也无法证明原文已保全 |
+| 旧话题日志 | [短期库（重建前）](../archive/legacy-architecture/patchouli/short-term-memory.md#7-保存与重启)一起保存交互、进展与折叠记录 | 原文能否跨重启取回取决于退役时是否清理日志 |
+| [话题原文](../patchouli/memory-library.md#话题原文)与[短期进展](./short-term-memory-and-context-compaction.md#原型的存储与读取) | 重建分支按话题独立保存已收下的交互。原型另存进展及其原文坐标 | 有了进展覆盖范围，仍不能推断哪段被某个中期版本实际引用 |
+| 旧沉淀与生成 | [沉淀（重建前）](../archive/legacy-architecture/patchouli/generation.md#21-材料与渲染)取交互、折叠与进展，主动写入另取进展与最近几轮 | 冻结时可能还没有这批交互的进展 |
+| 旧来源 Artifact | [交互快照（重建前）](../archive/legacy-architecture/patchouli/artifacts.md#21-interactionartifact)保存交互与折叠，未保存进展 | 捕获失败时生成仍能继续，版本记录成功也无法证明原文已保全 |
 
 ## 3. 谁保管资料，谁使用资料
 
@@ -94,7 +94,7 @@ Patchouli 保管交付成功的原文与归属。会话删除、压缩或关闭�
 
 ## 4. 完整资料与一次性生成的材料
 
-话题历史保留全部已接收的交互，模型按本次任务取材。旧链路的一次性生成读取较早部分的折叠摘要与后续原文。折叠位置只对这种取材方式有用，它不能证明前面的内容已形成知识，也不能作为释放历史的依据。旧实现见[短期记忆的折叠](../architecture/short-term-memory.md#44-折叠)。
+话题历史保留全部已接收的交互，模型按本次任务取材。旧链路的一次性生成读取较早部分的折叠摘要与后续原文。折叠位置只对这种取材方式有用，它不能证明前面的内容已形成知识，也不能作为释放历史的依据。旧实现见[短期记忆的折叠（重建前）](../archive/legacy-architecture/patchouli/short-term-memory.md#44-折叠)。
 
 Alice 压缩执行视图与一次性生成折叠材料可以复用 token 计算、分段与摘要校验等机制。它们分别维护覆盖范围、检查点和保留策略。Alice 已压缩的进度不能证明 Patchouli 已接收资料，折叠也不能证明 Memory 已生成。见[会话压缩与进展的边界](./short-term-memory-and-context-compaction.md#82-两边的关系与不变量)。
 
@@ -114,9 +114,9 @@ V1 处理已封口且归属明确的整轮交互。若要在归属未定或轮�
 
 某次生成可以按话题位置固定当时的取材范围。比如截止于第 12 轮，下一轮即使是几天前发生、今天才补交的讨论，也不会进入这个旧范围。[短期进展](./short-term-memory-and-context-compaction.md#3-话题的进展)和一次性生成的折叠各自记录覆盖的原文范围。生成时有机会选用的原文，与模型实际读到的片段需要分别核对。
 
-按[版本的段引用](../patchouli/generation.md#22-段标签与记忆引用)核对原文时，用交互标识与轮内事件序号定位，段标签只在当次生成材料中有效。原文范围、进展目录与折叠摘要需要分别说明。只拿到工具结果的短标识或指向临时附件的引用时，不能据此声称已经保全正文。
+按[版本的段引用（重建前）](../archive/legacy-architecture/patchouli/generation.md#22-段标签与记忆引用)核对原文时，用交互标识与轮内事件序号定位，段标签只在当次生成材料中有效。原文范围、进展目录与折叠摘要需要分别说明。只拿到工具结果的短标识或指向临时附件的引用时，不能据此声称已经保全正文。
 
-旧系统生成时捕获的[交互快照](../patchouli/artifacts.md#21-interactionartifact)可能缺失。若只依靠这些快照，清理话题日志会让没有其他副本的内容丢失。保全原文应当在交互成功应用时完成，生成再固定来源。
+旧系统生成时捕获的[交互快照（重建前）](../archive/legacy-architecture/patchouli/artifacts.md#21-interactionartifact)可能缺失。若只依靠这些快照，清理话题日志会让没有其他副本的内容丢失。保全原文应当在交互成功应用时完成，生成再固定来源。
 
 若交互只记录了附件引用，回查时还要区分原始文件、解析结果和保存记录本身。各自能用什么核验，见[跨层证据保存](./cross-layer-artifact-evidence.md)。
 
@@ -124,7 +124,7 @@ V1 处理已封口且归属明确的整轮交互。若要在归属未定或轮�
 
 Memory 关联来源 Artifact，不把原始对话嵌入每条知识正文。一份来源可以支撑多条 Memory，也可以在后续修订中被再次读取；生成任务的身份与原始交互身份不互相替代。
 
-在旧系统中，交互快照捕获成功后，即使提取失败、没有产出或结果为 TOUCH，也可能留下一份没有记忆指向的快照。不同结果的挂载行为见 [Artifacts](../patchouli/artifacts.md#3-生成链中的写入顺序)。缺少记忆引用不能成为清理历史的理由。
+在旧系统中，交互快照捕获成功后，即使提取失败、没有产出或结果为 TOUCH，也可能留下一份没有记忆指向的快照。不同结果的挂载行为见 [Artifacts（重建前）](../archive/legacy-architecture/patchouli/artifacts.md#3-生成链中的写入顺序)。缺少记忆引用不能成为清理历史的理由。
 
 ### 5.4 导入轮次的原始时间（候选）
 
@@ -154,7 +154,7 @@ Memory 关联来源 Artifact，不把原始对话嵌入每条知识正文。一�
 
 容量不足或追加失败时，交互不能算作应用成功。已经保存的历史不能依赖后续生成成功才能保住。生成来源固定失败、读取时资料损坏、上游从未提供正文，三种情形需要分别报告。
 
-候选做法是让依赖交互的版本在来源范围固定后才能提交。需评估来源存储不可用时对生成的影响。旧系统的[来源捕获失败语义](../patchouli/artifacts.md#5-可选旁路与失败语义)允许生成继续。
+候选做法是让依赖交互的版本在来源范围固定后才能提交。需评估来源存储不可用时对生成的影响。旧系统的[来源捕获失败语义（重建前）](../archive/legacy-architecture/patchouli/artifacts.md#5-可选旁路与失败语义)允许生成继续。
 
 ### 7.3 引用、隐私与删除
 

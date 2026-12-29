@@ -37,7 +37,7 @@ related_docs:
   - docs/workspace/README.md
   - docs/system/application-services.md
   - docs/frontend/chat-view.md
-  - docs/patchouli/artifacts.md
+  - docs/archive/legacy-architecture/patchouli/artifacts.md
 related_plans:
   - docs/archive/plans/v0.6.2-w1-chat-attachments.md
 last_reviewed: 2026-11-26

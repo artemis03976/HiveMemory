@@ -17,7 +17,7 @@ updates:
   - docs/frontend/desktop-client.md
   - docs/gateway/workflow.md
   - docs/workspace/task-process.md
-  - docs/patchouli/retrieval.md
+  - docs/archive/legacy-architecture/patchouli/retrieval.md
   - docs/contracts/error-model.md
   - docs/ROADMAP.md
 code_paths:
@@ -491,7 +491,7 @@ uv run --no-sync mypy --warn-unused-ignores src scripts/typecheck_bus_routes.py
 - [桌面客户端](../../frontend/desktop-client.md)：启动页与窗口最小尺寸。
 - [Gateway 工作流](../../gateway/workflow.md)：用户指定话题时的话题路由。
 - [任务进程](../../workspace/task-process.md)：请求中的 `topic_id`。
-- [Patchouli 检索](../../patchouli/retrieval.md)：Profile 解析拒绝停用的 Profile。
+- [Patchouli 检索](../legacy-architecture/patchouli/retrieval.md)：Profile 解析拒绝停用的 Profile。
 - [错误模型](../../contracts/error-model.md)：新的错误码与原因。
 - [ROADMAP](../../ROADMAP.md)：前端一节与本计划的一行。
 

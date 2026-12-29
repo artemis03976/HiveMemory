@@ -41,7 +41,7 @@
 | --- | --- | --- |
 | L0 | `core`、`config`、`utils`、`i18n`、`_version` | 公共模型、协议、事件常量与配置段。Core 不做业务编排、I/O 或可变状态管理 |
 | L1 | `components` | 总线、调度、队列等进程内机制，不持有业务状态或做业务判断 |
-| L2 | `engines`、`infrastructure`、`prompts`、`memory_library` | 算法、适配与存储。`memory_library` 只供 Patchouli 和 engines 使用，目前只有 Agent Profile 与话题两个库 |
+| L2 | `engines`、`infrastructure`、`prompts`、`memory_library` | 算法、适配与存储。`memory_library` 只供 Patchouli 和 engines 使用。各库的职责见[书库](docs/patchouli/memory-library.md) |
 | L3 | `workspace`、`patchouli`、`gateway`、`alice` 与 `agent_runtime` | 子系统间只导入对方公开的 `contracts`。`alice` 与 `agent_runtime` 同属一个子系统 |
 | L4 | `system` | 组合根、门面与系统级服务。只有入口层可导入 |
 | L5 | `server`、`mcp_server` | HTTP 和 MCP 适配器，经门面取得服务，不重写业务流程 |

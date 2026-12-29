@@ -63,4 +63,4 @@ last_reviewed: 2026-11-03
   - 调度器的成功、失败与跳过用例改为断言完整的事件序列；新增空结果（None 与空列表）不发事件的用例。临时去掉空结果判断时，这两个用例失败。
   - `unload_if_idle` 的返回值由模型服务的既有用例覆盖。
   - `unload_idle_models` 只返回本次卸载的模型，用例在 `tests/unit/patchouli/runtime/test_core.py`。
-- **顺带修正**：[生命周期](../../patchouli/lifecycle.md)第 7 节仍写着整理捕获异常并返回 `success/error`，这是 PR #173 漏改的，本次一并改正。
+- **顺带修正**：[生命周期](../legacy-architecture/patchouli/lifecycle.md)第 7 节仍写着整理捕获异常并返回 `success/error`，这是 PR #173 漏改的，本次一并改正。

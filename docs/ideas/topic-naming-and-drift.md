@@ -9,7 +9,7 @@ code_paths:
   - src/hivememory/engines/perception/topic_writer.py
   - src/hivememory/memory_library/short_term/topic_log.py
 related_docs:
-  - docs/architecture/short-term-memory.md
+  - docs/archive/legacy-architecture/patchouli/short-term-memory.md
   - docs/gateway/analysis.md
   - docs/ideas/topic-system.md
 last_reviewed: 2026-12-15
@@ -21,7 +21,7 @@ last_reviewed: 2026-12-15
 
 ## 1. 问题
 
-话题路由为每一轮选话题时，凭的是每个候选话题的标题与摘要，写过进展记录时再加最近一条的节选，收到过交互时再加最后一轮的节选（[Gateway 话题与查询分析](../gateway/analysis.md#3-topic-router只做选择)第 3 节）；话题池页面也用标题与摘要展示话题。现在的命名在话题收到第一轮交互之后做一次，只读最先 3 轮，之后不再改写（[短期记忆](../architecture/short-term-memory.md)第 4.7 节，第 9 节把它列为已知限制）。
+话题路由为每一轮选话题时，凭的是每个候选话题的标题与摘要，写过进展记录时再加最近一条的节选，收到过交互时再加最后一轮的节选（[Gateway 话题与查询分析](../gateway/analysis.md#3-topic-router只做选择)第 3 节）；话题池页面也用标题与摘要展示话题。现在的命名在话题收到第一轮交互之后做一次，只读最先 3 轮，之后不再改写（[短期记忆（重建前）](../archive/legacy-architecture/patchouli/short-term-memory.md)第 4.7 节，第 9 节把它列为已知限制）。
 
 话题收到的轮次会逐渐转向。日常实例里有一个 20 轮的话题：开头是提升话题路由的准确度，先查路由超时、加模型思考的配置；中间转到给没有标题的话题补标题，再转到交互提交队列里的话题维护项；最后几轮在收尾“交互提交队列只管交互”的改动。每一步都接着上一步，但最后几轮与开头已经是两件事。按现在的命名，它的名字写的是开头的路由准确度：路由读到的这个候选话题，标题与摘要说的是开头，进展记录与最后一轮的节选说的是现在。
 

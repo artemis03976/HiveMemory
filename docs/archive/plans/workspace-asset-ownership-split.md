@@ -184,7 +184,7 @@ git diff --check
    - root API 的上传与 CPU 分配的附件租借在授权之后只交出目标 Workspace；Patchouli 的参数类型改为合并后的端口。
    - 组合根把资产 Store 直接交给 Patchouli，删除 `system/services/asset_materialization_reader.py`。
 2. 架构守护：`IdentityScope` 的构造位置只剩 `workspace/authorization.py`；资源 owner 的身份边界测试新增资产 owner 一项，覆盖 `workspace/assets/` 与资产端口。新增的守护在 Store 重新引入 `IdentityScope` 时失败（已核对）。
-3. 文档收尾：第 9 节所列文档，另加 [Patchouli](../../patchouli/README.md) 第 3 节与 [Patchouli 生成](../../patchouli/generation.md)中指向原 Todo 的链接。
+3. 文档收尾：第 9 节所列文档，另加 [Patchouli](../legacy-architecture/patchouli/overview.md) 第 3 节与 [Patchouli 生成](../legacy-architecture/patchouli/generation.md)中指向原 Todo 的链接。
 
 与第 4、7 节的出入：
 

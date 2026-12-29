@@ -1,141 +1,79 @@
 ---
-title: MemoryCompiler
+title: 记忆材料编译
 status: current
 owner: patchouli
-scope: memory-ir-and-task-specific-compilation
+scope: memory-views-and-progress-material
 code_paths:
   - src/hivememory/engines/memory_compiler/
   - src/hivememory/config/memory_compiler.py
-  - src/hivememory/engines/perception/material.py
-related_contracts:
-  - docs/contracts/mtp.md
-  - docs/contracts/mcp.md
-  - docs/system/i18n.md
-  - docs/contracts/subsystem-contracts.md
+related_docs:
+  - docs/patchouli/generation.md
+  - docs/architecture/decisions/0012-memory-assets-and-consumption-views.md
 last_reviewed: 2026-12-29
 ---
 
-# MemoryCompiler
+# 记忆材料编译
 
-MemoryCompiler 把持久化记忆编译成一次任务能够使用的工作视图。它存在的根本原因是：同一条 MemoryAtom 在向量化、检索注入、读取结果和子 Agent 共享上下文中，不应复制成多套逐渐漂移的字符串模板；但它也不能变成决定检索、权限、运行时策略和工具执行的另一个 God Object。
+同一份资料有不同的读法。给向量索引用的文字强调标题和摘要，给执行者读的结果需要正文。写进展时还要把旧进展和刚发生的事分开，避免把已有知识当成本轮的新发现。
 
-因此，Compiler 只做两件事：把不同记忆类源归一为中间表示，再按明确 target 生成文本与元数据。谁选择源、谁拥有权限、何时运行 Agent，仍由调用方负责。
+编译只处理调用方已经取得的资料。选材、授权、排序、请求模型和持久化由调用方负责。改变一种表达不改写来源，见[记忆资产与消费视图](../architecture/decisions/0012-memory-assets-and-consumption-views.md)。
 
-单条 `MemoryAtom` 的表达，与一组记忆在运行时语境中的包装，并不是同一责任。`PROMPT_FULL`、`PROMPT_INDEX`、`READ_RESULT` 等 unit target 只负责单项语义；retrieval context 与 shared context 的 envelope 则负责 section、header/footer 和行为说明。target、envelope 与处理器按用途命名，不按调用方的协议命名：Alice 的 MTP 与外部 harness 的 MCP 是同一组记忆能力的两种协议，共用同一套编译。把两者重新塞回单一 renderer 或 God Object，会同时污染检索预算、权限策略和 Agent-facing 文案，也会让同一记忆无法按不同调用场景稳定复用。
+## 进展材料
 
-## 1. 编译管线
+例如，进展已经写到第 10 轮，下一项覆盖第 11～13 轮。即使第 14 轮已经到达，短期使魔仍只交给编译器两组材料。
 
-```text
-MemoryAtom | PendingAtom | ReferenceResolution | PendingAtomSettlement | AgentProfile
-  -> source builder
-  -> MemoryUnitIR
-  -> unit target handler
-     or section/bundle IR -> envelope strategy
-  -> CompiledMemory(text + metadata + sections)
-```
+- **背景**按编号逐条列出已有进展的正文。没有进展时返回空串，由使魔选择提示词中的占位说明。
+- **本段原文**按时间线位置逐轮呈现。轮号沿用原位置，取消和失败写在轮首。消息保留实际的事件顺序，缺少用户消息时不补造请求。
 
-公开 `compile(source, target, options)` 拒绝 IR、CompiledMemory 等内部中间结果作为 source，防止调用方绕过 builder 不变量。列表源会被逐项转换；语言未指定时使用系统默认 language。
+| 事件 | 交给写作者的内容 | 取舍 |
+|---|---|---|
+| 用户、助手、子 Agent 消息与思考 | 消息全文，思考去掉首尾空白，略过空白思考 | 保留子 Agent 实际交回的消息，不推测其内部过程 |
+| 记忆读取、检索与运行 | 读取目标、检索查询或运行目标与已知结局 | 不重复整理已有记忆的正文 |
+| 记忆写入、修订、委托及无法解析的指令 | 略过指令本身 | 例如委托的实际回复由子 Agent 消息表达 |
+| 外部工具，即使与记忆操作同名 | 完整参数和已记录的结果，区分无结果记录、空结果与报错 | 单条结果超过 800 字符时保留首尾各 400 字符，省略标记另计，保住末尾报错 |
 
-## 2. Memory IR
+这里直接把两组有序记录编译成两段文本，不经过下文的记忆单元。节选只影响生成材料，不改变原文或感知计量。没有整段预算，超出模型窗口时由[生成控制器处理失败](./generation.md#失败重试与暂停)。
 
-`MemoryUnitIR` 分为三组信息：
+## 单项视图
 
-- `MemoryIdentityIR`：source kind、alias、redirected-from、memory id；
-- `MemoryContentIR`：title、summary、content、instruction、tags、memory type；
-- `MemoryStatusIR`：pending 状态、source verb、terminal/redirect/discard、message/reason/error。
+通用编译入口先把正式记忆、在途写入、引用解析结果、结算结果或 Agent 图纸转换成内部表示，再按用途生成文本。内部表示分别保留身份、内容和状态。例如，读取一个已经重定向的别名时，需要把请求的别名和正式别名一起交付。调用方可以从结果的元数据得知状态，无需再解析文案。
 
-话题单元（source kind `topic`）另带读到的 `TopicData` 与条目序号（`topic`、`topic_entry`）：索引与条目的内容都由话题的交互记录与进展记录派生，渲染时直接从话题取，不另投影一份。
+| 目标 | 表达方式 |
+|---|---|
+| `PROMPT_FULL`、`PROMPT_INDEX` | 带正文的提示词片段，或只用于定位的紧凑索引 |
+| `READ_RESULT` | 正式记忆交付全文，在途、重定向、丢弃和失败交付状态及指引。未命中由调用方报告 |
+| `SHARED_CONTEXT` | 给子 Agent 使用的一项资料 |
+| `DENSE_EMBEDDING`、`SPARSE_EMBEDDING` | [中期索引](./memory-library.md#派生索引与对账)使用的两种文本。前者列出标题、类型、标签和摘要，后者重复标题与标签后附摘要 |
+| `AGENT_PROFILE_MENU` | 图纸的标识、标题与简介，供任务进程列出可用 Agent |
 
-当前 builders 支持：
+单项目标收到恰好一个来源时交回一个结果，其余数量按输入顺序交回列表。公开编译入口拒绝把内部表示或已有产物当成新来源。`RUNNABLE_TOOL` 只保留名字，调用会失败。
 
-- MemoryAtom：正式记忆当前 head；
-- PendingAtom：仍在物化中的 WRITE/UPDATE 候选；
-- ReferenceResolution：core 中立模型，表达 atom、pending、redirect、discarded、failed、expired、topic 与 not_found 逐项解析结果；资源值由 workspace 交付独立副本。Compiler 接受有内容或终态的结果，not_found 由 adapter 处理、不进入编译；`topic` 由话题 builder 构建，单元的 alias 是规范写法的句柄；
-- PendingAtomSettlement：先投影为 redirect/discarded ReferenceResolution。
+## 多项资料怎样组合
 
-IR 的意义是让 target handler 面对稳定语义，而不是知道 MemoryAtom、PendingAtom 和 resolver 的全部字段结构。IR 不对外承诺为公共协议，也不应被持久化成另一份记忆真相。
+检索上下文把多条资料排列在同一节中。预检索上下文可以带头尾说明，工具回复可以关闭这段引导。子 Agent 的共享上下文使用独立的包装。两种组合都返回一个包含分节信息的结果。读取时则由调用方逐项组合。执行端保留这些编译入口，并不表示 Patchouli 已挂载检索或记忆读取路由。
 
-## 3. Unit targets
-
-| Target | 当前用途 |
-|:---|:---|
-| `PROMPT_FULL` | title/summary/content 等完整 prompt 记忆块 |
-| `PROMPT_INDEX` | 紧凑标题、摘要、alias 索引视图 |
-| `READ_RESULT` | 读取操作的结果：正式原子交付全文，pending、redirect、discard、failed 等交付状态与后续指引，话题句柄交付进展记录的索引或一条的全文与原文（第 4.1 节）。Alice 的 MTP READ 与 MCP 的 `memory_read` 共用 |
-| `SHARED_CONTEXT` | 子 Agent 共享的单元视图 |
-| `DENSE_EMBEDDING` | Qdrant dense vector 与 cross-encoder 输入 |
-| `SPARSE_EMBEDDING` | Qdrant sparse vector 输入 |
-| `AGENT_PROFILE_MENU` | 可用 agent 列表的一项：`<agent_profile alias="agent_id">title: summary</agent_profile>`，只接受 `AgentProfile` 源（它不是记忆，只为这一个 target 编译） |
-| `RUNNABLE_TOOL` | 仅保留枚举，当前显式抛出 Phase 3 reserved 错误 |
-
-Unit 编译单个源返回 CompiledMemory；列表源长度不为 1 时返回同长度列表，长度为 1 时同样返回单个 CompiledMemory。`compile` 以 overload 声明这一区分：单个源经 unit target、以及任意源经 envelope target 的返回类型都是 CompiledMemory。CompiledMemory 除 text 外还保留 source kind、alias、memory id、status 与 metadata，使运行时不必从文本反向猜测 redirect 或 pending 状态。
-
-## 4. Envelope targets
-
-Envelope 把多个 unit 分 section 组织成完整上下文：
-
-- `RETRIEVAL_CONTEXT`：把记忆组织为 memories 一节，添加本地化 header/footer；header/footer 是提示词中预检索上下文的引导，调用方可以以 `include_header_footer=False` 关闭，工具结果（MCP 的 `memory_search`）因此不带它们；
-- `SHARED_CONTEXT_INJECTION`：为子 Agent 生成带说明的共享上下文。
-
-读取结果没有 envelope：调用方逐项编译 `READ_RESULT`，自己组合多项结果与局部提示。读取是取得正文全文的途径，`READ_RESULT` 因此不截断：`PROMPT_FULL` 与 `SHARED_CONTEXT` 按 `max_content_length` 截断正文时，附带的提示指引 Agent 读取这条记忆；读取若同样截断，照提示读取只会得到相同的文本。
-
-### 4.1 话题句柄的读取结果
-
-话题句柄的 `topic` 与 `expired` 结果经 `READ_RESULT` 编译，中英文各一份（`get_topic_read_text`）：进展记录的索引、一条的全文与原文，以及话题已离开话题池的说明。各自的内容与上限见[短期记忆](../architecture/short-term-memory.md#62-读到什么)第 6.2 节。
-
-Retrieval context 中，记忆按 retrieval strategy 选择 full/index，不再单列 Agent Profile。其他默认 section 当前使用 `SHARED_CONTEXT` 编译。可用 agent 列表不是检索结果：任务进程在 CPU 分配时把每个可用 agent 编译为 `AGENT_PROFILE_MENU` 项，由中立提示词编译放进常驻的“可用子代理”一节（[任务进程](../workspace/task-process.md)）。
-
-## 5. Retrieval context 策略
-
-当前三种策略由 `MemoryCompilerConfig.retrieval_context.strategy` 选择：
+检索上下文按输入顺序装入资料，下一项放不下就停止。预算只影响这里的展示。三种策略的计量口径有差异。
 
 ### Full
 
-按顺序把每条记忆编译为 `PROMPT_FULL`，超过预算停止。它适合候选少、需要正文细节的用例。
+逐项编译带正文的视图。正文有单项长度上限，整体上限按文本字符数比较，即使配置名为 `max_tokens`。
 
 ### Cascade
 
-前 `full_payload_count` 条优先尝试 full；剩余或放不下 full 的单元降为 index，直到 token budget 用尽。它保留头部相关结果的细节，同时让尾部候选仍有 alias/摘要可供 Agent 主动 READ。
+前若干项优先尝试带正文的视图，放不下时再试索引，后续项只尝试索引。按估算的 token 数扣减预算。
 
 ### Compact
 
-所有结果都使用 `PROMPT_INDEX`，在预算内尽可能容纳更多记忆。当前默认策略为 Compact，反映了“预检索只提供导航，详细内容可主动读取”的 memory-as-a-tool 取向。
+默认只编译索引，按估算的 token 数扣减预算。它适合先交代有哪些资料，再由执行者按需请求全文。
 
-Compiler 维持输入顺序，不重新排序。top-k、分数和权限必须在 Retrieval 侧先完成。
+## 语言与时间
 
-## 6. 当前调用点
-
-- workspace 任务进程：在 CPU 分配时把预检索返回的检索原子编译为 `RETRIEVAL_CONTEXT` 文本，再经中立提示词编译置于附件段之前，写入输入清单的 `turn_context`（检索路由本身不编译）；
-- Koakuma MTP：编译 SEARCH envelope 与 READ 的 atom/pending/redirect/terminal 结果；
-- MCP 入口：`memory_search` 编译关闭 header/footer 的 `RETRIEVAL_CONTEXT`，`memory_read` 逐项编译 `READ_RESULT`，并传入生成材料的截断配置（[MCP 记忆访问](../contracts/mcp.md)）；
-- Alice orchestration：编译子 Agent shared context injection；
-- 向量索引：为 MemoryAtom 生成 dense/sparse embedding 文本，两份文本的哈希决定是否重算向量；
-- Retrieval reranker：为 cross-encoder 生成候选文本；
-- 短期使魔写进展：`compile_progress_material` 直接从已有进展与一段整轮编译两段生成材料，不经 `compile` 的源集合，只有这一个生成目标；取舍见[记忆生成](./generation.md#一项怎样写成)。
-
-这些调用点共享 compiler，却各自拥有 target 和用例时序。MemoryCompiler 不持有 bus、store、Agent frame 或 RetrievalEngine。
-
-## 7. i18n 与格式
-
-Handler 和 envelope 的标签、空值、pending/redirect/error 文本通过 i18n memory compiler catalog 解析。Language 由单次 options 或系统默认值确定，避免 MemoryAtom 本身携带展示语言。
-
-指引下一步操作的句子（摘要不足时读取全文、专项任务委托子代理、截断后读取全文、失败后重新提交写入或更新、过期或丢弃后检索已定型的记忆、重定向后改用正式 alias）只写能力，不写任何协议的指令语法、动词或工具名：工具名随 harness 与安装方式变化（Claude Code 看到的是带插件前缀的全名），能力是固定的。Alice、MCP 与任务进程因此得到同一份文案，任务进程交给 CPU 的预检索上下文不含协议语法；能力与 MTP 动词的对应由 Alice 自己的协议教学给出。在途写入句柄的读取模板不显示来源：PendingAtom 只由写入意图登记创建，写入与更新各用一份模板，二者的区别由模板标题与别名前缀给出。
-
-`MemoryCompileOptions.format` 可以进入 envelope metadata，但当前主要终态仍由各 handler 的文本模板决定，并非所有 target 都已经支持 xml/markdown/plain 三种完全不同的 renderer。格式字段不能被当作完整多格式能力承诺。
-
-## 8. 时间相对化契约（v0.7.0 A2-P）
+标签、空值和状态指引使用单次编译指定的语言或系统默认语言。指引写出下一步可以做的操作，协议语法由执行端提供。格式选项可以写入元数据，各目标仍各自决定实际排版。
 
 prompt 渲染中的“N 天前”相对时间由 `utils.time_formatter.TimeFormatter` 承担，它只是展示组件：`dt` 与显式 `reference` 必须是 UTC-aware datetime（naive 值抛错，不做时区猜测），未来时间与不足一小时统一显示为“最近”。需要确定性输出的调用方（MemoryCompiler、测试）应显式传入同一 `reference`；渲染使用的字段由调用方给出（当前为 `meta.updated_at` 内容时间），formatter 不自行在 lifecycle 时间字段中选择。
 
-## 9. 当前限制与设计张力
+## 参考
 
-- `RUNNABLE_TOOL` 仍是 reserved target，没有可执行工具编译；
-- Full strategy 的 `max_tokens` 当前用 `len(text)` 比较字符数，而 Cascade/Compact 使用 token estimator，预算口径不一致；
-- IR 中部分 list/dict 字段使用直接默认值，依赖 Pydantic 复制语义，后续应统一 default factory；
-- Retrieval score/rank 尚未稳定注入 `MemoryUnitIR.metadata`，envelope 主要依赖调用方排序；
-- `format` 只部分进入 metadata，尚无全 target 的多格式保证；
-- citations 字段已经存在于 CompiledMemory，但当前 handlers 没有形成完整引用链；
-- compiler config 当前主要覆盖 retrieval context，其他 target 的长度与语言策略仍由单次 options/handler 管理；
-- MTP READ 读话题条目时不传 `transcript_config`，外部工具结果按缺省上限截断：Alice 的装配不持有 `patchouli.generation.transcript`，配置的值与缺省值不同时，两种协议读到的原文不同。
-
-MemoryCompiler 的演进方向应是更稳定的语义 IR、更一致的预算和引用输出，而不是把检索、权限、工具执行或持久化并入 compiler。Context 是被编译出来的临时视图；Compiler 重要，正因为它不能成为新的长期真相源。
+- [进展材料编译](../../src/hivememory/engines/memory_compiler/progress.py)与[混合事件测试](../../tests/unit/engines/memory_compiler/test_progress.py)。
+- [通用入口](../../src/hivememory/engines/memory_compiler/compiler.py)、[内部表示](../../src/hivememory/engines/memory_compiler/ir.py)、[单项处理](../../src/hivememory/engines/memory_compiler/handlers/)、[组合策略](../../src/hivememory/engines/memory_compiler/envelopes.py)与[编译测试](../../tests/unit/engines/memory_compiler/)。
+- [策略配置](../../src/hivememory/config/memory_compiler.py)、[任务进程](../../src/hivememory/workspace/process/allocation.py)、[子 Agent 共享上下文](../../src/hivememory/alice/orchestration/call/context.py)、[中期检索索引](../../src/hivememory/memory_library/mid_term/index.py)。

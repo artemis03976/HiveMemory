@@ -280,11 +280,11 @@ flowchart TB
 
 **检验问题**：新的写入路径是否把“已确认”说成“已持久化”？是否让写入依赖进程完成？
 
-**落地入口**：[读取视图与写入意图](../workspace/read-view-and-write-intents.md)；[Patchouli 生成](../patchouli/generation.md)第 7 节。
+**落地入口**：[读取视图与写入意图](../workspace/read-view-and-write-intents.md)；[Patchouli 生成（重建前）](../archive/legacy-architecture/patchouli/generation.md)第 7 节。
 
 ### 3.9 上下文与记忆材料分离
 
-**理念**：执行者使用的对话上下文由会话（ConversationSession）提供，原样积累；Topic 是记忆的历史材料来源，它的进展只经 agent 的读取与会话压缩之后的指针回到前台，不控制对话上下文（[短期记忆](../architecture/short-term-memory.md)第 6 节）。会话不是记忆的材料来源。
+**理念**：执行者使用的对话上下文由会话（ConversationSession）提供，原样积累；Topic 是记忆的历史材料来源，它的进展只经 agent 的读取与会话压缩之后的指针回到前台，不控制对话上下文（[短期记忆（重建前）](../archive/legacy-architecture/patchouli/short-term-memory.md)第 6 节）。会话不是记忆的材料来源。
 
 **为什么**：第四代的 Topic 同时承担对话上下文与记忆材料。前台对话需要连续、原样、可压缩，后台生成需要按主题聚合、可折叠、可结算，两种需要在同一个对象上互相牵制。
 

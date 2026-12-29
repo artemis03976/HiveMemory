@@ -1,41 +1,17 @@
 ---
-title: 短期记忆
-status: current
+title: 短期记忆（重建前）
+status: archived
 owner: patchouli-workspace-system
 scope: short-term-memory-mechanism-topic-naming-progress-lifecycle-folding-and-read-out
-code_paths:
-  - src/hivememory/patchouli/services/perception.py
-  - src/hivememory/patchouli/services/topic_lifecycle.py
-  - src/hivememory/patchouli/services/topic_maintenance.py
-  - src/hivememory/patchouli/services/topic_working_set.py
-  - src/hivememory/patchouli/control/memory_generation/
-  - src/hivememory/memory_library/short_term/store.py
-  - src/hivememory/memory_library/short_term/topic_log.py
-  - src/hivememory/memory_library/short_term/jsonl_storage.py
-  - src/hivememory/core/models/topic.py
-  - src/hivememory/engines/perception/
-  - src/hivememory/workspace/capability/root/topic.py
-  - src/hivememory/workspace/capability/actor/memory.py
-  - src/hivememory/workspace/resolution/memory.py
-  - src/hivememory/engines/memory_compiler/
-  - src/hivememory/system/services/import_bus/
-  - src/hivememory/mcp_server/server.py
-  - integrations/hivememory/connector/
-  - src/hivememory/engines/gateway/topic_router.py
-related_contracts:
-  - docs/contracts/mcp.md
-  - docs/contracts/subsystem-contracts.md
-  - docs/contracts/routes-and-events.md
-related_docs:
-  - docs/patchouli/perception.md
-  - docs/patchouli/generation.md
-  - docs/workspace/sessions.md
-  - docs/alice/agent-runtime.md
-  - docs/system/import-bus.md
-last_reviewed: 2026-12-11
+archived_at: 2026-12-29
+implemented_by: "1350ccb5"
+source_path: docs/architecture/short-term-memory.md
+superseded_by: docs/patchouli/README.md
 ---
 
-# 短期记忆
+# 短期记忆（重建前）
+
+> **历史资料。** 本文保留拆除前 `1350ccb5` 的设计与行为，文中的“当前”、配置和代码路径均指该版本。现有能力见 [Patchouli](../../../patchouli/README.md)。
 
 本文介绍 HiveMemory 的短期记忆：HiveMemory 怎样把正在进行的工作与对话记成“话题”，怎样为话题命名、记下每个话题进行到哪一步，什么时候把话题整理成可以检索的正式记忆，以及 agent 怎样在需要时把话题读回来。
 
@@ -159,7 +135,7 @@ agent 与用户的对话会越来越长。模型的上下文有上限，所以 h
 - **什么时候折叠**：沉淀冻结了话题的全部交互与已有的折叠记录。任务执行时，感知先读话题当前的折叠记录，代替冻结的那份（见下文“接着前面的沉淀往后折”）；最后一次折叠之后的原文超过 token 阈值（随附配置为 131072），就把其中除最近 2 轮之外的轮次折叠掉，再以折叠之后的材料生成；不超过时直接生成。阈值要小于 `patchouli.llm` 模型的上下文窗口。
 - **谁不折叠**：馆长沉淀不折叠，它的材料是全部交互，按目录读原文；记忆提取关闭（或没有配置模型）时不折叠，材料照样准备，但提取器不读它。是否折叠只在装配时决定一次。
 - **写回话题**：这一次的折叠记录追加到话题的日志，以后的沉淀接着往后折，不重复摘要已经折过的轮次。退役的话题在日志删除之前同样写回，因为随退役执行的最后一次沉淀可能还排在后面；话题已经删除时不写回，折叠只用于这一次。交互只往后追加，沉淀之后新到的交互不改变折叠位置，所以写回不占用话题，交互也不等它。写回在摘要写成之后、提取之前进行，与这次生成的结局无关；不论写没写回，感知都把这次生成要用的全部折叠记录交还生成任务，写回失败只记日志、不报错，这次生成照常以折叠后的材料进行。
-- **接着前面的沉淀往后折**：沉淀交出去时就冻结了材料，而同一话题可能还有一次更早的沉淀排在前面没有执行。例如话题停下、沉淀了第 1～40 轮，这次沉淀还在排队，用户又回来聊了 20 轮、积够了量，第二次沉淀冻结第 1～60 轮，冻结的折叠记录是空的。第一次执行时折叠了第 1～38 轮并写回；第二次执行时如果照冻结的那份折，会把第 1～38 轮再折一遍，多一次输入很大的模型调用。所以感知在执行时读话题当前的折叠记录：同一话题的沉淀在生成队列中依次执行，当前的折叠只来自排在前面的沉淀，它们冻结的交互是这一次的开头，折过的轮次也就是这一次的开头。上例中第二次沉淀接着第 38 轮往后看，剩下的第 39～60 轮不超过阈值，就不再折叠，材料是第一次的摘要加这 22 轮原文。话题已经删除时没有当前的记录，用冻结的那份。本话题生成的记忆同样在执行时读，后一次沉淀因此看得到前一次写下的记忆（[记忆生成](../patchouli/generation.md#42-本话题生成的记忆)第 4.2 节）。
+- **接着前面的沉淀往后折**：沉淀交出去时就冻结了材料，而同一话题可能还有一次更早的沉淀排在前面没有执行。例如话题停下、沉淀了第 1～40 轮，这次沉淀还在排队，用户又回来聊了 20 轮、积够了量，第二次沉淀冻结第 1～60 轮，冻结的折叠记录是空的。第一次执行时折叠了第 1～38 轮并写回；第二次执行时如果照冻结的那份折，会把第 1～38 轮再折一遍，多一次输入很大的模型调用。所以感知在执行时读话题当前的折叠记录：同一话题的沉淀在生成队列中依次执行，当前的折叠只来自排在前面的沉淀，它们冻结的交互是这一次的开头，折过的轮次也就是这一次的开头。上例中第二次沉淀接着第 38 轮往后看，剩下的第 39～60 轮不超过阈值，就不再折叠，材料是第一次的摘要加这 22 轮原文。话题已经删除时没有当前的记录，用冻结的那份。本话题生成的记忆同样在执行时读，后一次沉淀因此看得到前一次写下的记忆（[记忆生成](./generation.md#42-本话题生成的记忆)第 4.2 节）。
 - **每次只写这一次的摘要**：一次折叠只为这一次被折叠的轮次写摘要，追加在此前的摘要之后，此前的摘要不会被改写。材料里的折叠摘要，就是各次折叠的摘要按顺序连起来。道理和进展记录相同：反复整份重写，细节会一点点漂移。
 - **一次的摘要写什么**：
   - 一行标题：覆盖第几轮到第几轮；
@@ -190,7 +166,7 @@ agent 与用户的对话会越来越长。模型的上下文有上限，所以 h
 **记忆怎样生成**有两种方式，由用户选择：
 
 - **一次性生成**：一次模型调用提取出多条记忆，再靠查重去掉重复；
-- **馆长**：一个会使用工具的 agent，先通过目录读话题，再看这个话题之前生成过的记忆、检索库中相关的记忆，只写两者都没有覆盖的内容。它更准，但更慢、开销更大。选馆长时写法设置必须是用模型写，因为进展记录只由用模型的写作者写，否则 HiveMemory 拒绝启动（[记忆生成](../patchouli/generation.md#31-mode-a被动观察--archive)第 3.1 节）。
+- **馆长**：一个会使用工具的 agent，先通过目录读话题，再看这个话题之前生成过的记忆、检索库中相关的记忆，只写两者都没有覆盖的内容。它更准，但更慢、开销更大。选馆长时写法设置必须是用模型写，因为进展记录只由用模型的写作者写，否则 HiveMemory 拒绝启动（[记忆生成](./generation.md#31-mode-a被动观察--archive)第 3.1 节）。
 
 **多次沉淀**：同一个话题会沉淀多次。每次生成的记忆都记在话题上，叫做**本话题生成的记忆**，下一次沉淀能看到它们，从而避免重复。
 
@@ -233,7 +209,7 @@ HiveMemory 关闭时，话题不会因此退役。
 - **本会话刚才在哪个话题，直接告诉路由**：会话最近一轮记下了它所在的话题；这个话题还在话题池里时，它与其余候选分开、单独列出。会话的第一轮，或者那个话题已经离开话题池时，没有这一项，路由只能开启新事或回到旧事。
 - **最后一轮说明话题眼下在做什么**：标题与摘要只在命名时写一次，进展记录又落后于最近几轮，只看它们，路由说不出一个话题现在做到哪里。
 
-路由只做选择，新话题的标题与摘要不由它写，而由命名写（第 4.7 节）。提示词怎样排布、各项截到多长，以及为什么这样排，见 [Gateway 分析](../gateway/analysis.md#3-topic-router只做选择)第 3 节。
+路由只做选择，新话题的标题与摘要不由它写，而由命名写（第 4.7 节）。提示词怎样排布、各项截到多长，以及为什么这样排，见 [Gateway 分析](../../../gateway/analysis.md#3-topic-router只做选择)第 3 节。
 
 **什么时候判断**：在第一次需要时判断，每轮最多一次。
 
@@ -448,19 +424,19 @@ plugin 模式下，HiveMemory 不在每一轮开头主动推送话题内容。�
 
 ### 10.5 代码与测试入口
 
-- 编排：[`patchouli/services/perception.py`](../../src/hivememory/patchouli/services/perception.py)、[`patchouli/services/topic_working_set.py`](../../src/hivememory/patchouli/services/topic_working_set.py)
-- 一次性沉淀的折叠：[`patchouli/control/memory_generation/request_preparer.py`](../../src/hivememory/patchouli/control/memory_generation/request_preparer.py)（准备请求）、[`engines/perception/memory_perception_engine.py`](../../src/hivememory/engines/perception/memory_perception_engine.py)（判断与写摘要）、[`patchouli/services/perception.py`](../../src/hivememory/patchouli/services/perception.py)（写回）
-- 模型与句柄：[`core/models/topic.py`](../../src/hivememory/core/models/topic.py)
-- 存储：[`memory_library/short_term/store.py`](../../src/hivememory/memory_library/short_term/store.py)、[`memory_library/short_term/topic_log.py`](../../src/hivememory/memory_library/short_term/topic_log.py)、[`memory_library/short_term/jsonl_storage.py`](../../src/hivememory/memory_library/short_term/jsonl_storage.py)
-- 写作者：[`engines/perception/`](../../src/hivememory/engines/perception/)
-- 确定话题：[`workspace/capability/root/topic.py`](../../src/hivememory/workspace/capability/root/topic.py)、[`system/services/import_bus/`](../../src/hivememory/system/services/import_bus/)
-- 读话题：[`workspace/capability/actor/memory.py`](../../src/hivememory/workspace/capability/actor/memory.py)、[`workspace/resolution/memory.py`](../../src/hivememory/workspace/resolution/memory.py)
-- 压缩之后的指针：[`integrations/hivememory/connector/claude_code/hooks.py`](../../integrations/hivememory/connector/claude_code/hooks.py)
+- 编排：`patchouli/services/perception.py`（`src/hivememory/patchouli/services/perception.py`）、`patchouli/services/topic_working_set.py`（`src/hivememory/patchouli/services/topic_working_set.py`）
+- 一次性沉淀的折叠：`patchouli/control/memory_generation/request_preparer.py`（`src/hivememory/patchouli/control/memory_generation/request_preparer.py`）（准备请求）、`engines/perception/memory_perception_engine.py`（`src/hivememory/engines/perception/memory_perception_engine.py`）（判断与写摘要）、`patchouli/services/perception.py`（`src/hivememory/patchouli/services/perception.py`）（写回）
+- 模型与句柄：`core/models/topic.py`（`src/hivememory/core/models/topic.py`）
+- 存储：`memory_library/short_term/store.py`（`src/hivememory/memory_library/short_term/store.py`）、`memory_library/short_term/topic_log.py`（`src/hivememory/memory_library/short_term/topic_log.py`）、`memory_library/short_term/jsonl_storage.py`（`src/hivememory/memory_library/short_term/jsonl_storage.py`）
+- 写作者：`engines/perception/`（`src/hivememory/engines/perception`）
+- 确定话题：`workspace/capability/root/topic.py`（`src/hivememory/workspace/capability/root/topic.py`）、`system/services/import_bus/`（`src/hivememory/system/services/import_bus`）
+- 读话题：`workspace/capability/actor/memory.py`（`src/hivememory/workspace/capability/actor/memory.py`）、`workspace/resolution/memory.py`（`src/hivememory/workspace/resolution/memory.py`）
+- 压缩之后的指针：`integrations/hivememory/connector/claude_code/hooks.py`
 - 测试：
-  - 感知与话题：[感知集成测试](../../tests/integration/patchouli/test_perception.py)、[话题访问链](../../tests/integration/patchouli/test_topic_access_chain.py)、[话题模型](../../tests/unit/core/models/test_topic.py)
-  - 存储：[短期存储](../../tests/unit/memory_library/short_term/test_store.py)、[话题日志](../../tests/unit/memory_library/short_term/test_topic_log.py)、[WorkingSet](../../tests/unit/patchouli/services/test_topic_working_set.py)
-  - 写作者：[话题写作者（进展记录与命名）](../../tests/unit/engines/perception/test_topic_writer.py)、[折叠摘要](../../tests/unit/engines/perception/test_fold_summary.py)
-  - 一次性沉淀的折叠：[准备请求](../../tests/unit/patchouli/control/test_memory_generation_request_preparer.py)、[判断与写摘要](../../tests/unit/engines/perception/test_memory_perception_engine.py)、[写回](../../tests/integration/patchouli/test_perception.py)、[生成流水线](../../tests/integration/patchouli/test_memory_generation_pipeline.py)、[组合根装配](../../tests/unit/patchouli/runtime/test_core.py)
-  - 话题路由：[话题路由](../../tests/unit/engines/gateway/test_topic_router.py)
-  - 确定话题与读取：[确定话题](../../tests/unit/workspace/capability/root/test_topic.py)、[actor 读取](../../tests/unit/workspace/capability/actor/test_memory.py)、[MCP 记忆访问](../../tests/integration/system/test_mcp_memory_access.py)
-  - 插件：[Claude Code hooks](../../tests/unit/connectors/test_claude_code_hooks.py)
+  - 感知与话题：感知集成测试（`tests/integration/patchouli/test_perception.py`）、话题访问链（`tests/integration/patchouli/test_topic_access_chain.py`）、话题模型（`tests/unit/core/models/test_topic.py`）
+  - 存储：短期存储（`tests/unit/memory_library/short_term/test_store.py`）、话题日志（`tests/unit/memory_library/short_term/test_topic_log.py`）、WorkingSet（`tests/unit/patchouli/services/test_topic_working_set.py`）
+  - 写作者：话题写作者（进展记录与命名）（`tests/unit/engines/perception/test_topic_writer.py`）、折叠摘要（`tests/unit/engines/perception/test_fold_summary.py`）
+  - 一次性沉淀的折叠：准备请求（`tests/unit/patchouli/control/test_memory_generation_request_preparer.py`）、判断与写摘要（`tests/unit/engines/perception/test_memory_perception_engine.py`）、写回（`tests/integration/patchouli/test_perception.py`）、生成流水线（`tests/integration/patchouli/test_memory_generation_pipeline.py`）、组合根装配（`tests/unit/patchouli/runtime/test_core.py`）
+  - 话题路由：话题路由（`tests/unit/engines/gateway/test_topic_router.py`）
+  - 确定话题与读取：确定话题（`tests/unit/workspace/capability/root/test_topic.py`）、actor 读取（`tests/unit/workspace/capability/actor/test_memory.py`）、MCP 记忆访问（`tests/integration/system/test_mcp_memory_access.py`）
+  - 插件：Claude Code hooks（`tests/unit/connectors/test_claude_code_hooks.py`）

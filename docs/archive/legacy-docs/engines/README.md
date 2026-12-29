@@ -9,7 +9,7 @@ superseded_by:
   - docs/gateway/README.md
 ---
 
-> `engines/` 仍是代码中的算法目录，但不再作为与子系统并行的当前文档树。记忆引擎从 [Patchouli 当前文档](../../../patchouli/README.md)进入，入口决策从 [Gateway 当前文档](../../../gateway/README.md)进入；本索引只保留迁移前的目录背景。
+> `engines/` 仍是代码中的算法目录，但不再作为与子系统并行的当前文档树。记忆引擎从 [Patchouli 当前文档](../../legacy-architecture/patchouli/overview.md)进入，入口决策从 [Gateway 当前文档](../../../gateway/README.md)进入；本索引只保留迁移前的目录背景。
 
 # Engines
 

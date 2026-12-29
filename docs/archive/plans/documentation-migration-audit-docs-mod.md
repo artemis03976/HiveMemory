@@ -64,7 +64,7 @@ source_inventory: docs/archive/plans/documentation-migration-inventory.md
 
 **分类与动作：** 已完成的 IR 形成记录，归档至 [`memory-compiler-ir.md`](./implementation/memory-compiler-ir.md)。
 
-**当前承接：** [MemoryCompiler](../../patchouli/memory-compiler.md)完整描述 source builder、`MemoryUnitIR`、unit target、section/bundle IR、envelope、retrieval context 策略和当前调用点。
+**当前承接：** [MemoryCompiler](../legacy-architecture/patchouli/memory-compiler.md)完整描述 source builder、`MemoryUnitIR`、unit target、section/bundle IR、envelope、retrieval context 策略和当前调用点。
 
 **保留理念：** IR 是 source normalization 与 target rendering 之间的内部语义边界；单项记忆表达和多项 envelope 是两种责任；Compiler 不能拥有检索、权限、持久化或运行时调度。`RUNNABLE_TOOL` 继续保留为显式 reserved target，而不是半实现能力。
 
@@ -74,7 +74,7 @@ source_inventory: docs/archive/plans/documentation-migration-inventory.md
 
 **分类与动作：** 已完成的边界重构，归档至 [`memory-compiler-retrieval-refactor.md`](./implementation/memory-compiler-retrieval-refactor.md)。
 
-**当前承接：** [记忆检索](../../patchouli/retrieval.md)拥有召回、过滤、fusion、rerank 和访问副作用；MemoryCompiler 拥有 IR、target 与 Agent-facing envelope。当前 RetrievalEngine 已不持有旧 renderer 工厂。
+**当前承接：** [记忆检索](../legacy-architecture/patchouli/retrieval.md)拥有召回、过滤、fusion、rerank 和访问副作用；MemoryCompiler 拥有 IR、target 与 Agent-facing envelope。当前 RetrievalEngine 已不持有旧 renderer 工厂。
 
 **保留理念：** Retrieval 回答“选哪些、如何排序”，Compiler 回答“面向哪个任务如何表达”；让 Retrieval 返回结构化记忆结果、由调用方选择 target，避免 renderer 再次绑死检索策略和 prompt 格式。
 
@@ -84,7 +84,7 @@ source_inventory: docs/archive/plans/documentation-migration-inventory.md
 
 **分类与动作：** 已完成的任务管理增强，归档至 [`memory-generation-management-enhancement.md`](./implementation/memory-generation-management-enhancement.md)。
 
-**当前承接：** [记忆生成](../../patchouli/generation.md)已经说明 Coordinator 并发构造 active specs、每个 spec 独立失败、TaskController 的唯一终态、`wait_many/wait_all`、`asyncio.shield`、shutdown drain 超时后显式取消，以及 registry 与 backpressure 的当前限制。
+**当前承接：** [记忆生成](../legacy-architecture/patchouli/generation.md)已经说明 Coordinator 并发构造 active specs、每个 spec 独立失败、TaskController 的唯一终态、`wait_many/wait_all`、`asyncio.shield`、shutdown drain 超时后显式取消，以及 registry 与 backpressure 的当前限制。
 
 **保留理念：** 一项 UPDATE 的 UUID/读取失败不应阻断同批 WRITE；等待超时不能偷偷接管或取消后台任务；关闭时既要停止新提交，也要给已经登记的任务一个明确排水窗口。
 
@@ -94,7 +94,7 @@ source_inventory: docs/archive/plans/documentation-migration-inventory.md
 
 **分类与动作：** 已完成/被后续实现细化的子系统重构，归档至 [`patchouli-subsystem-refactor.md`](./implementation/patchouli-subsystem-refactor.md)。
 
-**当前承接：** [Patchouli 总览](../../patchouli/README.md)、[MemoryLibrary](../../patchouli/memory-library.md)、[感知](../../patchouli/perception.md)、[生成](../../patchouli/generation.md)、[检索](../../patchouli/retrieval.md)和[生命周期](../../patchouli/lifecycle.md)已经覆盖 System/Runtime/Application/Familiar/Coordinator/Library 的所有权与主要数据流。
+**当前承接：** [Patchouli 总览](../legacy-architecture/patchouli/overview.md)、[MemoryLibrary](../legacy-architecture/patchouli/memory-library.md)、[感知](../legacy-architecture/patchouli/perception.md)、[生成](../legacy-architecture/patchouli/generation.md)、[检索](../legacy-architecture/patchouli/retrieval.md)和[生命周期](../legacy-architecture/patchouli/lifecycle.md)已经覆盖 System/Runtime/Application/Familiar/Coordinator/Library 的所有权与主要数据流。
 
 **保留理念：** “Librarian”应当是整个 Patchouli 子系统的隐喻，而不是一个拥有所有存储、生成、检索和维护行为的 God Object；MemoryLibrary 是存储状态图的唯一组合边界；Familiar 是领域能力，Coordinator/Controller 是控制面；跨边界调用必须经过稳定 route 或应用服务。
 
@@ -104,7 +104,7 @@ source_inventory: docs/archive/plans/documentation-migration-inventory.md
 
 **分类与动作：** 已完成主体、剩余缺口已进入当前限制的版本实施稿，归档至 [`v0.5.0-data-durability-and-async-cold-path.md`](./implementation/v0.5.0-data-durability-and-async-cold-path.md)。
 
-**当前承接：** [Artifacts](../../patchouli/artifacts.md)承接 Interaction/Document/Creation/Version artifact、hash 与 best-effort provenance；MemoryLibrary 承接三层存储和冷热迁移；Generation 承接 artifact -> upsert 顺序与异步冷路径。
+**当前承接：** [Artifacts](../legacy-architecture/patchouli/artifacts.md)承接 Interaction/Document/Creation/Version artifact、hash 与 best-effort provenance；MemoryLibrary 承接三层存储和冷热迁移；Generation 承接 artifact -> upsert 顺序与异步冷路径。
 
 **保留理念：** 当前 MemoryAtom 是可演化知识头部，artifact 是不可变证据/版本记录；原始材料与派生结论必须拥有不同身份；历史不应通过无限追加正文模拟；冷路径不能成为前台响应的强制等待项。
 

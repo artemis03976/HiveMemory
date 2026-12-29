@@ -46,7 +46,7 @@ last_reviewed: 2026-12-28
 - owner 倾向：它大概率成为系统层级的控制，在 CPU 分配时决定实际使用的 backend（T-8）；
 - 执行环境在对话内固定，CALL 派生的子线程无法为自己选择另一个执行环境；据此外部 Actor Idea E-6b 不允许 CALL 的目标位于另一个执行单元，一个任务进程只对应一个执行单元。
 
-**前提 11：CPU 由执行身份与执行环境动态组装**。以 AE2 的视角，一个 CPU 归属于一张网络；但 agent 的定义是全局的，它作为工作者进入 Workspace（Agent Profile 不按 Workspace 分目录，见 [MemoryLibrary](../patchouli/memory-library.md#15-agent-profile人偶图纸)第 1.5 节），所以 CPU 不是 Workspace 预先持有的固定实体，而要在使用时组装，大致是执行身份加执行环境。
+**前提 11：CPU 由执行身份与执行环境动态组装**。以 AE2 的视角，一个 CPU 归属于一张网络；但 agent 的定义是全局的，它作为工作者进入 Workspace（Agent Profile 不按 Workspace 分目录，见 [MemoryLibrary](../patchouli/memory-library.md#图纸文件)），所以 CPU 不是 Workspace 预先持有的固定实体，而要在使用时组装，大致是执行身份加执行环境。
 
 - 现状：CPU 分配只组装了其中一半：进程注册时认证执行者，PREPARE 解析它的 Profile，CPU 分配把图纸、操作快照与编译好的提示词交给唯一的 CPU 端口（当前为 Alice，[任务进程](../workspace/task-process.md#6-cpu-分配)第 6 节）。执行环境只有一个，另一半还没有可选项；它从哪里来由 T-8 的承载位置决定，组合是否有效由 T-7 决定。
 - 分析：[AE2 Idea](./ae2-hivememory-architecture-analogy.md#33-alice-与-crafting-cpu) 第 3.3 节把 Alice 类比为 Crafting CPU。按本条，“CPU 属于网络”在 HiveMemory 中对应组装出来的 CPU 在一个 Workspace 中工作，而不是 Workspace 拥有 CPU。
@@ -102,7 +102,7 @@ last_reviewed: 2026-12-28
 
 v0.7.0 将对话任务交给 Workspace 进程推进，[CPU 端口](../architecture/decisions/0010-task-process-and-replaceable-executors.md)让进程可以独立于 Alice 管理任务。执行单元内部仍有另一层绑定。[包分层](../../tests/unit/architecture/test_package_layers.py)把 `agent_runtime` 与 Alice 视为同一个子系统。[`MTPGenerator`](../../src/hivememory/agent_runtime/model/generator.py) 为请求设置 MTP 停止符，[`AgentLoopExecutor`](../../src/hivememory/agent_runtime/loop.py) 推进 Alice 的帧，遇到 CALL 就挂起交还 Alice 编排。让馆长直接运行在这个循环里，会把 Patchouli 的内部工具和写入过程带进 Alice 的帧。
 
-例如，模型只返回正文时，Alice 在没有 MTP 指令的情况下可以结束当前帧。原型 `18154947` 的[馆长循环](../patchouli/generation.md#馆长)要求模型通过 `finish` 表示完成，收到纯正文会耗用一步、反馈错误并在预算内继续。一次回复还能带来多个工具调用，分别消耗步数。若公共循环把“没有调用工具”解释成成功，或把一次请求固定算作一步，复核就可能提前结束或超出预算。
+例如，模型只返回正文时，Alice 在没有 MTP 指令的情况下可以结束当前帧。原型 `18154947` 的[馆长循环（重建前）](../archive/legacy-architecture/patchouli/generation.md#馆长)要求模型通过 `finish` 表示完成，收到纯正文会耗用一步、反馈错误并在预算内继续。一次回复还能带来多个工具调用，分别消耗步数。若公共循环把“没有调用工具”解释成成功，或把一次请求固定算作一步，复核就可能提前结束或超出预算。
 
 ### 3.2 共用驱动，按任务选择协议
 

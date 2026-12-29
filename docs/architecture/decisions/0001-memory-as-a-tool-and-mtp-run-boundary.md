@@ -9,7 +9,7 @@ related_docs:
   - docs/VISION.md
   - docs/contracts/mtp.md
   - docs/patchouli/memory-compiler.md
-  - docs/patchouli/artifacts.md
+  - docs/archive/legacy-architecture/patchouli/artifacts.md
   - docs/archive/ideas/memory-as-tool-skill-plugin-boundary.md
 ---
 

@@ -6,10 +6,10 @@ owner: patchouli
 scope: memory-core-post-v082-candidate-evolution-slices-and-validation-gates
 related_current:
   - docs/ROADMAP.md
-  - docs/architecture/short-term-memory.md
   - docs/patchouli/generation.md
   - docs/patchouli/memory-library.md
 related_docs:
+  - docs/archive/legacy-architecture/patchouli/short-term-memory.md
   - docs/ideas/memory-three-tier-architecture.md
   - docs/ideas/memory-read-side.md
   - docs/plans/memory-flow-write-path.md
@@ -73,13 +73,13 @@ last_reviewed: 2026-12-27
 
 ### 切片 1：事务型记录系统底座与冷热状态化（旧基线）
 
-旧系统用 SQLite 保存正式记录，以 Qdrant 为可重建的热检索索引。原先关于存储形式的选择（`storage-form`）由此结束。[当时的存储层](../patchouli/memory-library.md#12-中期记录系统与派生索引)记录了精确读取、按状态归档与索引对账的依据。
+旧系统用 SQLite 保存正式记录，以 Qdrant 为可重建的热检索索引。原先关于存储形式的选择（`storage-form`）由此结束。[当时的存储层](../patchouli/memory-library.md#中期记录与检索索引)记录了精确读取、按状态归档与索引对账的依据。
 
-[合并的单次事务](../patchouli/generation.md#41-合并任务)覆盖保留记忆的写回与被吸收记忆的删除。一次结算的多项改动怎样提交见切片 3，如何使用显式删除记录见切片 4。
+[合并的单次事务（重建前）](../archive/legacy-architecture/patchouli/generation.md#41-合并任务)覆盖保留记忆的写回与被吸收记忆的删除。一次结算的多项改动怎样提交见切片 3，如何使用显式删除记录见切片 4。
 
 ### 切片 2：短期与中期的关联及历史回查
 
-旧系统的[话题退役](../architecture/short-term-memory.md#46-退役与删除)会让进展目录从前台消失。上次停下的位置未必值得写成中期知识。反过来，已经写成记忆的决定即使有段引用，读者也很难从决定回到当时的原话。
+旧系统的[话题退役（重建前）](../archive/legacy-architecture/patchouli/short-term-memory.md#46-退役与删除)会让进展目录从前台消失。上次停下的位置未必值得写成中期知识。反过来，已经写成记忆的决定即使有段引用，读者也很难从决定回到当时的原话。
 
 **候选范围**
 
@@ -101,7 +101,7 @@ last_reviewed: 2026-12-27
 
 ### 切片 4：最小反馈闭环与质量信号落地
 
-- **频繁访问不能证明记忆可信或有用**。plugin 模式缺少显式负反馈，修订原因与验证结果也不足以指导维护。切片 1 已有[显式删除记录](../patchouli/memory-library.md#24-显式删除)，如何在整理时利用它仍需设计。
+- **频繁访问不能证明记忆可信或有用**。plugin 模式缺少显式负反馈，修订原因与验证结果也不足以指导维护。切片 1 已有[显式删除记录](../patchouli/memory-library.md#记录系统)，如何在整理时利用它仍需设计。
 - **范围（候选）**：
   - 落地 [置信度 Idea](./memory-confidence.md) 的最小路径：修订不再一律重置为 1.0；按系统可知来源给出起始值；馆长 `revise_memory` 区分“当初记错了”与“后来情况变了”；
   - 馆长读取删除记录与长期指令，避免重复提取用户已明确删掉的噪声类型；
@@ -117,7 +117,7 @@ last_reviewed: 2026-12-27
 
 - 按当前能取得的工作线索，比较只用查询、补充当前工作背景和利用历史使用记录三种做法。精确线索下回查休眠内容的价值可以单独检验。
 - 在插件实际能介入的时机，比较按需拉取、提示指针和直接交付内容。主题目录、常驻入口都是可独立试验的手段。
-- 分开评判候选有没有找全、读者拿到了什么、任务有没有做对。检索质量以[生产检索](../patchouli/retrieval.md)为对照，行动效果见[记忆评测](../evaluation/memory-evaluation.md)。
+- 分开评判候选有没有找全、读者拿到了什么、任务有没有做对。检索质量以[生产检索（重建前）](../archive/legacy-architecture/patchouli/retrieval.md)为对照，行动效果见[记忆评测](../evaluation/memory-evaluation.md)。
 
 验证需要一个可复现的漏读或误用场景，明确当时能看到哪些线索、怎样送达，以及如何衡量任务收益与上下文开销。
 

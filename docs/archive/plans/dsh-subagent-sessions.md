@@ -38,7 +38,7 @@ last_reviewed: 2026-11-02
 
 # dsh 子 Agent 会话不再独立导入，交回的消息进入父会话的一轮
 
-> 状态：Archived（2026-11-02，实现、测试与离线回放完成，事实文档收尾后归档；owner 决定此时收尾，派生子 Agent 的调研在日常使用中验收）。当前事实见 [Import Bus](../../system/import-bus.md#93-轮次的切分与映射)第 9.3 节、[数据模型](../../architecture/data-model.md#49-交互记录turnevent-与-interactionpayload)第 4.9 节与[记忆生成](../../patchouli/generation.md)。以下为实施时的计划原文。原状态：Active（2026-11-02 建立并开始实施）。owner 决定（2026-11-02）：dsh 子 Agent 的会话独立导入属于实现漂移，改为只导入顶层会话，子 Agent 的内部过程不进入生成材料；子 Agent 交回的最终输出保留在父会话这一轮的材料中，以交互记录中新增的一种事件表达，来源只取 dsh 的结算通知。
+> 状态：Archived（2026-11-02，实现、测试与离线回放完成，事实文档收尾后归档；owner 决定此时收尾，派生子 Agent 的调研在日常使用中验收）。当前事实见 [Import Bus](../../system/import-bus.md#93-轮次的切分与映射)第 9.3 节、[数据模型](../../architecture/data-model.md#49-交互记录turnevent-与-interactionpayload)第 4.9 节与[记忆生成](../legacy-architecture/patchouli/generation.md)。以下为实施时的计划原文。原状态：Active（2026-11-02 建立并开始实施）。owner 决定（2026-11-02）：dsh 子 Agent 的会话独立导入属于实现漂移，改为只导入顶层会话，子 Agent 的内部过程不进入生成材料；子 Agent 交回的最终输出保留在父会话这一轮的材料中，以交互记录中新增的一种事件表达，来源只取 dsh 的结算通知。
 
 ## 1. 背景和问题
 
@@ -83,7 +83,7 @@ HiveMemory 一侧：
 
 - **插件**：[`turns.js`](../../../integrations/deepseek-harness/lib/turns.js) 只把来源为 `user` 的消息拼入用户消息，其他来源一律不读；[`index.js`](../../../integrations/deepseek-harness/index.js) 对每个会话（含子会话）登记并同步；[`tools.js`](../../../integrations/deepseek-harness/lib/tools.js) 以调用方 Agent 自己的会话构造轮次信息，最后一轮已经结束时拒绝。
 - **交互记录**（[数据模型](../../architecture/data-model.md)第 4.9 节）：`TurnEvent` 只有 `user_message`、`assistant_message`、`thought`、`tool_call` 四种，一轮只有一条用户消息；导入事件只接受后三种。
-- **生成材料**（[记忆生成](../../patchouli/generation.md)）：用户消息与助手正文全文渲染，外部工具的结果按 `max_result_chars`（默认 800）截断，CALL 不渲染。Gateway 的话题路由读取用户消息全文，请求时限 8 秒，没有输入上限。
+- **生成材料**（[记忆生成](../legacy-architecture/patchouli/generation.md)）：用户消息与助手正文全文渲染，外部工具的结果按 `max_result_chars`（默认 800）截断，CALL 不渲染。Gateway 的话题路由读取用户消息全文，请求时限 8 秒，没有输入上限。
 
 子 Agent 交回的消息因此没有合适的位置：并入用户消息，话题路由要读取调研轮的全部报告（一次 9 万到 12 万字符）；作为委托调用的结局，会被截到 800 字符。owner 选择（2026-11-02）在交互记录中新增一种事件。
 
@@ -178,7 +178,7 @@ pytest tests/integration/system/test_import_bus_submission.py -q
 - [MCP 记忆访问](../../contracts/mcp.md)：第 6 节 dsh 插件写入与更新的轮次信息，第 8 节已知限制；
 - [子系统契约](../../contracts/subsystem-contracts.md)：Interaction codec v7；
 - [数据模型](../../architecture/data-model.md)：第 4.9 节的事件种类表；
-- [记忆生成](../../patchouli/generation.md)：材料渲染表与提示词的材料格式说明；
+- [记忆生成](../legacy-architecture/patchouli/generation.md)：材料渲染表与提示词的材料格式说明；
 - [接入 DeepSeek Harness](../../help/deepseek-harness-plugin.md)：第 7 节哪些会话会导入、子 Agent 中的写入，第 9 节服务端与插件的更新顺序；
 - [ROADMAP](../../ROADMAP.md)、[Plans](../../plans/README.md) 与[归档计划索引](./README.md)。
 

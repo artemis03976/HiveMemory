@@ -39,7 +39,7 @@ related_docs:
 
 # 写入句柄的可靠性
 
-> **状态**：Archived（2026-11-12，已实施，实施记录见第 10 节）。当前事实见[读取视图与写入意图](../../workspace/read-view-and-write-intents.md#31-写盘读回与保留期)第 3.1、4、5 节、[Patchouli 生成](../../patchouli/generation.md#33-mode-c主动-update)第 3.3、6 节与[耐久性与故障恢复](../../governance/reliability/durability-and-recovery.md)。以下为实施时的计划原文，链接已按归档位置改正。依据[写入意图的后续方向 Idea](../ideas/pending-intent-migration.md)第 2、3、6 节与候选清单 M-10。owner 的决定（2026-11-12）：
+> **状态**：Archived（2026-11-12，已实施，实施记录见第 10 节）。当前事实见[读取视图与写入意图](../../workspace/read-view-and-write-intents.md#31-写盘读回与保留期)第 3.1、4、5 节、[Patchouli 生成](../legacy-architecture/patchouli/generation.md#33-mode-c主动-update)第 3.3、6 节与[耐久性与故障恢复](../../governance/reliability/durability-and-recovery.md)。以下为实施时的计划原文，链接已按归档位置改正。依据[写入意图的后续方向 Idea](../ideas/pending-intent-migration.md)第 2、3、6 节与候选清单 M-10。owner 的决定（2026-11-12）：
 >
 > - 先修复 M-10 与其他写入句柄的问题；
 > - 写入句柄的登记表做持久化，正常关闭时写盘、启动时读回；
@@ -146,7 +146,7 @@ related_docs:
 ### 4.6 UPDATE 记录基础版本
 
 - 登记 UPDATE 时，在 `UpdateFocus` 中记下基础原子的 `meta.version`，随 `MemoryIntent` 交给 Patchouli。
-- 比较放在已有的重读处：Familiar 在提交修订之前已经按复合键重读基础记忆，现在只处理策略与存在性（[Patchouli 生成](../../patchouli/generation.md)第 3.3 节）。版本与记下的不一致时不写回，任务以领域错误失败，原因码候选为 `memory.update.base_changed`（第 6.1 节的领域错误规则）。
+- 比较放在已有的重读处：Familiar 在提交修订之前已经按复合键重读基础记忆，现在只处理策略与存在性（[Patchouli 生成](../legacy-architecture/patchouli/generation.md)第 3.3 节）。版本与记下的不一致时不写回，任务以领域错误失败，原因码候选为 `memory.update.base_changed`（第 6.1 节的领域错误规则）。
 - 句柄需要知道失败原因：写入意图的失败结算现在不带原因。失败事件与句柄增加一个可选的原因码，登记表记下它；读取失败的句柄时，基础被修改的给出“基础记忆在排队期间被修改，请重新读取后再更新”，其余失败的说明不变。
 - 版本相同照常写回。PR #217 记下的“排队中的 UPDATE 覆盖期间的手动编辑”这一已知限制随之消除。
 
@@ -230,7 +230,7 @@ cd frontend && npm run lint && npm test && npm run build
 
 - [读取视图与写入意图](../../workspace/read-view-and-write-intents.md)：登记表的持久化、保留与启停顺序，派发重试，过期句柄的解析；
 - [PendingAtom](../../alice/pending-atom.md)：状态与过期；
-- [Patchouli 生成](../../patchouli/generation.md)：UPDATE 基础版本与原因码（第 6.1 节），任务历史的持久化（第 6 节）；
+- [Patchouli 生成](../legacy-architecture/patchouli/generation.md)：UPDATE 基础版本与原因码（第 6.1 节），任务历史的持久化（第 6 节）；
 - [MTP 契约](../../contracts/mtp.md)与 [MCP 记忆访问](../../contracts/mcp.md)：读取过期句柄与 UPDATE 新的失败原因；
 - [对话页](../../frontend/chat-view.md)：记忆生成任务列表在重启后保留；
 - [桌面客户端](../../frontend/desktop-client.md)与[使用桌面客户端](../../help/desktop-client.md)：删除记忆数据的范围；

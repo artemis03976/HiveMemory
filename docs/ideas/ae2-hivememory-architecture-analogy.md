@@ -107,7 +107,7 @@ Patchouli 当前已经拥有短期话题工作台、中期记忆库（SQLite 记
 
 一条原始证据、用户偏好或历史事实不是工作流。只有具备明确输入、输出、前置条件、执行方式和完成判据的资产，才真正像 AE2 Pattern。
 
-当前在用的 `MemoryType` 是 `FACT`、`REFLECTION`、`USER_PROFILE` 与 `RESOURCE`，`WORK_IN_PROGRESS`、`CODE_SNIPPET`、`URL_RESOURCE` 与 `AGENT_PROFILE` 只作为历史取值留在枚举中，还没有正式的 `WORKFLOW` 或 `CAPABILITY_RECIPE` 类型，详见 [`core/models/memory.py`](../../src/hivememory/core/models/memory.py)。现阶段最接近 Pattern 的是 Agent Profile：它不在中期库中，是 AgentProfileStore 中的文件，可用 agent 的列表常驻提示词，通过 `CALL` 实例化为子 Agent（[MemoryLibrary](../patchouli/memory-library.md#15-agent-profile人偶图纸)第 1.5 节）。可执行的记忆现在没有：MTP `RUN` 的用户工具路径已关闭，可运行作为一条独立的轴另行设计（[类型体系](./memory-type-system.md)第 6.2 节）。
+当前在用的 `MemoryType` 是 `FACT`、`REFLECTION`、`USER_PROFILE` 与 `RESOURCE`，`WORK_IN_PROGRESS`、`CODE_SNIPPET`、`URL_RESOURCE` 与 `AGENT_PROFILE` 只作为历史取值留在枚举中，还没有正式的 `WORKFLOW` 或 `CAPABILITY_RECIPE` 类型，详见 [`core/models/memory.py`](../../src/hivememory/core/models/memory.py)。现阶段最接近 Pattern 的是 Agent Profile：它不在中期库中，是 AgentProfileStore 中的文件，可用 agent 的列表常驻提示词，通过 `CALL` 实例化为子 Agent（[MemoryLibrary](../patchouli/memory-library.md#图纸文件)）。可执行的记忆现在没有：MTP `RUN` 的用户工具路径已关闭，可运行作为一条独立的轴另行设计（[类型体系](./memory-type-system.md)第 6.2 节）。
 
 因此，更准确的未来分层应是：
 
@@ -208,7 +208,7 @@ hard boundary、传播和部分生命周期基础，以及能力层（root API �
 actor read policy 只在 owning Workspace 内部生效，不等于子网；历史 `WORKSPACE`
 visibility 的兼容分支已随存量迁移删除。当前文件工具也使用 Alice 配置中的单一 `workspace_path`，
 不能解释成每个 Workspace 都有独立执行环境。当前事实见[Workspace](../workspace/README.md)，
-相关缺口和风险见[检索身份过滤](../patchouli/retrieval.md)与[身份隔离与执行安全治理](../governance/security/identity-and-execution-safety.md)。
+相关缺口和风险见[检索身份过滤（重建前）](../archive/legacy-architecture/patchouli/retrieval.md)与[身份隔离与执行安全治理](../governance/security/identity-and-execution-safety.md)。
 
 此外，AE2 的过滤首先是物流边界，不是面向恶意调用者的安全授权。HiveMemory 必须在读取、修改、执行、缓存命中、重试和后台恢复的**行为边界**上重新校验 Identity——策略真相归资源所有者，校验动作绑定交付边界（见[第五代架构 Idea](./fifth-generation-architecture.md)第 3.4、3.5 节）——不能仅复制查询过滤器。
 
@@ -495,7 +495,7 @@ AE2 可以统一搬运多种材料，但输入、配方、存储和机器仍然�
 
 1. Workspace 与 Team 的关系已经回答：两者分开建模，资源归属由 `WorkspaceIdentity`（含 `workspace_id`）表达，`team_id` 只是 `ActorIdentity` 的可选字段与 TEAM 读取策略的目标，见[身份与授权](../workspace/identity-and-authorization.md#1-身份坐标)。
 2. Workspace 之间应采用严格树状父子关系，还是允许经过权限检查的有向 Mount 图？
-3. Memory alias 在不同 Workspace 中是局部命名，还是允许带 namespace 的全局引用？当前 alias 在同一 Workspace 内唯一（[MemoryLibrary](../patchouli/memory-library.md)第 1.2 节）；跨 Workspace 引用的限定形式见[身份与访问体系 Idea](./identity-and-access-model.md#t-5b-跨-workspace-目标的表达形式) T-5b。
+3. Memory alias 在不同 Workspace 中是局部命名，还是允许带 namespace 的全局引用？当前 alias 在同一 Workspace 内唯一（[MemoryLibrary](../patchouli/memory-library.md#记录系统)）；跨 Workspace 引用的限定形式见[身份与访问体系 Idea](./identity-and-access-model.md#t-5b-跨-workspace-目标的表达形式) T-5b。
 4. Workspace 的工具环境、模型策略和文件根目录是否需要可持久化并可恢复？
 5. 子 Workspace 产生的结果应该以 Artifact、MemoryAtom、Event 还是 Job Result 形式导出？
 6. `EXECUTE` 能力的来源、信任级别、审批和资源限制由谁维护？

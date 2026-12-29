@@ -9,7 +9,7 @@ related_contracts:
   - docs/contracts/mtp.md
   - docs/patchouli/memory-compiler.md
 related_docs:
-  - docs/patchouli/artifacts.md
+  - docs/archive/legacy-architecture/patchouli/artifacts.md
   - docs/archive/ideas/workspace-mvp-chat-attachments-design.md
   - docs/architecture/decisions/0001-memory-as-a-tool-and-mtp-run-boundary.md
 last_reviewed: 2026-11-16

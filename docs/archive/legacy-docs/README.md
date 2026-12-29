@@ -20,7 +20,7 @@ last_reviewed: 2026-07-30
 
 ### 已完成 Todo
 
-- [运行时配置接线漂移](./runtime-configuration-wiring-drift.md)：两个无消费者的占位字段已经从后端、默认 YAML 与前端配置面统一移除；当前配置事实由 [System 配置](../../system/configuration.md)、[Retrieval](../../patchouli/retrieval.md)和[Lifecycle](../../patchouli/lifecycle.md)承接。
+- [运行时配置接线漂移](./runtime-configuration-wiring-drift.md)：两个无消费者的占位字段已经从后端、默认 YAML 与前端配置面统一移除；当前配置事实由 [System 配置](../../system/configuration.md)、[Retrieval](../legacy-architecture/patchouli/retrieval.md)和[Lifecycle](../legacy-architecture/patchouli/lifecycle.md)承接。
 
 ### Architecture 混合文档
 
@@ -35,10 +35,10 @@ last_reviewed: 2026-07-30
 
 ### Patchouli 与 Engines
 
-- [Patchouli 旧设计](./patchouli/ActiveMemoryGenerationDecouplingDesign.md)、[被动摄入改造计划](./patchouli/PatchouliPassiveIngestRefactorPlan.md)与[Transcript 双视图重构](./patchouli/PatchouliTranscriptDualViewRefactor.md)：分别由 [Perception](../../patchouli/perception.md)、[Generation](../../patchouli/generation.md)、[Artifacts](../../patchouli/artifacts.md) 与 [System Import Bus（原 Passive Ingress）](../../system/import-bus.md) 取代；
-- [Engines 旧索引](./engines/README.md)：代码目录仍存在，但文档入口已由 [Patchouli](../../patchouli/README.md) 与 [Gateway](../../gateway/README.md) 接管；
+- [Patchouli 旧设计](./patchouli/ActiveMemoryGenerationDecouplingDesign.md)、[被动摄入改造计划](./patchouli/PatchouliPassiveIngestRefactorPlan.md)与[Transcript 双视图重构](./patchouli/PatchouliTranscriptDualViewRefactor.md)：分别由 [Perception](../legacy-architecture/patchouli/perception.md)、[Generation](../legacy-architecture/patchouli/generation.md)、[Artifacts](../legacy-architecture/patchouli/artifacts.md) 与 [System Import Bus（原 Passive Ingress）](../../system/import-bus.md) 取代；
+- [Engines 旧索引](./engines/README.md)：代码目录仍存在，但文档入口已由 [Patchouli](../legacy-architecture/patchouli/overview.md) 与 [Gateway](../../gateway/README.md) 接管；
 - [旧 Perception](./engines/perception.md)、[Generation](./engines/generation.md)、[Retrieval](./engines/retrieval.md) 与 [Lifecycle](./engines/lifecycle.md)：已分别并入 Patchouli 当前模块文档；Perception 的损坏正文按原样保留，仅修正归档后的替代入口链接；
-- [旧 MemoryCompiler 索引与 Phase 1 设计](./engines/memory_compiler/README.md)：已由 [MemoryCompiler 当前设计](../../patchouli/memory-compiler.md)取代。
+- [旧 MemoryCompiler 索引与 Phase 1 设计](./engines/memory_compiler/README.md)：已由 [MemoryCompiler 当前设计](../legacy-architecture/patchouli/memory-compiler.md)取代。
 - [Engines 源码 README](./source-readmes/README.md)：原先散落于 `src/hivememory/engines/` 的 Perception、Generation、Retrieval 与 Lifecycle 说明；有效理念已经并入当前 Patchouli 文档，旧 API 和目录清单仅供追溯。
 
 ### Gateway

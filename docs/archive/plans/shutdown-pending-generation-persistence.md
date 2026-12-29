@@ -32,7 +32,7 @@ related_docs:
 
 # 退出时保存待生成的记忆工作
 
-> **状态**：Archived（2026-11-10，已实施，实施记录见第 10 节）。当前事实见[记忆生成](../../patchouli/generation.md#62-提交阶段关闭时保存与启动时继续)第 6.2 节与[Patchouli](../../patchouli/README.md#42-维护任务与关闭)第 4.2 节。以下为实施时的计划原文，链接已按归档位置改正。方向由 owner 于 2026-11-10 决定，见第 1.1 节；第 4 节的做法是当时的候选设计，按原样落地。对应桌面客户端（[ROADMAP](../../ROADMAP.md) 第 5.1 节）中跨重启状态的第一步。不绑定版本。
+> **状态**：Archived（2026-11-10，已实施，实施记录见第 10 节）。当前事实见[记忆生成](../legacy-architecture/patchouli/generation.md#62-提交阶段关闭时保存与启动时继续)第 6.2 节与[Patchouli](../legacy-architecture/patchouli/overview.md#42-维护任务与关闭)第 4.2 节。以下为实施时的计划原文，链接已按归档位置改正。方向由 owner 于 2026-11-10 决定，见第 1.1 节；第 4 节的做法是当时的候选设计，按原样落地。对应桌面客户端（[ROADMAP](../../ROADMAP.md) 第 5.1 节）中跨重启状态的第一步。不绑定版本。
 
 ## 1. 背景和问题
 
@@ -53,8 +53,8 @@ related_docs:
 
 已有的基础：
 
-- 结算已经把话题的全部交互记录与折叠记录冻结进任务规范，任务进入队列后不再依赖话题本身（[感知与短期话题](../../patchouli/perception.md#7-维护存储与启动时读回)）。
-- 生成队列的工作信封（`patchouli.memory_generation`，`schema_version` 1.1）把完整的任务规范编码为规范 JSON，解码时拒绝缺字段、多字段与非规范的载荷（[记忆生成](../../patchouli/generation.md)）。
+- 结算已经把话题的全部交互记录与折叠记录冻结进任务规范，任务进入队列后不再依赖话题本身（[感知与短期话题](../legacy-architecture/patchouli/short-term-memory.md#7-保存与重启)）。
+- 生成队列的工作信封（`patchouli.memory_generation`，`schema_version` 1.1）把完整的任务规范编码为规范 JSON，解码时拒绝缺字段、多字段与非规范的载荷（[记忆生成](../legacy-architecture/patchouli/generation.md)）。
 - 队列的存储经 `WorkStorePort`，目前只有进程内实现；版本化载荷只用于进程内冻结与一致性校验。
 
 ### 1.1 owner 决定（2026-11-10）
@@ -215,9 +215,9 @@ uv run --no-sync mypy --warn-unused-ignores src scripts/typecheck_bus_routes.py
 
 ## 9. 完成时必须更新的当前文档
 
-- [Patchouli](../../patchouli/README.md)：第 4.2 节关闭顺序；当前限制中“短期话题关闭时尽力结算”“生成任务进程内”两条。
-- [感知与短期话题](../../patchouli/perception.md)：第 7 节关闭。
-- [记忆生成](../../patchouli/generation.md)：
+- [Patchouli](../legacy-architecture/patchouli/overview.md)：第 4.2 节关闭顺序；当前限制中“短期话题关闭时尽力结算”“生成任务进程内”两条。
+- [感知与短期话题](../legacy-architecture/patchouli/perception.md)：第 7 节关闭。
+- [记忆生成](../legacy-architecture/patchouli/generation.md)：
   - 合并任务在关闭时丢失的说明；
   - 工作信封的版本化载荷用途；
   - 关闭时取消任务的说明；

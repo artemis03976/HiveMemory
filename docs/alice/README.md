@@ -83,7 +83,7 @@ Alice 内部依赖方向为 `interface → run → {context, orchestration} → 
 
 ## 3. 人偶图纸：人格与权限分离
 
-Agent Profile 是 Patchouli 的 AgentProfileStore 中的一个 Markdown 文件，不是记忆原子，也不参与检索（文件格式与校验见 [MemoryLibrary](../patchouli/memory-library.md#15-agent-profile人偶图纸)）。专业 Agent 不通过新增 Python 子类注册，而以可直接编辑的图纸存在：在 Agent 页保存与直接改动文件等同，下一次读取就生效；workspace 在主进程分配或 CALL 派生时读取解析结果 `AgentProfile`，再交给 Alice。
+Agent Profile 是 Patchouli 的 AgentProfileStore 中的一个 Markdown 文件，不是记忆原子，也不参与检索（文件格式与校验见 [MemoryLibrary](../patchouli/memory-library.md#图纸文件)）。专业 Agent 不通过新增 Python 子类注册，而以可直接编辑的图纸存在：在 Agent 页保存与直接改动文件等同，下一次读取就生效；workspace 在主进程分配或 CALL 派生时读取解析结果 `AgentProfile`，再交给 Alice。
 
 一张图纸分为两部分：
 
@@ -98,7 +98,7 @@ frontmatter 中另有 `title`（用户给它起的名字）与 `summary`（它�
 
 图纸不承载权限。Agent 的操作权限只由 Workspace 访问登记的 actor 操作白名单表达：它与 Profile 文件是否存在、由谁编辑无关，也同样适用于没有 Profile 的外部 Actor。Alice 把输入清单携带的操作快照翻译为 frame 的 MTP 动词集合，用它裁剪 MTP 教学并在 Koakuma 执行前检查动词；资源操作仍由 actor API 逐次授权（[MTP Runtime](./mtp-runtime.md#3-动词集合的三层检查)第 3 节）。若把权限只写入自然语言人设，模型幻觉或 prompt injection 就可能绕过它，因此提示词层只降低误用概率，执行层与 workspace 授权才是闸门。Profile 文件的 frontmatter 没有权限字段，写入其他字段的文件按不合格处理。
 
-图纸可以停用：frontmatter 的 `enabled`（`AgentProfile.enabled`，缺省为启用）为假时，Profile 解析拒绝这张图纸，以它发起对话或把它作为 CALL 目标都会失败，它也不出现在可用子代理列表中（[检索](../patchouli/retrieval.md)）。停用只决定图纸能否用于执行，与操作权限无关；不加载 Profile 的外部 harness 不受影响。
+图纸可以停用：frontmatter 的 `enabled`（`AgentProfile.enabled`，缺省为启用）为假时，Profile 解析拒绝这张图纸，以它发起对话或把它作为 CALL 目标都会失败，它也不出现在可用子代理列表中（[图纸解析](../patchouli/README.md#图纸管理与解析)）。停用只决定图纸能否用于执行，与操作权限无关；不加载 Profile 的外部 harness 不受影响。
 
 未指定主 Agent 时使用 `OMNI_DOLL_PROFILE`；显式选择 `default` / `omni_doll` 也会直接选择同一个内置 Profile，但不属于错误 fallback。Omni-Doll 不对应 Profile 文件，无特定 persona、模型为 `default`，温度与 Top P 为空，运行时沿用注册表默认模型的参数。它和其他 Profile 一样不携带权限：能使用哪些操作，同样只由 Workspace 访问登记中它的 actor 操作白名单决定（上一段）。因此新增 MTP verb 或 syscall 不会因为选择了内置 Profile 而自动可用。
 

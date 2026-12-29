@@ -20,7 +20,7 @@ last_reviewed: 2026-10-27
 
 # 记忆编辑可以给非 Profile 记忆写入 agent_config
 
-> 已完成并归档（2026-10-27）。当前事实见 [Patchouli 生成](../../patchouli/generation.md)第 5 节的手工编辑约束；处理方式见文末实施记录。以下正文保留登记时的原文。
+> 已完成并归档（2026-10-27）。当前事实见 [Patchouli 生成](../legacy-architecture/patchouli/generation.md)第 5 节的手工编辑约束；处理方式见文末实施记录。以下正文保留登记时的原文。
 
 ## 问题与证据
 
@@ -41,7 +41,7 @@ last_reviewed: 2026-10-27
 
 - 对非 `AGENT_PROFILE` 记忆提交 `agent_config` 的编辑被拒绝且不产生版本记录，Profile 的 `agent_config` 编辑照常生效；
 - 归属层测试覆盖两种类型；
-- [Patchouli 生成](../../patchouli/generation.md)中手工编辑的约束描述随实现更新。
+- [Patchouli 生成](../legacy-architecture/patchouli/generation.md)中手工编辑的约束描述随实现更新。
 
 ## 追踪
 

@@ -8,18 +8,19 @@ related_current:
   - docs/VISION.md
   - docs/architecture/data-model.md
   - docs/patchouli/memory-library.md
-  - docs/patchouli/retrieval.md
-  - docs/patchouli/artifacts.md
 last_reviewed: 2026-12-11
+related_docs:
+  - docs/archive/legacy-architecture/patchouli/retrieval.md
+  - docs/archive/legacy-architecture/patchouli/artifacts.md
 ---
 
 # TDA 在 Memory-Centric Agent 中的潜在应用想法
 
-本文讨论的是 Memory-Native 命题上的研究延伸，不是 Patchouli 当前能力说明。项目愿景以 [VISION](../VISION.md) 为上位依据；当前 MemoryAtom、检索、存储状态与 provenance 分别以[数据模型](../architecture/data-model.md)、[MemoryLibrary](../patchouli/memory-library.md)、[记忆检索](../patchouli/retrieval.md)和 [Artifacts](../patchouli/artifacts.md)为准。
+本文讨论的是 Memory-Native 命题上的研究延伸，不是 Patchouli 当前能力说明。项目愿景以 [VISION](../VISION.md) 为上位依据；当前 MemoryAtom、检索、存储状态与 provenance 分别以[数据模型](../architecture/data-model.md)、[MemoryLibrary](../patchouli/memory-library.md)、[记忆检索（重建前）](../archive/legacy-architecture/patchouli/retrieval.md)和 [Artifacts（重建前）](../archive/legacy-architecture/patchouli/artifacts.md)为准。
 
 ## 0. 当前基础与升级条件
 
-可以从[现有记忆原子](../../src/hivememory/core/models/memory.py)的类型、身份、可见性与生命周期入手。四种在用的类型是 `FACT`、`REFLECTION`、`USER_PROFILE` 和 `RESOURCE`。创建与版本记录保留了来源引用，版本还可以[引用交互段](../patchouli/generation.md#22-段标签与记忆引用)。检索产生的稠密、稀疏、生命力与时间信号也可以作为研究输入。
+可以从[现有记忆原子](../../src/hivememory/core/models/memory.py)的类型、身份、可见性与生命周期入手。四种在用的类型是 `FACT`、`REFLECTION`、`USER_PROFILE` 和 `RESOURCE`。创建与版本记录保留了来源引用，版本还可以[引用交互段（重建前）](../archive/legacy-architecture/patchouli/generation.md#22-段标签与记忆引用)。检索产生的稠密、稀疏、生命力与时间信号也可以作为研究输入。
 
 原子已移除旧关系字段。研究时可以离线从版本引用派生记忆之间的联系，区分共同出处、使用共现和模型推断。这样的分析不要求生产读取链路预先建图。是否值得用图改善检索，要与同一任务上的[其他查找方式](./memory-read-side.md#51-选择查找路径)对照。下文使用的 `ProjectMemory`、`WorkflowMemory` 等名称是研究词汇，`project_id`、`retrieval_count` 和 `validated_by` 等示例字段也不都是当前 schema。
 

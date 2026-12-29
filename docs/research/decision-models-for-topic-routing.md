@@ -8,7 +8,7 @@ source_commit: 86ab646dbde9463edd573bd3f0892d70907e9e8f
 last_reviewed: 2026-11-29
 related_docs:
   - docs/gateway/analysis.md
-  - docs/architecture/short-term-memory.md
+  - docs/archive/legacy-architecture/patchouli/short-term-memory.md
   - docs/system/import-bus.md
 ---
 
@@ -64,7 +64,7 @@ TypeSafe 的 **Jev 1.14**、Google 的 **Gemini Decision 1** 和 OpenAI 的 **GP
 
 **一次模型判断能看到什么。** Gateway 通过 Patchouli 取得当前 Workspace 中可见的活跃话题快照，默认不含空话题。每项给出 ID、标题、话题摘要，有进展记录时再附最近一条的前 200 字符（超长加省略号）。路由读取本轮用户消息和最近会话轮次（默认最多 3 轮用户／助手文本）。上一轮的 `topic_id` 供确定性续接使用，不渲染进提示词。系统在选定已有话题后才读取它的完整话题数据。给每个供应商比较时，应固定在这个时点和这些信息上。[Gateway 分析](../gateway/analysis.md) · [候选来源](../../src/hivememory/gateway/context.py) · [路由器](../../src/hivememory/engines/gateway/topic_router.py) · [节选规则](../../src/hivememory/core/models/topic.py)
 
-**为什么错一次会影响后面。** 仓库留有一个 v0.8.1 发布前的实际案例。dsh 新会话要求用 repo-deep-dive 调研 dsh-agent-soul，另一个 Claude Code 话题讨论的是 dsh 调研记忆质量和 repo-deep-dive 工具改进。首轮被并入后者，沉淀时 4 轮 Claude Code 与 1 轮 dsh 进入了同一份材料。历史问题记录还列出 9 条主动写入的贡献者多了 Claude Code。今天跨会话继续同一项工作仍是预期行为。判断归属时，需要看工作对象、目标和前后动作是否接得上。把真实延续拆成新话题同样会切断按话题读取进展的连续性，并占用有限的驻留名额。历史案例与证据入口（已删除，最后版本在 `f8fd7112`） · [短期记忆](../architecture/short-term-memory.md)
+**为什么错一次会影响后面。** 仓库留有一个 v0.8.1 发布前的实际案例。dsh 新会话要求用 repo-deep-dive 调研 dsh-agent-soul，另一个 Claude Code 话题讨论的是 dsh 调研记忆质量和 repo-deep-dive 工具改进。首轮被并入后者，沉淀时 4 轮 Claude Code 与 1 轮 dsh 进入了同一份材料。历史问题记录还列出 9 条主动写入的贡献者多了 Claude Code。今天跨会话继续同一项工作仍是预期行为。判断归属时，需要看工作对象、目标和前后动作是否接得上。把真实延续拆成新话题同样会切断按话题读取进展的连续性，并占用有限的驻留名额。历史案例与证据入口（已删除，最后版本在 `f8fd7112`） · [短期记忆（重建前）](../archive/legacy-architecture/patchouli/short-term-memory.md)
 
 以下是根据历史案例构造的一对评测题。两题共用候选“评估 dsh 调研记忆质量并改进 repo-deep-dive”，假定其余候选都无关。表内是人工预期，没有模型输出。
 

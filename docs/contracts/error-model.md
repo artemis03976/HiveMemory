@@ -309,7 +309,7 @@ Memory 领域模型的 `validate_assignment` 使构造与就地赋值执行同�
 
 存储适配器仅将已知的 SDK、连接与文件读写故障转换为 `StorageOfflineError`（`storage.offline`）、`StorageReadError`（`storage.read_failed`）或 `StorageWriteError`（`storage.write_failed`），保留操作上下文与 cause。检索故障不返回空成功；写入故障不证明副作用未发生。局部模型、payload 解码与程序异常不冒充离线，取消原样传播。
 
-话题库（[MemoryLibrary](../patchouli/memory-library.md#16-话题库每个话题一份完整的原文)第 1.6 节）使用同一组存储错误，它们都不表示“没有收下”。故障排除之后，以相同的标识和内容重交就能得到确定的结果：
+话题库（[MemoryLibrary](../patchouli/memory-library.md#话题原文)）使用同一组存储错误，它们都不表示“没有收下”。故障排除之后，以相同的标识和内容重交就能得到确定的结果：
 
 | 错误 | 什么时候 | `details` |
 |:---|:---|:---|
@@ -319,7 +319,7 @@ Memory 领域模型的 `validate_assignment` 使构造与就地赋值执行同�
 | `StorageReadError` | 开馆期间文件被别的程序追加，这一次没有写入 | `reason`：`file_changed`；`topic_id` |
 | `StorageOfflineError` | 目录已被另一个实例占用，或话题库没有打开 | `reason`：`locked` 或 `not_open` |
 
-短期进展库与中期记录库（[MemoryLibrary](../patchouli/memory-library.md#11-短期进展库)第 1.1、1.2 节）各是一个 SQLite 文件，同样不把故障说成“没有进展”或“没有记忆”。`details.resource` 是 `short_term` 或 `mid_term`；中期检索索引的故障另用 `qdrant`、`embedding` 或 `mid_term_index`：
+短期进展库与中期记录库（[MemoryLibrary](../patchouli/memory-library.md#短期进展)）各是一个 SQLite 文件，同样不把故障说成“没有进展”或“没有记忆”。`details.resource` 是 `short_term` 或 `mid_term`；中期检索索引的故障另用 `qdrant`、`embedding` 或 `mid_term_index`：
 
 | 错误 | 什么时候 | `details` |
 |:---|:---|:---|
@@ -359,7 +359,7 @@ RuntimeEventSink 是 best-effort：
 
 这也是错误机制不能合并的一个现实原因：观测流允许丢失、回放缺口和慢订阅者隔离，业务终态却必须在调用点得到确定答案。把 `*.failed` RuntimeEvent 当成唯一失败事实，会让断连后的客户端无法知道任务究竟失败还是只是漏掉了事件。
 
-观测中的 `error_class` 只作诊断，不是稳定分类或重试依据；类合并或迁移后可变化。`import.turn.deferred` 的 reason 使用 `gateway_unavailable` / `queue_unavailable` / `apply_pending` / `apply_failed`。Import Bus、Gateway 与 Work Queue 的具体原因码见[事件契约](./routes-and-events.md#44-失败与降级观测)，不携带异常正文；生成任务的公开 error 使用固定说明，原始 WorkOutcome.error 仅留在进程内；失败原因码见[Patchouli 生成](../patchouli/generation.md#61-失败原因码)第 6.1 节。
+观测中的 `error_class` 只作诊断，不是稳定分类或重试依据；类合并或迁移后可变化。`import.turn.deferred` 的 reason 使用 `gateway_unavailable` / `queue_unavailable` / `apply_pending` / `apply_failed`。Import Bus、Gateway 与 Work Queue 的具体原因码见[事件契约](./routes-and-events.md#44-失败与降级观测)，不携带异常正文；生成任务的公开 error 使用固定说明，原始 WorkOutcome.error 仅留在进程内；失败原因码见[Patchouli 生成（重建前）](../archive/legacy-architecture/patchouli/generation.md#61-失败原因码)第 6.1 节。
 
 ## 6. i18n 与信息泄漏
 

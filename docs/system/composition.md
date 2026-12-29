@@ -28,7 +28,7 @@ last_reviewed: 2026-12-29
 
 `HiveMemorySystem` 是进程内顶层宿主与入口使用的门面。它把 Gateway、Patchouli、Alice、workspace 设施、应用服务和共享运行时放到同一条可推理的生命周期里，但不替任何子系统执行领域工作。
 
-[Patchouli 正在重建](../patchouli/README.md#当前实现)。下文装配图和启停顺序中涉及整轮导入、预检索、话题确定、交互提交和记忆结算订阅的部分保留自拆除前的基线。当前装配见 [`SystemAssembler`](../../src/hivememory/system/assembler.py)。
+[Patchouli 正在重建](../patchouli/README.md#当前实现)。下文装配图和启停顺序中涉及整轮导入、预检索、话题确定和交互提交的部分保留自拆除前的基线。当前装配见 [`SystemAssembler`](../../src/hivememory/system/assembler.py)。
 
 这个边界是项目从旧对象图中抽离出来的关键结果。若 HTTP router 或某个子系统自己装配依赖，就会出现多套总线、不同的取消状态和不一致的启停顺序；若 System 进一步拥有记忆算法、Gateway workflow 或 Agent loop，又会重新成为一个无法替换的全能总管。因此 System 只拥有组合关系、进程级状态与系统级能力，并位于依赖图顶点：它可以导入任何下层包完成装配，而除入口外没有包导入它。组件需要的配置由 System 从根配置（`config.app`）中取出对应配置段注入，组件不持有根配置。
 
@@ -110,16 +110,16 @@ System 只创建一个 `LiteLLMService`，它是 `infrastructure.llm.base.BaseLL
 
 组合根把 `gateway.llm`（`ModelSelection`）经 `ModelRegistry.resolve` 解析为请求参数，不写回配置对象（见 [System 配置与注册表](./configuration.md#3-registry-解析)）：选择中给出的 temperature、top_p 与 max_tokens 覆盖模型默认值，未给出的取模型定义的默认值；思考强度只在选择中给出时发送，停止序列不属于组件调参。配置为 `null` 时没有请求参数，Gateway 按无 LLM 降级。Alice 的请求参数逐帧由同一个 `resolve` 解析，见 [Agent Runtime](../alice/agent-runtime.md#4-模型选择与-mtp-生成器)。
 
-组合根不解析 `patchouli.llm`。子系统选了哪些能力、其中哪些要用模型，由子系统自己的装配决定，宿主不掌握这份清单。宿主替它提前解析，配置里一个用不到、又已从模型清单中删掉的模型名就会让整个系统装配失败。所以组合根只把共享服务与注册表的 `resolve` 交给 Patchouli，由它在选用进展写作时自己解析一次（[记忆生成](../patchouli/generation.md#怎样装配)）；没有选用时，这一项填什么都不影响装配，选用了而模型不在清单里时装配失败。
+组合根把共享模型服务和注册表的解析方法交给 Patchouli。模型由[使用方按需解析](../patchouli/README.md#配置决定装配哪些业务)，这样未启用写作时，一项已经不用的模型选择不会阻止宿主启动。
 
 服务接口只有一个入口 `complete(messages, params, *, stream=False)`：
 
 - 完整调用返回 `LLMCompletion`（首个候选的文本、工具调用、模型服务返回的 assistant 消息原样、提供商报告的 finish_reason 与可缺省用量）；只有工具调用时文本为空串，既没有文本也没有工具调用时以 `ModelProviderError` 结束，空字符串仍是文本；
-- 请求可以携带工具（`LLMRequestParams.tools`：名称、一句说明、参数的 JSON Schema），由模型决定调用哪些（`tool_choice` 固定为 `auto`：DeepSeek 在思考模式下不接受 `required`，`auto` 对各家都成立）；工具调用（`LLMToolCall`）带 id、名称与参数原文。调用方把交回的 assistant 消息原样追加进对话，为每个调用以 `tool_result_message` 交回一条 `tool` 消息，提供商要求回传的字段随之保留，调用方不需要知道是哪一家；`LLMToolCall.parsed_arguments` 把参数解析为 JSON 对象，不合法或顶层不是对象时为 `None`。工具与 JSON 输出互斥，同时给出时构造失败；流式调用不支持工具，带工具时直接拒绝。现在使用工具调用的只有馆长（[Patchouli 生成](../patchouli/generation.md)第 4 节）；
+- 请求可以携带工具（`LLMRequestParams.tools`：名称、一句说明、参数的 JSON Schema），由模型决定调用哪些（`tool_choice` 固定为 `auto`：DeepSeek 在思考模式下不接受 `required`，`auto` 对各家都成立）；工具调用（`LLMToolCall`）带 id、名称与参数原文。调用方把交回的 assistant 消息原样追加进对话，为每个调用以 `tool_result_message` 交回一条 `tool` 消息，提供商要求回传的字段随之保留，调用方不需要知道是哪一家；`LLMToolCall.parsed_arguments` 把参数解析为 JSON 对象，不合法或顶层不是对象时为 `None`。工具与 JSON 输出互斥，同时给出时构造失败；流式调用不支持工具，带工具时直接拒绝。
 - 流式调用返回可关闭的异步生成器，首次拉取时才发出请求；中间项是非空文本增量，正常耗尽时最后一项携带 finish_reason。流在耗尽、被关闭或拉取时被取消都会关闭提供商响应，关闭失败只记录日志，不替换正在传播的异常或取消；
 - 请求参数逐项传给 SDK，为 `None` 或为空的项不发送，凭证缺省时由 SDK 从环境变量读取；JSON 输出要求只在 SDK 明确报告不支持该参数时退回普通补全；
 - SDK 异常只在实现中转换为 `core.errors` 的中立错误，完整调用、流式启动与流式拉取采用同一转换，程序错误与取消原样传播，见[错误模型](../contracts/error-model.md#46-模型调用错误)；
-- 服务接口本身不重试。接口模块另提供 `complete_with_provider_retry(service, messages, params)`：建立在 `complete` 之上的完整调用，只对提供商失败重试一次（共两次请求），超窗、程序错误与取消不重试；是否采用由使用方决定，当前是 Patchouli 的记忆提取器与馆长（[Patchouli 生成](../patchouli/generation.md#51-重试边界)第 5.1 节）。
+- 服务接口本身不重试。接口模块另提供 `complete_with_provider_retry(service, messages, params)`：建立在 `complete` 之上的完整调用，只对提供商失败重试一次（共两次请求），超窗、程序错误与取消不重试。Patchouli 的短期写作直接调用一次模型，由[进展生成控制器](../patchouli/generation.md#失败重试与暂停)决定重试。
 - 一项工作需要知道自己调用模型花了多少时，由发布它终态事件的一方建立用量合计 `ModelUsageTally`，以 `tally_model_usage` 设为当前的合计；这期间经 `complete` 完成的每次完整调用，都把提供商报告的用量按模型标识（`LLMRequestParams.model`）记入：调用次数、输入 token、其中命中提供商上下文缓存的部分与总 token。合计靠上下文变量找到，调用方不必逐层交回用量，引擎也不需要知道有人在统计；工作被超时、失败或取消打断时，已经完成的调用仍在合计里，这正是逐层交回做不到的：失败时用量会随异常丢失。提供商没有报告用量的调用、失败的调用与流式调用不记入。现在建立合计的是生成队列的每个任务与话题的每件维护，合计随它们的终态事件发出（[事件契约](../contracts/routes-and-events.md#4-runtimeevent-观测契约)）；话题路由的用量另由 Gateway 交回，写在它的终态事件里。
 
 提供商 SDK 只在 `infrastructure/llm/` 中导入，接口模块 `base.py` 不依赖 SDK；除组合根外，引擎与子系统从 LLM 包只导入接口模块，不导入实现模块或包根。这三条由分层架构测试守护，使更换 SDK 或加入其他实现时，使用方不需要随之修改。
@@ -131,21 +131,16 @@ Gateway、Patchouli 和 Alice 由 System 平级装配。System 协调它们的�
 | 子系统 | System 负责的部分 | 子系统自己负责的部分 |
 |:---|:---|:---|
 | Gateway | 注入 `gateway` 配置段、共享 LLM 服务与 Gateway 请求参数、全局总线和观测 sink | GatewayRuntime、命令、上下文、workflow 与公共 process route |
-| Patchouli | 注入 `patchouli` 配置段、全局总线、`shared.embedding.default` 的嵌入配置、共享 LLM 服务与注册表的 `resolve`、全局调度器与 `scheduler.tasks` | 按配置装配各项业务与书库里的库、书库的开闭与健康状态；目前有 Agent Profile 与接收交互两项业务，没有公开路由的短期进展库与中期记录库，以及在内部规划、写作与按周期自动加工短期进展的能力，默认都关闭；嵌入配置只在选中中期检索索引时使用，模型只在选用写作时解析，周期检查只在规划与写作都开启时登记到全局调度器（[Patchouli](../patchouli/README.md#当前实现)） |
+| Patchouli | 注入 `patchouli` 配置段、全局总线、`shared.embedding.default` 的嵌入配置、共享 LLM 服务与注册表的 `resolve`、全局调度器与 `scheduler.tasks` | [自行选择依赖并绑定路由](../patchouli/README.md#配置决定装配哪些业务)，管理书库、消费者与自己的周期登记 |
 | Alice | 注入 `alice` / `memory_compiler` 配置段、共享 LLM 服务、全局总线、模型解析端口（`ModelRegistry` 实现 `ModelResolver`）、操作入口（`WorkspaceOperationEntry` 实现 `OperationEntry`）和观测 sink | Agent run、frame、MTP 生成与执行、工具与 ACK alias 集合 |
 
 子系统之间通过 `GlobalSystemBus` 调用公开路由。任务进程从组合根取得 Alice 的 CPU 端口，执行者通过 Workspace 的操作入口发起请求。
 
 ### 1.5 写入意图在装配的最后接管
 
-上次正常关闭时，还没有结算的写入意图保存在一个文件里，供这次启动后继续结算（[读取视图与写入意图](../workspace/read-view-and-write-intents.md#31-写盘读回与保留期)）。读回它的同时会删除文件，此后内存里的登记就是唯一的副本。
+组合根在 `HiveMemorySystem` 构造完成后才调用 `workspace_read_view.intents.load()`。读回会取走文件，放在最后可以避免其他组件构造失败时丢失上次的登记。关闭读取视图时再把登记写回。
 
-读回因此放在装配的最后，等 `HiveMemorySystem` 构造完成之后才做。如果先读回、再构造其他组件，构造中途失败时，调用方手里没有可以停止的系统，登记就随这次失败一起丢失。现在的顺序给出两条保证：
-
-- **接管之前失败**：文件原样留着，改正之后重新装配就能读回；
-- **接管途中失败**：装配方关闭读取视图，撤销已经建立的订阅，把读回的登记完整写回原处。
-
-构造期间没有子系统启动，不会产生结算。调用方拿到系统时订阅已经生效，即使还没有启动，结算也能找到上次保存的句柄。这些保证针对受控的失败与退出，进程崩溃时读回的登记仍会丢失。
+[写入句柄登记](../workspace/read-view-and-write-intents.md#31-写盘读回与保留期)由 Workspace 持有，和 Patchouli 的[进展任务](../patchouli/generation.md#停止与重启)各自恢复。读回句柄不会恢复生成队列。
 
 ## 2. 启动顺序
 
@@ -159,7 +154,7 @@ Gateway.start
   -> SYSTEM_READY
 ```
 
-顺序背后的理由是：先挂载三个子系统的 route，使应用服务有可用的交接面；再启动调度器。Patchouli 在自己启动的最后一步把周期检查登记到调度器，调度器启动之后才开始检查，这时检查要用的路由与消费者都已就绪；停止时调度器先停下，Patchouli 停止时再撤销自己的登记。Import Bus 没有维护任务，也没有启动步骤，组合根构建完成后即可接收导入。`start()` 要求在运行中的 `asyncio` loop 内执行，因为维护调度器不创建隐藏 event loop。
+宿主先启动子系统，再启动共享调度器。这样第一次检查时所需的路由与消费者已就绪。停止时先停调度器，阻止新检查，再由各子系统撤销登记。调度器使用当前事件循环，调用 `start()` 时它必须已经在运行。Import Bus 本身没有周期任务。
 
 重复 `start()` 不再重复挂载 route 或重启 scheduler，而是发布一次带 `already_started=true` 的生命周期观测并返回。已经停止的系统不能再启动，重启要重新装配。
 
@@ -174,18 +169,20 @@ Gateway.start
 ```text
 ActorAuthenticationGateway.close
   -> GlobalMaintenanceScheduler.stop
-  -> ImportBusService.shutdown（停止接收，等待在途导入结束，含等待应用的时间；不排空提交队列）
+  -> ImportBusService.shutdown（停止接收，等待在途导入结束）
   -> TaskProcessService.shutdown（关闭未启动的进程，以 system_shutdown 停止已启动的进程并等待进程 task 结束，超时后硬取消；进程在自己的 task 中收尾并释放会话认领）
   -> ConversationSessionService.close_and_clear
   -> Alice.stop
   -> Patchouli.stop
   -> Gateway.stop
-  -> WorkspaceReadView.close（退订失效与结算事件，保存写入意图登记，清理派生缓存）
+  -> WorkspaceReadView.close（保存写入意图登记，清理派生缓存）
   -> WorkspaceAssetStore.close_and_clear
   -> SYSTEM_STOPPED
 ```
 
-认证网关最先关闭：此后拒绝新的认证，新的请求、注册与导入都取不到工作 actor；已有进程持有注册时认证的工作 actor，照常收尾，子线程的准入不受网关关闭影响。工作 actor 不登记、不撤销，在途请求由随后各组件的关闭拒绝。操作授权者无状态，不需要关闭。先停调度器是为了阻止新的维护 tick；随后 Import Bus 等待在途导入结束：认证网关已经关闭，新的导入以 503 拒绝，门外等待的导入以 `shutting_down` 拒绝，正在处理的导入继续到应用确认，因为 Patchouli 的提交队列要到 Patchouli 停止时才排空（[Import Bus](./import-bus.md#61-关闭)）。全部任务进程关闭后清空会话，再停止 Alice；任务进程的交互提交由进程持有，进程 task 结束时提交已经结束，Patchouli 不再为它们另行等待。Patchouli 停止期间仍可能结算写入意图、读取附件，读取视图与附件工作集因此都排在它之后：关闭过程中结算的写入先落到登记上，再随登记一起保存。Gateway 撤销后，System 关闭读取视图，最后调用 `WorkspaceAssetStore.close_and_clear()`；Store 不调用 Patchouli controller 的 `wait_all`，也不查询 Topic 或 binding。
+关闭认证网关会阻止新接入。已有进程持有注册时的工作 actor，能照常收尾。调度器先停，避免在关闭期间再发起维护检查。[Import Bus](./import-bus.md#61-关闭) 和任务进程收尾后才清空会话、停止 Alice。
+
+Patchouli 在调度器停止后仍可能有一项进展正在写作。[停止子系统](../patchouli/README.md#启动停止与中断)会等待这项工作，然后释放书库。Gateway 停止后，System 关闭读取视图，最后清空附件工作集。
 
 从未启动的系统没有子系统与调度器可停，只归还装配时取得的资源，步骤列表里也不出现它们。重复 `stop()` 是幂等的：已经完成的步骤不再执行，全部完成之后再调用，只发布带 `already_stopped=true` 的观测。
 
@@ -199,7 +196,7 @@ ActorAuthenticationGateway.close
 |:---|:---|
 | Import Bus 等待在途导入 | 导入可能还在等 Patchouli 应用交互 |
 | 任务进程关闭 | 进程可能还在使用会话、附件与各个子系统 |
-| Patchouli 停止 | 它仍可能结算写入意图、读取附件 |
+| Patchouli 停止 | 已领取的进展写作仍需模型和书库，等它结束后才能释放这些依赖 |
 
 继续清理会抽走这些工作正在使用的资源，因此保留后面的全部资源，把未完成的清理写入日志。再次调用 `stop()` 只执行还没有完成的步骤，包括上次失败的那一步。
 
@@ -240,9 +237,9 @@ System 作为门面对外暴露服务属性和 registry/sink 查询，例如 `pr
 - `SYSTEM_READY` 只在所有启动步骤完成后发布，RuntimeEvent 失败不能改变这个判断；
 - 读回写入意图是装配的最后一步，它之后不再有可能失败的构造；
 - 启动的每一步在进入之前就记下停止责任，新增的启动步骤也要在停止步骤中有对应的一步；
-- `SYSTEM_STOPPED` 的观测摘要不等于 submission 已跨进程持久化：`import_bus_shutdown` 只报告 Import Bus 等待的在途请求，交互提交队列是进程内队列，由 Patchouli 停止时排空；
+- `SYSTEM_STOPPED` 是观测摘要，`import_bus_shutdown` 只报告 Import Bus 等待的在途请求。进展任务不随关机写盘。
 - `WorkspaceAssetStore.close_and_clear()` 必须晚于 Patchouli 停止；任一步骤失败时不得发布伪装成正常完成的 `SYSTEM_STOPPED`；
-- 全进程只存在一个 WorkspaceAssetStore 与一个 WorkspaceReadView；写入意图登记、完整引用解析与原子读取缓存由 workspace 持有，结算订阅保留到 Patchouli 停止之后才撤销；
+- 全进程只存在一个 WorkspaceAssetStore 与一个 WorkspaceReadView。写入意图登记、完整引用解析与原子读取缓存都由 Workspace 持有。
 - registry 解析失败、子系统启停失败和业务请求失败不能被统一降级成健康 `ok`。
 
 评审新的组合代码时，优先检查是否出现第二个 GlobalSystemBus、应用层直连子系统 Runtime、启动失败后仍接受请求，或把 RuntimeEvent 当作控制信号的情况。

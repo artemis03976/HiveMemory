@@ -25,7 +25,7 @@ related_docs:
   - docs/architecture/boundaries.md
   - docs/system/import-bus.md
   - docs/patchouli/perception.md
-  - docs/architecture/short-term-memory.md
+  - docs/patchouli/README.md
   - docs/workspace/sessions.md
   - docs/governance/data-model/identifiers.md
   - docs/governance/reliability/idempotency-and-retry.md
@@ -34,7 +34,7 @@ last_reviewed: 2026-12-29
 
 # HiveMemory 当前系统架构
 
-本文说明后端各方的职责与交接关系。**Patchouli 正在重建。** 预检索、话题确定、交互提交、记忆加工和外部导入的完整流程沿用拆除前的基线。已接通的部分见 [Patchouli 当前实现](../patchouli/README.md#当前实现)。
+本文说明后端各方的职责与交接关系。Patchouli 正在重建。涉及预检索、话题选择、宿主交付、外部导入与中期加工的完整流程仍是重建前的集成背景。已接通的能力以 [Patchouli 当前实现](../patchouli/README.md#当前实现)为准。
 
 ## 1. 架构要解决的三组矛盾
 
@@ -66,8 +66,8 @@ Patchouli 管护[跨执行周期复用的资料](./decisions/0012-memory-assets-
 - v0.7.2 改进生成质量：生成材料只限制单次工具调用的结果，结算来源覆盖已折叠的轮次；一个话题一次提取多条记忆；查重命中后先落库、再由合并任务融合两条记忆；外部 harness 经 MCP 写入与更新记忆（第 6.1 节）；
 - v0.7.3 是主动写入与被动提取收敛的过渡措施：被动提取的草稿命中本话题主动写入结算到的记忆时丢弃，同一话题的主动写入之间不再合并；主动写入沿用 agent 拟定的标题；生成任务失败带稳定原因码；
 - v0.8.0 升级生成核心：记忆类型收敛，Agent Profile 移出中期库、改为全局的 Profile 文件；生成的记忆指向具体的交互轮次与段；话题结算可选 Patchouli 馆长 agent，先看本话题生成的记忆与库中相关记忆，再新建或修订；馆长的修订、主动 UPDATE 与查重提名的合并都以编辑集只改变化的部分；
-- v0.8.1 让短期记忆以话题为载体：话题停下或积够一定的量时写一条进展记录；停下只沉淀、话题留在池中，每个话题一条只追加的日志、跨重启读回；折叠只为读材料的模型服务；agent 经话题句柄读回进展，会话压缩之后只推送句柄；沉淀时馆长按进展记录组成的目录读原文（[短期记忆](./short-term-memory.md)）；
-- v0.8.2 让一轮交互归进正确的话题：话题路由只做选择，新话题收到第一轮交互之后由 Patchouli 命名；路由按上下文独立性判断、单列本会话上一轮所在的话题，候选话题带最后一轮，提示词按前缀缓存排布；交互提交队列只管交互，折叠只为一次性生成服务；后端重启之后上一轮所在的话题由话题日志回答，由另一个会话开出的会话以开始请求开启第一轮（[短期记忆](./short-term-memory.md#5-一轮交互属于哪个话题)、[Gateway 分析](../gateway/analysis.md#3-topic-router只做选择)）；
+- v0.8.1 让短期记忆以话题为载体：话题停下或积够一定的量时写一条进展记录；停下只沉淀、话题留在池中，每个话题一条只追加的日志、跨重启读回；折叠只为读材料的模型服务；agent 经话题句柄读回进展，会话压缩之后只推送句柄；沉淀时馆长按进展记录组成的目录读原文（[短期记忆（重建前）](../archive/legacy-architecture/patchouli/short-term-memory.md)）；
+- v0.8.2 让一轮交互归进正确的话题：话题路由只做选择，新话题收到第一轮交互之后由 Patchouli 命名；路由按上下文独立性判断、单列本会话上一轮所在的话题，候选话题带最后一轮，提示词按前缀缓存排布；交互提交队列只管交互，折叠只为一次性生成服务；后端重启之后上一轮所在的话题由话题日志回答，由另一个会话开出的会话以开始请求开启第一轮（[短期记忆（重建前）](../archive/legacy-architecture/patchouli/short-term-memory.md#5-一轮交互属于哪个话题)、[Gateway 分析](../gateway/analysis.md#3-topic-router只做选择)）；
 - Python 包、FastAPI/OpenAPI、health 响应和前端包清单保持同一版本；Git tag 仍是“已经发布”的唯一判断依据。
 
 版本规划与完成度以[路线图](../ROADMAP.md)为准，系统当前由什么组件组成则以本文和代码为准。
@@ -108,7 +108,7 @@ flowchart TB
     FACADE --> IB["Import Bus（System）"]
     IB --> BUS
 
-    PA --> STORE["MemoryLibrary / Storage / Artifacts"]
+    PA --> STORE["MemoryLibrary（图纸、话题、短期进展、中期记录）"]
     AL --> AR["AgentRuntime / KoakumaRuntime"]
 
     OBS["RuntimeEventBus"] -. "best-effort observability" .-> CHAT
@@ -192,7 +192,7 @@ Alice 是在图书馆中工作的 Agent 执行环境。它可以阅读书页、�
 
 [工作队列](../components/runtime-and-bus.md#3-进程内工作队列)（`components.work_queue`）把已接纳的进程内工作交给持有者自己的消费者：同键各项按提交顺序逐项交付，异键轮转；一批工作要么整批接纳，要么明确拒绝；消费者交还时选择移除、延迟重试或暂停这个键。队列只负责调度，是否接纳、工作之间的先后、失败处置与结算都归持有者，它不保存执行结果，也不解释 Patchouli 业务。
 
-队列只承诺单进程内的交接，不持久化，进程退出后在途的工作丢失；需要跨重启的工作由登记它的一方保存（[持久化治理](../governance/reliability/durability-and-recovery.md#45-已接纳工作的持久化门槛)）。重建分支上的使用方是 Patchouli 的进展生成控制器，它不保存队列，重启后由感知按进展库实际写到的位置重新规划（[记忆生成](../patchouli/generation.md#当前实现写成短期进展)）。
+队列只承诺单进程内的交接，不持久化，进程退出后在途的工作丢失；需要跨重启的工作由登记它的一方保存（[持久化治理](../governance/reliability/durability-and-recovery.md#45-已接纳工作的持久化门槛)）。重建分支上的使用方是 Patchouli 的进展生成控制器，它不保存队列，重启后由感知按进展库实际写到的位置重新规划（[记忆生成](../patchouli/generation.md)）。
 
 ## 5. 主动对话：一次跨平面的受控交接
 
@@ -278,7 +278,9 @@ POST /mcp（插件 .mcp.json 声明；请求头带 principal、接入凭据、us
 
 ## 7. 短期记忆：话题是前台与中期之间由 HiveMemory 持有的一环
 
-长上下文的遗忘与注意力衰减是短期记忆的问题。controller 模式下 agent 由 HiveMemory 自己运行，它的上下文由 HiveMemory 构建，记忆系统本身就是对 agent 的上下文管理；plugin 模式下前台上下文属于外部 harness，HiveMemory 只能提供信息。两种模式共有的是话题这一环。交互从会话流进话题，话题记下进展、沉淀进中期，回到话题的 agent 再按句柄把话题的进展读回前台：拉取是基线，会话压缩之后只推送一个指针；话题的归属按需确定，每轮至多一次。整条链、话题的生命周期与跨层不变量见[短期记忆](./short-term-memory.md)。
+会话保留对话，话题按归属组织已交付的整轮，进展把话题中的连续几轮记成可回查的一条。一个话题可以包含来自不同会话的交互。进展的依据是话题位置，与会话是否压缩无关。见[会话、交互与话题](./decisions/0013-sessions-interactions-and-topics.md)和[生成短期进展](../patchouli/generation.md)。
+
+目前只有 Patchouli 内部的原文到进展链路接通。经会话交付、沉淀到中期以及按话题句柄读回前台的完整路径见[重建前的短期记忆](../archive/legacy-architecture/patchouli/short-term-memory.md)。
 
 ## 8. 生命周期顺序与设计理由
 

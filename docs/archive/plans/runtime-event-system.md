@@ -284,7 +284,7 @@ cd frontend && npm run lint && npm test && npm run build
 - [日志与运行时事件](../../governance/observability/logs-and-events.md)：W6 改为已完成。
 - [Gateway Workflow](../../gateway/workflow.md)第 7 节：改用 emitter；取消不发事件的说明不再提到删除的类型。
 - [能力层](../../workspace/capability.md)：操作入口发 actor 操作事件。
-- [感知与短期话题](../../patchouli/perception.md)：话题事件。
+- [感知与短期话题](../legacy-architecture/patchouli/perception.md)：话题事件。
 - [Import Bus](../../system/import-bus.md)：一轮导入的 trace。
 - [状态与传输](../../frontend/state-and-transports.md)：回放点的优先级。
 - Idea 与 Ideas 索引：登记第 3.1 至 3.4 节已实施，运行页仍待计划。

@@ -15,7 +15,7 @@ related_docs:
   - docs/ideas/memory-type-system.md
   - docs/research/memory-core-external-references.md
   - docs/patchouli/generation.md
-  - docs/patchouli/artifacts.md
+  - docs/archive/legacy-architecture/patchouli/artifacts.md
   - docs/patchouli/memory-library.md
   - docs/todo/generation-dedup-decision-signal.md
   - docs/patchouli/perception.md
@@ -57,7 +57,7 @@ last_reviewed: 2026-12-23
 
 被动结算作为终态收尾者（第 5 节），先看到相关的已有记忆，再问：经历了这一段之后，哪一条需要怎样改？还有什么值得记的，在这些记忆里完全找不到？这类判断与修订由馆长执行（第 3.1 节）。
 
-**设计**：已经实现。三种判断（保持原文、修订某一条、新建）是馆长的工作方式（[记忆生成](../patchouli/generation.md#馆长)第 3.1 节），修订以编辑集落地，馆长的修订、主动 UPDATE 与查重提名的合并共用同一种编辑集与同一条基础变化规则（同文[第 3.4 节](../patchouli/generation.md#34-编辑集修订已有记忆的共同形式)）。第 3.1 节的馆长与第 5 节的终态收尾都以这种形态修订已有记忆。
+**设计**：已经实现。三种判断（保持原文、修订某一条、新建）是馆长的工作方式（[记忆生成（重建前）](../archive/legacy-architecture/patchouli/generation.md#馆长)第 3.1 节），修订以编辑集落地，馆长的修订、主动 UPDATE 与查重提名的合并共用同一种编辑集与同一条基础变化规则（同文[第 3.4 节（重建前）](../archive/legacy-architecture/patchouli/generation.md#34-编辑集修订已有记忆的共同形式)）。第 3.1 节的馆长与第 5 节的终态收尾都以这种形态修订已有记忆。
 
 候选设计：
 
@@ -108,7 +108,7 @@ last_reviewed: 2026-12-23
 
 - Patchouli 是面向 MemoryLibrary 的馆长：短期、中期、长期库她都能探索，外部 agent 主动写入但不感知记忆库，由拥有最高权限的 Patchouli 根据手上的材料决定怎样放进库里。这带来隔离：外部 agent 只表达“我想保存这个”，不需要知道库是平铺还是分层，外部 harness 的工具可以不变，库的形状成为馆长一个人的事。
 - 结算时先看本话题生成的记忆、再查库的两阶段探索，Patchouli 自己定义的工具循环（不复用 Alice 的执行循环与 MTP），与一次性生成并存的用户选项，对读过的记忆的修订（第 2.1 节），以及按进展记录组成的目录读回原文，都已实现（见下面的现状），下面的候选与第 3.2 节都在这一形态上展开；目录超出窗口时向后滑动是[短期记忆 Idea](../ideas/short-term-memory-and-context-compaction.md#62-馆长按目录读取原文)中的候选，没有实现。
-- 一次性生成的提取按现状冻结，不再为它的重复问题修补，有更好的解决办法时再优化。它的重构与折叠的去留放在一起完成，版本未定：一次性生成每次只调用一次模型、读话题的全部材料，折叠就是为它限住材料的长度（[短期记忆](../architecture/short-term-memory.md#44-折叠)第 4.4 节）。
+- 一次性生成的提取按现状冻结，不再为它的重复问题修补，有更好的解决办法时再优化。它的重构与折叠的去留放在一起完成，版本未定：一次性生成每次只调用一次模型、读话题的全部材料，折叠就是为它限住材料的长度（[短期记忆（重建前）](../archive/legacy-architecture/patchouli/short-term-memory.md#44-折叠)第 4.4 节）。
 
 候选设计：
 
@@ -116,14 +116,14 @@ last_reviewed: 2026-12-23
 - **可评估**：模型在输出中写明它的判断，例如每条已写入的记忆覆盖了什么、还缺什么、为什么新建，结果可以直接核对，不必事后再用另一个模型推断。
 - 馆长还可以承担跨工作归纳、查找知识缺口、判断归档范围等任务。一种候选读法是让馆长回答外部 agent 提出的“关于 X 我们知道什么”，把查到的内容整理成带引用的答复，减少调用方需要展开的原文量（[外部参考](../research/memory-core-external-references.md)第 5 节）。
 
-**现状**：已实现，话题结算的生成方式是用户选项 `patchouli.generation.settle_mode`（`one_shot` 默认，或 `librarian`），以[记忆生成](../patchouli/generation.md#馆长)第 3.1 节“馆长”为准。
+**现状**：已实现，话题结算的生成方式是用户选项 `patchouli.generation.settle_mode`（`one_shot` 默认，或 `librarian`），以[记忆生成（重建前）](../archive/legacy-architecture/patchouli/generation.md#馆长)第 3.1 节“馆长”为准。
 
-**差距**（[记忆生成](../patchouli/generation.md#8-当前限制)第 8 节）：
+**差距**（[记忆生成（重建前）](../archive/legacy-architecture/patchouli/generation.md#8-当前限制)第 8 节）：
 
 - 不提名合并：一次性生成留下的相近记忆不会被它合并，两种方式的产出在库中混合。
 - 修订与“助手正文中的事实”的提示词在日常材料上只检查过一天的会话记录（[提示词小评测集](../help/prompt-evaluation.md)的工作流切片，只判忠实，没有标准答案）。
 - 只读中期库中的活跃记忆本身，不读其他话题的原始轨迹、休眠记忆与版本记录。
-- 读取工具以结算的发起者（Workspace 的 system actor）读取，只读得到本 Workspace 的 PUBLIC 记忆，本话题生成的记忆中 PRIVATE、TEAM 的不列出（[记忆生成](../patchouli/generation.md#馆长)第 3.1 节“读取”）。
+- 读取工具以结算的发起者（Workspace 的 system actor）读取，只读得到本 Workspace 的 PUBLIC 记忆，本话题生成的记忆中 PRIVATE、TEAM 的不列出（[记忆生成（重建前）](../archive/legacy-architecture/patchouli/generation.md#馆长)第 3.1 节“读取”）。
 - 同一 Workspace 的两次馆长结算可以同时运行，彼此看不到对方暂存的记忆。
 
 ### 3.2 保存来源与能力分级（候选）
@@ -141,7 +141,7 @@ last_reviewed: 2026-12-23
 
   前两级用不到并发工具调用、原生工具调用协议与沙盒。
 
-**现状**：Alice 对话中的附件在结算产出新建或更新时被提升为 DocumentArtifact，但只写元数据：`source_uri` 指向不跨重启保留的附件存储，没有内容快照，也没有挂到记忆上。外部 harness 的网页、文件等工具结果作为轮次事件完整保存在交互 Artifact 中，记忆的版本记录可以引用其中的段，但这些结果没有被识别为来源。DocumentArtifact 的模型是齐的（来源 URI、取回时间、快照地址与定位符），没有接入主流程（[Artifacts 与来源追踪](../patchouli/artifacts.md)）。
+**现状**：Alice 对话中的附件在结算产出新建或更新时被提升为 DocumentArtifact，但只写元数据：`source_uri` 指向不跨重启保留的附件存储，没有内容快照，也没有挂到记忆上。外部 harness 的网页、文件等工具结果作为轮次事件完整保存在交互 Artifact 中，记忆的版本记录可以引用其中的段，但这些结果没有被识别为来源。DocumentArtifact 的模型是齐的（来源 URI、取回时间、快照地址与定位符），没有接入主流程（[Artifacts 与来源追踪（重建前）](../archive/legacy-architecture/patchouli/artifacts.md)）。
 
 ### 3.3 知识与工具
 
@@ -161,18 +161,18 @@ last_reviewed: 2026-12-23
 
 同一次结算中，馆长可能既补上了部署手册的一个缺项，又修订了不相关的测试约定。如果测试约定在结算期间又变了，手册的补充仍然有用。另一种情况是把手册里的一个例外移到单独的记忆里。如果只从原文删掉了例外，新记忆却没写入，读者就会漏掉这项限制。
 
-[馆长暂存草稿](../patchouli/generation.md#馆长)后，[提交前的检查](../patchouli/generation.md#34-编辑集修订已有记忆的共同形式)可以单独丢弃无法应用的修订。其余结果逐条提交。[合并任务](../patchouli/generation.md#41-合并任务)用一个事务保护保留记忆的写回和被吸收记忆的删除，范围只覆盖这次合并。对整次结算，需要分开考察两个问题。
+[馆长暂存草稿（重建前）](../archive/legacy-architecture/patchouli/generation.md#馆长)后，[提交前的检查（重建前）](../archive/legacy-architecture/patchouli/generation.md#34-编辑集修订已有记忆的共同形式)可以单独丢弃无法应用的修订。其余结果逐条提交。[合并任务（重建前）](../archive/legacy-architecture/patchouli/generation.md#41-合并任务)用一个事务保护保留记忆的写回和被吸收记忆的删除，范围只覆盖这次合并。对整次结算，需要分开考察两个问题。
 
 - **依据是否充分。** 除了检查引用能否定位、编辑能否应用，还可以核对证据是否支持改后的结论，原有的例外是否仍然成立。用缺少限定词、引用错版、两份草稿相互矛盾的材料，对照有无语义核验时的误改、误拒和花费。
 - **部分成功是否可接受。** 以逐条提交为对照，比较两种原子提交范围。一种只让相互依赖的几项一起生效，另一种把整次结算的结果作为一个事务提交。观察失败时是否留下不完整的改动，其他独立成果能否保留。若找不到需要共同生效的真实改动，保留逐条处理即可。
 
-即使多条记录能够一起提交，[版本与来源快照](../patchouli/artifacts.md#5-可选旁路与失败语义)仍有独立的写入和失败边界。语义核验通过也不能保证后续写入一定成功。
+即使多条记录能够一起提交，[版本与来源快照（重建前）](../archive/legacy-architecture/patchouli/artifacts.md#5-可选旁路与失败语义)仍有独立的写入和失败边界。语义核验通过也不能保证后续写入一定成功。
 
 ## 4. 为生命周期维护留下的接口
 
 新材料直接支持的修订由写入处理。若要检查其他工作留下的旧结论是否也受影响，见[记忆的维护与演化](../ideas/memory-maintenance.md)。写入时先对照已有记忆，可以减少先新建再合并的情况。后续的复核依赖三类信息。
 
-- **出处**。需要时能从版本回到交互中的轮次与事件，区分直接依据与同一结果的多次转述。引用和快照的覆盖范围见[记忆版本](../patchouli/artifacts.md#24-memoryversionartifact)。
+- **出处**。需要时能从版本回到交互中的轮次与事件，区分直接依据与同一结果的多次转述。引用和快照的覆盖范围见[记忆版本（重建前）](../archive/legacy-architecture/patchouli/artifacts.md#24-memoryversionartifact)。
 - **改动范围**。用编辑集局部修订（第 2.1 节），保留未被新证据推翻的内容。涉及正式内容的变更仍由生成链提交，保住版本、来源和可见性。若要让人或工具直接查看导出的文件，可先提供只读视图，避免从文件另开一条绕过这些检查的写入路径。
 - **验证依据**。旧版注入渲染能显示“已验证”“已过时”，目前尚无根据证据更新 `verification_status` 的生产写入方。可以试验从轨迹中的验证结果（第 3.2 节）或[资源核对](../ideas/memory-confidence.md)取得依据。
 
@@ -187,11 +187,11 @@ last_reviewed: 2026-12-23
 
 不采用的汇合方式：
 
-- 生成之后由查重按相似度协调（v0.7.3 的“话题内主动写入优先”，现在用于一次性生成与 Mode B 的查重：一次性生成的草稿命中本话题生成的记忆时丢弃，Mode B 的草稿与之相似时照常新建、不提名合并，见[记忆生成](../patchouli/generation.md#42-本话题生成的记忆)第 4.2 节）：它会把修正当作复述丢弃。
+- 生成之后由查重按相似度协调（v0.7.3 的“话题内主动写入优先”，现在用于一次性生成与 Mode B 的查重：一次性生成的草稿命中本话题生成的记忆时丢弃，Mode B 的草稿与之相似时照常新建、不提名合并，见[记忆生成（重建前）](../archive/legacy-architecture/patchouli/generation.md#42-本话题生成的记忆)第 4.2 节）：它会把修正当作复述丢弃。
 - 生成之前经同一种中间表示汇合（已归档的[统一的交互记忆](../archive/ideas/unified-interaction-memory.md)中的断言层）：中间表示暂不持久化，等确实出现跨多次整理复用的场景再决定。
 - 读取时汇合（dsh-agent-soul 的做法）。
 
-**现状**：轮次指向已实现。模型引用的段换算为轮次标识加事件序号区间，记在这一版记忆的版本记录中，见[记忆生成](../patchouli/generation.md#22-段标签与记忆引用)第 2.2 节（段的切法见[感知](../patchouli/perception.md#2-结构化摄入)，版本记录见 [Artifacts](../patchouli/artifacts.md#24-memoryversionartifact)）。
+**现状**：轮次指向已实现。模型引用的段换算为轮次标识加事件序号区间，记在这一版记忆的版本记录中，见[记忆生成（重建前）](../archive/legacy-architecture/patchouli/generation.md#22-段标签与记忆引用)第 2.2 节（段的切法见[感知（重建前）](../archive/legacy-architecture/patchouli/perception.md#2-结构化摄入)，版本记录见 [Artifacts（重建前）](../archive/legacy-architecture/patchouli/artifacts.md#24-memoryversionartifact)）。
 
 **差距与候选**：
 
@@ -212,7 +212,7 @@ last_reviewed: 2026-12-23
 
 ### path-meet：主动写入生成时能拿到什么材料
 
-背景见第 2.2 节：写入的那一刻，外部 harness 的当前一轮还没有导入，生成侧只有话题中已完成的轮次与 agent 在 WRITE 中写下的内容。现状是主动写入生成时读话题的进展记录与交互记录中最近若干轮的原文，派发在交互封口前，当前一轮不在其中（[记忆生成](../patchouli/generation.md#32-mode-b主动-write)第 3.2 节）。
+背景见第 2.2 节：写入的那一刻，外部 harness 的当前一轮还没有导入，生成侧只有话题中已完成的轮次与 agent 在 WRITE 中写下的内容。现状是主动写入生成时读话题的进展记录与交互记录中最近若干轮的原文，派发在交互封口前，当前一轮不在其中（[记忆生成（重建前）](../archive/legacy-architecture/patchouli/generation.md#32-mode-b主动-write)第 3.2 节）。
 
 - 选项甲：写入即同步点，追平的轨迹作为生成材料随写入一起提交。不触碰交互的封口语义，但要截断或挑选，工具结果可能有 MB 级。
 - 选项乙：写入即同步点，未封口的部分轮次先导入话题。写入者的工作记忆真正追平，但要先回答长 Turn Idea 中开放交互、封口与迟到事件的问题。

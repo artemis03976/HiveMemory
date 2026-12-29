@@ -26,7 +26,7 @@ last_reviewed: 2026-11-12
 
 2026-11-12：第 2、3、6 节与第 4 节中写入句柄的部分经计划[写入句柄的可靠性](../plans/write-intent-handle-reliability.md)实施（PR #221），这三节改为已实施的说明；第 4、8 节其余的部分仍是候选方向。
 
-本文收集写入意图体系尚未决定的方向，不描述当前行为，也不代表排期。登记、派发、回读与结算的当前设计见 [读取视图与写入意图](../../workspace/read-view-and-write-intents.md)、[PendingAtom](../../alice/pending-atom.md)、[Patchouli 生成](../../patchouli/generation.md)与 [MTP 契约](../../contracts/mtp.md)。耐久性与幂等的成熟度、缺口和工作包由[耐久性与故障恢复](../../governance/reliability/durability-and-recovery.md)与[幂等与重试](../../governance/reliability/idempotency-and-retry.md)治理文档维护，本文只讨论设计路径。
+本文收集写入意图体系尚未决定的方向，不描述当前行为，也不代表排期。登记、派发、回读与结算的当前设计见 [读取视图与写入意图](../../workspace/read-view-and-write-intents.md)、[PendingAtom](../../alice/pending-atom.md)、[Patchouli 生成](../legacy-architecture/patchouli/generation.md)与 [MTP 契约](../../contracts/mtp.md)。耐久性与幂等的成熟度、缺口和工作包由[耐久性与故障恢复](../../governance/reliability/durability-and-recovery.md)与[幂等与重试](../../governance/reliability/idempotency-and-retry.md)治理文档维护，本文只讨论设计路径。
 
 ## 1. 问题背景
 
@@ -56,7 +56,7 @@ PendingAtom 解决所有 Actor 共有的资源问题：Actor 明确提出 WRITE/
 
 ## 6. UPDATE 的基础版本
 
-**已实施**（2026-11-12，PR #221）：UPDATE 登记时记下基础原子的内容版本，生成侧写回前重读时版本不同则不写回，以 `workspace.memory.update_base_changed` 失败，读取句柄时提示重新读取后再更新。当前事实见 [Patchouli 生成](../../patchouli/generation.md#33-mode-c主动-update)第 3.3 节。
+**已实施**（2026-11-12，PR #221）：UPDATE 登记时记下基础原子的内容版本，生成侧写回前重读时版本不同则不写回，以 `workspace.memory.update_base_changed` 失败，读取句柄时提示重新读取后再更新。当前事实见 [Patchouli 生成](../legacy-architecture/patchouli/generation.md#33-mode-c主动-update)第 3.3 节。
 
 ## 7. 外部 Actor 的提交与回读契约
 
@@ -64,7 +64,7 @@ PendingAtom 解决所有 Actor 共有的资源问题：Actor 明确提出 WRITE/
 
 ## 8. 生成材料
 
-问题：主动生成的背景材料只取话题过去若干轮与 `state_summary`，当前一轮不参与（[Patchouli 生成](../../patchouli/generation.md)第 3.2 节）。长时间执行中途的显式保存因此看不到本轮的上下文。
+问题：主动生成的背景材料只取话题过去若干轮与 `state_summary`，当前一轮不参与（[Patchouli 生成](../legacy-architecture/patchouli/generation.md)第 3.2 节）。长时间执行中途的显式保存因此看不到本轮的上下文。
 
 方向（owner，2026-10-13）：对话以流式方式同步到 Patchouli 之后，材料变为之前全部的 Interaction 记录加上当前轮已流式接收的消息，见[长时间运行 Agent 的 Turn 内上下文折叠](../../ideas/long-running-agent-intra-turn-context-folding.md)开头的方向。由进程把当前一轮未闭合的执行记录作为快照随意图提交是另一条路径，未采用；Topic 继续组织生成材料；ConversationSession 可承载原始记录，由进程/入口交接到 Topic，不作为生成时反向读取的会话或 CPU 视图。全链路来源保存见 [Raw Evidence](../../ideas/PatchouliPageFoldingRawEvidenceDesign.md)。
 
@@ -77,7 +77,7 @@ PendingAtom 解决所有 Actor 共有的资源问题：Actor 明确提出 WRITE/
 
 ## 归档说明（2026-11-16）
 
-- 第 2、3、6 节已经实施（PR #221），当前事实见[读取视图与写入意图](../../workspace/read-view-and-write-intents.md)与 [Patchouli 生成](../../patchouli/generation.md)；没有对账恢复是 owner 的取舍，写在读取视图与写入意图的已知限制中。
+- 第 2、3、6 节已经实施（PR #221），当前事实见[读取视图与写入意图](../../workspace/read-view-and-write-intents.md)与 [Patchouli 生成](../legacy-architecture/patchouli/generation.md)；没有对账恢复是 owner 的取舍，写在读取视图与写入意图的已知限制中。
 - 第 4 节：正常关闭时写盘、启动时读回已经实施（PR #213、PR #221）；崩溃时的耐久由[耐久性与故障恢复](../../governance/reliability/durability-and-recovery.md)的 Phase D1 跟踪，"恢复时不重新派发已经结算的意图"移入该工作包；"接纳后的断连或关闭不撤销已接纳的工作"已经是当前事实。
 - 第 5 节已于 2026-11-05 移入[身份与访问体系 Idea](../../ideas/identity-and-access-model.md)；第 7 节已于 2026-10-31 关闭。
 - 第 8 节主动生成时的材料仍开放，由 v0.8 [写入链路 Idea](../../plans/memory-flow-write-path.md)第 5 节跟踪，四条约束移入该节；owner 2026-10-13 的方向见 [Turn 内上下文折叠 Idea](../../ideas/long-running-agent-intra-turn-context-folding.md)开头。

@@ -32,7 +32,7 @@ last_reviewed: 2026-12-29
 | Deferred | 已明确后置，不属于近期承诺 |
 
 - **最近已发布**：`v0.8.2`（Git tag，2026-12-06），话题路由（第 3.5 节，[收尾审计](./archive/plans/v0.8.2-release-closeout-audit.md)）。
-- **当前内容基线**：与 `v0.8.2` 相同。下一个版本的目标尚未确定。
+- **当前内容基线**仍为 `v0.8.2`。重建分支的实现范围见 [Patchouli](./patchouli/README.md#当前实现)，下一个版本的目标尚未确定。
 - **规范代码版本**：`0.8.2`，由 `src/hivememory/_version.py` 唯一声明，Python 包、前端清单与锁文件保持一致。
 - **v1.0 已确定的范围**：桌面客户端，以及 Claude Code、DeepSeek Harness、Codex 与 pi 四个 harness 的 plugin 模式接入。从 v1.0 起，每个版本的 GitHub Release 附上本机打的桌面安装包；此前的版本照常只发布工作流生成的 Python 包与前端产物（owner，2026-11-21）。
 
@@ -40,11 +40,11 @@ last_reviewed: 2026-12-29
 
 **本阶段在 `dev/patchouli-rebuild` 上优先验证 Patchouli 的架构。** 第一次原型已冻结在 `prototype/memory-redesign-1`。话题和短期记忆各自能运行，组合时书库却要借话题线程才能开馆。这次从数据及其读写语义出发，让相邻领域逐步用上已有能力，再从实际组合中确定对外接口。可以先做几个领域各自的一小部分，无须等一个系统全部完成。
 
-**已有基础。** 独立实例与宿主共用 `PatchouliSystem`，空装配可以启停。[Profile 管理与解析](./patchouli/README.md#当前实现)和[整轮接收](./patchouli/README.md#接收一轮交互)可独立启用，默认关闭。Profile 预设如何分发、发布时是否默认启用仍待决定。[话题原文](./patchouli/memory-library.md#16-话题库每个话题一份完整的原文)足以重建索引，重启重交可核对首次结果。话题标识独立生成，话题库能在原文到达前登记一轮的归属，整轮交付不必先登记。[短期进展库与中期记录库](./patchouli/memory-library.md#11-短期进展库)也能按配置单独或组合装配：进展由话题库交付的整轮追加，正式记忆可以新增、修订内容、更新元数据与删除，中期可选装配 Qdrant 检索索引，撤下与重建都不影响记录。[感知](./patchouli/perception.md#当前实现规划进展生成任务)能按需规划进展生成任务：从话题时间线发现新增原文，对照已写的位置，复用已有的划分，只读新增或需要重算的原文。[进程内工作队列](./components/runtime-and-bus.md#3-进程内工作队列)改由消费者主动领取：按键保序、异键轮转，整批接纳、延迟重试、暂停、撤下与等空由同一个队列提供，接纳、失败处置与结算归持有它的一方。[短期进展的生成](./patchouli/generation.md#当前实现写成短期进展)已经接通：周期检查把各 Workspace 的任务按话题整批交给控制器，消费者逐项取材、调用模型并写回，暂时失败按间隔重试，其他失败暂停这个话题，停机重启后从实际写成的位置接续；只开规划或只开写作时各自可用。chat 和 Import Bus 尚未接入，记忆的生成与检索编排没有接到中期记录库。日常实例仍从主线打包。
+**已有基础。** [Patchouli](./patchouli/README.md#当前实现) 已能独立启停，按配置装配各库。可接收已封口的交互，按周期把话题写成[短期进展](./patchouli/generation.md)，从已写位置接续。中期记录可独立读写与搜索。chat 和 Import Bus 尚未交付整轮，中期生成与检索编排尚未接入。日常实例仍从主线打包。
 
 **下一项尚未选定。** 短期进展已能写成并按周期加工，[短期向中期的有序沉淀](./plans/ordered-short-to-mid-term-settlement.md)要求的“先让进展覆盖本批交互”现在有了实际的写作者，可以用它核对这份草稿的前提。
 
-中期记录与索引各自封装，中期库只交出一个 Store，更新收敛为内容修订与元数据更新。休眠、复活与合并等确有调用方时再设计。[短期向中期的有序沉淀](./plans/ordered-short-to-mid-term-settlement.md)与[记忆核心：写入链路](./plans/memory-flow-write-path.md)仍是草稿。
+[记忆核心的写入链路](./plans/memory-flow-write-path.md)也保留为草稿。休眠、复活与合并等出现实际调用方再设计。Profile 预设如何分发、发布时是否默认启用仍待决定。
 
 话题池和宿主接入可以等。接入时再结合 Controller 与 Plugin 的真实调用确定公开路由。引入话题池时，用[换出后写回](./ideas/topic-system.md#73-用一轮交互检验组件边界)检验归属与近期访问能否分开。
 
@@ -53,7 +53,7 @@ last_reviewed: 2026-12-29
 **另有两项需要做的工作。**
 
 - 正常运行、Lab 实验与自动化测试共用同一套生产实现。[Lab 工具的重建](./plans/lab-tools-on-production-implementation.md)（草稿）等被观察的能力重新建立后再推进。届时还要复核[试验实例](../src/hivememory_lab/instance.py)对 Qdrant 和旧配置段的依赖。空装配、Agent Profile 与接收交互可直接通过生产入口验证。
-- 分层开关已随存储一起落地：短期、中期与中期检索索引各有开关。原型草稿中暂停记忆加工、接续已接纳的任务与调用方感知可用能力的问题，等相关业务恢复时再处理。
+- 暂停记忆加工、接续已接纳的任务与调用方感知可用能力的问题，等相关业务恢复时再处理。
 
 #### 重建之前登记的工作
 
@@ -77,7 +77,7 @@ last_reviewed: 2026-12-29
 | 建议顺序 | 读者能独立完成什么 | 取舍与提取条件 |
 |:---|:---|:---|
 | 1. 从记忆查原话 | 定位引入变化的那一版，核对它实际引用的片段 | 先核对来源可见性。缺少精确引用时，只能说明生成可用的交互范围 |
-| 2. 凭旧话题句柄接着做 | [Claude Code 压缩后](./architecture/short-term-memory.md#63-推送会话压缩之后的指针)仍可能给出已退役话题的句柄。目标是凭它读回上次停下的位置 | 先核实前台在什么情况下仍能取得句柄、可以读哪些原文。回查不应使话题重新参与路由 |
+| 2. 凭旧话题句柄接着做 | [Claude Code 压缩后（重建前）](./archive/legacy-architecture/patchouli/short-term-memory.md#63-推送会话压缩之后的指针)仍可能给出已退役话题的句柄。目标是凭它读回上次停下的位置 | 先核实前台在什么情况下仍能取得句柄、可以读哪些原文。回查不应使话题重新参与路由 |
 | 3. 没有句柄也能找回工作 | 新会话里凭对象名、报错或时间找到旧工作，继续未完的步骤 | 先比较查原文和查进展。如果实际使用中很少拿到旧句柄，应把保存与找回放在一起验证 |
 | 4. 从工作反查结论 | 从旧讨论找到引用过它的版本，再核对现行结论 | 同一话题内生成的记忆未必引用过这段话。先按已有轮次和事件范围核对，查找代价过高时再考虑反向索引 |
 | 5. 馆长修订前核对旧依据 | 改写记忆前识别仍有效的旧条件，减少误改 | 先找到因遗漏旧条件而误改的样本，再看改善是否值得额外的读取成本。可以独立验证 |
@@ -92,23 +92,23 @@ last_reviewed: 2026-12-29
 | `v0.2.0` | 多 Agent 隔离、Agent Profile 记忆化 | Git tag |
 | `v0.3.0` | CALL、PendingAtom、Alice Orchestrator、MemoryCompiler | [Alice](./alice/README.md)、[MTP](./contracts/mtp.md) |
 | `v0.4.0` | chat run / memory task 取消控制与 RuntimeEvent | [路由与事件](./contracts/routes-and-events.md) |
-| `v0.5.0` | artifact/provenance、MemoryLibrary、async-native、模型注册 | [System](./system/README.md)、[Patchouli](./patchouli/README.md) |
+| `v0.5.0` | artifact/provenance、MemoryLibrary、async-native、模型注册 | [System](./system/README.md)、[Patchouli（重建前）](./archive/legacy-architecture/patchouli/overview.md) |
 | `v0.6.0` | System Gateway、全局命令、主动/被动入口契约 | [Gateway](./gateway/README.md)、[Import Bus](./system/import-bus.md) |
 | `v0.6.1` | Local Work Queue Runtime、交互提交统一接入、记忆生成队列 | [Runtime](./components/runtime-and-bus.md#3-进程内工作队列) |
 | `v0.6.2` | Workspace MVP、端到端 scope、Chat Attachments、V1 Memory 迁移 | [Workspace](./workspace/README.md)、[收尾审计](./archive/plans/v0.6.2-release-closeout-audit.md) |
 | `v0.7.0` | Workspace 网络与任务进程：唯一注册入口、两阶段认证与授权、能力层、执行线程、会话资源、写入意图实时派发、记忆内容版本 | [Workspace](./workspace/README.md)、[收尾审计](./archive/plans/v0.7.0-release-closeout-audit.md) |
 | `v0.7.1` | plugin 模式接入 Claude Code：Import Bus 对话回流与 MCP 记忆访问 | [Import Bus](./system/import-bus.md)、[MCP 记忆访问](./contracts/mcp.md)、[收尾审计](./archive/plans/v0.7.1-release-closeout-audit.md) |
-| `v0.7.2` | 生成质量：生成材料不再按单轮截断、一个话题提取多条记忆、查重命中后先落库再合并、Claude Code 经 MCP 写入与更新记忆 | [记忆生成](./patchouli/generation.md)、[收尾审计](./archive/plans/v0.7.2-release-closeout-audit.md) |
-| `v0.7.3` | 主动写入与被动提取的收敛（过渡措施）：话题内主动写入优先、生成失败带原因码、主动写入沿用 agent 的标题 | [记忆生成](./patchouli/generation.md#42-本话题生成的记忆)、[收尾审计](./archive/plans/v0.7.3-release-closeout-audit.md) |
-| `v0.8.0` | 生成核心的升级：记忆类型的收敛、AgentProfileStore、生成的记忆指向交互轮次、馆长 agent 与写入时的编辑集修订；试验场与第一次 HaluMem 评测 | [记忆生成](./patchouli/generation.md)、[收尾审计](./archive/plans/v0.8.0-release-closeout-audit.md) |
-| `v0.8.1` | 短期记忆：话题的进展记录、沉淀与退役、话题跨重启保存、折叠作为系统内部的材料压缩、拉取与压缩后只推指针、按量补齐生成触发；馆长改用原生工具调用、按目录读取原文 | [短期记忆](./architecture/short-term-memory.md)、[收尾审计](./archive/plans/v0.8.1-release-closeout-audit.md) |
-| `v0.8.2` | 话题路由：路由只做选择、新话题收到交互之后由 Patchouli 命名；路由关闭模型思考，按上下文独立性判断、单列本会话上一轮的话题，候选话题带最后一轮，提示词按前缀缓存排布；交互提交队列只管交互，折叠只为一次性生成服务；后端重启之后仍能续接上一轮的话题，由另一个会话开出的会话以开始请求开启第一轮 | [Gateway 分析](./gateway/analysis.md#3-topic-router只做选择)、[短期记忆](./architecture/short-term-memory.md#5-一轮交互属于哪个话题)、[收尾审计](./archive/plans/v0.8.2-release-closeout-audit.md) |
+| `v0.7.2` | 生成质量：生成材料不再按单轮截断、一个话题提取多条记忆、查重命中后先落库再合并、Claude Code 经 MCP 写入与更新记忆 | [记忆生成（重建前）](./archive/legacy-architecture/patchouli/generation.md)、[收尾审计](./archive/plans/v0.7.2-release-closeout-audit.md) |
+| `v0.7.3` | 主动写入与被动提取的收敛（过渡措施）：话题内主动写入优先、生成失败带原因码、主动写入沿用 agent 的标题 | [记忆生成（重建前）](./archive/legacy-architecture/patchouli/generation.md#42-本话题生成的记忆)、[收尾审计](./archive/plans/v0.7.3-release-closeout-audit.md) |
+| `v0.8.0` | 生成核心的升级：记忆类型的收敛、AgentProfileStore、生成的记忆指向交互轮次、馆长 agent 与写入时的编辑集修订；试验场与第一次 HaluMem 评测 | [记忆生成（重建前）](./archive/legacy-architecture/patchouli/generation.md)、[收尾审计](./archive/plans/v0.8.0-release-closeout-audit.md) |
+| `v0.8.1` | 短期记忆：话题的进展记录、沉淀与退役、话题跨重启保存、折叠作为系统内部的材料压缩、拉取与压缩后只推指针、按量补齐生成触发；馆长改用原生工具调用、按目录读取原文 | [短期记忆（重建前）](./archive/legacy-architecture/patchouli/short-term-memory.md)、[收尾审计](./archive/plans/v0.8.1-release-closeout-audit.md) |
+| `v0.8.2` | 话题路由：路由只做选择、新话题收到交互之后由 Patchouli 命名；路由关闭模型思考，按上下文独立性判断、单列本会话上一轮的话题，候选话题带最后一轮，提示词按前缀缓存排布；交互提交队列只管交互，折叠只为一次性生成服务；后端重启之后仍能续接上一轮的话题，由另一个会话开出的会话以开始请求开启第一轮 | [Gateway 分析](./gateway/analysis.md#3-topic-router只做选择)、[短期记忆（重建前）](./archive/legacy-architecture/patchouli/short-term-memory.md#5-一轮交互属于哪个话题)、[收尾审计](./archive/plans/v0.8.2-release-closeout-audit.md) |
 
 各版本的计划见 [Archived Plans](./archive/plans/README.md)。过去文档中的 `v0.5.1` 至 `v0.5.3` 是 v0.5 开发期的内部批次，不是发布标签；旧文档中出现的、后来撤销或改排的版本号（例如 `v0.7.2` Deep Research、`v0.8.x` 产品化窗口）以本文为准，不重写历史。
 
 ## 3. v0.8：记忆核心（v0.8.0、v0.8.1、v0.8.2 已收尾）
 
-v0.8 围绕记忆核心展开。[短期记忆](./architecture/short-term-memory.md)以话题承载工作进展。发布 v0.8.2 后，[中期记忆](./patchouli/memory-library.md#12-中期记录系统与派生索引)改由 SQLite 保存，Qdrant 作为可重建的检索索引，低活跃记忆在中期库中休眠。长期层的职责见[三层架构 Idea](./ideas/memory-three-tier-architecture.md)。库本身的形态、写入、读取和维护各有可独立验证的问题，见[候选演进切片](./ideas/memory-core-evolution-slices.md)。
+v0.8 围绕记忆核心展开。[短期记忆（重建前）](./archive/legacy-architecture/patchouli/short-term-memory.md)以话题承载工作进展。发布 v0.8.2 后，[中期记忆](./patchouli/memory-library.md#中期记录与检索索引)改由 SQLite 保存，Qdrant 作为可重建的检索索引，低活跃记忆在中期库中休眠。长期层的职责见[三层架构 Idea](./ideas/memory-three-tier-architecture.md)。库本身的形态、写入、读取和维护各有可独立验证的问题，见[候选演进切片](./ideas/memory-core-evolution-slices.md)。
 
 - **重新设计机制，不为症状打补丁**：为一个机制找补缺陷，相当于无限制地允许它复杂化。
 - **被动生成的质量是现象，根因在结构上**：一次结算可以产出多条记忆之后，模型倾向于保留每个细节，较长的对话产出三四条甚至更多；碎片多了，系统就依赖查重大量合并，数量一大，查重的失衡就暴露出来。根因是记忆系统的主体设计在最初的原型完成后几乎没有变化，又等到项目基建完善才被验证。查重的判定信号重要，但只是下游策略（[查重 Todo](./todo/generation-dedup-decision-signal.md)）。
@@ -132,7 +132,7 @@ v0.8 围绕记忆核心展开。[短期记忆](./architecture/short-term-memory.
 | 试验场第一版 | 隔离的试验实例与 HaluMem 的驱动、评分器与报告；在 Medium 的 5 个用户上对照一次性生成与馆长；评测之前修复英文提取提示词中的中文 Schema 说明 | #234 |
 | 写入时的更新 | 馆长可以修订读过的记忆；馆长的修订、主动 UPDATE 与查重提名的合并改用编辑集，索引的修改幅度由编辑集的结构限制；三条路径提交前按同一条规则重读与重放；合并按 Workspace 依次执行、沿吸收关系改指 | #236 |
 
-当前事实见[记忆生成](./patchouli/generation.md)、[MemoryLibrary 与存储层](./patchouli/memory-library.md)，计划见 [Archived Plans](./archive/plans/README.md#v080)。复核的固定流程在分支上实现后不合并。本地提示词工作台（#232）用于在导出的结算材料上对照馆长与一次性生成的提示词，不进入产品。试验场是 v0.8 评测的承载（[孵化场、试验场与垃圾回收场](./ideas/experiment-field.md)第 6 节），第一次评测的结果见[HaluMem 第一次评测](./evaluation/halumem-2026-11-21.md)，用法见[在 HaluMem 上评测记忆生成](./help/halumem-evaluation.md)。
+当时的实现见[记忆生成（重建前）](./archive/legacy-architecture/patchouli/generation.md)、[MemoryLibrary 与存储层（重建前）](./archive/legacy-architecture/patchouli/memory-library.md)，计划见 [Archived Plans](./archive/plans/README.md#v080)。复核的固定流程在分支上实现后不合并。本地提示词工作台（#232）用于在导出的结算材料上对照馆长与一次性生成的提示词，不进入产品。试验场是 v0.8 评测的承载（[孵化场、试验场与垃圾回收场](./ideas/experiment-field.md)第 6 节），第一次评测的结果见[HaluMem 第一次评测](./evaluation/halumem-2026-11-21.md)，用法见[在 HaluMem 上评测记忆生成](./help/halumem-evaluation.md)。
 
 ### 3.3 v0.8.0 未纳入的事项与验收
 
@@ -148,7 +148,7 @@ v0.8 围绕记忆核心展开。[短期记忆](./architecture/short-term-memory.
 - 折叠是系统内部的材料压缩：每条折叠记录只存这一次的结构化摘要，折叠摘要不给前台与 Gateway；馆长沉淀时按进展记录组成的目录读原文。之后折叠只为一次性生成服务（第 3.5 节）。
 - 拉取是基线：被路由回已有话题时由 agent 拉取当前话题；推送只在会话压缩之后做，只推送一个话题句柄的指针；话题的归属按需确定，每轮至多一次，不单独在轮首路由。
 
-设计与开放问题见[短期记忆：话题的进展及其维护](./ideas/short-term-memory-and-context-compaction.md)。2026-11-28 收尾，owner 决定以已经完成的方向收尾：结算拆成沉淀与退役、话题跨重启保存与存储介质、话题的进展记录、拉取当前话题与压缩后只推指针、话题折叠的重构、按量补齐生成触发、写进展记录与沉淀合成一个话题扫描、馆长改用原生工具调用与按目录读取原文，事实见[短期记忆](./architecture/short-term-memory.md)与[记忆生成](./patchouli/generation.md#馆长)，方向表见[收尾审计](./archive/plans/v0.8.1-release-closeout-audit.md#2-版本内容核对)第 2 节。未纳入的事项见同一审计第 4 节：折叠的去留已在 v0.8.2 开发期间决定（第 3.5 节），一次性生成的重构版本未定；两种接入模式的统一（候选）与兼容长 turn 的 V2 还没有计划。
+设计与开放问题见[短期记忆：话题的进展及其维护](./ideas/short-term-memory-and-context-compaction.md)。2026-11-28 收尾，owner 决定以已经完成的方向收尾：结算拆成沉淀与退役、话题跨重启保存与存储介质、话题的进展记录、拉取当前话题与压缩后只推指针、话题折叠的重构、按量补齐生成触发、写进展记录与沉淀合成一个话题扫描、馆长改用原生工具调用与按目录读取原文，事实见[短期记忆（重建前）](./archive/legacy-architecture/patchouli/short-term-memory.md)与[记忆生成（重建前）](./archive/legacy-architecture/patchouli/generation.md#馆长)，方向表见[收尾审计](./archive/plans/v0.8.1-release-closeout-audit.md#2-版本内容核对)第 2 节。未纳入的事项见同一审计第 4 节：折叠的去留已在 v0.8.2 开发期间决定（第 3.5 节），一次性生成的重构版本未定；两种接入模式的统一（候选）与兼容长 turn 的 V2 还没有计划。
 
 ### 3.5 v0.8.2：话题路由（已收尾）
 
@@ -160,7 +160,7 @@ v0.8 围绕记忆核心展开。[短期记忆](./architecture/short-term-memory.
 - 菜单为每个话题带上最后一轮（已完成）：路由的菜单为每个候选话题带上最新的一轮，说明话题眼下在做什么；菜单与会话最近轮次改用 XML 分块。
 - 按上下文独立性判断、单列上一轮的话题与压缩会话轮次（已完成）：离开前文也能单独回顾的事才是新话题，模型先判断这一轮继续、开启还是回到，再选话题；本会话上一轮所在的话题单独给出；固定说明独占 system，候选按标识排序，以命中前缀缓存；一轮回复的节选只取最后一条助手消息，会话最近几轮由路由渲染时截短，插件只上传原文。
 
-2026-12-06 收尾，owner 决定以已经完成的方向收尾：上面五个方向，加上路由关闭模型思考（PR #259）、后端重启之后仍能续接上一轮所在的话题（PR #273）、由另一个会话开出的会话以开始请求开启第一轮（PR #274），以及话题路由的诊断工具：历史会话记录导入试验实例、路由轨迹的回放、路由事件带上 token 用量与缓存命中。事实见[短期记忆](./architecture/short-term-memory.md)（命名见第 4.7 节，折叠见[第 4.4 节](./architecture/short-term-memory.md#44-折叠)，路由读到什么、怎样判断见第 5 节）、[记忆生成](./patchouli/generation.md#32-mode-b主动-write)、[Gateway 分析](./gateway/analysis.md#3-topic-router只做选择)与 [Import Bus](./system/import-bus.md)，方向表见[收尾审计](./archive/plans/v0.8.2-release-closeout-audit.md#2-版本内容核对)第 2 节，完成的计划见 [Archived Plans](./archive/plans/README.md#v082)。未纳入的事项见同一审计第 4 节：第一个导入轮次没有请求的会话还剩派生会话与无处续接的一轮（[未成型计划](./plans/topic-opened-by-explicit-request.md)），以及查询分析的提示词命中前缀缓存（[Todo](./todo/query-understanding-prefix-cache.md)）。
+2026-12-06 收尾，owner 决定以已经完成的方向收尾：上面五个方向，加上路由关闭模型思考（PR #259）、后端重启之后仍能续接上一轮所在的话题（PR #273）、由另一个会话开出的会话以开始请求开启第一轮（PR #274），以及话题路由的诊断工具：历史会话记录导入试验实例、路由轨迹的回放、路由事件带上 token 用量与缓存命中。事实见[短期记忆（重建前）](./archive/legacy-architecture/patchouli/short-term-memory.md)（命名见第 4.7 节，折叠见[第 4.4 节（重建前）](./archive/legacy-architecture/patchouli/short-term-memory.md#44-折叠)，路由读到什么、怎样判断见第 5 节）、[记忆生成（重建前）](./archive/legacy-architecture/patchouli/generation.md#32-mode-b主动-write)、[Gateway 分析](./gateway/analysis.md#3-topic-router只做选择)与 [Import Bus](./system/import-bus.md)，方向表见[收尾审计](./archive/plans/v0.8.2-release-closeout-audit.md#2-版本内容核对)第 2 节，完成的计划见 [Archived Plans](./archive/plans/README.md#v082)。未纳入的事项见同一审计第 4 节：第一个导入轮次没有请求的会话还剩派生会话与无处续接的一轮（[未成型计划](./plans/topic-opened-by-explicit-request.md)），以及查询分析的提示词命中前缀缓存（[Todo](./todo/query-understanding-prefix-cache.md)）。
 
 ## 4. 版本之外的工作与候选方向
 
@@ -215,7 +215,7 @@ v0.8 围绕记忆核心展开。[短期记忆](./architecture/short-term-memory.
 
 ### 4.7 记忆价值体系：重新设计（候选）
 
-owner 重新设计价值体系，不在现有信号上增补。现状：入口不再产生价值信号，`worth_saving` 已移除，价值由写入者判定；正式记忆的生命周期评分另有依据（[Lifecycle](./patchouli/lifecycle.md)）。约束：入口信号不能替代 Patchouli 的最终决定，也不单独成为删除来源证据的依据；新体系不追溯性批量删除旧记忆，任何存量重评或迁移另有预览、审计和回滚范围。
+owner 重新设计价值体系，不在现有信号上增补。现状：入口不再产生价值信号，`worth_saving` 已移除，价值由写入者判定；正式记忆的生命周期评分另有依据（[Lifecycle（重建前）](./archive/legacy-architecture/patchouli/lifecycle.md)）。约束：入口信号不能替代 Patchouli 的最终决定，也不单独成为删除来源证据的依据；新体系不追溯性批量删除旧记忆，任何存量重评或迁移另有预览、审计和回滚范围。
 
 ### 4.8 前端与 Todo
 

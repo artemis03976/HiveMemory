@@ -16,10 +16,10 @@ related_current:
   - docs/architecture/boundaries.md
   - docs/workspace/task-process.md
   - docs/workspace/capability.md
-  - docs/patchouli/retrieval.md
   - docs/contracts/mcp.md
   - docs/system/import-bus.md
 related_docs:
+  - docs/archive/legacy-architecture/patchouli/retrieval.md
   - docs/VISION.md
   - docs/ideas/memory-read-side.md
   - docs/ideas/memory-three-tier-architecture.md

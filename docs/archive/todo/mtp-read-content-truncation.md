@@ -22,7 +22,7 @@ last_reviewed: 2026-11-01
 
 # MTP READ 截断正式记忆的正文
 
-> 状态：Archived（2026-11-01，已修复，处置见文末一节）。当前事实见 [MemoryCompiler](../../patchouli/memory-compiler.md#4-envelope-targets)第 4 节与 [MTP 契约](../../contracts/mtp.md#32-read)第 3.2 节。以下为登记时的原文，相对链接已随归档改正；文中的 `MTP_READ` 编译目标现名 `READ_RESULT`。
+> 状态：Archived（2026-11-01，已修复，处置见文末一节）。当前事实见 [MemoryCompiler](../legacy-architecture/patchouli/memory-compiler.md#4-envelope-targets)第 4 节与 [MTP 契约](../../contracts/mtp.md#32-read)第 3.2 节。以下为登记时的原文，相对链接已随归档改正；文中的 `MTP_READ` 编译目标现名 `READ_RESULT`。
 
 ## 问题与证据
 
@@ -46,7 +46,7 @@ READ 是 Agent 检查记忆全文的指令，但 Alice 经 MTP READ 读到的正
 
 - MTP READ 交付正式原子时，要么交付全文，要么截断后给出读到其余内容的方式；截断提示不再指向会得到同样结果的 READ；
 - 回归覆盖正文超过截断上限的正式原子经 MTP READ 的输出；
-- MTP 契约第 3.2 节与 [MemoryCompiler](../../patchouli/memory-compiler.md) 按最终行为更新。
+- MTP 契约第 3.2 节与 [MemoryCompiler](../legacy-architecture/patchouli/memory-compiler.md) 按最终行为更新。
 
 ## 追踪
 
@@ -60,6 +60,6 @@ READ 是 Agent 检查记忆全文的指令，但 Alice 经 MTP READ 读到的正
 
 - MCP 读取原先以 `sys.maxsize` 作上限绕过截断，这一绕法随之删除，“读取不截断”只在编译器一处判断；
 - 回归测试位于[读取结果编译的单元测试](../../../tests/unit/engines/memory_compiler/test_handlers_read.py)：正文超过上限的正式原子完整交付、不带截断提示，修复前这一用例失败；MCP 读取测试去掉长正文断言，只保留顺序与未解析 alias 的行为；
-- [MTP 契约](../../contracts/mtp.md#32-read)第 3.2 节写明正式 atom 交付全文，[MemoryCompiler](../../patchouli/memory-compiler.md#4-envelope-targets)第 4 节写明读取不截断的理由。
+- [MTP 契约](../../contracts/mtp.md#32-read)第 3.2 节写明正式 atom 交付全文，[MemoryCompiler](../legacy-architecture/patchouli/memory-compiler.md#4-envelope-targets)第 4 节写明读取不截断的理由。
 
 已知限制：很长的正式记忆经 READ 整段进入 Alice 的上下文，没有 token 预算；按预算截断属于 [ROADMAP](../../ROADMAP.md#45-mtp-read-专项编译与来源表达候选)第 4.5 节的候选方向。

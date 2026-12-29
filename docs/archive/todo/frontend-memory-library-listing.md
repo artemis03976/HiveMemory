@@ -25,7 +25,7 @@ last_reviewed: 2026-11-02
 
 # Memory 管理页列表不全与检索
 
-> 状态：Archived（2026-11-02，已按默认做法修复，处置见文末一节）。当前事实见[管理页面](../../frontend/management-views.md#11-当前能力)第 1 节、[MemoryLibrary](../../patchouli/memory-library.md)与[路由与事件](../../contracts/routes-and-events.md#23-patchouli-memory)第 2.3 节。以下为登记时的原文，相对链接已随归档改正。
+> 状态：Archived（2026-11-02，已按默认做法修复，处置见文末一节）。当前事实见[管理页面](../../frontend/management-views.md#11-当前能力)第 1 节、[MemoryLibrary](../legacy-architecture/patchouli/memory-library.md)与[路由与事件](../../contracts/routes-and-events.md#23-patchouli-memory)第 2.3 节。以下为登记时的原文，相对链接已随归档改正。
 
 ## 问题与证据（2026-11-02）
 

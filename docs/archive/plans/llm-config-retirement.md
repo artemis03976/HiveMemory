@@ -204,7 +204,7 @@ cd frontend && npm run lint && npm run build && npm run test:session
 
 ## 9. 完成时必须更新的当前文档
 
-全部已更新：[System 配置与注册表](../../system/configuration.md)（配置树、来源与别名、解析步骤、密钥说明与升级注意）、[System 组合根](../../system/composition.md)第 1.3 节、[Agent Runtime](../../alice/agent-runtime.md)第 4 节、[Alice 编排](../../alice/orchestration.md)、[子系统公共契约](../../contracts/subsystem-contracts.md)的 CPU 端口、[任务进程](../../workspace/task-process.md)第 7 节、[Gateway 话题与查询分析](../../gateway/analysis.md)、[Patchouli 生成](../../patchouli/generation.md)与[感知与短期话题](../../patchouli/perception.md)、[配置指南](../../help/configuration.md)、[管理页面](../../frontend/management-views.md)第 3.3 节、[Chat 视图](../../frontend/chat-view.md)、[状态与传输](../../frontend/state-and-transports.md)、[PROJECT](../../PROJECT.md)，以及 ROADMAP、Plans 导航与归档索引。
+全部已更新：[System 配置与注册表](../../system/configuration.md)（配置树、来源与别名、解析步骤、密钥说明与升级注意）、[System 组合根](../../system/composition.md)第 1.3 节、[Agent Runtime](../../alice/agent-runtime.md)第 4 节、[Alice 编排](../../alice/orchestration.md)、[子系统公共契约](../../contracts/subsystem-contracts.md)的 CPU 端口、[任务进程](../../workspace/task-process.md)第 7 节、[Gateway 话题与查询分析](../../gateway/analysis.md)、[Patchouli 生成](../legacy-architecture/patchouli/generation.md)与[感知与短期话题](../legacy-architecture/patchouli/perception.md)、[配置指南](../../help/configuration.md)、[管理页面](../../frontend/management-views.md)第 3.3 节、[Chat 视图](../../frontend/chat-view.md)、[状态与传输](../../frontend/state-and-transports.md)、[PROJECT](../../PROJECT.md)，以及 ROADMAP、Plans 导航与归档索引。
 
 ## 10. 实施记录
 

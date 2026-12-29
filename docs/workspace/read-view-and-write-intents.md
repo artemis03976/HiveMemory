@@ -24,13 +24,14 @@ related_docs:
   - docs/contracts/mcp.md
   - docs/patchouli/generation.md
   - docs/architecture/decisions/0004-memory-library-custody-criteria-and-independence-contract.md
-last_reviewed: 2026-12-26
+last_reviewed: 2026-12-29
 ---
 
 # 读取视图与写入意图
 
 actor 读取经 workspace 读取视图完成，写入意图在正式落库之前由 workspace 登记。两者同在 workspace：pending 引用在读取器内本地查表，系统只有一个意图状态机。语义检索与正式状态仍在 Patchouli，workspace 不成为第二个记忆库。
 
+[Patchouli](../patchouli/README.md#当前实现) 目前提供图纸解析，尚未接回正式记忆检索和写入意图的物化。下文涉及这些能力的交互保留重建前的契约，自动写进展不参与意图结算。
 ## 1. 读取视图
 
 `WorkspaceReadView`（`workspace/read_view.py`）聚合 actor 读取路径的三层：L0 写入意图登记、L1 完整原子缓存、L2 经 `CanonicalReadBackend` 冷读并回填。读取视图提供两个读取器：`MemoryReader`（`.memory`）解析引用（记忆，以及话题句柄，第 4.1 节），`ProfileResolver`（`.profiles`）解析主进程执行者与 CALL 目标的 Profile、列出全部 Profile。它只负责引用定位、交付授权与缓存，不做检索排序、去重或内容解释，也没有写路径。root API 的管理读取不经读取视图（[能力层](./capability.md#4-两种读取视角)）。
@@ -41,7 +42,7 @@ actor 读取经 workspace 读取视图完成，写入意图在正式落库之前
 
 派生视图按派生源坐标键控：完整原子缓存按 `(WorkspaceIdentity, memory_id)` 寻址并维护 alias 索引。命中后对当前发起者逐次授权，不缓存授权结论；保存与交付均复制嵌套可变对象。
 
-[Agent Profile](../patchouli/memory-library.md#15-agent-profile人偶图纸) 在实例内全局定义。`ProfileResolver` 读取图纸不接收操作 scope，不按 Workspace 定位，也不缓存。文件改动在下次读取时生效。关闭读取视图后，解析和列举图纸都会失败。调用方在读取之前完成各自的授权。
+[Agent Profile](../patchouli/memory-library.md#图纸文件) 在实例内全局定义。`ProfileResolver` 读取图纸不接收操作 scope，不按 Workspace 定位，也不缓存。文件改动在下次读取时生效。关闭读取视图后，解析和列举图纸都会失败。调用方在读取之前完成各自的授权。
 
 - **CALL 目标**由 actor API 先检查调用方的 `agent.call`，通过后解析图纸。内置图纸也要授权。线程表在派生子线程时检查被调用方在该 Workspace 的准入，见[执行线程](./execution-threads.md)。
 - **主线程图纸**由 CPU 分配器经 root 授权后按已认证的 Agent 身份解析。列出可用 Agent 同样需要 root 授权，见[任务进程](./task-process.md#6-cpu-分配)。
@@ -60,7 +61,7 @@ canonical 变更经 Patchouli local bus 与 bridge 内联转发（只改 `meta.l
 
 `WriteIntentRegistry`（`workspace/intents/registry.py`）是进程级唯一登记，与任务进程生命周期解耦，记录 `belong_to`、`from_actor` 与只作观测关联的 `process_id`、`thread_id`（同一进程两次 CALL 同一个 Agent 时以线程区分）；不建进程的请求级提交没有进程与线程，二者为空。同 Workspace 的其他 Agent 可经 `memory.read` 回读；越界与不存在相同。UPDATE 意图携带基础原子的修改内容与坐标，回读跟随基础原子的可读性：读不到基础的 Actor 在任何状态下都得到 not_found。
 
-WRITE 经 `memory.write`、UPDATE 经 `memory.update` 分别授权后登记为 MATERIALIZING，并经 `PatchouliRoutes.MEMORY_INTENT_SUBMIT` 派发；生成队列接纳后才返回 ACK；UPDATE 只接受可读的正式 atom，pending 与 redirect 句柄不能作为基础，登记成功后失效基础原子。UPDATE 登记时记下基础原子的内容版本（`UpdateFocus.base_version`），随意图交给 Patchouli，只作记录：执行时 Patchouli 重读基础、以此刻的版本为底修订，排队期间别处的修改得以保留；模型计算期间基础被改到修订要改的原文、编辑集无法重放时，修订不写回，句柄以 `workspace.memory.update_base_changed` 失败（[Patchouli 生成](../patchouli/generation.md#34-编辑集修订已有记忆的共同形式)第 3.4 节）。登记的归属与发起者取自本次授权结果。
+WRITE 经 `memory.write`、UPDATE 经 `memory.update` 分别授权后登记为 MATERIALIZING，并经 `PatchouliRoutes.MEMORY_INTENT_SUBMIT` 派发；生成队列接纳后才返回 ACK；UPDATE 只接受可读的正式 atom，pending 与 redirect 句柄不能作为基础，登记成功后失效基础原子。UPDATE 登记时记下基础原子的内容版本（`UpdateFocus.base_version`），随意图交给 Patchouli，只作记录：执行时 Patchouli 重读基础、以此刻的版本为底修订，排队期间别处的修改得以保留；模型计算期间基础被改到修订要改的原文、编辑集无法重放时，修订不写回，句柄以 `workspace.memory.update_base_changed` 失败（[Patchouli 生成（重建前）](../archive/legacy-architecture/patchouli/generation.md#34-编辑集修订已有记忆的共同形式)第 3.4 节）。登记的归属与发起者取自本次授权结果。
 
 线程提交与请求级提交的写入顺序相同：
 
@@ -81,18 +82,11 @@ WRITE 经 `memory.write`、UPDATE 经 `memory.update` 分别授权后登记为 M
 
 ### 3.1 写盘、读回与保留期
 
-登记在正常关闭时写盘、下次启动时读回，文件是 `workspace.write_intents.record_file`（默认 `.hivememory/write_intents.json`，相对路径按工作目录解析）。关闭时保存的生成工作在下次启动后继续执行并结算（[Patchouli 生成](../patchouli/generation.md#62-提交阶段关闭时保存与启动时继续)第 6.2 节），句柄因此必须跨重启，结算事件才有落点。顺序保证事件不落空：
+登记在正常关闭时写盘，文件由 `workspace.write_intents.record_file` 指定，默认是相对工作目录的 `.hivememory/write_intents.json`。组合根在系统构造完成之后才读回登记，构造期间失败不会取走文件。启动中断或正常停机时，[System](../system/composition.md#31-一步没有完成时继续还是停下) 关闭读取视图，把登记写回。
 
-- **启动**：组合根构造完全部组件之后，在装配的最后读回登记，随后订阅结算事件。这两步仍早于 Patchouli 启动时恢复保存的工作，恢复的写入结算时，句柄已在登记中。
-- **关闭**：System 先停止 Patchouli，再关闭读取视图；关闭过程中结算的写入先经事件落到登记上，读取视图解除订阅之后才写盘。
+[重建前的生成队列](../archive/legacy-architecture/patchouli/generation.md#62-提交阶段关闭时保存与启动时继续)曾在重新启动后继续结算写入。当前的[进展生成](../patchouli/generation.md#停止与重启)只按原文与已写位置重新规划，不从这份文件恢复任务。
 
-**装配或启停中断时，登记要回到文件里**。读回会删除文件，此后内存里的登记是唯一的副本，所以每一种受控的中断都有人负责把它写回去：
-
-- 装配在读回之前失败，文件原样留着；
-- 读回之后、订阅完成之前失败，装配方关闭读取视图，撤销已建立的订阅并把登记写回。读回时先算出要保留的全部句柄，再一次放入登记，写回的因此总是完整的一份，不会用只恢复了一部分的登记盖掉原来的内容；
-- 启动中途失败或被取消、停止时某一步报错，System 的收尾仍会关闭读取视图并写回（[System 组合根](../system/composition.md#31-一步没有完成时继续还是停下)）。例外是在途工作没有结束或 Patchouli 没有停下：它们仍可能结算，读取视图保持打开，登记要等再次停止、这一步完成之后才写回。
-
-读回后文件即删除：进程崩溃时这段时间的句柄与保存的生成工作、生成任务历史一同丢失，下次启动不会读回一份过时的登记。文件无法解析或格式版本不认识时改名为同目录的 `write_intents.rejected-<UTC 时间>.json` 保留，登记以空表开始。写盘失败只记录 `write_intents_write_failed`，关闭照常继续。
+读回后文件即删除：进程崩溃时尚未写回的登记会丢失，下次启动不会读回一份过时的登记。文件无法解析或格式版本不认识时改名为同目录的 `write_intents.rejected-<UTC 时间>.json` 保留，登记以空表开始。写盘失败只记录 `write_intents_write_failed`，关闭照常继续。
 
 句柄自登记起保留 `workspace.write_intents.retention_days` 天（默认 7），不论状态：登记新意图与写盘时删除满期的句柄，读回时跳过。在途过久的句柄（例如生成侧一直积压）同样删除，之后读取按已过期交付，不再伪装成仍在生成；生成完成的记忆照常可以检索。保留期内 alias 不复用。
 
@@ -108,17 +102,17 @@ UPDATE 的基础冷读在取得派发话题与登记的同步段之前完成，�
 
 ### 4.1 话题句柄
 
-agent 经同一个 READ 读话题：话题是 READ 的另一种对象，不新增 actor 操作，授权沿用 `memory.read`，读什么由句柄的形态说明（`topic:<话题 id>`、`topic:<话题 id>#<n>` 与 `topic:current`）。句柄的形态、`topic:current` 在授权之后的确定与替换、与 alias 的互斥、可见性、结局、副作用与渲染见[短期记忆](../architecture/short-term-memory.md#61-拉取按句柄读话题)第 8.1、8.2 节。
+agent 经同一个 READ 读话题：话题是 READ 的另一种对象，不新增 actor 操作，授权沿用 `memory.read`，读什么由句柄的形态说明（`topic:<话题 id>`、`topic:<话题 id>#<n>` 与 `topic:current`）。句柄的形态、`topic:current` 在授权之后的确定与替换、与 alias 的互斥、可见性、结局、副作用与渲染见[短期记忆（重建前）](../archive/legacy-architecture/patchouli/short-term-memory.md#61-拉取按句柄读话题)第 8.1、8.2 节。
 
 ## 5. 派发与结算
 
-派发开始后由 actor API 持有 shield 保护的任务直到完成，再传播调用方取消；CPU 失败、取消、停止、子线程结束、进程关闭、CALL 子帧失败或 MCP 调用方断开都不撤回已提交写入。ACK 表示意图已在 workspace 登记并被 Patchouli 生成队列接纳，不表示正式记忆已经持久化；正式持久化由 Patchouli 生成链结算（[Patchouli 生成](../patchouli/generation.md)）。
+派发开始后由 actor API 持有 shield 保护的任务直到完成，再传播调用方取消；CPU 失败、取消、停止、子线程结束、进程关闭、CALL 子帧失败或 MCP 调用方断开都不撤回已提交写入。ACK 表示意图已在 workspace 登记并被 Patchouli 生成队列接纳，不表示正式记忆已经持久化；正式持久化由 Patchouli 生成链结算（[Patchouli 生成（重建前）](../archive/legacy-architecture/patchouli/generation.md)）。
 
 确定性拒绝同步以 `mark_failed` 把句柄推进为 FAILED，并向 agent 返回结构化错误。派发结局不明（总线异常，或接纳结果既不是接纳也不是拒绝）时，以同一意图重试提交，至多 3 次，间隔 0.5、1、2 秒：提交路由按 `intent_id` 幂等，原意图其实已被接纳时重试命中原任务，不产生第二个任务；重试紧跟在不明之后，原任务还没结束，不会被生成队列淘汰。重试得到接纳照常 ACK，得到拒绝按确定性拒绝处理；仍然不明时向 agent 报结果未知，句柄保持 MATERIALIZING，直到之后的结算事件或保留期满。每次不明的根因记 warning（带异常栈），重试用尽另记一条 `dispatch_unknown` 错误。
 
-结算事件仍由 Patchouli 发布，同步失败与随后失败通知幂等；三个结算事件都携带 pending_alias 与 intent_id，登记只在两者都匹配时迁移状态。失败事件另带可选的原因码 `reason`，即生成任务失败的原因码（[Patchouli 生成](../patchouli/generation.md#61-失败原因码)第 6.1 节），登记记在句柄的 `failure_reason` 上；接纳前的确定性拒绝没有原因码。状态终结后不再被晚到通知重写。
+结算事件仍由 Patchouli 发布，同步失败与随后失败通知幂等；三个结算事件都携带 pending_alias 与 intent_id，登记只在两者都匹配时迁移状态。失败事件另带可选的原因码 `reason`，即生成任务失败的原因码（[Patchouli 生成（重建前）](../archive/legacy-architecture/patchouli/generation.md#61-失败原因码)第 6.1 节），登记记在句柄的 `failure_reason` 上；接纳前的确定性拒绝没有原因码。状态终结后不再被晚到通知重写。
 
-句柄可以在结算之后改指一次。WRITE 的草稿在查重中与已有记忆 M 相似时，生成链先把它保存为新记忆 N，句柄以 `CREATED` 结算到 N；随后的合并任务把 N 并入 M 并删除 N，Patchouli 再发布改指事件（`pending_atom.merged`），携带指向 M 的 `MERGED` 结算与 N 的 ID（[记忆生成](../patchouli/generation.md#41-合并任务)）。登记只在 alias 与 `intent_id` 都匹配、句柄处于 SETTLED、现有结算为 `CREATED` 且正式身份仍是 N 时，用新结算替换旧结算，其余情况一律忽略，晚到或重复的改指因此不会改写其他句柄。改指不是状态迁移，句柄仍为 SETTLED。合并之前读取句柄得到 N，改指之后按新结算的 `canonical_uuid` 得到 M。
+句柄可以在结算之后改指一次。WRITE 的草稿在查重中与已有记忆 M 相似时，生成链先把它保存为新记忆 N，句柄以 `CREATED` 结算到 N；随后的合并任务把 N 并入 M 并删除 N，Patchouli 再发布改指事件（`pending_atom.merged`），携带指向 M 的 `MERGED` 结算与 N 的 ID（[记忆生成（重建前）](../archive/legacy-architecture/patchouli/generation.md#41-合并任务)）。登记只在 alias 与 `intent_id` 都匹配、句柄处于 SETTLED、现有结算为 `CREATED` 且正式身份仍是 N 时，用新结算替换旧结算，其余情况一律忽略，晚到或重复的改指因此不会改写其他句柄。改指不是状态迁移，句柄仍为 SETTLED。合并之前读取句柄得到 N，改指之后按新结算的 `canonical_uuid` 得到 M。
 
 ## 6. 已知限制
 

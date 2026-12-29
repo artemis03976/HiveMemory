@@ -16,7 +16,7 @@ superseded_by:
 
 # ShortTermMemoryStore 边界收敛实施计划
 
-本计划承接 [ShortTermMemoryStore Boundary Cleanup TODO](../../todo/short-term-memory-store-boundary-cleanup.md)，只记录本次分支的实施顺序、验收出口和 code review 记录，不复制 TODO 中的问题分析与长期设计理由。实现已完成；当前事实以 [Patchouli MemoryLibrary](../../patchouli/memory-library.md) 和 [Patchouli Perception](../../patchouli/perception.md) 为准。
+本计划承接 [ShortTermMemoryStore Boundary Cleanup TODO](../../todo/short-term-memory-store-boundary-cleanup.md)，只记录本次分支的实施顺序、验收出口和 code review 记录，不复制 TODO 中的问题分析与长期设计理由。实现已完成；当前事实以 [Patchouli MemoryLibrary](../legacy-architecture/patchouli/memory-library.md) 和 [Patchouli Perception](../legacy-architecture/patchouli/perception.md) 为准。
 
 ## 实施阶段
 

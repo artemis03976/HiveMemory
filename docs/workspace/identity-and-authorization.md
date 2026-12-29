@@ -165,11 +165,11 @@ Workspace 的访问控制分四个阶段。前两个阶段在 actor 进入 Works
 
 [重建分支](../patchouli/README.md#当前实现)目前保留 Memory 和 Artifact 的寻址模型，相应存储和读写流程尚未恢复。下文涉及记忆写入、结算和管理读取的流程沿用拆除前的基线。
 
-`topic_id` 在领域上是全局唯一身份。新话题的标识由话题库生成，两个 Workspace 可以使用相同标题，但不能把同一个 `topic_id` 作为两个合法 Topic 并存。公共调用方以 `IdentityScope + topic_id` 访问，Patchouli 内部只传 `belong_to + topic_id`；[话题库](../patchouli/memory-library.md#16-话题库每个话题一份完整的原文)由全部 Workspace 共用，归属只写在话题上，交互经所在的话题继承归属。交付内容、比较重交或追加之前都先核对归属：话题或交互属于另一个 Workspace 时以 `WorkspaceMismatchError` 拒绝，错误里不带它所在的话题与位置。
+`topic_id` 在领域上是全局唯一身份。新话题的标识由话题库生成，两个 Workspace 可以使用相同标题，但不能把同一个 `topic_id` 作为两个合法 Topic 并存。公共调用方以 `IdentityScope + topic_id` 访问，Patchouli 内部只传 `belong_to + topic_id`；[话题库](../patchouli/memory-library.md#话题原文)由全部 Workspace 共用，归属只写在话题上，交互经所在的话题继承归属。交付内容、比较重交或追加之前都先核对归属：话题或交互属于另一个 Workspace 时以 `WorkspaceMismatchError` 拒绝，错误里不带它所在的话题与位置。
 
 ### 5.2 Memory 的归属
 
-Memory 在 `MetaData.workspace_identity` 中保存唯一持久化归属；读取时先限定 owning Workspace，再由 Patchouli 的记忆策略判断 actor 是否可读。策略在资源创建时写入、之后只经 root API 的管理编辑修改，用户是唯一能改变可见性的一方：被动提取与 Agent 的写入都生成 PUBLIC，Agent 不能为自己的写入声明策略，写入意图因此也不设策略（[读取视图与写入意图](./read-view-and-write-intents.md#6-已知限制)）。管理读取只检查归属、不受策略约束（[能力层](./capability.md#4-两种读取视角)第 4 节）。具体 policy 与检索规则属于 [MemoryLibrary](../patchouli/memory-library.md) 与 [Retrieval](../patchouli/retrieval.md)，本文只确认 Workspace 是 Memory 的唯一归属边界；存储层的 legacy 兼容解释分支已随存量数据迁移完成而删除，`workspace_identity` 是归属字段的唯一权威。
+Memory 在 `MetaData.workspace_identity` 中保存唯一持久化归属；读取时先限定 owning Workspace，再由 Patchouli 的记忆策略判断 actor 是否可读。策略在资源创建时写入、之后只经 root API 的管理编辑修改，用户是唯一能改变可见性的一方：被动提取与 Agent 的写入都生成 PUBLIC，Agent 不能为自己的写入声明策略，写入意图因此也不设策略（[读取视图与写入意图](./read-view-and-write-intents.md#6-已知限制)）。管理读取只检查归属、不受策略约束（[能力层](./capability.md#4-两种读取视角)第 4 节）。具体 policy 与检索规则属于 [MemoryLibrary](../patchouli/memory-library.md) 与 [Retrieval（重建前）](../archive/legacy-architecture/patchouli/retrieval.md)，本文只确认 Workspace 是 Memory 的唯一归属边界；存储层的 legacy 兼容解释分支已随存量数据迁移完成而删除，`workspace_identity` 是归属字段的唯一权威。
 
 ### 5.3 共享基础设施不分区
 

@@ -96,7 +96,7 @@ Import Bus 只向记忆网络输入：它不检索记忆，也不向调用方返
 
 - 服务端把 `user_message` 写成序号为 0 的 `user_message` 事件；回复正文不单独上传，由事件中的助手正文得到。
 - 一次工具调用与它的结局是同一个 `tool_call` 事件：`status` 为 `success`，出错为 `error`，`result` 是结果正文；会话记录没有记下结果的调用不带结局（第 8.3 节）。
-- `verb` 标记对 HiveMemory 能力层的记忆操作，与 Alice 的 MTP 动词同一词表，与 `tool_name` 互斥。外部 harness 经 HiveMemory 的 MCP 工具检索、读取、写入与更新，导入因此接受 `SEARCH`、`READ`、`WRITE` 与 `UPDATE`，其他取值以 422 拒绝；`READ` 与 `UPDATE` 必须带非空的 `targets`（所读的 alias、被修改的 alias），否则生成视图无法说明读了或改了哪些记忆。外部 harness 经 MCP 取回的记忆、显式写入与更新的内容会作为工具调用留在会话记录里并随本轮导入；生成视图对 `SEARCH`、`READ` 只保留一行摘要（`SEARCH: "查询"`、`READ: a, b`）、不渲染结果，`WRITE`、`UPDATE` 不渲染，与 Alice 的 MTP 写出同形的事件、渲染相同，因此不会把已有记忆或已显式写入的内容再提取一遍（回声）；其他外部工具只带 `tool_name`，生成视图把它们按工具名、参数摘要与截断后的结果渲染（[生成](../patchouli/generation.md)）。哪些调用归一化为能力调用由连接器按 [MCP 记忆访问](../contracts/mcp.md#6-连接器调用名轮次信息与回声标记)的工具名对应负责，交互记录与 Artifact 仍保存包括结果在内的原始事件。
+- `verb` 标记对 HiveMemory 能力层的记忆操作，与 Alice 的 MTP 动词同一词表，与 `tool_name` 互斥。外部 harness 经 HiveMemory 的 MCP 工具检索、读取、写入与更新，导入因此接受 `SEARCH`、`READ`、`WRITE` 与 `UPDATE`，其他取值以 422 拒绝；`READ` 与 `UPDATE` 必须带非空的 `targets`（所读的 alias、被修改的 alias），否则生成视图无法说明读了或改了哪些记忆。外部 harness 经 MCP 取回的记忆、显式写入与更新的内容会作为工具调用留在会话记录里并随本轮导入；生成视图对 `SEARCH`、`READ` 只保留一行摘要（`SEARCH: "查询"`、`READ: a, b`）、不渲染结果，`WRITE`、`UPDATE` 不渲染，与 Alice 的 MTP 写出同形的事件、渲染相同，因此不会把已有记忆或已显式写入的内容再提取一遍（回声）；其他外部工具只带 `tool_name`，生成视图把它们按工具名、参数摘要与截断后的结果渲染（[生成（重建前）](../archive/legacy-architecture/patchouli/generation.md)）。哪些调用归一化为能力调用由连接器按 [MCP 记忆访问](../contracts/mcp.md#6-连接器调用名轮次信息与回声标记)的工具名对应负责，交互记录与 Artifact 仍保存包括结果在内的原始事件。
 - 事件不接受 `produced_aliases`：外部 harness 不产出正式 alias，写入与更新返回的 pending alias 只留在工具结果中。
 - 单个事件的字段规则与一轮的不变量在请求校验阶段执行，与封口时相同：序号重复或回退、调用标识重复、字段出现在不允许的种类上、结局字段不成对，或响应序号只出现在部分事件上、随序号回退时，整轮以 422 拒绝，不等到封口才失败。未升级的连接器仍上传旧的事件形态，它的轮次因此以 422 拒绝并被跳过（第 8.5 节），升级服务端时需要同时重新安装插件。反过来，新连接器的轮次被不认识新字段的旧服务端以 422 拒绝（例如带 `WRITE`、`UPDATE` 事件，或带 `response_index`），连接器把 422 当作这一轮被拒绝并前移游标，这些轮次因此永久丢失：服务端必须先于连接器升级。安装版满足这个顺序：覆盖安装之前先请程序正常退出，链接安装的插件（pi、dsh）随程序目录换成新文件时旧服务端已经停止；复制安装的插件（Claude Code、Codex）由新服务端启动之后重新安装（`PluginService.update_copied_plugins`）。反方向没有问题：仍在运行、还没有重新加载插件的 harness 用旧连接器提交不带响应序号的轮次，新服务端照常接受（整轮一段）。
 - 请求体上限 `import_bus.max_request_bytes` 在框架读取并解析请求体之前判定（自定义路由类 `BodyLimitedRoute`）：声明的 `Content-Length` 超限时不读取请求体，没有声明长度时边读边计数，超限即停止。两种情况都返回 413（`request.body_too_large`），过大且不是合法 JSON 的请求因此也是 413 而不是 422。
@@ -166,7 +166,7 @@ Import Bus 只向记忆网络输入：它不检索记忆，也不向调用方返
 
 - **Gateway**：编排器交给 root API 一轮待路由的导入（`PassiveTurnRouting`），由 root API 在方法内以 `PASSIVE_MEMORY` 模式调用 `gateway.public.process`，消息为该轮的用户消息，时限为 `gateway.workflow.default_request_timeout_ms`。`session_turns` 取请求中 `recent_turns` 的最后 `gateway.context_preparation.session_turn_limit` 轮；最近一轮带 `external_turn_id` 时，编排器推导它的 `interaction_id`，它在写入或读当前话题时已确定话题、尚未回流时直接取该话题，否则把这个交互标识交给 root API，由方法在路由前经 `patchouli.public.topic.of_interaction` 查收下它的话题，写入该轮的 `topic_id`。回答它的是话题日志，而不是进程内的提交队列：日志记着每一轮的交互标识，后端在两轮之间重启过也查得到；只在进程内的记录重启后就没了，用户消息为空的一轮会因此新建话题，而不是续接。连接器的回流可能晚于下一轮的写入到达，此时上一轮只有已确定的话题。话题路由失败，或这一轮的用户消息为空（外部 harness 中被后台通知、子 Agent 交回等唤醒的续作）时，Gateway 不交给模型判断，续接上一轮仍在候选中的话题，否则新建话题（[Gateway 分析](../gateway/analysis.md#3-topic-router只做选择)）。Import Bus 只使用决定中的 `target_topic_id`，它来自话题路由；Gateway 在这一模式下不运行查询分析，每个导入轮次至多只有话题路由一次模型调用，决定中的意图与检索计划是不检索的默认值，Import Bus 不调用检索。导入一侧不在入口作任何价值判断，交互记录不因入口判断被丢弃。
 - **封口**：以补上序号 0 用户消息事件后的轮次事件、`outcome` 与 `model_used` 调用 `seal_interaction`；Import Bus 不携带附件，`used_attachments` 为空。Gateway 决定不进入交互记录。
-- **提交**：root API 的提交交互调用 `patchouli.public.interaction.submit`，`origin` 为 `import_bus`，参与者为请求认证通过的 Agent；目标为 `NEW_TOPIC` 时，感知以这一轮的用户消息建立新话题（标题“新建话题”，摘要是这条消息），这一轮应用之后由 Patchouli 读回复为它命名，后续路由凭命名写下的标题与摘要认出它（[短期记忆](../architecture/short-term-memory.md)第 4.7 节）。用户消息为空的续作新建的话题，在命名之前没有描述。已确定话题的轮次以该话题的真实 id 提交：新话题在确定话题时已经以这一轮的用户消息建立，回流应用之后同样命名。提交按话题生成排序键，导入与主动链路落到同一话题时由同一个排序键保证先后。
+- **提交**：root API 的提交交互调用 `patchouli.public.interaction.submit`，`origin` 为 `import_bus`，参与者为请求认证通过的 Agent；目标为 `NEW_TOPIC` 时，感知以这一轮的用户消息建立新话题（标题“新建话题”，摘要是这条消息），这一轮应用之后由 Patchouli 读回复为它命名，后续路由凭命名写下的标题与摘要认出它（[短期记忆（重建前）](../archive/legacy-architecture/patchouli/short-term-memory.md)第 4.7 节）。用户消息为空的续作新建的话题，在命名之前没有描述。已确定话题的轮次以该话题的真实 id 提交：新话题在确定话题时已经以这一轮的用户消息建立，回流应用之后同样命名。提交按话题生成排序键，导入与主动链路落到同一话题时由同一个排序键保证先后。
 
 ### 4.6 等待应用与确认
 
@@ -177,11 +177,11 @@ Import Bus 只向记忆网络输入：它不检索记忆，也不向调用方返
 - 仍为 `pending`（等待超时）：返回 503（`import_bus.unavailable`，reason `apply_pending`）；重发时查到仍在应用，只继续等待；
 - `failed`：返回 500（`import_bus.apply_failed`）；重发时重新路由并再次提交。
 
-等待的代价是每次导入多等一次应用。应用之后的命名与写进展记录不在应用内、也不占用话题，折叠只在一次性生成沉淀时、在生成任务里进行，导入不等它们（[短期记忆](../architecture/short-term-memory.md#44-折叠)第 4.4 节）。同一话题的下一轮只在话题正被沉淀等待接纳或被删除占着时排队，超过 `apply_wait_seconds` 时以 503 `apply_pending` 交回，重发时只继续等待。已接纳的交互在等待时查不到属于契约违约，root API 以 `RuntimeError` 原样传播。
+等待的代价是每次导入多等一次应用。应用之后的命名与写进展记录不在应用内、也不占用话题，折叠只在一次性生成沉淀时、在生成任务里进行，导入不等它们（[短期记忆（重建前）](../archive/legacy-architecture/patchouli/short-term-memory.md#44-折叠)第 4.4 节）。同一话题的下一轮只在话题正被沉淀等待接纳或被删除占着时排队，超过 `apply_wait_seconds` 时以 503 `apply_pending` 交回，重发时只继续等待。已接纳的交互在等待时查不到属于契约违约，root API 以 `RuntimeError` 原样传播。
 
 ### 4.7 写入与读当前话题时确定话题
 
-外部 harness 经 MCP 写入、更新与读 `topic:current` 时，一轮还在进行，这一轮所在的话题在 Import Bus 中提前确定：MCP 入口在 actor API 授权之后经回调调用 `ImportBusService.place_turn`，它与导入共用串行门和交互标识的推导，经 root API 的为一轮确定话题确认或建立话题，并按交互标识登记；这一轮回流时以登记的话题提交、不再路由。这时建立的新话题以这一轮的用户消息作摘要，要到这一轮回流应用之后才命名，在那之前别的会话的路由与这条写入的材料读到的都是这条消息。流程、登记、迟到的写入与失败见[短期记忆](../architecture/short-term-memory.md#5-一轮交互属于哪个话题)第 5 节。
+外部 harness 经 MCP 写入、更新与读 `topic:current` 时，一轮还在进行，这一轮所在的话题在 Import Bus 中提前确定：MCP 入口在 actor API 授权之后经回调调用 `ImportBusService.place_turn`，它与导入共用串行门和交互标识的推导，经 root API 的为一轮确定话题确认或建立话题，并按交互标识登记；这一轮回流时以登记的话题提交、不再路由。这时建立的新话题以这一轮的用户消息作摘要，要到这一轮回流应用之后才命名，在那之前别的会话的路由与这条写入的材料读到的都是这条消息。流程、登记、迟到的写入与失败见[短期记忆（重建前）](../archive/legacy-architecture/patchouli/short-term-memory.md#5-一轮交互属于哪个话题)第 5 节。
 
 ## 5. 失败分类与 HTTP 映射
 
@@ -283,7 +283,7 @@ hook 同步运行但只做本地工作（登记会话记录、写结束记录、
 
 `PreToolUse` 的当前一轮是会话记录中最后开启的一轮：由人发出的消息开启的，或唤醒开启的续作（第 8.3 节）。它从游标处的最近上文读起，与导入读取的范围相同（尚未登记的会话记录从头读起），以生成导入请求体的同一函数构造 `source`、外部会话与外部轮次标识、用户消息与之前最多三轮，回流时服务端因此推导出同一个交互标识。输出 `hookSpecificOutput.updatedInput`：原参数加上 `turn`，覆盖模型自己填写的值；不给权限决定，改写后的参数照常经过 Claude Code 的权限评估。子代理中的调用得到的会话记录路径是主会话的会话记录，写入与读当前话题落在主会话的当前一轮。读不到当前一轮或任何失败时不输出，工具调用照常进行：写入与更新由 MCP 入口以 `request.turn_required` 拒绝，读取中的 `topic:current` 读不到（[MCP 记忆访问](../contracts/mcp.md#31-读话题句柄)第 3.1 节）。
 
-**压缩之后注入话题的指针**。来源为 `compact` 的 `SessionStart` 在登记与唤醒同步之后，以会话记录状态中的话题（最近一次导入确认带回的话题，第 8.4、8.5 节）输出一句中英文指针，作为 `hookSpecificOutput.additionalContext`；只读连接器状态，不做网络请求，不含记忆内容。为什么只推指针、话题从哪里来、指针的写法与不注入的情况见[短期记忆](../architecture/short-term-memory.md#63-推送会话压缩之后的指针)第 6.3 节。
+**压缩之后注入话题的指针**。来源为 `compact` 的 `SessionStart` 在登记与唤醒同步之后，以会话记录状态中的话题（最近一次导入确认带回的话题，第 8.4、8.5 节）输出一句中英文指针，作为 `hookSpecificOutput.additionalContext`；只读连接器状态，不做网络请求，不含记忆内容。为什么只推指针、话题从哪里来、指针的写法与不注入的情况见[短期记忆（重建前）](../archive/legacy-architecture/patchouli/short-term-memory.md#63-推送会话压缩之后的指针)第 6.3 节。
 
 ### 8.3 轮次的切分与映射
 

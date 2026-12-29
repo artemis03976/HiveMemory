@@ -126,7 +126,7 @@ GatewayDecisionOutcome
   -> retrieval_plan
 ```
 
-这一投影刻意不包含候选话题、完整 `TopicData`、L1 命中原因、Step 顺序、fallback 原因或 trace。它们是 Gateway 私有执行事实，不是跨子系统契约。决定也不带新话题的标题与摘要：话题路由只做选择，新话题由 Patchouli 以这一轮的用户消息建立、在收到交互之后命名（[短期记忆](../architecture/short-term-memory.md)第 4.7 节）。
+这一投影刻意不包含候选话题、完整 `TopicData`、L1 命中原因、Step 顺序、fallback 原因或 trace。它们是 Gateway 私有执行事实，不是跨子系统契约。决定也不带新话题的标题与摘要：话题路由只做选择，新话题由 Patchouli 以这一轮的用户消息建立、在收到交互之后命名（[短期记忆（重建前）](../archive/legacy-architecture/patchouli/short-term-memory.md)第 4.7 节）。
 
 ## 5. 取消与 deadline
 

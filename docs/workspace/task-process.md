@@ -124,7 +124,7 @@ TaskProcessService.run_process(handle)：创建进程 task；流式交付订阅�
   -> 注册入口在进程 task 的 finally 中从进程表注销、释放会话认领，最后结束输出通道
 ```
 
-调用 Gateway 之前，进程请求 Patchouli 在后台预取推理模型：路由只开始加载、立即返回，模型加载与 Gateway 的 LLM 调用并行，空闲卸载之后的重新加载因此尽量不落在预检索的路径上（[Patchouli](../patchouli/README.md#41-模型驻留与空闲卸载)）。预取在 Gateway 的 root 授权之后发出，准入已失效的进程不触发加载；Gateway 判定为命令或不需要检索时模型同样会加载，这部分内存由空闲卸载回收。预取不涉及 Workspace 资源，不是阶段调用，不携带 scope；预取失败只记录日志，不影响进程。
+[模型预取与空闲卸载](../archive/legacy-architecture/patchouli/overview.md#41-模型驻留与空闲卸载)属于重建前的检索链路，当前 Patchouli 没有提供预取路由。
 
 Gateway 阶段从会话取最近 `gateway.context_preparation.session_turn_limit` 轮的用户与助手文本，连同每轮在会话中记录的所在话题 `topic_id`（交互没有应用成功的轮次为空），随 `session_turns` 交给 Gateway（[Gateway 分析](../gateway/analysis.md)）。所在话题只在话题路由失败时使用：Gateway 续接上一轮的话题（该话题仍在本次的候选话题中时），否则新建话题；同一会话的相邻轮次大多仍在同一话题上，续接比每次失败都新建话题归错的代价小。
 
@@ -150,8 +150,8 @@ scope 不保存在工作集中等待使用，也不进入 CPU 输入清单、线
 进程这一轮只有一个话题，即工作集中的派发话题。它不在 PREPARE 预先建立，而是在需要时由线程表确定，同一进程只成功确定一次（[执行线程](./execution-threads.md#8-派发话题)）：
 
 - **Gateway 指向已有话题**：PREPARE 中，执行器在预检索之后以主线程向线程表取得派发话题，root API 确认话题存在并刷新驻留，派发话题随即冻结，此后的 `chat.run.*` 事件带这个话题；输入清单的 `topic_id` 取它。确认失败（例如话题在 Gateway 之后已被结算）时进程在 PREPARE 以失败收口。
-- **Gateway 指向新话题**：PREPARE 不建立话题，输入清单的 `topic_id` 为空。本轮第一次写入（主线程或 CALL 子线程的 WRITE、UPDATE）时，线程表以这一轮请求的消息建立话题并冻结；本轮没有写入时，提交携带 Gateway 的新话题决定（`NEW_TOPIC`），话题在交互应用时以这一轮的用户消息建立，与导入相同。Gateway 只做选择，新话题的标题与摘要由 Patchouli 在这一轮的交互应用之后命名（[短期记忆](../architecture/short-term-memory.md)第 4.7 节）。
-- 建立话题时话题池已满，先让最久没用的已有话题沉淀并退役（[短期记忆](../architecture/short-term-memory.md#41-建立)）；只有真正建立话题的轮次才会触发池满时的退役。
+- **Gateway 指向新话题**：PREPARE 不建立话题，输入清单的 `topic_id` 为空。本轮第一次写入（主线程或 CALL 子线程的 WRITE、UPDATE）时，线程表以这一轮请求的消息建立话题并冻结；本轮没有写入时，提交携带 Gateway 的新话题决定（`NEW_TOPIC`），话题在交互应用时以这一轮的用户消息建立，与导入相同。Gateway 只做选择，新话题的标题与摘要由 Patchouli 在这一轮的交互应用之后命名（[短期记忆（重建前）](../archive/legacy-architecture/patchouli/short-term-memory.md)第 4.7 节）。
+- 建立话题时话题池已满，先让最久没用的已有话题沉淀并退役（[短期记忆（重建前）](../archive/legacy-architecture/patchouli/short-term-memory.md#41-建立)）；只有真正建立话题的轮次才会触发池满时的退役。
 
 这样安排的理由：写入派发需要一个已经存在的话题，而话题只有被写入或接收交互之后才有内容。预先建立话题会让没有写入也没有输出的轮次留下空话题，提交还要依赖准备阶段的结果去补偿它们；按需确定之后，进行中的一轮只有线程表一处确定话题，没有写入的新话题交给交互应用建立，交互提交不依赖准备阶段，任何路径都不补偿或清理话题。确定之后最终没有接收交互的话题（确定话题之后线程结束或进程收到停止、派发被拒、写入后 CPU 没有输出）留在话题池中，在停下超过沉淀阈值或池满时退役。
 
@@ -161,7 +161,7 @@ scope 不保存在工作集中等待使用，也不进入 CPU 输入清单、线
 
 CPU 分配（Profile 解析、可用 agent 列表、附件租借与编译、记忆与中立提示词编译、清单组装）由 `CPUAllocator`（`workspace/process/allocation.py`）完成，它取得的附件租借也由它在进程关闭时释放。
 
-**Profile 解析**：Agent Profile 属于 CPU 分配，但在 PREPARE 开始时解析：主线程以这份图纸派生，预检索与已有话题的确认都由主线程执行，Profile 缺失、文件不合格或已停用（[检索](../patchouli/retrieval.md#24-agent-profile-解析)第 2.4 节）的请求因此在检索与刷新话题之前失败。加载哪份图纸取自注册时认证得到的执行者，不取自请求输入。Profile 经 root 授权后由组合根注入的读取视图（`ProfileResolver`）解析，不经能力层（[读取视图与写入意图](./read-view-and-write-intents.md#1-读取视图)）；每轮都读取当前的 Profile 文件，文件的改动在下一轮生效。
+**Profile 解析**：Agent Profile 属于 CPU 分配，但在 PREPARE 开始时解析：主线程以这份图纸派生，预检索与已有话题的确认都由主线程执行，Profile 缺失、文件不合格或已停用（[图纸解析](../patchouli/README.md#图纸管理与解析)）的请求因此在检索与刷新话题之前失败。加载哪份图纸取自注册时认证得到的执行者，不取自请求输入。Profile 经 root 授权后由组合根注入的读取视图（`ProfileResolver`）解析，不经能力层（[读取视图与写入意图](./read-view-and-write-intents.md#1-读取视图)）；每轮都读取当前的 Profile 文件，文件的改动在下一轮生效。
 
 **可用 agent 列表**：每轮 PREPARE 在 CPU 分配之前，以系统的 root 授权列出已启用的 Profile，再交给线程表按派生 CALL 子线程时的同一准入筛选（`ProcessThreads.admitted_profiles`，只读取主线程登记的工作 actor，不判定存活，PREPARE 期间收到的停止仍在进入 Actor 之前生效）。列表因此只含已启用且在本 Workspace 有准入的 agent，列出的 agent 一定能通过 CALL 时的准入。每项是 `agent_id` 加上拼成“title: summary”的一句描述，由 `MemoryCompiler` 编译为 `AGENT_PROFILE_MENU` 项（[记忆编译](../patchouli/memory-compiler.md)）；人设只在这个 agent 执行或被 CALL 时载入。列表不是检索结果，不依赖执行者有没有 `memory.search`，也不再出现在预检索、MTP SEARCH 与 MCP `memory_search` 的结果中。
 

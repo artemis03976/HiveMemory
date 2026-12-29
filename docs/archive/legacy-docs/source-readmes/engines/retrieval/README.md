@@ -5,10 +5,10 @@ owner: patchouli
 scope: legacy-source-readme
 source_path: src/hivememory/engines/retrieval/README.md
 archived_at: 2026-07-29
-superseded_by: docs/patchouli/retrieval.md
+superseded_by: docs/archive/legacy-architecture/patchouli/retrieval.md
 ---
 
-> 本文是迁移前位于源码目录的阶段性模块说明。其 QueryProcessor、Router、Searcher 文件清单与“Stage 2 完成”口径已不对应当前代码；Retrieval 只返回 atoms、由 MemoryCompiler 编译上下文的边界仍然有效，当前事实以[记忆检索](../../../../../patchouli/retrieval.md)为准。
+> 本文是迁移前位于源码目录的阶段性模块说明。其 QueryProcessor、Router、Searcher 文件清单与“Stage 2 完成”口径已不对应当前代码；Retrieval 只返回 atoms、由 MemoryCompiler 编译上下文的边界仍然有效，当前事实以[记忆检索](../../../../legacy-architecture/patchouli/retrieval.md)为准。
 
 # MemoryRetrieval - 记忆检索模块
 
@@ -87,7 +87,7 @@ if not result.is_empty():
 
 ## 📚 相关文档
 
-- [当前记忆检索文档](../../../../../patchouli/retrieval.md)
+- [当前记忆检索文档](../../../../legacy-architecture/patchouli/retrieval.md)
 - [当前 ROADMAP](../../../../../ROADMAP.md)
 
 ---

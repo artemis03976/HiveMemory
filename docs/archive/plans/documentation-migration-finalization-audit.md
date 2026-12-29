@@ -26,7 +26,7 @@ source_inventory: docs/archive/plans/documentation-migration-inventory.md
 
 **分类与动作：** 继续保留为 Idea，不升级为 Plan。
 
-**当前承接：** [感知与短期话题](../../patchouli/perception.md)已经如实记录 overflow 只 compact、不 settle、清空 blocks 且 `fold_retain_recent_blocks` 未接线；[Artifacts](../../patchouli/artifacts.md)描述当前四类 artifact 与 best-effort provenance；[记忆生成](../../patchouli/generation.md)描述真正的 settlement 输入和异步任务边界。
+**当前承接：** [感知与短期话题](../legacy-architecture/patchouli/perception.md)已经如实记录 overflow 只 compact、不 settle、清空 blocks 且 `fold_retain_recent_blocks` 未接线；[Artifacts](../legacy-architecture/patchouli/artifacts.md)描述当前四类 artifact 与 best-effort provenance；[记忆生成](../legacy-architecture/patchouli/generation.md)描述真正的 settlement 输入和异步任务边界。
 
 **保留理念：** Agent 工作集、不可变原始证据与记忆生成是三条不同语义流。保存原文不应让全部历史回流 active context，高保真后处理也不应阻塞 Agent 热路径。
 
@@ -62,7 +62,7 @@ source_inventory: docs/archive/plans/documentation-migration-inventory.md
 
 **分类与动作：** 继续保留为 Idea，不把五个候选方向拆成 Todo 或伪排期。
 
-**当前承接：** [记忆生命周期](../../patchouli/lifecycle.md)拥有当前三段式公式、四种强化事件、gardening、低水位 archive 和显式 revive；[MemoryLibrary](../../patchouli/memory-library.md)拥有实际冷热状态转移。
+**当前承接：** [记忆生命周期](../legacy-architecture/patchouli/lifecycle.md)拥有当前三段式公式、四种强化事件、gardening、低水位 archive 和显式 revive；[MemoryLibrary](../legacy-architecture/patchouli/memory-library.md)拥有实际冷热状态转移。
 
 **保留理念：** 当前启发式公式需要真实使用数据校准；被反复使用、用户明确保护、复习历史和相似记忆干扰都可能成为未来信号，但“信号更多”不天然意味着检索质量更好。
 

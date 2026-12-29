@@ -11,17 +11,17 @@ code_paths:
   - src/hivememory/core/memory_access.py
   - src/hivememory/memory_library/topics/models.py
 related_current:
-  - docs/architecture/short-term-memory.md
   - docs/patchouli/memory-library.md
   - docs/patchouli/generation.md
-  - docs/patchouli/retrieval.md
-  - docs/patchouli/lifecycle.md
   - docs/architecture/decisions/0004-memory-library-custody-criteria-and-independence-contract.md
   - docs/architecture/decisions/0005-resource-identity-and-lifecycle.md
   - docs/architecture/decisions/0006-resource-ownership-and-workspace.md
   - docs/architecture/decisions/0008-resource-access-and-authorization.md
   - docs/architecture/decisions/0012-memory-assets-and-consumption-views.md
 related_docs:
+  - docs/archive/legacy-architecture/patchouli/short-term-memory.md
+  - docs/archive/legacy-architecture/patchouli/retrieval.md
+  - docs/archive/legacy-architecture/patchouli/lifecycle.md
   - docs/VISION.md
   - docs/plans/memory-flow-write-path.md
   - docs/ideas/topic-system.md
@@ -48,7 +48,7 @@ last_reviewed: 2026-12-27
 
 本文是记忆核心的上位架构 Idea：界定短期、中期、长期三层各自解决的问题，将“冷热存储归档”从“长期记忆层”中剥离出来，建立短 → 中 → 长的同构代谢模型与“向上沉淀 + 向下工作态驱动”的双向联动，并明确“书本”隐喻下内部结构与文本阅览面的分工。
 
-本文保留三层记忆的候选设计。[重建分支的书库](../../src/hivememory/memory_library/library.py)已能按配置装配图纸库、话题库、短期进展库与中期记录库，中期可带检索索引，当前存储见 [MemoryLibrary](../patchouli/memory-library.md#11-短期进展库)。原型实现到哪一步、恢复时有哪些差异，见[短期库与中期库分别保存什么](#34-短期库与中期库分别保存什么)。[候选演进切片](./memory-core-evolution-slices.md)保留早期评测与问题背景。
+本文保留三层记忆的候选设计。[重建分支的书库](../../src/hivememory/memory_library/library.py)已能按配置装配图纸库、话题库、短期进展库与中期记录库，中期可带检索索引，当前存储见 [MemoryLibrary](../patchouli/memory-library.md#短期进展)。原型实现到哪一步、恢复时有哪些差异，见[短期库与中期库分别保存什么](#34-短期库与中期库分别保存什么)。[候选演进切片](./memory-core-evolution-slices.md)保留早期评测与问题背景。
 
 ## 1. 观察到的问题与架构张力
 
@@ -127,13 +127,13 @@ Agent 不应对书中的所有内容抱持同一种态度。书页本身应表�
 
 同一条知识最近是否常用、它能否跨项目成立，需要分开判断。
 
-- **冷热代谢属于存储与索引状态**。低活跃的中期记忆可由活跃转为休眠，退出热检索索引，仍保存在同一记录系统中。旧系统的事务边界见[休眠记忆](../patchouli/memory-library.md#13-休眠记忆)。按线索唤醒和向长期层沉淀仍是两个独立的候选方向。
+- **冷热代谢属于存储与索引状态**。低活跃的中期记忆可由活跃转为休眠，退出热检索索引，仍保存在同一记录系统中。旧系统的事务边界见[休眠记忆（重建前）](../archive/legacy-architecture/patchouli/memory-library.md#13-休眠记忆)。按线索唤醒和向长期层沉淀仍是两个独立的候选方向。
 - **按线索唤醒仍是候选。** 可以尝试用关键词、实体或关联线索找回休眠记录。原型有显式复活操作，自动唤醒能否减少漏查、是否会把过时结论带回日常检索，还要验证。
 - **长期层回归自身语义**：卸掉“防膨胀回收站”的职责后，长期层专门承担跨周期的稳定沉淀与慢时间尺度演化。
 
 #### 休眠与复活（候选）
 
-休眠由[生命周期维护](../patchouli/lifecycle.md#4-gardening-与垃圾回收)发起：按生命力挑出低活跃的中期记忆，让它们退出日常读取与热检索。重建的[中期记录库](../../src/hivememory/memory_library/mid_term/store.py)只保存当前记录，不区分活跃与休眠。生命周期维护重新接入、有了发起休眠的一方之后，可以按下面的做法恢复。
+休眠由[生命周期维护（重建前）](../archive/legacy-architecture/patchouli/lifecycle.md#4-gardening-与垃圾回收)发起：按生命力挑出低活跃的中期记忆，让它们退出日常读取与热检索。重建的[中期记录库](../../src/hivememory/memory_library/mid_term/store.py)只保存当前记录，不区分活跃与休眠。生命周期维护重新接入、有了发起休眠的一方之后，可以按下面的做法恢复。
 
 - 一行增加活跃或休眠状态与归档时间。状态、归档时间与 `ARCHIVED` 或 `REVIVED` 事件在同一事务中提交，复活时清除归档时间。两者都不推进内容版本。
 - 按标识或别名读取、列表、计数与索引盘点只看活跃记录。休眠记录不交给读者，仍留在同一记录库中，可作长期沉淀的来源。
@@ -203,7 +203,7 @@ memory = await mid_term.get(ws, memory_id, from_actor=actor)
 
 #### 与重建边界的差异
 
-[书库独立运行](../architecture/decisions/0004-memory-library-custody-criteria-and-independence-contract.md)允许每层单独开闭和读写。原型的中期精确读取只查记录库，但构造 `MidTermMemoryStore` 仍需传入向量索引，记录库的开闭也未纳入书库。重建分支已经让两库各自独立装配：只开中期记录库时不启动向量服务也能写入、关馆、重开并按标识读回，短期库也能独立读回已有进展（[MemoryLibrary](../patchouli/memory-library.md#11-短期进展库)第 1.1、1.2 节）。
+[书库独立运行](../architecture/decisions/0004-memory-library-custody-criteria-and-independence-contract.md)允许每层单独开闭和读写。原型的中期精确读取只查记录库，但构造 `MidTermMemoryStore` 仍需传入向量索引，记录库的开闭也未纳入书库。重建分支已经让两库各自独立装配：只开中期记录库时不启动向量服务也能写入、关馆、重开并按标识读回，短期库也能独立读回已有进展（[MemoryLibrary](../patchouli/memory-library.md#短期进展)）。
 
 两套 SQLite 实现都引用了原型的 `src/hivememory/infrastructure/storage/sqlite.py`。该事务工具已随旧存储包移除。中期索引另依赖原型的 Qdrant 客户端和检索过滤转换器。核对记录读写时可以单独看事务边界，核对索引时再比较向量输入和过滤字段的变化。原型 `mid_term/qdrant_vector_index.py` 能在向量输入未变时只更新过滤字段，省去重新生成向量的开销。
 

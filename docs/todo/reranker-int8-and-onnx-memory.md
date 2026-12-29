@@ -13,7 +13,7 @@ code_paths:
   - configs/config.yaml
   - docker/Dockerfile
 related_docs:
-  - docs/patchouli/retrieval.md
+  - docs/archive/legacy-architecture/patchouli/retrieval.md
   - docs/system/configuration.md
   - docs/help/setup.md
   - docs/archive/todo/inference-off-event-loop.md
@@ -27,7 +27,7 @@ last_reviewed: 2026-10-30
 
 plugin 模式下后端与 Qdrant 需要常驻，后端进程的常驻内存主要来自两个 ONNX 模型，以及 ONNX Runtime 在推理后保留的内存池。16 GB 内存的笔记本或小主机上压力明显。
 
-本项处理三处与模型加载生命周期无关的开销：重排模型的精度、ONNX 的 CPU 内存池、嵌入输入的截断长度。模型的空闲卸载与按需加载已由[归档计划](../archive/plans/v0.7.1-model-idle-unload.md)完成（2026-10-29），当前事实见 [Patchouli](../patchouli/README.md#41-模型驻留与空闲卸载)。
+本项处理三处与模型加载生命周期无关的开销：重排模型的精度、ONNX 的 CPU 内存池、嵌入输入的截断长度。模型的空闲卸载与按需加载已由[归档计划](../archive/plans/v0.7.1-model-idle-unload.md)完成（2026-10-29），当时的实现见 [Patchouli（重建前）](../archive/legacy-architecture/patchouli/overview.md#41-模型驻留与空闲卸载)。
 
 Owner 决定（2026-10-27）：重排模型改用 int8 之前先做实验评估，按结果决定是否采用。
 
@@ -78,13 +78,13 @@ Owner 决定（2026-10-30）：int8 现在不是必要项，移出 v0.7.1，未�
 - `use_fp16`、`device`、`batch_size` 三项配置删除或接通（已完成：前两项删除，`batch_size` 接通）。删除的键按从未生效键的先例处理：残留时由所在配置段拒绝未知键而加载失败，[配置](../system/configuration.md)中写明升级注意；只有设置被迁到别处的键才给出专门的迁移提示；
 - Docker 预下载读取当前的配置路径，并写入运行时使用的缓存目录（已完成）；
 - 归属层测试覆盖配置到会话选项、截断长度与模型文件的映射，不加载真实模型（已完成前四项的部分）；
-- 更新 [Patchouli](../patchouli/README.md)、[配置](../system/configuration.md)与[安装指南](../help/setup.md)中受影响的模型、配置与下载说明（前四项已更新）。
+- 更新 [Patchouli（重建前）](../archive/legacy-architecture/patchouli/overview.md)、[配置](../system/configuration.md)与[安装指南](../help/setup.md)中受影响的模型、配置与下载说明（前四项已更新）。
 
 ## 相关文档
 
 - [模型推理移出事件循环](../archive/todo/inference-off-event-loop.md)：同批登记，已于 2026-10-27 完成；
 - [推理模型的空闲卸载与按需加载](../archive/plans/v0.7.1-model-idle-unload.md)：模型加载生命周期，已于 2026-10-29 完成并归档；
-- [Patchouli 检索](../patchouli/retrieval.md)：重排阶段与分数语义。
+- [Patchouli 检索（重建前）](../archive/legacy-architecture/patchouli/retrieval.md)：重排阶段与分数语义。
 
 ## 实施记录
 

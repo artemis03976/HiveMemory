@@ -7,7 +7,6 @@ scope: long-running-agent-intra-turn-context-management
 related_current:
   - docs/patchouli/perception.md
   - docs/patchouli/generation.md
-  - docs/patchouli/artifacts.md
   - docs/alice/agent-runtime.md
   - docs/system/import-bus.md
 related_ideas:
@@ -20,15 +19,17 @@ related_ideas:
 related_todos:
   - docs/todo/conversation-compact-command.md
 last_reviewed: 2026-12-27
+related_docs:
+  - docs/archive/legacy-architecture/patchouli/artifacts.md
 ---
 
 # 长时间运行 Agent 的 Turn 内上下文折叠
 
-本文讨论一轮任务还没有结束时，怎样继续执行并提前交付已完成的部分。下面的流式接收与恢复机制是候选设计。当前交接边界见[任务进程](../workspace/task-process.md)和 [Import Bus](../system/import-bus.md)。[旧生成链路](../patchouli/generation.md)仅供对照。
+本文讨论一轮任务还没有结束时，怎样继续执行并提前交付已完成的部分。下面的流式接收与恢复机制是候选设计。当前交接边界见[任务进程](../workspace/task-process.md)和 [Import Bus](../system/import-bus.md)。[旧生成链路](../archive/legacy-architecture/patchouli/generation.md)仅供对照。
 
 [持续增长的话题](./topic-system.md#31-长会话长话题和长轮次)可以由许多已封口的短轮次组成。本文关心另一种情形，一轮本身很长，早期事件在整轮结束前就有使用价值。这里讨论事件接收、分段、独立覆盖进度、超大事件和封口恢复。[短期记忆 V2](./short-term-memory-and-context-compaction.md#32-一条进展可以写到轮内哪里候选)讨论拿到这些事件后，怎样写出可以核对的阶段进展。首次归属与来源的保存见[原始资料保存](./PatchouliPageFoldingRawEvidenceDesign.md)。
 
-前台 CPU 维护执行视图和检查点，后台按实际交付维护未结束交互的资料。两边各自推进，CPU 压缩不确认后台已经接收。话题的成立、短期进展写作与生成取材也各有边界。[一次性生成的折叠](../architecture/short-term-memory.md#44-折叠)只在生成任务中压缩材料。手动压缩的入口另见[命令 Todo](../todo/conversation-compact-command.md)。
+前台 CPU 维护执行视图和检查点，后台按实际交付维护未结束交互的资料。两边各自推进，CPU 压缩不确认后台已经接收。话题的成立、短期进展写作与生成取材也各有边界。[一次性生成的折叠（重建前）](../archive/legacy-architecture/patchouli/short-term-memory.md#44-折叠)只在生成任务中压缩材料。手动压缩的入口另见[命令 Todo](../todo/conversation-compact-command.md)。
 
 **什么时候需要提前接收**。长 turn 迟迟没有结束，前台压缩或写入却需要更早看到事实，这时可以考虑[按需取得本轮材料](./memory-write-side.md#3-主动写入的背景)。保持一轮 Interaction 的边界，把已经完成的事件交给 Patchouli 供取材。仅仅收到事件不触发提前沉淀（第 10.1 节）。
 
@@ -64,7 +65,7 @@ CPU 可能已处理但 Patchouli 尚未收到某条事件。CPU compact 的回�
 
 ## 1. 背景与当前约束
 
-当前主路径以完整 turn 为基本摄入单位：任务进程在 CPU 执行结束后封口 `InteractionPayload`，Import Bus 在外部 harness 的一轮结束后导入；Perception 把其中的事件集封装为一个 `TurnRecord` 与一个 `LogicalBlock`。折叠只在一次性生成沉淀时、在生成任务里对沉淀冻结的交互进行，详见[短期记忆](../architecture/short-term-memory.md#44-折叠)第 4.4 节。
+当前主路径以完整 turn 为基本摄入单位：任务进程在 CPU 执行结束后封口 `InteractionPayload`，Import Bus 在外部 harness 的一轮结束后导入；Perception 把其中的事件集封装为一个 `TurnRecord` 与一个 `LogicalBlock`。折叠只在一次性生成沉淀时、在生成任务里对沉淀冻结的交互进行，详见[短期记忆（重建前）](../archive/legacy-architecture/patchouli/short-term-memory.md#44-折叠)第 4.4 节。
 
 这套模型适用于“一个 turn 在一次模型上下文内自然结束”的常规对话，但面对长时间运行 Agent 会出现四类张力：
 
@@ -109,7 +110,7 @@ TurnSegment
 └── raw_evidence_refs[]
 ```
 
-代码中已有同名的 `TurnSegment`：一轮的事件按模型响应推出的段，供记忆引用原文（[记忆生成](../patchouli/generation.md#22-段标签与记忆引用)）。它最多含 8 次响应，工具结果挂在调用事件上，一段不拆开调用与结果。这里的容量单元若沿用它，候选做法是几段合成一个单元；两者的名字需要分开。
+代码中已有同名的 `TurnSegment`：一轮的事件按模型响应推出的段，供记忆引用原文（[记忆生成（重建前）](../archive/legacy-architecture/patchouli/generation.md#22-段标签与记忆引用)）。它最多含 8 次响应，工具结果挂在调用事件上，一段不拆开调用与结果。这里的容量单元若沿用它，候选做法是几段合成一个单元；两者的名字需要分开。
 
 Segment 应按语义边界形成，而不是机械地每 N tokens 切分。以下内容原则上不能被拆开：
 
@@ -336,7 +337,7 @@ identity / provenance
 
 Generation 需要保留 parent interaction 的分组与来源范围，避免把一个 turn 的多个执行 epochs 或重放事件误当成独立经历；具体去重规则仍需与 WRITE/UPDATE 和 settlement 的现有职责协调。
 
-当前有输出的 completed/cancelled/failed 均会封口交互并进入后续提交，已接纳的 WRITE/UPDATE 不因 CPU 或进程失败撤销，见[记忆生成](../patchouli/generation.md)第 7 节；流式接入应保留这一边界。新增的专项问题是尚未完整封口的事件流如何结束和恢复：
+当前有输出的 completed/cancelled/failed 均会封口交互并进入后续提交，已接纳的 WRITE/UPDATE 不因 CPU 或进程失败撤销，见[记忆生成（重建前）](../archive/legacy-architecture/patchouli/generation.md)第 7 节；流式接入应保留这一边界。新增的专项问题是尚未完整封口的事件流如何结束和恢复：
 
 - 进程崩溃等导致 final outcome 缺失时如何标记，与正常取消封口如何区分；
 - 不完整事件流中的已完成工具事实是否、何时可以进入记忆；
