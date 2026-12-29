@@ -47,7 +47,8 @@ class ShortTermConfig(BaseModel):
     # 是否装配短期进展库，重启后生效。关闭时不访问它的数据库，已有进展留在原处。
     enabled: bool = Field(default=False)
     # 是否装配进展的写作：按给定范围取已有进展与这段原文，用 patchouli.llm 写成一条，重启后生效。
-    # 需要同时启用话题与短期进展，缺任一项时装配报错；开启后才解析模型。
+    # 需要同时启用话题与短期进展，缺任一项时装配报错；开启后才解析模型。与感知同时开启、并且周期
+    # 检查开启时，自动写成全部还没有写的历史与新增原文，没有进展的长话题可能产生多次模型调用。
     generation_enabled: bool = Field(default=False)
     # 写一条进展时一次模型调用的时限（秒）。
     generation_timeout_seconds: float = Field(default=60, gt=0)

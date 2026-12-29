@@ -10,6 +10,8 @@ import pytest
 import pytest_asyncio
 
 from hivememory.components.bus.global_bus import GlobalSystemBus
+from hivememory.components.scheduler.async_scheduler import AsyncMaintenanceScheduler
+from hivememory.components.scheduler.models import MaintenanceTaskSpec
 from hivememory.config.patchouli import PatchouliConfig
 from hivememory.config.runtime import MaintenanceTasksConfig
 from hivememory.config.shared import EmbeddingConfig
@@ -109,6 +111,50 @@ def _sections(enabled: tuple[str, ...]) -> dict:
     if "generation" in enabled:
         sections.setdefault("short_term", {})["generation_enabled"] = True
     return sections
+
+
+# 借来的调度器上其他使用方的周期任务，以及 Patchouli 自己登记的检查。
+NEIGHBOUR_TASK = MaintenanceTaskSpec(owner="test", name="neighbour", interval_seconds=60)
+SCAN_KEY = "patchouli.perception_scan"
+
+
+async def _neighbour_tick() -> None:
+    return None
+
+
+def _scheduler_with_neighbour() -> AsyncMaintenanceScheduler:
+    """没有启动的调度器，已有其他使用方的周期任务。"""
+    scheduler = AsyncMaintenanceScheduler()
+    scheduler.register(NEIGHBOUR_TASK, _neighbour_tick)
+    return scheduler
+
+
+def _task_keys(scheduler: AsyncMaintenanceScheduler) -> list[str]:
+    return [task.task_key for task in scheduler.list_tasks()]
+
+
+def _automatic(
+    shared_bus: GlobalSystemBus,
+    tmp_path: Path,
+    *,
+    maintenance: MaintenanceTasksConfig | None = None,
+    scheduler: AsyncMaintenanceScheduler | None,
+) -> PatchouliSystem:
+    """话题、短期、规划与写作都开启，并请求周期检查。"""
+    return PatchouliSystem(
+        config=PatchouliConfig.model_validate(
+            {
+                "memory_library": _locations(tmp_path),
+                "llm": SELECTION,
+                **_sections(("topics", "short_term", "perception", "generation")),
+            }
+        ),
+        global_bus=shared_bus,
+        llm_service=ScriptedLLMService(),
+        resolve_model=_resolve,
+        maintenance=maintenance or MaintenanceTasksConfig(),
+        scheduler=scheduler,
+    )
 
 
 def _combination_id(enabled: tuple[str, ...]) -> str:
@@ -380,7 +426,7 @@ def test_a_selected_writer_with_an_unknown_model_fails_the_assembly(shared_bus, 
 
 
 @pytest.mark.parametrize(
-    ("enabled", "maintenance", "accepting"),
+    ("enabled", "maintenance", "checking"),
     [
         (("perception", "generation"), MaintenanceTasksConfig(), True),
         (("perception", "generation"), MaintenanceTasksConfig(enable_perception_scan=False), False),
@@ -391,11 +437,11 @@ def test_a_selected_writer_with_an_unknown_model_fails_the_assembly(shared_bus, 
     ids=["check-on", "check-off", "no-maintenance", "planning-only", "writing-only"],
 )
 @pytest.mark.asyncio
-async def test_tasks_are_accepted_only_when_a_periodic_check_drives_both_ends(
-    shared_bus, tmp_path, enabled, maintenance, accepting
+async def test_a_periodic_check_is_assembled_only_with_both_ends(
+    shared_bus, tmp_path, enabled, maintenance, checking
 ):
-    """接纳只有周期检查一个发起方：规划与写作都装配了、调用方开启了周期检查才挂载接纳入口，
-    其余情况下规划与写作各自的入口照常。停止之后不留下后台任务。"""
+    """接纳只有周期检查一个发起方：规划与写作都装配了、调用方开启了周期检查，才在运行期间登记检查、
+    挂载接纳入口、运行消费者；其余情况下规划与写作各自的入口照常，不登记也不留下后台任务。"""
     config = PatchouliConfig.model_validate(
         {
             "memory_library": _locations(tmp_path),
@@ -403,28 +449,132 @@ async def test_tasks_are_accepted_only_when_a_periodic_check_drives_both_ends(
             **_sections(("topics", "short_term", *enabled)),
         }
     )
+    scheduler = _scheduler_with_neighbour()
     patchouli = PatchouliSystem(
         config=config,
         global_bus=shared_bus,
         llm_service=ScriptedLLMService(),
         resolve_model=_resolve,
         maintenance=maintenance,
+        scheduler=scheduler,
     )
     local_bus = patchouli._runtime.local_bus
     before = asyncio.all_tasks()
 
     await patchouli.start()
     routes = local_bus.list_routes()
+    registered = _task_keys(scheduler)
     running = asyncio.all_tasks() - before
     await patchouli.stop()
 
-    assert (PatchouliLocalRoutes.PROGRESS_ACCEPT in routes) == accepting
-    assert len(running) == (1 if accepting else 0)
-    assert asyncio.all_tasks() == before
+    assert (PatchouliLocalRoutes.PROGRESS_ACCEPT in routes) == checking
+    assert registered == (
+        [NEIGHBOUR_TASK.task_key, SCAN_KEY] if checking else [NEIGHBOUR_TASK.task_key]
+    )
+    assert len(running) == (1 if checking else 0)
     assert set(routes) - {PatchouliLocalRoutes.PROGRESS_ACCEPT} == {
         route for name in ("topics", "short_term", *enabled) for route in LOCAL_ROUTES[name]
     }
+    assert (local_bus.list_routes(), _task_keys(scheduler)) == ([], [NEIGHBOUR_TASK.task_key])
+    assert asyncio.all_tasks() == before
+
+
+@pytest.mark.parametrize(
+    ("maintenance", "scheduler", "message"),
+    [
+        (MaintenanceTasksConfig(), None, "感知的周期检查需要调度器"),
+        (
+            MaintenanceTasksConfig(perception_scan_interval_seconds=0),
+            AsyncMaintenanceScheduler(),
+            "感知的周期检查间隔必须大于零",
+        ),
+    ],
+    ids=["no-scheduler", "non-positive-interval"],
+)
+def test_a_periodic_check_without_a_usable_schedule_fails_the_assembly(
+    shared_bus, tmp_path, maintenance, scheduler, message
+):
+    with pytest.raises(ValueError, match=message):
+        _automatic(shared_bus, tmp_path, maintenance=maintenance, scheduler=scheduler)
+    assert shared_bus.list_routes() == [NEIGHBOUR_PING]
+
+
+@pytest.mark.asyncio
+async def test_each_run_of_the_same_instance_registers_its_check_once(shared_bus, tmp_path):
+    """重复启动不重复登记；停止时撤销登记、停下消费者，再次启动重新登记、换一个消费者。登记的
+    间隔来自周期维护的配置段。"""
+    scheduler = _scheduler_with_neighbour()
+    patchouli = _automatic(
+        shared_bus,
+        tmp_path,
+        maintenance=MaintenanceTasksConfig(perception_scan_interval_seconds=12.5),
+        scheduler=scheduler,
+    )
+    before = asyncio.all_tasks()
+    consumers = []
+
+    for _ in range(2):
+        await patchouli.start()
+        await patchouli.start()
+        consumers.append(asyncio.all_tasks() - before)
+        assert _task_keys(scheduler) == [NEIGHBOUR_TASK.task_key, SCAN_KEY]
+        assert [task.interval_seconds for task in scheduler.list_tasks()] == [60, 12.5]
+        await patchouli.stop()
+        assert _task_keys(scheduler) == [NEIGHBOUR_TASK.task_key]
+        assert asyncio.all_tasks() == before
+
+    assert [len(running) for running in consumers] == [1, 1]
+    assert consumers[0] != consumers[1]
+
+
+async def _occupant() -> None:
+    return None
+
+
+@pytest.mark.parametrize(
+    "fault", ["local-mount", "public-route-taken", "check-name-taken", "check-registration"]
+)
+@pytest.mark.asyncio
+async def test_a_failed_start_leaves_no_consumer_or_registration_of_its_own(
+    monkeypatch, shared_bus, tmp_path, library_steps, fault
+):
+    """局部挂载中断、公开路由或周期任务名已被占用、登记出错时启动失败：撤下两级路由、停下消费者、
+    撤销自己的登记并闭馆；借来的总线与调度器上别人的处理者和周期任务原样保留。"""
+    scheduler = _scheduler_with_neighbour()
+    patchouli = _automatic(shared_bus, tmp_path, scheduler=scheduler)
+    local_bus = patchouli._runtime.local_bus
+    occupied = MaintenanceTaskSpec(owner="patchouli", name="perception_scan", interval_seconds=60)
+    if fault == "local-mount":
+        register = local_bus.register
+
+        def fail_on_the_third(route, handler):
+            register(route, handler)
+            if len(local_bus.list_routes()) == 3:
+                raise RuntimeError("local mount failed")
+
+        monkeypatch.setattr(local_bus, "register", fail_on_the_third)
+    elif fault == "public-route-taken":
+        shared_bus.register(PatchouliRoutes.TOPIC_RECEIVE, _occupant)
+    elif fault == "check-name-taken":
+        scheduler.register(occupied, _occupant)
+    else:
+
+        def fail_to_register(spec, callback):
+            raise RuntimeError("registration failed")
+
+        monkeypatch.setattr(scheduler, "register", fail_to_register)
+    routes_before, tasks_before = shared_bus.list_routes(), scheduler.list_tasks()
+    before = asyncio.all_tasks()
+
+    with pytest.raises(RuntimeError):
+        await patchouli.start()
+
+    assert library_steps == ["open", "close"]
+    assert asyncio.all_tasks() == before
     assert local_bus.list_routes() == []
+    assert shared_bus.list_routes() == routes_before
+    assert scheduler.list_tasks() == tasks_before
+    assert all(a is b for a, b in zip(scheduler.list_tasks(), tasks_before, strict=True))
 
 
 @pytest.mark.asyncio

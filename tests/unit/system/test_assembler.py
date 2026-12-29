@@ -1,5 +1,6 @@
 """组合根的装配：进程默认语言，共享 LLM 服务与 Gateway、Patchouli 的模型解析，以及插件代为安装的开关。"""
 
+import asyncio
 from types import SimpleNamespace
 
 import pytest
@@ -201,6 +202,61 @@ async def test_host_writes_progress_with_the_shared_service_and_the_registry_mod
     )
     assert requests == [expected.model_copy(update={"json_output": True})]
     assert entry.text == "第一轮的进展"
+
+
+@pytest.mark.asyncio
+async def test_host_writes_progress_on_its_periodic_check_and_a_new_assembly_continues(
+    tmp_path, monkeypatch
+):
+    """宿主交出全局调度器与周期维护的配置：收下一轮之后，不再有请求，周期检查也把它写成进展。停止后
+    另用一次新装配重启，下一条接着上次写到的位置，以上一条为背景。"""
+    prompts: list[str] = []
+
+    async def complete(self, messages, params):
+        prompts.append(messages[-1]["content"])
+        return LLMCompletion(text='{"entry": "上一轮的进展"}')
+
+    monkeypatch.setattr(LiteLLMService, "_complete", complete)
+    patchouli = _writing_patchouli(tmp_path, "deepseek-chat")
+    patchouli.perception.enabled = True
+    # 每一轮都越过积量阈值，各成一段。
+    patchouli.perception.progress_record_after_tokens = 1
+    config = HiveMemoryConfig(
+        runtime_events={"enabled": False},
+        scheduler={"tick_seconds": 0.01, "tasks": {"perception_scan_interval_seconds": 0.02}},
+        patchouli=patchouli,
+    )
+    workspace = make_workspace_identity()
+    topic_id = NEW_TOPIC
+    covered = []
+
+    for key in ("a1", "a2"):
+        system = SystemAssembler(config).assemble()
+        await system.start()
+        try:
+            local_bus = system._patchouli._runtime.local_bus
+            receipt = await local_bus.request(
+                PatchouliLocalRoutes.TOPIC_RECEIVE,
+                belong_to=workspace,
+                requested_topic_id=topic_id,
+                interaction=make_interaction(key),
+            )
+            topic_id = receipt.topic_id
+            async with asyncio.timeout(5):
+                while len(prompts) < len(covered) + 1:
+                    await asyncio.sleep(0.01)
+            positions = await local_bus.request(
+                PatchouliLocalRoutes.SHORT_TERM_LAST_POSITIONS,
+                belong_to=workspace,
+                topic_ids=(topic_id,),
+            )
+            covered.append(positions[topic_id])
+        finally:
+            await system.stop()
+
+    assert covered == [1, 2]
+    assert "[旧进展记录]\n暂无" in prompts[0] and "[Turn 1]" in prompts[0]
+    assert "[旧进展记录]\n- 上一轮的进展" in prompts[1] and "[Turn 2]" in prompts[1]
 
 
 @pytest.mark.parametrize("enabled", [True, False])

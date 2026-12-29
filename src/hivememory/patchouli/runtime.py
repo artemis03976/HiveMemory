@@ -6,6 +6,7 @@ from collections.abc import Callable
 
 from hivememory.components.bus.async_bus import AsyncSystemBus
 from hivememory.components.bus.binding import RouteBinding
+from hivememory.components.scheduler.models import MaintenanceTaskSpec
 from hivememory.config.patchouli import PatchouliConfig
 from hivememory.config.runtime import MaintenanceTasksConfig
 from hivememory.config.shared import EmbeddingConfig
@@ -45,7 +46,7 @@ class PatchouliRuntime:
 
     进展的写作是唯一用到模型的能力：选用它时才解析 ``patchouli.llm``，在构造时解析一次，找不到
     模型或缺少模型依赖都在开馆之前失败。规划与写作都装配了、并且调用方开启了周期检查时，才装配
-    进展的接纳与执行；``progress`` 在其余情况下为空。
+    进展的接纳与执行，以及交给调度器的周期检查规格；``progress`` 与 ``scan_spec`` 在其余情况下为空。
     """
 
     def __init__(
@@ -106,13 +107,20 @@ class PatchouliRuntime:
         self.perception = PerceptionFamiliar(bus=bus, engine=engine)
         # 进展的接纳只有周期检查一个发起方：不检查时连同空等的消费者一起省去，规划与写作照常可用。
         self.progress: ProgressController | None = None
+        self.scan_spec: MaintenanceTaskSpec | None = None
         if (
             engine is not None
             and librarian is not None
             and maintenance is not None
             and maintenance.enable_perception_scan
         ):
+            interval = maintenance.perception_scan_interval_seconds
+            if interval <= 0:
+                raise ValueError("感知的周期检查间隔必须大于零")
             self.progress = ProgressController(bus=bus)
+            self.scan_spec = MaintenanceTaskSpec(
+                owner="patchouli", name="perception_scan", interval_seconds=interval
+            )
 
         # 使魔总是存在，是否选入由依赖是否装配决定。公开 API 只持有本实例的局部总线。
         self.local_routes: tuple[RouteBinding, ...] = ()

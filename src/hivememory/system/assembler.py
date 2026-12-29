@@ -420,6 +420,8 @@ class SystemAssembler:
             embedding=self._config.shared.embedding.default,
             llm_service=llm.service,
             resolve_model=registries.model_registry.resolve,
+            maintenance=self._config.scheduler.tasks,
+            scheduler=runtime.scheduler,
         )
 
         alice = AliceSystem(

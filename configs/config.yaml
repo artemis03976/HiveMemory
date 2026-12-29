@@ -119,6 +119,8 @@ patchouli:
     enabled: false
     # 是否装配进展的写作：按给定范围取已有进展与这段原文，用 patchouli.llm 写成一条。需要同时
     # 启用 topics 与 short_term，缺任一项时启动报错；开启后才解析模型。改动后重启生效。
+    # 与 perception 同时开启、并且 scheduler.tasks.enable_perception_scan 开启（默认开启）时，按周期
+    # 自动写成全部还没有写的历史与新增原文：没有进展的长话题可能产生多次模型调用。
     generation_enabled: false
     # 写一条进展时一次模型调用的时限（秒）。
     generation_timeout_seconds: 60

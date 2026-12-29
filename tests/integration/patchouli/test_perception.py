@@ -20,10 +20,17 @@ from pathlib import Path
 import pytest
 
 from hivememory.components.bus.global_bus import GlobalSystemBus
+from hivememory.components.scheduler.async_scheduler import AsyncMaintenanceScheduler
+from hivememory.components.work_queue import WorkQueueClosedError
 from hivememory.config.patchouli import PatchouliConfig
 from hivememory.config.runtime import MaintenanceTasksConfig
 from hivememory.core.constants import NEW_TOPIC
-from hivememory.core.errors import StorageReadError, TopicConflictError
+from hivememory.core.errors import (
+    ModelContextWindowExceededError,
+    ModelProviderError,
+    StorageReadError,
+    TopicConflictError,
+)
 from hivememory.core.models import TurnEvent, WorkspaceIdentity
 from hivememory.core.models.model_definition import ModelSelection
 from hivememory.infrastructure.llm.base import LLMRequestParams
@@ -34,7 +41,6 @@ from hivememory.patchouli import runtime as runtime_module
 from hivememory.patchouli.contracts.local_routes import PatchouliLocalRoutes as R
 from hivememory.patchouli.contracts.progress_tasks import ProgressTask
 from hivememory.patchouli.control.progress import ProgressController
-from hivememory.patchouli.runtime import PatchouliRuntime
 from hivememory.patchouli.services.perception import PerceptionFamiliar
 from hivememory.patchouli.system import PatchouliSystem
 from tests.helpers.llm import CallbackLLMService
@@ -57,21 +63,24 @@ class _Clock:
 class _Writer:
     """模型服务的替身：按材料里的轮号写出“第 m～n 轮的进展”，记下每次看到的用户提示词。
 
-    ``pause_next`` 让还没有开始的下一次调用停在模型里，直到测试放行；``release`` 放行全部，测试中途
-    失败时停机不会一直等着停住的调用。
+    还没有开始的调用依次按 ``pause_next`` 与 ``fail_next`` 给出的结局作答：停在模型里直到测试放行，
+    或者抛出给定的错误。``release`` 放行全部，测试中途失败时停机不会一直等着停住的调用。
     """
 
     def __init__(self) -> None:
         self.prompts: list[str] = []
         self._gates: list[asyncio.Event] = []
-        self._paused: deque[asyncio.Event] = deque()
+        self._outcomes: deque[asyncio.Event | BaseException] = deque()
         self.service = CallbackLLMService(complete=self._complete)
 
     def pause_next(self) -> asyncio.Event:
         gate = asyncio.Event()
         self._gates.append(gate)
-        self._paused.append(gate)
+        self._outcomes.append(gate)
         return gate
+
+    def fail_next(self, error: BaseException) -> None:
+        self._outcomes.append(error)
 
     def release(self) -> None:
         for gate in self._gates:
@@ -80,8 +89,11 @@ class _Writer:
     async def _complete(self, messages, params) -> str:
         prompt = messages[-1]["content"]
         self.prompts.append(prompt)
-        if self._paused:
-            await self._paused.popleft().wait()
+        if self._outcomes:
+            outcome = self._outcomes.popleft()
+            if isinstance(outcome, BaseException):
+                raise outcome
+            await outcome.wait()
         turns = [int(n) for n in re.findall(r"^\[Turn (\d+)\]$", prompt, re.MULTILINE)]
         return json.dumps({"entry": f"第 {turns[0]}～{turns[-1]} 轮的进展"}, ensure_ascii=False)
 
@@ -105,10 +117,18 @@ async def _until(condition: Callable[[], bool]) -> None:
             await asyncio.sleep(0)
 
 
+async def _yield_loop() -> None:
+    """让其他任务做完眼下不需要等待的步骤。"""
+    for _ in range(20):
+        await asyncio.sleep(0)
+
+
 class _Harness:
     """一次装配：局部总线、感知使魔，以及装配时建出、供测试在感知之外写进展的进展库（没有开启时为空）。"""
 
-    def __init__(self, runtime: PatchouliRuntime, short_term: ShortTermMemoryStore | None) -> None:
+    def __init__(self, system: PatchouliSystem, short_term: ShortTermMemoryStore | None) -> None:
+        runtime = system._runtime
+        self.system = system
         self.bus = runtime.local_bus
         self.perception = runtime.perception
         self.short_term = short_term
@@ -208,14 +228,21 @@ def _config(
 @pytest.fixture
 def running(tmp_path, assembled):
     """启动一次，结束时停止；再次进入代表重启。``enabled`` 选择开启的业务，缺省三项全开；
-    ``perception`` 覆盖感知段的阈值。给出 ``writer`` 时接上写作与周期检查的接纳，模型服务换成它。"""
+    ``perception`` 覆盖感知段的阈值。给出 ``writer`` 时接上写作与周期检查，模型服务换成它；检查登记在
+    专用的调度器上，``periodic`` 时调度器每 0.02 秒检查一次，否则调度器不启动，由测试直接检查。
+    调度器在 Patchouli 启动之后启动、停止之前停止。"""
 
     @asynccontextmanager
     async def run(
-        *, enabled: tuple[str, ...] = _ALL, writer: _Writer | None = None, **perception
+        *,
+        enabled: tuple[str, ...] = _ALL,
+        writer: _Writer | None = None,
+        periodic: bool = False,
+        **perception,
     ) -> AsyncIterator[_Harness]:
         before = len(assembled)
         config = _config(tmp_path, enabled, writing=writer is not None, **perception)
+        scheduler = AsyncMaintenanceScheduler(tick_seconds=0.01)
         if writer is None:
             system = PatchouliSystem(config=config, global_bus=GlobalSystemBus())
         else:
@@ -224,16 +251,22 @@ def running(tmp_path, assembled):
                 global_bus=GlobalSystemBus(),
                 llm_service=writer.service,
                 resolve_model=_resolve,
-                maintenance=MaintenanceTasksConfig(),
+                maintenance=MaintenanceTasksConfig(perception_scan_interval_seconds=0.02),
+                scheduler=scheduler,
             )
         await system.start()
+        if periodic:
+            scheduler.start()
         try:
             # 局部总线只在 Patchouli 内部，从运行时取得。
-            yield _Harness(system._runtime, assembled[-1] if len(assembled) > before else None)
+            yield _Harness(system, assembled[-1] if len(assembled) > before else None)
         finally:
-            if writer is not None:
-                writer.release()
-            await system.stop()
+            try:
+                await scheduler.stop()
+            finally:
+                if writer is not None:
+                    writer.release()
+                await system.stop()
 
     return run
 
@@ -444,6 +477,73 @@ async def test_a_workspace_that_cannot_be_planned_does_not_hold_up_the_others(ru
         assert await harness.scan() == 1
         await _until(lambda: harness.covered(b) == 2)
         assert (harness.covered(a), len(writer.prompts)) == (1, 5)
+
+
+async def test_a_running_scheduler_writes_the_history_left_by_the_last_run(running, clock):
+    """上次运行只收下原文、没有写进展；这次开馆后不再有新的交互，调度器的周期检查也发现停顿已久的
+    历史并写成一条，之后的检查不重复追加。"""
+    async with running(enabled=("topics", "short_term")) as harness:
+        clock.now = -10_000.0
+        a = await harness.deliver("a1")
+        for key in ("a2", "a3"):
+            await harness.deliver(key, a)
+
+    clock.now = 0.0
+    writer = _Writer()
+    async with running(writer=writer, periodic=True) as harness:
+        await _until(lambda: harness.covered(a) == 3)
+        await asyncio.sleep(0.2)  # 再经过约十次检查。
+        covered = harness.covered(a)
+
+    assert covered == 3
+    assert [_seen(prompt) for prompt in writer.prompts] == [([], [1, 2, 3])]
+
+
+async def test_stopping_while_the_model_writes_keeps_what_it_needs_until_the_write_ends(running):
+    """A 的首项暂时失败、等着重试，A 的第二项在后面等，B 超窗而暂停，C 的首项停在模型里时请求停止：
+    接纳随即停止，局部路由与书库仍可用，取消停止的等待也不提前拆掉它们；C 写成、消费者退出之后才
+    闭馆。重新开馆后 C 从写成的位置之后检查，A 与 B 从头重新规划。"""
+    writer = _Writer()
+    async with running(writer=writer, progress_record_after_tokens=1) as harness:
+        a = await harness.deliver("a1")
+        await harness.deliver("a2", a)
+        b = await harness.deliver("b1")
+        c = await harness.deliver("c1")
+        writer.fail_next(ModelProviderError("busy"))
+        writer.fail_next(ModelContextWindowExceededError("too long"))
+        gate = writer.pause_next()
+        assert await harness.scan() == 3
+        await _until(lambda: len(writer.prompts) == 3)
+        unwritten = {a: [(1, 1), (2, 2)], b: [(1, 1)], c: [(1, 1)]}
+
+        stopping = asyncio.create_task(harness.system.stop())
+        await _yield_loop()
+        with pytest.raises(WorkQueueClosedError):
+            await harness.scan()
+        assert await harness.plan() == unwritten
+
+        stopping.cancel()
+        await _yield_loop()
+        assert not stopping.done()
+        assert await harness.plan() == unwritten
+
+        gate.set()
+        with pytest.raises(asyncio.CancelledError):
+            await stopping
+        assert harness.bus.list_routes() == []
+
+    rewriter = _Writer()
+    async with running(writer=rewriter, progress_record_after_tokens=1) as harness:
+        assert [harness.covered(topic_id) for topic_id in (a, b, c)] == [0, 0, 1]
+        assert await harness.scan() == 2
+        await _until(lambda: (harness.covered(a), harness.covered(b)) == (2, 1))
+
+    assert len(writer.prompts) == 3
+    assert [_seen(prompt) for prompt in rewriter.prompts] == [
+        ([], [1]),
+        ([], [1]),
+        (["第 1～1 轮的进展"], [2]),
+    ]
 
 
 # ---- 不规划时两座库照常各自读取 ----
