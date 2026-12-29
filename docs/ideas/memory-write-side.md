@@ -5,6 +5,8 @@ horizon: candidate
 owner: patchouli
 scope: memory-generation-from-tasks-and-evidence-to-progress-and-knowledge
 code_paths:
+  - src/hivememory/patchouli/contracts/progress_tasks.py
+  - src/hivememory/infrastructure/llm/base.py
   - src/hivememory/memory_library/short_term/
   - src/hivememory/memory_library/mid_term/
   - src/hivememory/core/models/memory.py
@@ -21,6 +23,9 @@ related_current:
   - docs/workspace/read-view-and-write-intents.md
 related_docs:
   - docs/ideas/memory-perception.md
+  - docs/ideas/patchouli-minimal-architecture.md
+  - docs/ideas/memory-compiler-cross-layer-views.md
+  - docs/ideas/execution-environment.md
   - docs/ideas/topic-system.md
   - docs/ideas/short-term-memory-and-context-compaction.md
   - docs/ideas/memory-three-tier-architecture.md
@@ -37,7 +42,7 @@ related_docs:
   - docs/plans/memory-flow-write-path.md
   - docs/plans/ordered-short-to-mid-term-settlement.md
   - docs/ideas/cross-layer-artifact-evidence.md
-last_reviewed: 2026-12-27
+last_reviewed: 2026-12-28
 ---
 
 # 记忆核心：生成系统
@@ -52,29 +57,84 @@ last_reviewed: 2026-12-27
 | 被动沉淀到中期 | 库里是否已有共用缓存的办法，哪些证据足以补上适用条件？ |
 | 按 Agent 的 UPDATE 修订 | 指定记忆中的哪项说法需要改变，哪些步骤仍然成立？ |
 
-[重建分支](../patchouli/README.md#当前实现)已有话题原文、短期进展与中期记录的存储能力。本文讨论候选的生成机制，进展写作和中期生成尚未接通。下文涉及一次性生成、馆长、折叠与合并的运行观察来自拆除前的链路。
+[重建分支](../patchouli/README.md#当前实现)已能规划短期进展任务，尚未接通进展写作和中期生成。下文的运行观察来自拆除前的链路。
 
 ## 1. 生成目的与生成模式
+
+### 1.1 各层记忆怎样生成
+
+**Generation 是贯穿各层记忆的加工机制。** [记忆层级](./memory-three-tier-architecture.md)决定要留下什么。短期写下工作进展，中期提炼或修订可复用的知识，长期还可以从多次工作中归纳稳定的认识。感知划出任务范围后，各层分别决定怎样取材、用什么算法加工、怎样确认结果。
+
+冻结原型 `18154947` 的 `MemoryGenerationEngine` 构造时就需要中期库，`MemoryGenerationTaskController` 调度的也是中期任务。短期进展由 `engines/perception/topic_writer.py` 中的 `TopicWriter` 撰写，另有 `ShortTermRuntime` 调度。结果是改动进展消息的组装要改感知侧代码，短期也无法脱离中期库单独使用当时的生成引擎。
+
+重建时，`engines/generation` 容纳共享能力与各层特有的生成算法。`MemoryGeneration` 泛指记忆生成。只适用于一层的能力按层级或具体目的命名，例如短期的 [`ProgressTask`](../../src/hivememory/patchouli/contracts/progress_tasks.py) 表达写一条进展的委托。中期提取、查重和修订可以独立演进，撤下中期库也不妨碍短期使魔写进展。等各层确实能复用同一段算法编排时，再考虑统一的 `MemoryGenerationEngine`。
+
+### 1.2 生成目的与执行方式
 
 写[短期进展](./short-term-memory-and-context-compaction.md#3-话题的进展)要让接手者了解工作状态的变化。已完成、尝试过但失败、尚待验证的事情要能区分。写作者可用此前的进展理解上下文，再按本批原文说明变化，写回时保留实际覆盖的范围。
 
 中期生成有两类来源。**主动写入**保留当事人的保存意图或指定修订目标。**被动沉淀**复核一批新材料，即使没有人要求保存，也能发现需要补充的条件。一次复核可以产生多条草稿，也可以确认没有值得写入的内容。
 
-候选做法是将生成目的和取材模式分开选择。目的限定要完成什么、允许改动什么。一次性生成在预先组织好的有限材料上作判断，馆长可以分步查阅原文、对照库内知识。下表以中期生成为例。
+**生成目的限定要完成什么、允许改动什么。执行方式决定模型怎样完成这项工作。** 单步生成在准备好的消息上调用一次模型。自主生成允许模型在给定的工具和范围内分步查阅、核对，再提出结果。旧链路把后一种方式称为“馆长生成”。这里用“馆长”（`Librarian`）指两种方式共用的模型执行引擎。
 
-| 生成目的 | 一次性生成 | 馆长生成 |
+同一目的能否切换执行方式，以下列中期任务为例推演（候选）。
+
+| 生成目的 | 单步生成 | 自主生成 |
 |---|---|---|
 | 被动沉淀（SETTLE） | 从本批新增材料提取值得保留的结论，交给查重处理 | 围绕本批变化复查旧结论，判断新建、修订或保留原状 |
 | 主动写入（WRITE） | 围绕保存意图整理草稿，从背景中补足条件 | 沿保存意图查证原文和已有记忆，核实缓存办法的适用条件 |
 | 主动更新（UPDATE） | 依照指令和新材料修订指定记忆 | 查阅相关证据与当前版本后，只对指定记忆提出修订 |
 
-切换模式要保留发起者的可见范围和[写入意图的结算约定](../workspace/read-view-and-write-intents.md)。馆长可以多查几轮，仍须落实 WRITE 的保存意图，不能把 UPDATE 扩大成对整个话题的自由修订。被动沉淀则允许复核之后没有产出。
+切换模式要保留发起者的可见范围和[写入意图的结算约定](../workspace/read-view-and-write-intents.md)。自主生成时，馆长可以多查几轮，仍须落实 WRITE 的保存意图，不能把 UPDATE 扩大成对整个话题的自由修订。被动沉淀则允许复核之后没有产出。
 
-旧链路中只有被动沉淀可以选用馆长，主动写入在入队前已截取最近几轮原文。要让同一任务能选用不同模式，就要把任务的加工范围和生成时能查阅的材料分别表达。
+旧链路中只有被动沉淀可以选用自主生成，主动写入在入队前已截取最近几轮原文。要让同一任务能选用不同模式，就要把任务的加工范围和生成时能查阅的材料分别表达。
+
+### 1.3 Patchouli 共享的模型执行引擎 Librarian
+
+`Librarian` 由 Patchouli 内部需要生成的服务共用。它持有[模型服务](../../src/hivememory/infrastructure/llm/base.py)，每次调用接收已渲染的消息和本次模型参数。话题命名、短期进展和中期提取可以分别选用提示词、模型和输出结构。换掉进展的写法，无须改动馆长或中期提取。
+
+以写第 9～10 轮进展为例。下面是单步生成的候选接口和短期使魔的调用，省略装配。输出模型 `ProgressOutput` 要求正文去除首尾空白后非空。
+
+```python
+class Librarian:
+    def __init__(self, llm: BaseLLMService) -> None:
+        self._llm = llm
+
+    async def generate[T: BaseModel](
+        self, messages: list[dict[str, Any]], *,
+        params: LLMRequestParams, output: type[T], timeout: float,
+    ) -> T:
+        async with asyncio.timeout(timeout):
+            reply = await self._llm.complete(messages, params)
+        return parse_llm_json(reply.text, as_model=output)
+
+
+class ShortTermFamiliar:
+    async def write_progress(self, task: ProgressTask) -> ProgressEntry:
+        entries = self._store.list_entries(task.belong_to, task.topic_id)
+        rows = await self._bus.request(
+            R.TOPIC_GET_INTERACTIONS,
+            belong_to=task.belong_to, topic_id=task.topic_id,
+            first_position=task.first_position, last_position=task.last_position,
+        )
+        result = await self._librarian.generate(
+            render_progress_messages(entries, rows),
+            params=self._params, output=ProgressOutput, timeout=self._timeout,
+        )
+        return self._store.append_entry(
+            task.belong_to, task.topic_id, rows, text=result.entry
+        )
+```
+
+短期使魔取一次本批原文，同一份 `rows` 用于渲染和[追加进展](../patchouli/memory-library.md#11-短期进展库)。模型只写正文，覆盖范围和来源由库根据原文确定。下一项写第 11～13 轮时，已有进展自然包含前一条。模型调用或解析失败时不追加，后台任务是否重试由[控制器](./patchouli-minimal-architecture.md#4-组件怎样协作)决定。撤下控制器，按给定范围写一条进展仍能独立工作。
+
+短期进展只需要 `generate`。自主生成可另由 `run` 驱动工具循环（候选）。一次复核读过的证据和暂存的修订只属于本次任务，工具能查什么、哪些改动可以提交由所属业务决定。馆长不跨任务保存这些状态。
+
+能否复用[材料的编译与呈现](./memory-compiler-cross-layer-views.md#4-编译与选材的分工候选)，可用同一段工具输出分别写进展和提炼知识来检验。渲染留在模型执行之外。馆长可以直接使用模型服务，未来是否共用 [Agent Runtime](./execution-environment.md#3-agent-runtime-与可替换的执行环境远期候选) 独立讨论。
 
 ## 2. 加工范围与生成材料范围
 
-短期刚写完第 13 轮的进展，馆长眼前的[进展目录](./short-term-memory-and-context-compaction.md#62-馆长按目录读取原文)已经覆盖所有原文，“未整理原文”为空。中期上次只处理到第 6 轮，仍有七轮新材料。**目录覆盖到哪里，回答不了中期这一次该复核什么。**
+短期刚写完第 13 轮的进展，交给中期生成的[进展目录](./short-term-memory-and-context-compaction.md#62-馆长按目录读取原文)已经覆盖所有原文，“未整理原文”为空。中期上次只处理到第 6 轮，仍有七轮新材料。**目录覆盖到哪里，回答不了中期这一次该复核什么。**
 
 **加工范围**标明任务要处理哪一段新增交互。**生成材料范围**限定为了完成这项任务可以查阅哪些资料，由生成侧按目的、模式和授权确定。两种范围可以有不同的起点。
 
@@ -84,8 +144,8 @@ last_reviewed: 2026-12-27
 |---|---|---|
 | 写前一批进展 | 第 9～10 轮 | 截至第 8 轮的进展与第 9～10 轮原文 |
 | 续写后一批进展 | 第 11～13 轮 | 截至第 10 轮的进展与第 11～13 轮原文 |
-| 一次性沉淀 | 第 7～13 轮 | 截至第 13 轮的进展，以第 7～13 轮为主选取有限原文，必要时补入早先的缓存约定 |
-| 馆长沉淀 | 第 7～13 轮 | 截至第 13 轮的进展目录和第 1～13 轮全部原文。可以先查第 13 轮的输出，再按目录回看第 1 轮的试跑 |
+| 中期沉淀（单步） | 第 7～13 轮 | 截至第 13 轮的进展，以第 7～13 轮为主选取有限原文，必要时补入早先的缓存约定 |
+| 中期沉淀（自主） | 第 7～13 轮 | 截至第 13 轮的进展目录和第 1～13 轮全部原文。可以先查第 13 轮的输出，再按目录回看第 1 轮的试跑 |
 
 两种沉淀方式都可以使用话题标题、摘要和截至本批的全部进展，结合中期已有记忆判断。标题和摘要帮助辨认讨论对象，进展说明工作如何演变，原文用来核实关键条件。允许查阅的材料、实际读过的段落和[最终引用的证据](#51-版本与来源)也要分开。
 
@@ -101,7 +161,7 @@ last_reviewed: 2026-12-27
 
 假设 Agent 在第一轮里读完评测脚本、试跑了两组样本，随即调用 WRITE，写下“复用缓存能省去重复计算”。它刚看过缓存键的构造，觉得适用范围不言自明。Patchouli 此时拿到的却可能是一个合法的空话题。[旧链路中主动写入](../patchouli/generation.md#32-mode-b主动-write)的背景来自已有进展和最近几轮原文，本轮尚未封口。多取几轮历史也找不到刚才那次试跑。
 
-主动任务由保存意图或指定的修订目标界定，话题取材以发起时刻为界。候选做法是两种模式都能使用当时的话题标题、摘要和已有的全部进展。一次性生成选取近期或与意图相关的有限原文，馆长可以沿目录查阅当时已交付的全部交互。若目录覆盖前 8 轮，交给馆长的原文却只有第 9～13 轮，目录里的试跑就无从查起。首轮尚未交付时，话题只能提供初始元信息，馆长也查不到本轮的试跑。
+主动任务由保存意图或指定的修订目标界定，话题取材以发起时刻为界。候选做法是两种模式都能使用当时的话题标题、摘要和已有的全部进展。单步生成前选取近期或与意图相关的有限原文。自主生成时，馆长可以沿目录查阅当时已交付的全部交互。若目录覆盖前 8 轮，交给馆长的原文却只有第 9～13 轮，目录里的试跑就无从查起。首轮尚未交付时，话题只能提供初始元信息，馆长也查不到本轮的试跑。
 
 Agent 最清楚**想留下什么、为什么要留**。写入者还需要知道这项结论在什么条件下成立，读者日后需要能找到当时的依据。这是三个可以分别检查的问题。只有一条报告链接，读者在检索结果里仍看不出限制。只有一段完整的概述，原报告一旦改变，读者也难以复核数字。
 
@@ -136,9 +196,9 @@ Agent 最清楚**想留下什么、为什么要留**。写入者还需要知道�
 
 主动写入表达了当时明确的保存意愿，后续复核应保留这份用意，也允许新证据纠正事实。**没有主动写下某件事，能否据此少提取一些？** 沉默可能是有意精简，也可能是当事人根本没考虑过保存。可以比较只保留为佐证、另存并标明推断、暂不写入三种做法，看[被动提取的数量和保留率](../todo/passive-extraction-volume-and-retention.md)如何变化，尤其要查遗漏了什么。明确的“不再保存此类记录”和[显式删除](../patchouli/memory-library.md#24-显式删除)另有依据，应避免从相同材料反复补回用户已经排除的内容。
 
-### 4.2 馆长的阅读与修订范围
+### 4.2 自主生成的阅读与修订范围
 
-[一次性生成](../patchouli/generation.md#一次性生成)先提取，再由查重处理候选。[馆长](../patchouli/generation.md#馆长)能先看本话题生成过的记忆，再检索、读原文和修订。旧链路默认采用前者，后者有机会在写之前认出修正，但读得更多也会增加调用成本。两种方式都要面对[相似措辞和事实相同之间的差别](../todo/generation-dedup-decision-signal.md)。
+旧链路默认采用[一次性生成](../patchouli/generation.md#一次性生成)，先提取，再由查重处理候选。原型的[馆长循环](../patchouli/generation.md#馆长)能先看本话题生成过的记忆，再检索、读原文和修订。自主生成有机会在写之前认出修正，但读得更多也会增加调用成本。两种方式都要面对[相似措辞和事实相同之间的差别](../todo/generation-dedup-decision-signal.md)。
 
 候选的读法是从[进展目录](./short-term-memory-and-context-compaction.md#62-馆长按目录读取原文)和本话题已生成的记忆入手，再沿[独立的内容检索路径](./memory-read-side.md#51-选择查找路径)检查别处形成的知识。遇到冲突或适用条件不明时，再查旧版本的证据。话题相同有助于找到候选，但同一条知识也可能在另一个话题里被修订过。列出的记忆不等于完整的改动历史。
 
@@ -187,13 +247,13 @@ Agent 主动要求“给缓存办法加上输入版本限制”，被动沉淀�
 
 ## 6. 怎样检验生成质量
 
-[HaluMem 复测](../evaluation/halumem-2026-12-09.md#43-核对过的分析)中，馆长比一次性生成的完整度和更新正确率更高，找不到出处的事实也更多。那次馆长的 [394 次沉淀拿到的目录全部为空](../evaluation/halumem-2026-12-09.md#6-局限)，无法据此判断按目录回读原文的效果。[日常样本](../governance/baselines/librarian-cost-and-model-usage-observation-2026-12-09.md#2-馆长沉淀的花费数据核实)里，75 次馆长沉淀耗时中位数为 74 秒。衡量前台影响时，需要另测开始下一件工作实际等待了多久。
+旧链路的 [HaluMem 复测](../evaluation/halumem-2026-12-09.md#43-核对过的分析)中，馆长循环比一次性生成的完整度和更新正确率更高，找不到出处的事实也更多。那次馆长的 [394 次沉淀拿到的目录全部为空](../evaluation/halumem-2026-12-09.md#6-局限)，无法据此判断按目录回读原文的效果。[日常样本](../governance/baselines/librarian-cost-and-model-usage-observation-2026-12-09.md#2-馆长沉淀的花费数据核实)里，75 次馆长沉淀耗时中位数为 74 秒。衡量前台影响时，需要另测开始下一件工作实际等待了多久。
 
 用同一组评测材料做对照，分别考察短期进展能否帮助接手、中期知识能否支持下一次决策。
 
 - **只改变进展写法。** 给接手者同一批评测的不同进展记录。让其指出哪两组需要重跑、之前的哪些结论仍能用，再核对是否重复了已经排除的尝试。
 - **只改变上次沉淀的位置。** 让进展都覆盖到第 13 轮，中期分别处理到第 6 轮和第 10 轮。两次都能查阅同一段历史，核对复核范围是否分别从第 7 轮和第 11 轮开始，最终是否都处理到第 13 轮。
-- **固定目的，切换模式。** 分别对 SETTLE、WRITE 和 UPDATE 比较一次性生成与馆长。检查是否补全输入版本限制、能否定位依据，并核对主动意图的结算、修订目标和发起者的可见范围是否保持一致。
+- **固定目的，切换模式。** 分别对 SETTLE、WRITE 和 UPDATE 比较单步生成与自主生成。检查是否补全输入版本限制、能否定位依据，并核对主动意图的结算、修订目标和发起者的可见范围是否保持一致。
 - **改变主动写入能看到的材料。** 在第一轮写入、同一轮多次写入、写完后本轮未封口三种场景里，检查正文能否说清适用条件，证据能否回查，写入有没有借用之后才出现的事实。
-- **改变库中已有的内容。** 分别从空库、已有完整办法、缺少条件、只有相似标题、已有明确删除记录开始，对比一次性生成与馆长。观察漏写、重复、误改、正确保留和花费，再让另一个 Agent 用结果完成一项新评测。
+- **改变库中已有的内容。** 分别从空库、已有完整办法、缺少条件、只有相似标题、已有明确删除记录开始，对比单步生成与自主生成。观察漏写、重复、误改、正确保留和花费，再让另一个 Agent 用结果完成一项新评测。
 - **检查多次沉淀后的变化。** 核对[局部修订](../patchouli/generation.md#34-编辑集修订已有记忆的共同形式)后稳定细节、例外和证据是否保留。对遗漏逐项检查，进展交接时是否已经写成，原文是否被选读，模型有没有读到却作出了错误判断。

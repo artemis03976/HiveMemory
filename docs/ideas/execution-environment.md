@@ -3,26 +3,30 @@ title: 执行环境
 status: idea
 horizon: long-term
 owner: project
-scope: agent-and-execution-environment-selection-combination-validity-harness-tool-permissions-and-cpu-output-vocabulary
+scope: execution-unit-selection-harness-permissions-cpu-outputs-and-shared-agent-runtime
 code_paths:
   - src/hivememory/workspace/contracts/
   - src/hivememory/workspace/process/
   - src/hivememory/alice/interface/
+  - src/hivememory/agent_runtime/
+  - src/hivememory/infrastructure/llm/base.py
   - src/hivememory/server/models/chat.py
 related_docs:
+  - docs/architecture/decisions/0010-task-process-and-replaceable-executors.md
+  - docs/ideas/memory-write-side.md
   - docs/ideas/fifth-generation-architecture.md
   - docs/archive/ideas/execution-thread-definition.md
   - docs/ideas/task-process-table-and-registration-entry.md
   - docs/ideas/external-actor-registration-and-runtime-access.md
   - docs/ideas/external-session-and-topic-projection.md
-last_reviewed: 2026-11-20
+last_reviewed: 2026-12-28
 ---
 
 # 执行环境
 
 ## 0. 文档性质
 
-本文是执行环境一侧的设计与开放问题：agent 与执行环境的分别选择（前提 9、10，T-7、T-8），CPU 由执行身份与执行环境组装（前提 11），不同执行环境交回的输出使用谁的词汇（T-10），以及外部 harness 自身工具的权限应答与工作目录（T-11）。正文是已定的设计，候选设计标“候选”；当前设计见[子系统公共契约](../contracts/subsystem-contracts.md)第 4 节。
+执行环境的可替换性涉及两个问题。第 1、2 节讨论用户选择哪个执行单元来运行 Agent，涉及身份组合、CPU 输出和外部 harness 的工具权限。第 3 节讨论项目内部怎样驱动一次模型调用或一段 Agent 循环，以及如何替换模型使用工具的协议。两处选择可以分别演进。候选设计标“候选”，当前的 CPU 边界见[子系统公共契约](../contracts/subsystem-contracts.md#4-cpu-端口与-alice-实现)。
 
 - **理念与用语**：理念见[第五代架构 Idea](./fifth-generation-architecture.md)第 3.3 节“执行者可以替换”；执行一侧的用语（CPU、执行单元、驱动、执行线程、操作适配器、请求入口）见同文第 2 节。
 - **编号**：前提与问题沿用原编号；前提 2 与 T-5b（跨 Workspace 目标的表达）在[身份与访问体系 Idea](./identity-and-access-model.md#7-受限穿透访问)第 7 节。
@@ -90,7 +94,33 @@ last_reviewed: 2026-11-20
 - **T-11a 权限请求的应答**：驱动一律拒绝 / 按 harness 登记中配置的策略自动应答 / 转交 HiveMemory 前端由用户确认 / 其他。影响：一律拒绝最保守，但编码类任务可能无法完成；自动允许等于把宿主机交给 harness 的工具，需要与[执行安全治理](../governance/security/identity-and-execution-safety.md)中受信任执行与强隔离的区分一致；转交用户需要新的交互事件和等待语义，与 T-10 以及停止时的取消（任务进程 Idea Q-8b）相关。
 - **T-11b 工作目录**：在 harness 登记中固定一个目录 / 按 Workspace 或会话分配独立目录 / 用户选择执行环境时指定 / 其他。影响：工作目录是 T-7 中组合有效性的条件之一，指定位置与 T-8a 的承载位置相关；按会话分配需要定义目录的创建、保留与清理。
 
-## 3. 相关文档
+## 3. Agent Runtime 与可替换的执行环境（远期候选）
+
+**项目内部的 Agent 能否共用单步执行和循环驱动，同时各自决定模型怎样使用工具？** 即使用户只能选择 Alice 一个执行单元，这个问题也存在。Patchouli 的[馆长](./memory-write-side.md#13-patchouli-共享的模型执行引擎-librarian)写短期进展只需调用一次模型，自主复核知识时则可能反复查阅原文、对照记忆和提出修订。
+
+### 3.1 为什么不能直接复用现有循环
+
+v0.7.0 将对话任务交给 Workspace 进程推进，[CPU 端口](../architecture/decisions/0010-task-process-and-replaceable-executors.md)让进程可以独立于 Alice 管理任务。执行单元内部仍有另一层绑定。[包分层](../../tests/unit/architecture/test_package_layers.py)把 `agent_runtime` 与 Alice 视为同一个子系统。[`MTPGenerator`](../../src/hivememory/agent_runtime/model/generator.py) 为请求设置 MTP 停止符，[`AgentLoopExecutor`](../../src/hivememory/agent_runtime/loop.py) 推进 Alice 的帧，遇到 CALL 就挂起交还 Alice 编排。让馆长直接运行在这个循环里，会把 Patchouli 的内部工具和写入过程带进 Alice 的帧。
+
+例如，模型只返回正文时，Alice 在没有 MTP 指令的情况下可以结束当前帧。原型 `18154947` 的[馆长循环](../patchouli/generation.md#馆长)要求模型通过 `finish` 表示完成，收到纯正文会耗用一步、反馈错误并在预算内继续。一次回复还能带来多个工具调用，分别消耗步数。若公共循环把“没有调用工具”解释成成功，或把一次请求固定算作一步，复核就可能提前结束或超出预算。
+
+### 3.2 共用驱动，按任务选择协议
+
+候选方向是从 Alice 中分离出项目内各类 Agent 都能使用的 `agent_runtime`。单步执行交回一次模型响应。Agent Loop 重复使用同一单步能力，根据本次执行环境对响应的解释推进工具执行、结果回填和下一次生成。MTP 与原生 JSON 工具调用各自提供一套可替换的执行环境。工具集、步数预算和结束条件由具体任务给出。
+
+| 调用方 | 执行方式 | 怎样解释模型响应 |
+|---|---|---|
+| Alice 执行对话 | 循环，使用 MTP | 从文本中识别指令，按 MTP 回填。CALL 的派生与恢复由 Alice 编排 |
+| 馆长写进展 | 单步，无工具 | 按进展输出模型解析 JSON 正文，直接交回短期使魔 |
+| 馆长自主复核知识 | 循环，使用原生 JSON 工具调用 | 按调用标识交回每项结果，按本次复核的完成条件或预算结束 |
+
+单步返回 JSON 正文和模型发出工具调用是两件事。现有[模型服务](../../src/hivememory/infrastructure/llm/base.py)的 `json_output` 和 `tools` 也互斥。运行时能直接交回单步结果，写进展就无须模拟 `finish` 或启动只跑一轮的循环。
+
+**共享驱动不改变业务归属。** Alice 仍经执行线程提交资源操作。Patchouli 决定馆长能查阅的材料、可以调用的内部工具和最终写回的内容。馆长无需成为 Alice 的帧或供用户选择的 CPU。外部 harness 也可以继续自行驱动循环。前提 9、10 关于用户选择执行单元的约定不变。
+
+可以用同一段“查阅原文后修正缓存条件”的工作检验拆分。先让 Alice 用 MTP、馆长用原生工具分别完成各自的任务，再保持工具权限不变，替换其中一方的调用协议。观察哪些变化只涉及指令识别与反馈，哪些还要求改写任务结算、记忆授权或另一方的循环。若两边最终只共用一次模型请求，现有模型服务已能提供这项能力。Patchouli 的生成恢复可以独立于这项探索推进。
+
+## 4. 相关文档
 
 | 文档 | 关系 |
 |:---|:---|
