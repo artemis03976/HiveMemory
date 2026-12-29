@@ -40,9 +40,9 @@ last_reviewed: 2026-12-28
 
 **本阶段在 `dev/patchouli-rebuild` 上优先验证 Patchouli 的架构。** 第一次原型已冻结在 `prototype/memory-redesign-1`。话题和短期记忆各自能运行，组合时书库却要借话题线程才能开馆。这次从数据及其读写语义出发，让相邻领域逐步用上已有能力，再从实际组合中确定对外接口。可以先做几个领域各自的一小部分，无须等一个系统全部完成。
 
-**已有基础。** 独立实例与宿主共用 `PatchouliSystem`，空装配可以启停。[Profile 管理与解析](./patchouli/README.md#当前实现)和[整轮接收](./patchouli/README.md#接收一轮交互)可独立启用，默认关闭。Profile 预设如何分发、发布时是否默认启用仍待决定。[话题原文](./patchouli/memory-library.md#16-话题库每个话题一份完整的原文)足以重建索引，重启重交可核对首次结果。话题标识独立生成，话题库能在原文到达前登记一轮的归属，整轮交付不必先登记。[短期进展库与中期记录库](./patchouli/memory-library.md#11-短期进展库)也能按配置单独或组合装配：进展由话题库交付的整轮追加，正式记忆可以新增、修订内容、更新元数据与删除，中期可选装配 Qdrant 检索索引，撤下与重建都不影响记录。[感知](./patchouli/perception.md#当前实现规划进展生成任务)能按需规划进展生成任务：从话题时间线发现新增原文，对照已写的位置，复用已有的划分，只读新增或需要重算的原文。chat 和 Import Bus 尚未接入，规划出的任务没有接纳方，进展的写作、记忆的生成与检索编排没有接到这些库。日常实例仍从主线打包。
+**已有基础。** 独立实例与宿主共用 `PatchouliSystem`，空装配可以启停。[Profile 管理与解析](./patchouli/README.md#当前实现)和[整轮接收](./patchouli/README.md#接收一轮交互)可独立启用，默认关闭。Profile 预设如何分发、发布时是否默认启用仍待决定。[话题原文](./patchouli/memory-library.md#16-话题库每个话题一份完整的原文)足以重建索引，重启重交可核对首次结果。话题标识独立生成，话题库能在原文到达前登记一轮的归属，整轮交付不必先登记。[短期进展库与中期记录库](./patchouli/memory-library.md#11-短期进展库)也能按配置单独或组合装配：进展由话题库交付的整轮追加，正式记忆可以新增、修订内容、更新元数据与删除，中期可选装配 Qdrant 检索索引，撤下与重建都不影响记录。[感知](./patchouli/perception.md#当前实现规划进展生成任务)能按需规划进展生成任务：从话题时间线发现新增原文，对照已写的位置，复用已有的划分，只读新增或需要重算的原文。[进程内工作队列](./components/runtime-and-bus.md#3-进程内工作队列)改由消费者主动领取：按键保序、异键轮转，整批接纳、延迟重试、暂停、撤下与等空由同一个队列提供，接纳、失败处置与结算归持有它的一方。chat 和 Import Bus 尚未接入，规划出的任务没有接纳方，进展的写作、记忆的生成与检索编排没有接到这些库。日常实例仍从主线打包。
 
-**下一项是[通用任务队列轻量化重构](./plans/lightweight-work-queue.md)（实施中）。** 先用短期进展的整批接纳、逐项执行和中期生成的不同顺序要求验证同一个进程内队列。随后再考虑接通短期进展生成与写回。
+**下一项尚未选定。** 可以考虑接通短期进展的生成与写回：感知规划出的任务已能按话题整批交给工作队列、逐项领取，接纳任务的一方与进展的写作者尚未建立。
 
 中期记录与索引各自封装，中期库只交出一个 Store，更新收敛为内容修订与元数据更新。休眠、复活与合并等确有调用方时再设计。[短期向中期的有序沉淀](./plans/ordered-short-to-mid-term-settlement.md)与[记忆核心：写入链路](./plans/memory-flow-write-path.md)仍是草稿。
 
@@ -94,7 +94,7 @@ last_reviewed: 2026-12-28
 | `v0.4.0` | chat run / memory task 取消控制与 RuntimeEvent | [路由与事件](./contracts/routes-and-events.md) |
 | `v0.5.0` | artifact/provenance、MemoryLibrary、async-native、模型注册 | [System](./system/README.md)、[Patchouli](./patchouli/README.md) |
 | `v0.6.0` | System Gateway、全局命令、主动/被动入口契约 | [Gateway](./gateway/README.md)、[Import Bus](./system/import-bus.md) |
-| `v0.6.1` | Local Work Queue Runtime、交互提交统一接入、记忆生成队列 | [Runtime](./components/runtime-and-bus.md#3-local-work-queue-runtime) |
+| `v0.6.1` | Local Work Queue Runtime、交互提交统一接入、记忆生成队列 | [Runtime](./components/runtime-and-bus.md#3-进程内工作队列) |
 | `v0.6.2` | Workspace MVP、端到端 scope、Chat Attachments、V1 Memory 迁移 | [Workspace](./workspace/README.md)、[收尾审计](./archive/plans/v0.6.2-release-closeout-audit.md) |
 | `v0.7.0` | Workspace 网络与任务进程：唯一注册入口、两阶段认证与授权、能力层、执行线程、会话资源、写入意图实时派发、记忆内容版本 | [Workspace](./workspace/README.md)、[收尾审计](./archive/plans/v0.7.0-release-closeout-audit.md) |
 | `v0.7.1` | plugin 模式接入 Claude Code：Import Bus 对话回流与 MCP 记忆访问 | [Import Bus](./system/import-bus.md)、[MCP 记忆访问](./contracts/mcp.md)、[收尾审计](./archive/plans/v0.7.1-release-closeout-audit.md) |

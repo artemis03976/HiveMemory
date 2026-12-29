@@ -23,12 +23,12 @@ related_docs:
   - docs/alice/pending-atom.md
   - docs/alice/agent-runtime.md
   - docs/components/observability.md
-last_reviewed: 2026-12-11
+last_reviewed: 2026-12-28
 ---
 
 # 运行时状态持久化与故障恢复治理
 
-本文统一处理 HiveMemory 中“进程退出、worker 崩溃、请求迁移或单次写入失败后，哪些状态必须能够恢复，以及恢复时如何避免重复副作用”的跨版本治理问题。它不要求把所有对象都写入数据库，也不替代 [运行时机制：总线、调度器与 Work Queue](../../components/runtime-and-bus.md#3-local-work-queue-runtime) 对队列机械生命周期的当前设计。v0.6.1 已完成进程内 Local Work Queue；SQLite WorkStore 与其他具体持久化切片只有在绑定版本和验收出口后才形成独立 Plan。
+本文统一处理 HiveMemory 中“进程退出、worker 崩溃、请求迁移或单次写入失败后，哪些状态必须能够恢复，以及恢复时如何避免重复副作用”的跨版本治理问题。它不要求把所有对象都写入数据库，也不替代[进程内工作队列](../../components/runtime-and-bus.md#3-进程内工作队列)对调度的设计。具体的持久化切片只有在绑定版本和验收出口后才形成独立 Plan（第 4.5 节）。
 
 项目的核心命题是把易逝 Context 转化为可寻址、可验证、可演化的 Memory 资产。如果 Agent frame、PendingAtom、Generation task 和来源写入在进程退出后全部消失，这条命题只能在单次进程生命周期内成立。因此本治理主题首先建立“状态的耐久性等级”，再按所有权逐步补齐持久化和恢复，不把 RuntimeEvent 或日志误当成业务状态数据库。
 
@@ -40,8 +40,8 @@ last_reviewed: 2026-12-11
 | Artifact | filesystem adapter | 没有完整反向索引、orphan/ref 扫描和 compare-and-set；同一 id 的覆盖保护不足 | 版本化写入、引用一致性扫描、保留/删除策略 |
 | Active topic / `TopicData` | 每个话题一条只追加的日志（`patchouli.perception.topic_dir`），随时落盘，启动时重放读回；内存中只放池中话题的读取值（[短期记忆](../../architecture/short-term-memory.md#7-保存与重启)） | 日志不 fsync，断电可能丢失最后几行；沉淀进度在生成完成时才记下，崩溃或关闭时没有完成的沉淀在重启后重做，已写下的记忆可能被复述，交给查重；日志只增长，话题退役后整个删除 | 断电耐久（fsync）与日志压缩按真实需要另定 |
 | WorkspaceAsset / opaque ref | workspace 的进程内 `WorkspaceAssetStore`（组合根装配） | asset、representation、ref 与 lease 不跨重启保留；shutdown 时随 Store 清空 | 保持当前进程内 ephemeral 语义；仅在已有 Topic settlement 交接中由 ref 反查当前 Store，不为旧 ref 建立恢复承诺 |
-| Passive/Active interaction submission | 进程内 `InteractionSubmissionQueue` + `InMemoryWorkStore` | 重启后已接纳 pending submission 丢失；有界 `_StoredSubmission` 旁路索引与 `WorkRecord` 重复保存 receipt/payload 定位信息 | SQLite WorkStore 成为唯一持久化状态真相；旁路索引仅可保留为可重建定位缓存，当前实现后置 |
-| Memory generation task | `MemoryGenerationQueue` + `InMemoryWorkStore`，Controller 保留有限领域投影；正常关闭时未执行的 work 写进保存文件（[记忆生成](../../patchouli/generation.md#62-提交阶段关闭时保存与启动时继续)） | 崩溃或强制结束时 work 丢失；已结束任务的快照在正常关闭时写进任务历史（最近 100 条、7 天以内），崩溃时丢失；运行中 extractor 不能 checkpoint，关闭时在提交之前被中止的任务从头重跑 | 未来持久化 WorkStore、任务 codec、outcome ref 与完整的 running-work 恢复算法；lease 仅作为候选机制 |
+| Passive/Active interaction submission | 重建分支没有交互提交队列：话题库[写成一轮之后才返回回执](../../patchouli/README.md#接收一轮交互)，原文即真相 | 拆除前的进程内提交队列在重启后丢失已接纳的提交，这一缺口随队列一起移除；原文的耐久性见 Active topic 一行 | 整轮交互直接接收，不经队列 |
+| Memory generation task | 重建分支尚未恢复生成任务。拆除前为 `MemoryGenerationQueue` 加进程内工作存储，Controller 保留有限领域投影；正常关闭时未执行的 work 写进保存文件（[记忆生成](../../patchouli/generation.md#62-提交阶段关闭时保存与启动时继续)） | 拆除前：崩溃或强制结束时 work 丢失；已结束任务的快照在正常关闭时写进任务历史（最近 100 条、7 天以内），崩溃时丢失；运行中 extractor 不能 checkpoint，关闭时在提交之前被中止的任务从头重跑 | 进程内工作队列不提供存储；恢复承诺见[生成任务的持久化与恢复](../../plans/memory-generation-task-recovery.md)（草稿），lease 仅作为候选机制 |
 | PendingAtom / alias / intent | workspace `WriteIntentRegistry`，唯一状态机；正常关闭时写盘、启动时先于 Patchouli 恢复保存的工作读回（[读取视图与写入意图](../../workspace/read-view-and-write-intents.md#31-写盘读回与保留期)） | 句柄自登记起保留 7 天；崩溃时这段时间的登记丢失；没有 replay 或通知未送达补偿，结局不明经重试提交仍然不明时保持 MATERIALIZING 直到保留期满 | 持久化 intent、状态、resolution 和 settlement cursor |
 | Agent frame / run | `ExecutionFrame` 与 Alice runtime 内存对象 | frame、迭代进度和消息事实不可恢复；请求迁移后不能继续执行 | 版本化 checkpoint 与明确 resume policy |
 | workspace Profile/atom cache（含 CALL 目标） | `WorkspaceReadView` 持有按 Workspace/UUID 与 alias 定位的 AtomCache、按 Workspace/alias 定位并在命中时重验当前 actor 的 ProfileCache | 已接 canonical 变更的内联失效与在途回填代次校验；通知无重试/replay，不跨重启保留 | 保持 ephemeral derived 语义；失效只删除派生项，冷读重建并重验归属与 actor policy，不把 cache 当事实 |
@@ -70,7 +70,7 @@ canonical 变更事件已经覆盖每次中期提交尝试的进程内失效（�
 - 不把所有 RuntimeEvent 变成永久审计日志；
 - 不承诺同步模型调用、任意 syscall 或外部 HTTP 调用可以从中间 token 位置恢复；
 - 不把所有短期 topic blocks 自动写入长期记忆或 raw evidence store；
-- 不替代 Local Work Queue 对 lane、claim、retry、timeout、backpressure 和 handler 的具体设计；
+- 不替代进程内工作队列对领取、重试、容量与关闭的具体设计；
 - 不在没有产品证据的情况下承诺完整 chat history restore 或 conversation branching。
 
 ## 3. 耐久性等级
@@ -111,118 +111,32 @@ Storage adapter owns bytes, transactions and indexes
 
 ### 4.3 恢复优先使用状态记录，而不是重放观测事件
 
-RuntimeEvent 可帮助诊断恢复过程，但它可能丢失、乱序或被禁用。恢复必须读取 WorkRecord、PendingAtom record、Artifact ref、MemoryAtom version 和 saga state 等权威记录。
+RuntimeEvent 可帮助诊断恢复过程，但它可能丢失、乱序或被禁用。恢复必须读取任务登记、PendingAtom record、Artifact ref、MemoryAtom version 和 saga state 等权威记录。
 
 ### 4.4 以 at-least-once 为默认，依赖幂等避免重复副作用
 
 持久化不会自动带来 exactly-once。每个恢复动作都必须配合稳定 idempotency key、状态迁移保护或 compare-and-set；完整规则由[跨子系统幂等性与重试治理](./idempotency-and-retry.md)统一定义。
 
-### 4.5 持久化迁移必须收敛状态真相
+### 4.5 已接纳工作的持久化门槛
 
-为满足进程内去重、收据投影或有界 retention 而建立的旁路字典可以在内存实现中暂时存在，但不能与
-持久化 Store 同时成为状态真相。`InteractionSubmissionQueue` 当前的 `_StoredSubmission` 同时保存
-receipt 与 canonical payload bytes，而 `WorkRecord` 已持有 work identity、状态和 payload；这一重复在
-当前 capacity/retention 约束下可以接受，但 SQLite 迁移不得把两份结构分别持久化。
+进程内[工作队列](../../components/runtime-and-bus.md#3-进程内工作队列)只在一次进程生命周期内交接已接纳的值，没有存储端口，也不保存执行结局。跨重启的承诺由使用队列的业务另行设计，不能让队列与业务的任务登记各存一份状态真相。旧的 Local Work Queue Runtime 曾以 SQLite WorkStore 为跨重启的优先候选，相关约束随存储端口一起退出，历史见 [v0.6.1 归档计划](../../archive/plans/v0.6.1-local-work-queue-runtime.md)。
 
-持久化后，重复 submit、wait、outcome、冲突检测和 terminal retention 都必须以 SQLite WorkRecord
-及其唯一约束为准。若业务适配层仍需要 `interaction_id -> work_id` 映射，只能保留为可失效、可重建的
-定位缓存；payload hash 可以作为索引或快速冲突检查，但 canonical payload 只保存一份。具体 schema、
-恢复边界和迁移验收统一由下一节维护。
+至少满足以下条件之一后，才评审具体的持久化实施：
 
-### 4.6 SQLite WorkStore 持久化门槛与设计约束
-
-SQLite WorkStore 是单机跨重启恢复的优先候选，不是 v0.6.1 的遗留交付项。它只有在出现已经被真实
-入口消费的恢复需求，并能够绑定版本、迁移顺序和验收出口后才建立实施 Plan。仅因“已有 WorkStore port”
-或“未来可能需要后台任务”不能触发实现。
-
-#### 4.6.1 启动条件与范围
-
-至少满足以下条件之一后，才评审 SQLite 实施：
-
-1. 已接纳的 interaction 或 memory generation work 必须在进程重启后继续、重试或可查询；
+1. 已接纳的工作必须在进程重启后继续、重试或可查询；
 2. 真实后台解析、Document/Research 等负载需要 durable accepted 语义；
-3. 人工恢复需要稳定的 list/replay/drop 或 dead-letter 操作面；
+3. 人工恢复需要稳定的列出、重放或放弃操作面；
 4. 现有进程内状态丢失已经形成可复现的数据丢失或重复副作用。
 
-首个 SQLite 切片仍限定为单机、零额外服务，不引入 Redis、分布式 worker、leader election、DAG 或
-exactly-once 承诺。是否让多个 lane 共享连接、事务或 Runtime，由真实连接与恢复拓扑决定，不能反向用
-SQLite 猜测当前多 lane 抽象必须保留或删除。
+首个切片仍限定为单机、零额外服务，不引入 Redis、分布式 worker、leader election、DAG 或 exactly-once 承诺。实施时守住以下约束：
 
-#### 4.6.2 Adapter、schema 与状态真相
+- **崩溃恢复先定所有权。** 等待中的工作重启后可以按原顺序恢复；崩溃时正在执行的工作必须先有明确的所有权、崩溃检测和安全重放规则，不能启动时一律改回等待。若选择 lease，必须同时冻结 owner token、续租、过期时钟、最大执行期、过期后的竞争和旧 worker 晚到结果的拒绝规则。
+- **持久化不带来 exactly-once。** 处理方仍按至少一次投递设计；记录的原子迁移不能自动让 Qdrant、Artifact 文件、模型调用或 PendingAtom 结算只发生一次。
+- **状态真相只保存一份。** 重复提交、冲突检测、结局与保留期都以持久化记录及其唯一约束为准；为加快查找建立的索引只能是可失效、可重建的缓存。
+- **schema 可迁移。** 保存的任务定义带版本，旧版本可以迁移或安全进入阻塞状态；不能把未知字段静默丢弃，也不能持久化任意 Python 对象、closure、lock、client 或 coroutine。
+- **不静默降级。** 存储不可用或 schema 不兼容时，就绪与诊断明确报告，不得回退到进程内实现后继续声称 durable accepted。一次迁移要说明哪些工作已获得 durable accepted，不能在同一响应口径下混用两种承诺。
 
-`SQLiteWorkStore` 位于 `infrastructure/work_queue`，实现 System 定义的 `WorkStorePort`；业务 controller
-不得直接依赖具体 adapter。SQLite 负责 bytes、事务、索引、容量与唤醒，不解释
-`InteractionSubmission`、`MemoryGenerationTaskSpec` 或其他业务 payload。
-
-持久化记录至少需要表达：
-
-- `work_id`、lane、kind、work schema version 和 canonical payload bytes；
-- ordering/correlation/idempotency key；
-- state、attempt count、enqueue/available/start/finish 时间；
-- 脱敏错误快照与稳定 `result_ref` / `outcome_ref`；
-- terminal retention 所需时间与索引字段。
-
-对 `(lane, idempotency_key)` 建立数据库级唯一约束；相同 key 的重放返回原 WorkRecord，不创建第二份
-work。相同 identity 但 canonical payload 不同必须明确冲突。payload 可增加 digest 索引用于快速比较，
-但不能用 digest、receipt 表或 controller 字典取代唯一 canonical payload 真相。
-
-每个 work kind 的 codec 与 schema migration 由 handler registry 或业务 adapter 拥有。旧 schema 必须
-可迁移，或安全进入 blocked/dead-letter；不能依赖 Pydantic 宽松读取把未知字段静默丢弃，也不能持久化
-任意 Python 对象、closure、lock、client 或 coroutine。
-
-#### 4.6.3 Claim ownership 与崩溃恢复
-
-enqueue、claim、ack、retry schedule 和 terminal transition 必须由事务保护。queued/retry-wait work
-在重启后可以按 `available_at` 恢复；abandoned running work 必须先有明确 ownership、崩溃检测和安全
-重放规则，不能启动时一律改回 queued。
-
-当前 `WorkItem`、`WorkRecord` 与 in-memory port 没有 lease 字段，持久化实现不得为了兼容尚未存在的
-方案提前加入半实现 lease。如果真实恢复算法选择 lease，必须同时冻结 owner token、续租、过期时钟、
-最大执行期、过期后的 claim 竞争和旧 worker 晚到 ack 的拒绝规则；若不采用 lease，则必须提供等价且
-可验证的 abandoned-running 处理机制。
-
-业务 handler 仍按 at-least-once 假设设计。SQLite 事务只能保证 WorkRecord 的原子迁移，不能自动让
-Qdrant、Artifact 文件、模型调用或 PendingAtom settlement 获得 exactly-once。
-
-#### 4.6.4 Interaction Submission 旁路索引收敛
-
-当前 `InteractionSubmissionQueue` 的有界 `_StoredSubmission` 保存 receipt 与 canonical payload，服务于
-进程内 wait、重复 submit 冲突检查和终态 retention。SQLite 迁移时不得将它与 WorkRecord 一起变成
-两份持久化状态真相：
-
-- 稳定 `interaction_id` 通过 `(lane, idempotency_key)` 唯一约束定位原 work；
-- receipt、wait outcome、重复 submit、payload 冲突与 pending count 从 WorkRecord 投影；
-- 内存中的 `interaction_id -> work_id` 最多作为可失效、可重建的查询缓存；
-- terminal cleanup 在同一事务边界维护 record、唯一键与查询语义，不能留下必要的悬空索引；
-- 若 cleanup 后允许同一 idempotency key 再次使用，必须先定义业务可见语义，不能由 TTL 偶然决定。
-
-#### 4.6.5 配置、健康与迁移
-
-composition root 通过 port 注入选择 in-memory 或 SQLite store；应用 service method signature 和领域
-response 不因 adapter 切换而改变。允许按 lane 选择 store，但一次迁移必须明确哪些 lane 已获得 durable
-accepted，不能在同一响应口径下混用进程内与持久化承诺。
-
-SQLite 路径、连接、journal/synchronous 策略、schema migration 和 cleanup maintenance 必须有明确配置
-所有者。SQLite 不可用或 schema 不兼容时 readiness/diagnostic 明确降级；不得静默回退到 in-memory 后
-继续声称 durable accepted。
-
-#### 4.6.6 验收门槛
-
-建立具体实施 Plan 时至少覆盖：
-
-- Store contract tests 同时运行于 `InMemoryWorkStore` 与 `SQLiteWorkStore`；
-- 重启后 queued/retry-wait work 可恢复，终态与结果引用可查询；
-- abandoned running work 按选定算法进入可验证恢复路径，旧 owner 不能提交晚到终态；
-- 重复 idempotency key 不产生重复 work 或业务副作用，同 key 不同 payload 明确冲突；
-- Interaction Submission 重启后仍能按稳定 `interaction_id` 查询原 work，且没有第二份持久化 receipt/payload 真相；
-- transaction interruption、database locked、disk full、损坏 schema 与 migration failure 有故障注入；
-- terminal retention/cleanup 不破坏唯一键、查询、审计和恢复语义；
-- SQLite 不可用时健康状态与公开 accepted 语言准确降级；
-- 当前设计、配置、Help、运维恢复步骤和数据删除语义同步更新。
-
-v0.6.1 对这一方向的历史讨论保留于
-[Local Work Queue Runtime 归档计划](../../archive/plans/v0.6.1-local-work-queue-runtime.md)，但后续实现
-不得直接把归档 Q5 当作已批准范围。
+建立具体实施 Plan 时，验收至少覆盖：重启后等待中的工作可以恢复、终态可以查询；崩溃时正在执行的工作按选定算法进入可验证的恢复路径，旧的执行者不能提交晚到的终态；重复提交不产生重复工作或业务副作用，同一标识不同内容明确冲突；事务中断、数据库锁定、磁盘写满、损坏的 schema 与迁移失败都有故障注入；保留期清理不破坏唯一键、查询与恢复；存储不可用时健康状态与公开的 accepted 用语准确降级；当前设计、配置、Help、运维恢复步骤和数据删除语义同步更新。生成任务的恢复承诺见[生成任务的持久化与恢复](../../plans/memory-generation-task-recovery.md)（草稿）。
 
 ## 5. 未排期治理工作包
 
@@ -235,9 +149,9 @@ v0.6.1 对这一方向的历史讨论保留于
 
 ### Phase D1：工作项与 PendingAtom 恢复
 
-1. 按 §4.6 的启动门槛与 schema 约束复用 Local Work Queue 的 lane/handler/store 方向，把 interaction submission 和 memory generation 的可承诺状态写入 WorkStore，并在迁移 interaction 时删除持久化旁路真相，只保留可选的可重建定位缓存；
+1. 按第 4.5 节的门槛与约束，为已经对外承诺的工作（如 memory generation）保存可承诺的状态，状态真相只保存一份；
 2. 为 PendingAtom intent、pending alias、settlement、resolution 和 cancel reason 建立可持久化 record；
-3. 启动时恢复 queued/retry-wait work，处理 abandoned running work，并把未知 schema/kind 安全放入 blocked/dead-letter；若采用 lease，再把过期判定和安全重新 claim 纳入同一恢复算法；
+3. 启动时恢复等待中的工作，处理崩溃时正在执行的工作，并把未知 schema 安全放入阻塞状态；若采用 lease，再把过期判定和安全重新领取纳入同一恢复算法；
 4. 保证 task、settlement 和 pending state 的终态只由一个所有者推进；
 5. 恢复时不重新派发已经结算的意图：结算是终态，恢复只处理尚未结算的意图。
 
@@ -265,18 +179,18 @@ v0.6.1 对这一方向的历史讨论保留于
 ## 6. 治理成熟度目标
 
 - 关键状态清单中每个对象都有 owner、source of truth、durability level、schema version、retention 和恢复策略；
-- 重启后 queued/retry-wait interaction、memory task 和 PendingAtom settlement 能继续、重试或进入明确终态；
+- 重启后等待中的 memory task 和 PendingAtom settlement 能继续、重试或进入明确终态；
 - abandoned running work 不会永久卡住，也不会无保护地重复产生副作用；若采用 lease，其过期语义有完整测试；
 - Artifact/MemoryAtom 的故障注入可以发现并补偿中间态；
 - Agent checkpoint 不会把取消、超时、同步 syscall 或不完整模型输出伪装成成功恢复；
 - RuntimeEvent 丢失、禁用或订阅者失败不会改变持久化业务结果；
 - 旧 schema 能迁移或安全进入 blocked 状态，不能静默按错误版本执行；
-- Interaction Submission 的 receipt、outcome、payload 冲突与 retention 统一来自持久化 WorkRecord，不依赖第二份不可重建索引；
+- 已接纳工作的结局、冲突检测与保留期只来自一份持久化记录，不依赖第二份不可重建索引；
 - 相关单元、重启模拟、故障注入和数据一致性测试全部通过；
 - 当前文档、公开 API 和 Help 明确区分进程内 accepted 与 durable accepted。
 
 ## 7. 依赖与风险
 
-本治理主题依赖[跨子系统幂等性与重试语义](./idempotency-and-retry.md)，并复用 [System 当前 Work Queue 契约](../../components/runtime-and-bus.md#3-local-work-queue-runtime)的 lane、WorkStore 和 handler registry 方向。当前 Local Runtime 不提供 lease 契约；持久化阶段必须先定义 claim ownership、崩溃检测与安全重放，再决定是否采用 lease。身份隔离治理必须先定义哪些 record 对哪个 `IdentityScope` 可见，以及 Workspace ownership 在哪个最终边界校验。
+本治理主题依赖[跨子系统幂等性与重试语义](./idempotency-and-retry.md)。[进程内工作队列](../../components/runtime-and-bus.md#3-进程内工作队列)不提供存储与 lease 契约；持久化阶段必须先定义 claim ownership、崩溃检测与安全重放，再决定是否采用 lease。身份隔离治理必须先定义哪些 record 对哪个 `IdentityScope` 可见，以及 Workspace ownership 在哪个最终边界校验。
 
 主要风险是过早把所有内存对象写入持久化层，导致 schema、隐私和迁移成本快速膨胀；因此首期应优先保护已经对外承诺的工作项和写入意图，保留短期 topic、cache 与 RuntimeEvent 的明确 ephemeral 语义。

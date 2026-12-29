@@ -30,7 +30,7 @@ related_contracts:
 related_docs:
   - docs/workspace/README.md
   - docs/system/import-bus.md
-last_reviewed: 2026-12-25
+last_reviewed: 2026-12-28
 ---
 
 # 公开路由与事件
@@ -193,11 +193,11 @@ RuntimeEvent 不通过 `GlobalSystemBus` 发布，而通过独立 `RuntimeEventS
 | Chat | `chat.run.created`、`status`、`cancel_requested`、`cancelled`、`completed`、`failed`（信封 `topic_id` 在本轮话题确定之后才带上：已有话题在 PREPARE 确认，新话题在第一次写入时建立或在交互应用之后） | 任务进程 | 进程的 `trace_id`；另带 `process_id` | `completed`、`cancelled`、`failed` |
 | Agent | `agent.run.started`、`completed`、`cancelled`、`failed`（信封 `topic_id` 取输入清单的话题，Gateway 指向新话题时为空），`agent.context.compaction`、`agent.context.budget_exceeded` | Alice | 所在进程的 `trace_id`；另带 `process_id`、`agent_run_id` | `completed`、`cancelled`、`failed` |
 | Gateway | `gateway.workflow.started`、`completed`、`failed`（逐步结果汇总在终态事件中，不逐步发事件），`gateway.analysis.capability.completed` | Gateway workflow 与查询分析 | 所在运行的 `trace_id` | `completed`、`failed`；取消直接离开 Gateway，不发终态 |
-| Import Bus | `import.turn.accepted`、`duplicate`、`skipped`、`deferred`；提交生命周期复用 `work.*` | Import Bus | 这一轮导入的 `trace_id` | 每轮一个结局 |
+| Import Bus | `import.turn.accepted`、`duplicate`、`skipped`、`deferred`；拆除前的提交生命周期复用 `work.*` | Import Bus | 这一轮导入的 `trace_id` | 每轮一个结局 |
 | Actor 操作 | `actor.operation` | 操作入口 | 所在运行的 `trace_id`；线程提交另带 `process_id` | 一次操作一个事件，`status` 为 `completed`、`rejected` 或 `failed` |
 | 话题 | `topic.created`、`topic.settled`、`topic.deleted`、`topic.folded`、`topic.progress_recorded`、`topic.named` | Patchouli 感知层 | `topic_id`；在运行内发生时带所在运行的 `trace_id` | `settled`、`deleted`；写进展记录与命名开始时一个 `started`，写下或失败时一个结局；一次性沉淀写回折叠时只有结局；结局的 `status` 为 `completed` 或 `failed` |
 | Memory Task | `memory.task.*` | 生成任务 controller | `task_id` | `completed`、`cancelled`、`failed` |
-| Work Queue | `work.*` | Work Queue Runtime | `task_id`（work id） | `succeeded`、`cancelled`、`dead_lettered`；`rejected` 单独出现 |
+| Work Queue | `work.*` | 当前没有：工作队列不发布事件，类型保留供读取拆除前记录的事件 | `task_id`（work id） | `succeeded`、`cancelled`、`dead_lettered`；`rejected` 单独出现 |
 | Maintenance | `maintenance.task.completed`、`failed` | 维护调度器 | 单条 | — |
 | System lifecycle | `system.starting`、`ready`、`start_failed`、`shutting_down`、`stopped`、`stop_failed` | System | 单条 | `ready`、`start_failed`、`stopped`、`stop_failed` |
 | Subsystem operation | `subsystem.operation.started`、`completed`、`failed` | 操作观测（Patchouli 关闭时的 drain） | 单条 | `completed`、`failed` |
@@ -247,7 +247,6 @@ Alice CPU 端口的交互输出与 `/runtime-events/stream` 是两条独立通�
 | Gateway workflow failed 的 `reason` | `gateway_timeout`、`dependency_unavailable` 或 `workflow_failed`；message 为固定失败说明 |
 | Gateway workflow 终态事件的 `data.fallbacks` | 发生过的降级，每项为 `step_id` 与 `reason`，`reason` 为 `request_deadline_exceeded`、`step_timeout` 或 `dependency_unavailable`；没有降级时为空列表。同一 `data` 中的 `step_durations_ms` 是按执行顺序的各步耗时 |
 | 查询分析 capability 的 `data.error` | 失败为 `query_understanding_failed`，成功为 None |
-| Work Queue 接纳观测的 `reason` | `unknown_lane`、`runtime_stopped`、`unknown_payload_codec`、`capacity_rejected`、`duplicate_work_item`；未确认接纳为 `admission_unknown` |
 | 生成 lane 的 `work.failed.reason` 与 `memory.task.failed.reason` | `merge_aborted.<memory_missing、not_mergeable、version_changed 或 model_output_invalid>`、`model_context_window_exceeded`、`model_provider_failed`、`memory_generation_timed_out`、其他领域错误的 `code`，其余为 `memory_generation_failed`（[Patchouli 生成](../patchouli/generation.md#61-失败原因码)第 6.1 节）；`memory.task.failed` 的 `data.error_class` 为异常类名，取消终态的 `reason` 为取消原因 |
 | `maintenance.task.failed.reason` | `maintenance_task_failed`；`data.error_class` 为维护回调抛出的异常类名，堆栈由调度器写入日志 |
 | `system.start_failed.reason` / `system.stop_failed.reason` | `start_step_failed` / `stop_step_failed`；`data.failed_step` 为第一个失败的步骤，`data.error_class` 为它的异常类名。启动被取消同样发布 `system.start_failed`，类名为 `CancelledError` |
@@ -256,7 +255,7 @@ Alice CPU 端口的交互输出与 `/runtime-events/stream` 是两条独立通�
 | `agent.run.failed.reason` | CPU 失败原因码（[错误模型](./error-model.md#22-agent-run)的四类预算原因），没有时为 `agent_run_failed`；帧执行失败或 run 抛出异常时 `data.error_class` 为异常类名 |
 | `chat.run.failed.reason` | Actor 上报的 CPU 失败原因码（没有时为 `agent_run_failed`）、Workspace 错误码或 `task_process_failed`；前两种的 `message` 同为该码（Actor 没有上报原因码时为空），Workspace 错误带原因时 `data.error_reason` 为它（如 Profile 解析失败的 `type_mismatch`）；`task_process_failed` 的 `message` 为固定说明、`data.error_class` 为异常类名 |
 
-`data.error_class` 只作 Python 类型诊断，不是稳定机器分类或重试依据；上述事件不包含异常正文。`WORK_REJECTED` 的未知原因只说明 enqueue 没有确认成功，不证明 work 没有入库；调用方仍以返回值、异常和 Store 记录为准。编码失败在接纳前，已接纳 payload 解码失败仍进入 dead letter，执行重试仅由 lane 的 classifier 决定。
+`data.error_class` 只作 Python 类型诊断，不是稳定机器分类或重试依据；上述事件不包含异常正文。
 
 API 请求错误共用 `ErrorResponse`，校验 422 的 detail 是字符串、字段说明在 issues；SSE 开始后使用独立的流内 code/message 投影，保持事件名和终态顺序。结构与迁移见[错误模型](./error-model.md#7-http-api-与客户端呈现)。
 

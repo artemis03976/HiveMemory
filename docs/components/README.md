@@ -11,7 +11,7 @@ related_contracts:
 related_docs:
   - docs/architecture/overview.md
   - docs/system/composition.md
-last_reviewed: 2026-10-19
+last_reviewed: 2026-12-28
 ---
 
 # Components
@@ -34,7 +34,7 @@ last_reviewed: 2026-10-19
 |:---|:---|:---|
 | `bus/` | `AsyncSystemBus` 的 RPC/Pub/Sub 机制与 `GlobalSystemBus` 全局交接面 | route 字符串与载荷语义（归各 owner 与[公开路由与事件](../contracts/routes-and-events.md)） |
 | `scheduler/` | 在主 `asyncio` loop 上按间隔触发维护任务 | 任务本身的业务成功条件与失败策略 |
-| `work_queue/` | work item 的机械生命周期：lane、并发、容量、取消 token、状态迁移与关闭摘要 | 业务 payload 的含义与重试语义；持久化 store adapter 位于 `infrastructure/work_queue/` |
+| `work_queue/` | 进程内工作的调度：整批提交、按键保序与异键轮转、容量、延迟重试、暂停、撤下、等空与关闭 | 是否接纳、工作之间的先后、失败处置与结算；执行结果、任务登记与持久化 |
 | `events/` | `RuntimeEventBus` 与 sink、Publisher、操作观测器 | 事件信封模型（`core.contracts`）；业务成功判断 |
 | `serial_gate.py` | 按 key 串行化的 `KeyedSerialGate` | key 的业务含义与分区授权 |
 | `trace_context.py` | 基于 contextvars 的 trace id / span / task type 注入 | 跨进程追踪传播 |
@@ -44,7 +44,7 @@ last_reviewed: 2026-10-19
 
 ## 3. 当前设计文档
 
-- [运行时机制：总线、调度器与 Work Queue](./runtime-and-bus.md)：交接模型、GlobalSystemBus、维护调度器、Local Work Queue Runtime 与 KeyedSerialGate；
+- [运行时机制：总线、调度器与 Work Queue](./runtime-and-bus.md)：交接模型、GlobalSystemBus、维护调度器、进程内工作队列与 KeyedSerialGate；
 - [运行时事件与可观测性](./observability.md)：RuntimeEvent、operation observer、旁路原则与健康状态的关系。
 
 跨子系统的 route 与事件以[公开路由与事件](../contracts/routes-and-events.md)为准，边界以[系统边界](../architecture/boundaries.md)为准；本目录只描述机制，不重新定义 route 或子系统内部状态。
@@ -53,4 +53,3 @@ last_reviewed: 2026-10-19
 
 - 代码：`src/hivememory/components/`
 - 单元测试：`tests/unit/components/`，子目录与源码包一一对应（`bus/`、`scheduler/`、`work_queue/`、`events/`，顶层模块测试直接位于该目录）
-- work queue 的 store adapter（`infrastructure/work_queue/`）测试随 adapter 位于 `tests/unit/infrastructure/work_queue/`

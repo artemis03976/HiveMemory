@@ -41,7 +41,7 @@ related_plans:
   - docs/archive/plans/codex-plugin-integration.md
   - docs/archive/plans/pi-plugin-integration.md
   - docs/archive/plans/claude-code-wake-turns.md
-last_reviewed: 2026-12-26
+last_reviewed: 2026-12-28
 ---
 
 # Import Bus
@@ -160,7 +160,7 @@ Import Bus 只向记忆网络输入：它不检索记忆，也不向调用方返
 
 没有输出的轮次在查进度之前就返回 `skipped`：它从不提交，同一轮重发时同样没有输出，不必查进度。
 
-已应用与仍在应用的轮次不再调用 Gateway：Gateway 的结果写入载荷，重新路由可能得到不同载荷而被队列判为冲突。应用失败的轮次是例外：提交队列允许终态未成功的交互以同一标识重新提交，载荷可以不同（重新路由后的新目标话题），新提交以递增的尝试号作为工作项标识；等待中与已成功的交互仍按原规则幂等（[运行时与总线](../components/runtime-and-bus.md#33-interaction-submission)）。
+已应用与仍在应用的轮次不再调用 Gateway：Gateway 的结果写入载荷，重新路由可能得到不同载荷而被队列判为冲突。应用失败的轮次是例外：提交队列允许终态未成功的交互以同一标识重新提交，载荷可以不同（重新路由后的新目标话题），新提交以递增的尝试号作为工作项标识；等待中与已成功的交互仍按原规则幂等（规则见 commit `d234c8b5` 中运行时机制文档的第 3.3 节，旧队列已删除）。
 
 ### 4.5 Gateway 路由、封口与提交
 
