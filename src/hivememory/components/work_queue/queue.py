@@ -38,7 +38,7 @@ class Work[T]:
         self._retry_at = self._clock() + seconds
 
     def hold(self) -> None:
-        """交还后暂停这个键直到关闭：这一项留在队首，同键后项不再可取，其他键照常轮转。"""
+        """交还后暂停这个键：这一项留在队首直到被撤下或队列关闭，同键后项不再可取，其他键照常轮转。"""
         self._held = True
         self._retry_at = None
 
@@ -50,8 +50,8 @@ class WorkQueue[T]:
     轮流交付。队列只决定哪一项现在可取，不注册处理者、不创建执行任务、不保存执行结果。业务成败、
     失败后重试还是暂停，都由消费者在交还前决定。
 
-    容量按尚未移除的项计，已领取、延迟与暂停的项都占位。只在同一事件循环内使用：提交、交还与关闭都是
-    同步的，检查、登记与唤醒之间不让出事件循环。
+    容量与等空都按尚未移除的项计，已领取、延迟与暂停的项都占位。只在同一事件循环内使用：提交、撤下、
+    交还与关闭都是同步的，检查、登记与唤醒之间不让出事件循环。
     """
 
     def __init__(
@@ -67,6 +67,8 @@ class WorkQueue[T]:
         self._count = 0
         self._closed = False
         self._wake = asyncio.Event()
+        self._empty = asyncio.Event()
+        self._empty.set()
 
     def submit(self, item: T, *, key: Hashable | None = None) -> None:
         """提交一项。不给键时自成一列，与其他提交互不等待。"""
@@ -89,6 +91,7 @@ class WorkQueue[T]:
             )
         self._groups.setdefault(key, deque()).extend(Work(item, self._clock) for item in items)
         self._count += len(items)
+        self._empty.clear()
         self._wake.set()
 
     def has_pending(self, key: Hashable) -> bool:
@@ -99,8 +102,8 @@ class WorkQueue[T]:
     async def take(self) -> AsyncIterator[Work[T] | None]:
         """领取一项可执行的工作，在范围内交给消费者；队列关闭时给出 ``None``。
 
-        没有可取的项时等待新提交、交还或最近一次重试到期。离开范围即交还：没有选择延迟或暂停就移除这一项。
-        异常逃出范围时按暂停处理，后项不会越过它，异常照常传出。已关闭时交还的项一律移除。
+        没有可取的项时等待新提交、交还、撤下或最近一次重试到期。离开范围即交还：没有选择延迟或暂停
+        就移除这一项。异常逃出范围时按暂停处理，后项不会越过它，异常照常传出。已关闭时交还的项一律移除。
         """
         claimed = await self._claim()
         if claimed is None:
@@ -120,6 +123,28 @@ class WorkQueue[T]:
             if key in self._groups:
                 self._groups.move_to_end(key)
             self._wake.set()
+
+    def withdraw(self, item: T) -> bool:
+        """撤下首个与 ``item`` 相等且未领取的项，包括延迟与暂停的项，返回是否撤下。
+
+        撤下即移除并让出容量，之后不会再交付。已领取的项撤不下，仍由消费者交还；返回 ``False`` 只说明
+        没有撤下，不说明工作是否完成。按值逐项查找，调用方要撤的项需能与其他项区分。
+        """
+        for key, group in self._groups.items():
+            for work in group:
+                if not work._taken and work.item == item:
+                    self._remove(key, work)
+                    # 移除之后立即返回，不再继续遍历。撤下的可能是首项，同键后项也许已经可取。
+                    self._wake.set()
+                    return True
+        return False
+
+    async def join(self) -> None:
+        """等到队内没有未移除的项。
+
+        不停止接纳，暂停的项在关闭之前一直占位；关闭之后仍等已领取的项交还。取消等待不影响队内工作。
+        """
+        await self._empty.wait()
 
     def close(self) -> None:
         """拒绝新提交、停止领取，丢弃全部未领取的项（包括延迟与暂停的项），唤醒空等的领取者。
@@ -159,6 +184,8 @@ class WorkQueue[T]:
         if not group:
             del self._groups[key]
         self._count -= 1
+        if self._count == 0:
+            self._empty.set()
 
 
 __all__ = ["Work", "WorkQueue", "WorkQueueCapacityError", "WorkQueueClosedError"]

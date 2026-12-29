@@ -586,7 +586,7 @@ async def shutdown(self):
 
 从 `31bffb35` 开始，在 `codex/lightweight-work-queue-plan` 分支上实施。
 
-### 阶段一（已实现并验证，等待 owner 验收）
+### 阶段一（已验收）
 
 `components/work_queue` 只剩一个模块，导出 `WorkQueue`、`Work`、`WorkQueueCapacityError` 与 `WorkQueueClosedError`。旧的多 lane Runtime、Supervisor、策略与失败分类、编解码器、Store 端口、`work.*` 发射器、取消令牌与任务适配，连同 `infrastructure/work_queue` 的内存存储和两组旧测试一并删除。仓库内没有其他导入方。`RuntimeEventType` 的 `work.*` 成员与前端读取不变。
 
@@ -605,4 +605,27 @@ async def shutdown(self):
 - `pytest tests/unit/components/work_queue tests/unit/architecture/test_package_layers.py` 28 项通过。
 - 离线快速集 `pytest tests/unit tests/integration -m "not live_llm and not e2e and not slow and not real_infra" -n auto --cov=hivememory` 2741 项通过、1 项跳过，覆盖率 96%，队列模块 100%。ruff、black、mypy（`src` 与 `scripts/typecheck_bus_routes.py`）与 `python scripts/status_map.py check` 通过。
 - 在工作树中逐个植入 21 处缺陷，测试后还原，均被队列测试发现：不查容量、延迟或暂停的项释放容量、在途判断忽略已领取的首项、同键并行、不轮转、暂停项被再次领取、取消放行后项、异常移除原项、重试不看时刻、到期不唤醒、不计尝试次数、领取后保留重试时刻、关闭不唤醒、关闭保留延迟与暂停项、关闭后仍按重试保留、关闭后仍接纳、关闭后仍领取、接纳空批、无键提交共用一列、提交不唤醒、交还不唤醒。脚本未提交。
+- 未运行 `real_infra`、`live_llm` 与 `e2e`。
+
+### 阶段二（已实现并验证，等待 owner 验收）
+
+`WorkQueue` 新增 `withdraw` 与 `join`。撤下与交还、关闭共用同一个移除方法：移除让出容量，计数归零时等空者退出。撤下后唤醒领取者，因为撤下的可能是延迟或暂停的首项，同键后项随即可取。暂停的项也能撤下，`hold` 的说明随之改为“直到被撤下或队列关闭”。队列仍没有结果登记、执行子任务或逐项完成协程，也不导入 Patchouli。
+
+组合复核在草稿区完成，没有提交：按第 3～5 节示例写出两个候选 Controller，接上真实队列与受控的依赖，逐条运行。
+
+- 短期依赖单独取消时暂停该话题，消费者继续处理其他话题，同话题的新批次不接纳；可重试错误按次数延迟，耗尽后暂停。
+- 中期重交同一意图复用原任务，队列只有一个标识；定义不同时返回未知，不结算。
+- 排队中的 U 由取消方撤下并结算，让出的容量可接纳新任务；S2 留在原位，S1 成功后按序结算为取消；U 与 S2 都没有执行。
+- 运行中的 W 被用户中止，结算为取消；U 已开始提交，到达时限后仍取得成功，保留成功与超时两项事实。
+- 正式记忆写成、话题回写失败时，回写记为未确认，W 仍按成功结算。
+- 消费者在结算中被取消：记下结算中断并传出，回调关闭队列、启动收尾，未执行的 U 按未执行失败结算。
+- 排空期间一个消费者因缺陷退出：复用同一次收尾，另一个消费者的 W 照常结算，已取消的 S2 结算为取消，S3 按未执行失败结算，原错误保留在退出结果中。
+
+复核中只发现一处接口缺口：第 5 节的 `worker_ended` 与中期 `shutdown` 需要读取队列是否已关闭。阶段一按无调用方未提供 `closed`，复核时读取私有字段代替。Controller 接入时再补这个只读属性。
+
+验证：
+
+- `pytest tests/unit/components/work_queue tests/unit/architecture/test_package_layers.py` 35 项通过。
+- 离线快速集 2748 项通过、1 项跳过，覆盖率 96%，队列模块 100%。ruff、black、mypy 与 `python scripts/status_map.py check` 通过。
+- 新植入 9 处缺陷，连同阶段一的 21 处均被队列测试发现：撤下已领取的项、撤下不让出容量、撤下不唤醒、等空立即返回、提交不清除等空、末项移除不通知等空、任一移除都通知等空、关闭直接结束等空、关闭状态跨实例共享。
 - 未运行 `real_infra`、`live_llm` 与 `e2e`。

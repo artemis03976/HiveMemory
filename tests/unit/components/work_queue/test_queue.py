@@ -1,4 +1,5 @@
-"""进程内工作队列：整批接纳与容量，按键保序、异键轮转，延迟、暂停与异常退出，以及关闭。"""
+"""进程内工作队列：整批接纳与容量，按键保序、异键轮转，延迟、暂停与异常退出，撤下、等空与关闭，
+以及两个队列互不影响。"""
 
 from __future__ import annotations
 
@@ -203,6 +204,100 @@ async def test_a_consumer_cancelled_inside_a_take_holds_its_key():
     assert await asyncio.wait_for(waiting, 1) is None
 
 
+# ---- 撤下 ----
+
+
+async def test_withdraw_removes_only_an_untaken_item_and_frees_its_place():
+    """S1、S2 同键，W、U 各自一列：S1 与 W 同时在途、S2 等待。撤下未领取的 U 让出位置且不再交付；
+    已领取的 W 撤不下，仍由消费者交还。"""
+    queue = WorkQueue[str](capacity=4)
+    queue.submit_many(("S1", "S2"), key="A")
+    queue.submit("W")
+    queue.submit("U")
+
+    async with queue.take() as s1, queue.take() as w:
+        assert (s1.item, w.item) == ("S1", "W")
+        assert queue.withdraw("U")
+        assert not queue.withdraw("W")
+        queue.submit("X")  # 用的是 U 让出的位置。
+        assert await _take_item(queue) == "X"  # 既不是撤下的 U，也不是还在等 S1 的 S2。
+
+    assert await _take_item(queue) == "S2"
+    assert not queue.has_pending("A")
+
+
+async def test_withdrawing_a_delayed_head_lets_the_next_item_go_to_a_waiting_consumer():
+    queue = WorkQueue[str](clock=_Clock())
+    queue.submit_many(("S1", "S2"), key="A")
+    async with queue.take() as work:
+        work.retry_after(30)
+    waiting = await _started(_take_item(queue))
+    assert not waiting.done()
+
+    assert queue.withdraw("S1")
+
+    assert await asyncio.wait_for(waiting, 1) == "S2"
+
+
+# ---- 等空 ----
+
+
+async def test_join_waits_for_a_taken_item_that_still_holds_its_place():
+    """W 已领取、尚未交还（例如生成完成、结算未返回）：容量为 1 时新提交被拒，等空者一直等到 W 交还。"""
+    queue = WorkQueue[str](capacity=1)
+    queue.submit("W")
+
+    async with queue.take():
+        joined = await _started(queue.join())
+        with pytest.raises(WorkQueueCapacityError):
+            queue.submit("U")
+        assert not joined.done()
+
+    await asyncio.wait_for(joined, 1)
+
+
+async def test_join_ends_when_the_last_item_is_withdrawn():
+    queue = WorkQueue[str]()
+    queue.submit("U")
+    joined = await _started(queue.join())
+    assert not joined.done()
+
+    assert queue.withdraw("U")
+
+    await asyncio.wait_for(joined, 1)
+
+
+async def test_cancelling_a_join_leaves_the_work_in_place():
+    queue = WorkQueue[str]()
+    queue.submit("W")
+    joined = await _started(queue.join())
+
+    joined.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await joined
+
+    assert await _take_item(queue) == "W"
+    await asyncio.wait_for(queue.join(), 1)
+
+
+async def test_join_waits_for_a_held_item_until_close_and_then_for_the_taken_one():
+    queue = WorkQueue[str]()
+    queue.submit("H")
+    async with queue.take() as work:
+        work.hold()
+    joined = await _started(queue.join())
+    assert not joined.done()  # 只剩暂停的 H，它仍占位。
+
+    queue.submit("T")
+    async with queue.take() as taken:
+        assert taken.item == "T"
+        queue.close()
+        await asyncio.sleep(0)
+        assert not joined.done()  # H 已随关闭丢弃，T 还没有交还。
+
+    await asyncio.wait_for(joined, 1)
+
+
 # ---- 关闭 ----
 
 
@@ -242,3 +337,26 @@ async def test_close_drops_untaken_items_and_lets_the_taken_one_leave():
 
     assert not queue.has_pending("T")
     assert await _take_item(queue) is None
+
+
+# ---- 两个队列 ----
+
+
+async def test_closing_one_queue_leaves_another_running():
+    """关闭含暂停项的一个队列，不唤醒也不关闭另一个队列的领取者；同名的键互不相干。"""
+    progress = WorkQueue[str]()
+    generation = WorkQueue[str]()
+    progress.submit_many(("P1", "P2"), key="A")
+    async with progress.take() as work:
+        work.hold()
+    waiting = await _started(_take_item(generation))
+
+    progress.close()
+    await asyncio.sleep(0)
+    assert not waiting.done()
+
+    generation.submit_many(("S1", "S2"), key="A")
+    assert await asyncio.wait_for(waiting, 1) == "S1"
+    assert await _take_item(generation) == "S2"
+    await asyncio.wait_for(generation.join(), 1)
+    assert await _take_item(progress) is None
