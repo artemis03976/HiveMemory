@@ -19,11 +19,11 @@ related_docs:
   - docs/archive/plans/v0.6.1-local-work-queue-runtime.md
   - docs/governance/reliability/idempotency-and-retry.md
   - docs/workspace/README.md
-  - docs/patchouli/artifacts.md
+  - docs/archive/legacy-architecture/patchouli/artifacts.md
   - docs/alice/pending-atom.md
   - docs/alice/agent-runtime.md
   - docs/components/observability.md
-last_reviewed: 2026-12-28
+last_reviewed: 2026-12-29
 ---
 
 # 运行时状态持久化与故障恢复治理
@@ -36,15 +36,14 @@ last_reviewed: 2026-12-28
 
 | 状态或资产 | 当前真相源 | 当前缺口 | 处理方向 |
 |:---|:---|:---|:---|
-| `MemoryAtom`（含活跃/休眠状态）与向量索引 | 中期记忆的记录系统（SQLite 单文件）；Qdrant 只是从它派生、可重建的索引，差异由对账补齐（[MemoryLibrary](../../patchouli/memory-library.md#12-中期记录系统与派生索引)） | 与 Artifact 写入不是原子事务，失败可能留下未引用的版本 Artifact；记录系统同步级别为 NORMAL，断电可能丢失最后几次提交 | Artifact 与记录系统之间的写入序列与幂等提交 |
-| Artifact | filesystem adapter | 没有完整反向索引、orphan/ref 扫描和 compare-and-set；同一 id 的覆盖保护不足 | 版本化写入、引用一致性扫描、保留/删除策略 |
-| Active topic / `TopicData` | 每个话题一条只追加的日志（`patchouli.perception.topic_dir`），随时落盘，启动时重放读回；内存中只放池中话题的读取值（[短期记忆](../../architecture/short-term-memory.md#7-保存与重启)） | 日志不 fsync，断电可能丢失最后几行；沉淀进度在生成完成时才记下，崩溃或关闭时没有完成的沉淀在重启后重做，已写下的记忆可能被复述，交给查重；日志只增长，话题退役后整个删除 | 断电耐久（fsync）与日志压缩按真实需要另定 |
-| WorkspaceAsset / opaque ref | workspace 的进程内 `WorkspaceAssetStore`（组合根装配） | asset、representation、ref 与 lease 不跨重启保留；shutdown 时随 Store 清空 | 保持当前进程内 ephemeral 语义；仅在已有 Topic settlement 交接中由 ref 反查当前 Store，不为旧 ref 建立恢复承诺 |
-| Passive/Active interaction submission | 重建分支没有交互提交队列：话题库[写成一轮之后才返回回执](../../patchouli/README.md#接收一轮交互)，原文即真相 | 拆除前的进程内提交队列在重启后丢失已接纳的提交，这一缺口随队列一起移除；原文的耐久性见 Active topic 一行 | 整轮交互直接接收，不经队列 |
-| Memory generation task | 重建分支尚未恢复生成任务。拆除前为 `MemoryGenerationQueue` 加进程内工作存储，Controller 保留有限领域投影；正常关闭时未执行的 work 写进保存文件（[记忆生成](../../patchouli/generation.md#62-提交阶段关闭时保存与启动时继续)） | 拆除前：崩溃或强制结束时 work 丢失；已结束任务的快照在正常关闭时写进任务历史（最近 100 条、7 天以内），崩溃时丢失；运行中 extractor 不能 checkpoint，关闭时在提交之前被中止的任务从头重跑 | 进程内工作队列不提供存储；恢复承诺见[生成任务的持久化与恢复](../../plans/memory-generation-task-recovery.md)（草稿），lease 仅作为候选机制 |
-| PendingAtom / alias / intent | workspace `WriteIntentRegistry`，唯一状态机；正常关闭时写盘、启动时先于 Patchouli 恢复保存的工作读回（[读取视图与写入意图](../../workspace/read-view-and-write-intents.md#31-写盘读回与保留期)） | 句柄自登记起保留 7 天；崩溃时这段时间的登记丢失；没有 replay 或通知未送达补偿，结局不明经重试提交仍然不明时保持 MATERIALIZING 直到保留期满 | 持久化 intent、状态、resolution 和 settlement cursor |
+| 中期记忆 | [记录库](../../patchouli/memory-library.md#中期记录与检索索引)的 SQLite 文件保存完整原子 | 选装的 Qdrant 索引可能落后于记录库 | 从记录库对账或重建索引 |
+| 话题与交互 | [话题原文](../../patchouli/memory-library.md#话题原文)保存在每个话题的 JSON Lines 文件中，SQLite 索引可重建 | 提前登记但尚未写成的归属只在开馆期间有效。写入出错时，调用方可能不知道结果 | [整轮交付](../../patchouli/README.md#接收一轮交互)按交互标识核对已写内容，重开后以原文为准 |
+| 短期进展 | [进展库](../../patchouli/memory-library.md#短期进展)的 SQLite 文件记录已写条目及覆盖范围 | 写入报错不保证没有生效 | 重新规划以实际覆盖的末位为准 |
+| WorkspaceAsset / opaque ref | Workspace 的进程内 `WorkspaceAssetStore` | 资产、表示、引用与租借随关闭清空 | 原文保留引用不代表可以跨重启取回附件 |
+| 进展生成任务 | [进展生成控制器](../../patchouli/generation.md#停止与重启)在本次运行内登记与执行 | 等待、重试和暂停状态不写盘，未写成的范围可能再次调用模型 | 开馆后由感知根据原文与已写进展重新规划 |
+| PendingAtom / alias / intent | workspace `WriteIntentRegistry`，唯一状态机；正常关闭时写盘、启动时读回（[读取视图与写入意图](../../workspace/read-view-and-write-intents.md#31-写盘读回与保留期)） | 句柄自登记起保留 7 天；崩溃时这段时间的登记丢失；没有 replay 或通知未送达补偿，结局不明经重试提交仍然不明时保持 MATERIALIZING 直到保留期满 | 持久化 intent、状态、resolution 和 settlement cursor |
 | Agent frame / run | `ExecutionFrame` 与 Alice runtime 内存对象 | frame、迭代进度和消息事实不可恢复；请求迁移后不能继续执行 | 版本化 checkpoint 与明确 resume policy |
-| workspace Profile/atom cache（含 CALL 目标） | `WorkspaceReadView` 持有按 Workspace/UUID 与 alias 定位的 AtomCache、按 Workspace/alias 定位并在命中时重验当前 actor 的 ProfileCache | 已接 canonical 变更的内联失效与在途回填代次校验；通知无重试/replay，不跨重启保留 | 保持 ephemeral derived 语义；失效只删除派生项，冷读重建并重验归属与 actor policy，不把 cache 当事实 |
+| Workspace 读取缓存 | `WorkspaceReadView` 持有原子缓存。Profile 直接按别名解析 | 进程内缓存不跨重启保留 | 失效只删除派生项，重新读取时按归属与访问策略检查 |
 | RuntimeEvent | 进程内 bounded ring buffer | 允许丢失、不可跨进程连续，不是审计账本 | 继续作为 best-effort 观测；需要历史时建立独立审计/任务查询模型 |
 | feedback/reinforcement history 与 GC stats | 主要为进程内历史 | 跨会话无法解释反馈来源，维护统计重启即归零 | 按产品与审计需要选择持久化事件或聚合快照 |
 

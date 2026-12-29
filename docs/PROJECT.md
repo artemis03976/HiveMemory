@@ -138,7 +138,7 @@ HiveMemory 不是通用 AGI，也不是已经完成的分布式 Agent 平台。�
 | 口径 | 当前值 | 含义 |
 |:---|:---|:---|
 | 最近已发布基线 | `v0.8.2` | Git tag 创建于 2026-12-06；话题路由：路由只做选择、新话题收到交互之后由 Patchouli 命名，路由关闭模型思考，按上下文独立性判断并单列本会话上一轮的话题，候选话题带最后一轮、提示词按前缀缓存排布；交互提交队列只管交互，折叠只为一次性生成服务；后端重启之后仍能续接上一轮的话题，由另一个会话开出的会话以开始请求开启第一轮，见 [ROADMAP](./ROADMAP.md) 第 3.5 节 |
-| 当前内容基线 | `v0.8.2` | 与最近已发布基线相同；下一个版本的目标尚未确定 |
+| 当前内容基线 | `v0.8.2` | 重建分支已与发布版分开，实际恢复范围见 [Patchouli](./patchouli/README.md#当前实现) |
 | 规范代码版本 | `0.8.2` | 由 `src/hivememory/_version.py` 唯一声明，Python 构建、运行时、HTTP API 与前端包清单保持一致 |
 
 版本号与发布状态是两个不同事实。`pyproject.toml` 通过 setuptools dynamic metadata 读取规范代码版本，FastAPI/OpenAPI 与 `/health` 直接复用运行时版本，前端清单由 CI 一致性检查约束。版本目标判定与核对记录见 [v0.8.2 收尾审计](./archive/plans/v0.8.2-release-closeout-audit.md)。Python PEP 440 与 npm SemVer 对预发布后缀的规范化方式不同，因此当前门禁不发布预发布包。未来若需要 rc/beta，必须先为两种生态补充显式映射和构建产物校验，不能绕过一致性检查。
@@ -147,6 +147,7 @@ HiveMemory 不是通用 AGI，也不是已经完成的分布式 Agent 平台。�
 
 ## 5. 当前已具备的能力
 
+本节按最近发布版描述完整产品。重建期间，依赖 Patchouli 的对话、导入、MCP 与记忆管理流程仍有缺口。要确认当前分支实际能运行哪些功能，请先看 [Patchouli](./patchouli/README.md#当前实现)。
 ### 5.1 入口与对话
 
 - 任务请求的唯一注册入口：chat 与命令经两阶段认证登记为任务进程，以 `process_id` 标识；进程持有自己的 task 与输出通道，用户停止、交付方断连与系统关闭都由进程在自己的 task 中收尾；
@@ -161,18 +162,13 @@ HiveMemory 不是通用 AGI，也不是已经完成的分布式 Agent 平台。�
 
 ### 5.2 记忆与知识
 
-- MemoryAtom 的创建、查询、更新、删除、引用和反馈；
-- 以 SQLite 记录系统为真相的记忆存储，Qdrant 作为可随时重建的派生索引承担 Dense + Sparse 混合检索；
-- 活跃话题、语义缓冲、感知、生成和生命周期维护；
-- Raw Interaction、Transcript、Retrieval Evidence、Memory Version 等 artifact/provenance 基础；
-- MemoryCompiler 的统一检索上下文与 MTP READ 渲染；
-- 可查询、可取消、可观测的记忆生成任务。
+发布版的[话题与短期记忆](./archive/legacy-architecture/patchouli/short-term-memory.md)串起了交互接收、折叠、沉淀和读回。重建中的存储与生成边界见[第 7.2 节](#72-patchouli)。
 
 Workspace 身份隔离与附件链路已在 v0.6.2 落地：TXT/Markdown/DOCX 经上传、确定性解析、READY 选择和 AttachmentCompiler 进入 Chat；成功 Interaction 才形成 TopicAssetBinding，后续 Memory CREATE/UPDATE 按需生成来源 Artifact。WorkspaceAsset 仍是进程内 working set，事实入口见 [Workspace](./workspace/README.md) 与 [Chat 附件](./system/attachments.md)。
 
 ### 5.3 Agent Runtime
 
-- Agent Profile 驱动的模型与采样参数：一个 Profile 一个文件，直接改动文件不需要重启（[MemoryLibrary](./patchouli/memory-library.md#15-agent-profile人偶图纸)）；可用 agent 列表常驻提示词，不靠检索发现；Agent 的操作权限只由 Workspace 访问登记的 actor 操作白名单表达；
+- Agent Profile 驱动的模型与采样参数：一个 Profile 一个文件，直接改动文件不需要重启（[MemoryLibrary](./patchouli/memory-library.md#图纸文件)）；可用 agent 列表常驻提示词，不靠检索发现；Agent 的操作权限只由 Workspace 访问登记的 actor 操作白名单表达；
 - Agent loop、结构化 turn events、取消与运行终态；
 - MTP `SEARCH / READ / RUN / WRITE / UPDATE / CALL`；
 - workspace 共享的 PendingAtom 登记、操作内实时派发与队列接纳、alias redirect 和结算通知；
@@ -219,13 +215,11 @@ Gateway 把原始入口消息投影为命令终态或稳定 `GatewayDecision`。
 
 ### 7.2 Patchouli
 
-话题、记忆和来源资料属于各自的 [Workspace](./workspace/README.md)，管理这些资源的系统属于 Patchouli。Patchouli 负责接收交互、组织话题、生成和检索记忆、维护版本与来源。全局 Agent 图纸也由 Patchouli 管理，按 Agent 标识解析。
+话题、进展和正式记忆属于各自的 [Workspace](./workspace/README.md)，管理这些资源的系统属于 Patchouli。全局图纸由同一实例共享。
 
-[当前重建分支](./patchouli/README.md#当前实现)已接入图纸管理与解析、按指定话题接收交互，书库还能按配置装配短期进展库与带可选检索索引的中期记录库。同时启用话题与短期进展时，感知可以在 Patchouli 内部按需规划进展生成任务：发现时间线上新增的原文，对照已写的进展，按停顿与积量划出要写成一条进展的整轮范围。开启进展写作后，短期使魔按给定范围取已有进展与原文，经模型写成一条进展；规划与写作都开、周期检查也开启时，Patchouli 按周期把各话题停下或积够的原文写成进展，停机与重启之后从实际写成的位置接着写（[记忆生成](./patchouli/generation.md#当前实现写成短期进展)）。主动对话与外部导入尚未接通交互交付，记忆的生成与检索编排也尚未接到中期记录库。
+[Patchouli](./patchouli/README.md#当前实现) 对外提供图纸管理与解析、整轮交互接收。内部可以从话题原文[规划进展](./patchouli/perception.md)并[逐条写成](./patchouli/generation.md)，也可单独使用[书库](./patchouli/memory-library.md)中的中期记录和检索索引。chat 和 Import Bus 尚未交付整轮，中期记忆还没有生成与对外检索链路。
 
-当前代码见 [Patchouli 宿主](../src/hivememory/patchouli/system.py)、[业务装配](../src/hivememory/patchouli/runtime.py)与[书库](../src/hivememory/memory_library/library.py)。
-
-各领域的设计资料见 [MemoryLibrary](./patchouli/memory-library.md)、[Artifacts](./patchouli/artifacts.md)、[感知](./patchouli/perception.md)、[短期记忆](./architecture/short-term-memory.md)、[生成](./patchouli/generation.md)、[检索](./patchouli/retrieval.md)、[生命周期](./patchouli/lifecycle.md)与 [MemoryCompiler](./patchouli/memory-compiler.md)。
+代码入口见[子系统门面](../src/hivememory/patchouli/system.py)与[内部装配](../src/hivememory/patchouli/runtime.py)。
 
 ### 7.3 Alice
 
@@ -245,6 +239,7 @@ Workspace 是与上述三个子系统同层的包，没有独立的生命周期�
 
 ## 8. 关键协作流程
 
+下列流程记录发布版的端到端协作。当前分支的接入状态和实际入口见[第 7.2 节](#72-patchouli)。
 ### 8.1 主动模式
 
 ```text
@@ -296,7 +291,6 @@ Agent 使用 `⟪ VERB | TARGET | ARGS ⟫` 在生成中主动检索、读取、
 ### 9.2 当前架构
 
 - [系统架构概览](./architecture/overview.md)
-- [短期记忆](./architecture/short-term-memory.md)
 - [系统边界与所有权](./architecture/boundaries.md)
 - [数据模型与可变性边界](./architecture/data-model.md)
 - [Architecture 索引](./architecture/README.md)
@@ -317,7 +311,7 @@ Agent 使用 `⟪ VERB | TARGET | ARGS ⟫` 在生成中主动检索、读取、
 - [System](./system/README.md)：组合根、应用服务、Import Bus、配置与 i18n；
 - [Components](./components/README.md)：总线、维护调度器、Local Work Queue、串行门与运行时事件等进程内机制；
 - [Gateway](./gateway/README.md)：固定 workflow、话题/查询分析与全局命令；
-- [Patchouli](./patchouli/README.md)：MemoryLibrary、Artifacts、Perception、Generation、Retrieval、Lifecycle 与 MemoryCompiler；
+- [Patchouli](./patchouli/README.md) 介绍装配与公开能力，按职责指向书库、感知、生成和材料编译。
 - [Alice](./alice/README.md)：Agent Runtime、CALL 编排、Agent Profile、写入意图端口的消费与 MTP Runtime；
 - [Workspace](./workspace/README.md)：身份与授权、认证与访问登记、能力层、任务进程与执行线程、会话资源、读取视图与写入意图、WorkspaceAsset。
 

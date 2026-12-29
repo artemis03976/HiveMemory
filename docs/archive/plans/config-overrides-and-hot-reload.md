@@ -11,7 +11,7 @@ updates:
   - docs/system/configuration.md
   - docs/help/configuration.md
   - docs/frontend/management-views.md
-  - docs/patchouli/retrieval.md
+  - docs/archive/legacy-architecture/patchouli/retrieval.md
   - docs/gateway/analysis.md
   - docs/gateway/workflow.md
   - docs/gateway/README.md
@@ -288,7 +288,7 @@ cd frontend && npm run lint && npm test && npm run build
   - 第 5 节主配置与生效边界；
   - 第 6 节 Settings 页面限制。
 - [管理页面](../../frontend/management-views.md)：主配置表单。
-- 检索条数：[Patchouli 检索](../../patchouli/retrieval.md)、[Gateway 分析](../../gateway/analysis.md)、[Gateway 工作流](../../gateway/workflow.md)、[Gateway](../../gateway/README.md)、[子系统契约](../../contracts/subsystem-contracts.md)、[MTP 契约](../../contracts/mtp.md)、[MTP Runtime](../../alice/mtp-runtime.md)、[边界](../../architecture/boundaries.md)。
+- 检索条数：[Patchouli 检索](../legacy-architecture/patchouli/retrieval.md)、[Gateway 分析](../../gateway/analysis.md)、[Gateway 工作流](../../gateway/workflow.md)、[Gateway](../../gateway/README.md)、[子系统契约](../../contracts/subsystem-contracts.md)、[MTP 契约](../../contracts/mtp.md)、[MTP Runtime](../../alice/mtp-runtime.md)、[边界](../../architecture/boundaries.md)。
 - 收尾时：
   - 本计划归档；
   - [ROADMAP](../../ROADMAP.md) 第 5.5 节“配置热更新”一行改为已完成；

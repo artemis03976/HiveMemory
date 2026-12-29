@@ -122,7 +122,7 @@ callback 以返回值表明这一周期是否做了事。返回假值（None 或
 
 ## 3. 进程内工作队列
 
-[`WorkQueue`](../../src/hivememory/components/work_queue/queue.py) 让持有它的一方把已经接纳的进程内工作交给自己的消费者。本节回答：工作怎样排队，谁在什么时候能取到哪一项，出错、撤下或停机时这一项留在哪里，以及哪些决定不归队列。它取代了 v0.6.1 落地的 Local Work Queue Runtime（多 lane、编解码、工作记录与存储端口），旧设计见[归档计划](../archive/plans/v0.6.1-local-work-queue-runtime.md)。目前的使用方是 Patchouli 的进展生成控制器：每次开馆一份队列，按话题整批接纳感知交出的任务，由一个消费者逐项写成进展，失败后按自己的规则选择延迟重试或暂停这个话题（[记忆生成](../patchouli/generation.md#当前实现写成短期进展)）。
+[`WorkQueue`](../../src/hivememory/components/work_queue/queue.py) 让持有它的一方把已经接纳的进程内工作交给自己的消费者。本节回答：工作怎样排队，谁在什么时候能取到哪一项，出错、撤下或停机时这一项留在哪里，以及哪些决定不归队列。它取代了 v0.6.1 落地的 Local Work Queue Runtime（多 lane、编解码、工作记录与存储端口），旧设计见[归档计划](../archive/plans/v0.6.1-local-work-queue-runtime.md)。目前的使用方是 Patchouli 的进展生成控制器：每次开馆一份队列，按话题整批接纳感知交出的任务，由一个消费者逐项写成进展，失败后按自己的规则选择延迟重试或暂停这个话题（[记忆生成](../patchouli/generation.md)）。
 
 ### 3.1 要解决的问题
 

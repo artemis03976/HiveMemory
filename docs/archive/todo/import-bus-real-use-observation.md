@@ -42,7 +42,7 @@ last_reviewed: 2026-10-30
 - 该决定是 2026-10-20 至 10-21 在 Import Bus 重设计的会话中定下的，插件 2026-10-27 才安装，那些会话从未导入；记忆库中只有一条无关记忆（话题折叠耗时的决定）在正文中顺带提到“保留游标”，标题与摘要都没有涉及。历史会话的补导属于 [ROADMAP](../../ROADMAP.md) 第 4.5 节的 v0.7.2。
 - 检索的稠密与稀疏向量都只由标题、类型、标签与摘要编译（`engines/memory_compiler/handlers/embedding.py`），正文不进入索引，只写在正文中的事实召回不到。
 
-owner 判断（2026-10-29）：根本是记忆生成的粒度问题——一次话题结算至多产出一条记忆，同一话题里的多项决定只能压进一条记忆，次要内容落在正文中；从一段话题材料中提取多条记忆比较麻烦，作为已知限制记录在 [Patchouli 生成](../../patchouli/generation.md#8-当前限制)第 8 节。
+owner 判断（2026-10-29）：根本是记忆生成的粒度问题——一次话题结算至多产出一条记忆，同一话题里的多项决定只能压进一条记忆，次要内容落在正文中；从一段话题材料中提取多条记忆比较麻烦，作为已知限制记录在 [Patchouli 生成](../legacy-architecture/patchouli/generation.md#8-当前限制)第 8 节。
 
 ## 影响
 
@@ -61,7 +61,7 @@ owner 决定在 v0.7.1 收尾时归档本 Todo，之后正常使用即可。归�
 | 观察项 | 去向 |
 |:---|:---|
 | 生成质量与开销 | 已登记为 Todo：[生成查重的决策信号](../../todo/generation-dedup-decision-signal.md)、[生成材料的筛选与截断](./generation-material-filtering-and-truncation.md)；`worth_saving` 整轮筛选已于 2026-10-29 停用 |
-| 记忆访问（MCP） | 首个样本的两项原因：历史会话未导入属于 [ROADMAP](../../ROADMAP.md) 第 4.5 节的 v0.7.2；生成粒度记为 [Patchouli 生成](../../patchouli/generation.md#8-当前限制)的已知限制 |
+| 记忆访问（MCP） | 首个样本的两项原因：历史会话未导入属于 [ROADMAP](../../ROADMAP.md) 第 4.5 节的 v0.7.2；生成粒度记为 [Patchouli 生成](../legacy-architecture/patchouli/generation.md#8-当前限制)的已知限制 |
 | 闭环、话题落位、折叠、凭据、导入耗时与失败、连接器、资源 | 没有形成需要改动的观察结论；相关风险已写在 [Import Bus](../../system/import-bus.md#10-已知限制) 第 10 节与 [MCP 记忆访问](../../contracts/mcp.md#8-已知限制) 第 8 节的已知限制中。日常使用中再发现问题时按缺陷另行登记 |
 
 推理模型重新加载时的停顿在同一时期由空闲卸载计划的实测登记为[独立 Todo](../../todo/model-reload-event-loop-stall.md)，不属于本 Todo。

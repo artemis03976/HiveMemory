@@ -207,7 +207,7 @@ Import Bus 不在 user turn 开始时返回记忆 context，取得记忆属于�
 | Write/update intent | 显式提交内容、目标、理由与来源引用 | Patchouli 决定生成、合并、修订或丢弃；不把日志自动当作写入命令 |
 | Pending read/resolve | 登记后读取意图与状态，结算后解析原引用 | 当前事实见 [读取视图与写入意图](../workspace/read-view-and-write-intents.md)；记忆任务的观察是只供 `system` 的 root API，不自动授予内容读取权 |
 
-**设计**：外部 Actor 保留读取 Agent Profile 的能力。Profile 移出中期库、成为 AgentProfileStore 中的文件之后（[MemoryLibrary 与存储层](../patchouli/memory-library.md#15-agent-profile人偶图纸)第 1.5 节），读取的对象是这份定义，而不再是一条记忆原子；它不经记忆检索返回，要有自己的读取方式。
+**设计**：外部 Actor 保留读取 Agent Profile 的能力。Profile 移出中期库、成为 AgentProfileStore 中的文件之后（[MemoryLibrary 与存储层](../patchouli/memory-library.md#图纸文件)），读取的对象是这份定义，而不再是一条记忆原子；它不经记忆检索返回，要有自己的读取方式。
 
 能力层是否覆盖执行类操作见[第五代架构 Idea](./fifth-generation-architecture.md) P-3。
 
@@ -364,7 +364,7 @@ Import Bus 不在 user turn 开始时返回记忆 context，取得记忆属于�
 **用户与偏好的全局部分怎样到达 harness**：类型体系的用户一侧中，USER_PROFILE 与 Preference 的全局部分对所有 agent 生效，适合常驻（[v0.8 类型体系 Idea](./memory-type-system.md)第 7.3 节）。这一块是 harness 插件的问题，不是类型体系的问题：harness 也可能有自己的记忆，强制注入要看插件能接受多大程度的提示词干预；不能注入时，引导 agent 在对话开始时主动获取，用主动阅读绕开注入的麻烦。
 
 - **设计**：先走主动读取，仍在选项 A 之内，不开新的例外。
-- 现状：MCP 的 `memory_search` 只接受一个检索字符串（[MCP 入口](../../src/hivememory/mcp_server/server.py)），不能按类型列出记忆，agent 只能靠查询碰巧命中，主动读取现在还不可靠。注入的通道已经存在，并且不碰 harness 自己的记忆文件：Claude Code 插件有 SessionStart hook（登记会话；会话压缩之后向上下文追加这个会话所在话题的指针，见[短期记忆](../architecture/short-term-memory.md#63-推送会话压缩之后的指针)第 6.3 节），Claude Code 允许 SessionStart hook 向上下文追加内容；Codex 插件也有 SessionStart hook，能否追加内容待核实；dsh 与 pi 插件在系统提示词中注入 MCP 的使用说明（[hooks 配置](../../integrations/hivememory/hooks/hooks.json)）。
+- 现状：MCP 的 `memory_search` 只接受一个检索字符串（[MCP 入口](../../src/hivememory/mcp_server/server.py)），不能按类型列出记忆，agent 只能靠查询碰巧命中，主动读取现在还不可靠。注入的通道已经存在，并且不碰 harness 自己的记忆文件：Claude Code 插件有 SessionStart hook（登记会话；会话压缩之后向上下文追加这个会话所在话题的指针，见[短期记忆（重建前）](../archive/legacy-architecture/patchouli/short-term-memory.md#63-推送会话压缩之后的指针)第 6.3 节），Claude Code 允许 SessionStart hook 向上下文追加内容；Codex 插件也有 SessionStart hook，能否追加内容待核实；dsh 与 pi 插件在系统提示词中注入 MCP 的使用说明（[hooks 配置](../../integrations/hivememory/hooks/hooks.json)）。
 - 候选设计：
   - 主动读取的前提：MCP 能按类型列出 USER_PROFILE 与 Preference 的全局部分（给检索加类型参数，或单独的读取入口，在计划中确定）。
   - 读取到的内容写明：与项目指令冲突时以项目指令为准，并向用户指出冲突。

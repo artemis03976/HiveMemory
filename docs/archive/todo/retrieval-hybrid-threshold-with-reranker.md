@@ -3,7 +3,7 @@ title: 检索分数阈值与候选截取收敛
 status: archived
 archived_at: 2026-10-12
 implemented_by: fix/mypy-typing-baseline（本归档提交）
-superseded_by: docs/patchouli/retrieval.md
+superseded_by: docs/archive/legacy-architecture/patchouli/retrieval.md
 owner: patchouli
 scope: retrieval-score-threshold-and-candidate-truncation
 code_paths:
@@ -20,7 +20,7 @@ code_paths:
   - src/hivememory/workspace/contracts/operations.py
   - configs/config.yaml
 related_docs:
-  - docs/patchouli/retrieval.md
+  - docs/archive/legacy-architecture/patchouli/retrieval.md
   - docs/contracts/mtp.md
   - docs/contracts/subsystem-contracts.md
 last_reviewed: 2026-10-12
@@ -28,7 +28,7 @@ last_reviewed: 2026-10-12
 
 # 检索分数阈值与候选截取收敛
 
-> **文档状态**：Archived（2026-10-12）。已在分支 `fix/mypy-typing-baseline` 实施并验收；当前事实见 [Patchouli 检索](../../patchouli/retrieval.md)第 4、5、9 节。下文“问题与证据”记录的是实施前的状态。
+> **文档状态**：Archived（2026-10-12）。已在分支 `fix/mypy-typing-baseline` 实施并验收；当前事实见 [Patchouli 检索](../legacy-architecture/patchouli/retrieval.md)第 4、5、9 节。下文“问题与证据”记录的是实施前的状态。
 
 ## 问题与证据
 
@@ -95,7 +95,7 @@ owner 于 2026-10-12 确定：
 - 上述被删除的配置键（Sparse 与 Hybrid 的 `score_threshold`、融合的 `final_top_k`）所在配置段均为 `extra="ignore"`，直接删除字段会静默忽略旧键，因此配置中出现这些键时启动显式报错（与 reranker 旧位置的处理一致；融合的 `final_top_k` 提示由 `retrieval.default_top_k` 取代），`configs/config.yaml` 同步修改；
 - 单元测试覆盖：Dense 按配置阈值召回；引擎不向检索器传阈值；重排后不按分数过滤；启用重排且候选多于结果条数时，Hybrid 向重排交出引擎请求数量的候选；请求给出 `top_k` 时按它截取、未给出时按 `default_top_k` 截取，`NoopReranker` 下同样在重排位置之后截取；旧配置键被拒绝；现有向引擎或检索器传阈值、按融合 `final_top_k` 截取的单元与 e2e 用例按新语义改写；
 - `test_empty_result_handling` 改为验证 Dense 召回阈值：低于阈值的候选不进入重排，全部低于阈值时结果为空。检索 e2e 以真实 Qdrant 与模型通过，并记录 0.5 阈值下的召回数量与重排耗时；
-- [Patchouli 检索](../../patchouli/retrieval.md)第 5、9 节按最终代码更新阈值语义、候选截取与限制；[MTP 契约](../../contracts/mtp.md)与[子系统公共契约](../../contracts/subsystem-contracts.md)中 `RetrieveRequest` 的 `top_k=5` 默认值同步更新。
+- [Patchouli 检索](../legacy-architecture/patchouli/retrieval.md)第 5、9 节按最终代码更新阈值语义、候选截取与限制；[MTP 契约](../../contracts/mtp.md)与[子系统公共契约](../../contracts/subsystem-contracts.md)中 `RetrieveRequest` 的 `top_k=5` 默认值同步更新。
 
 ## 追踪
 
@@ -109,4 +109,4 @@ owner 于 2026-10-12 确定：
 - 真实环境（本地 Qdrant 1.16、BGE-M3、bge-reranker-base、真实 LLM）下 e2e 与 real_infra 共 44 个全部通过；会话使用隔离 collection，开发数据未改动。
 - 0.5 阈值的核对：检索 e2e 的召回条数为语义召回 4、关键词召回 2、混合冲突 1、精排 1、无关查询 0，检索指标 Recall@5 100%、MRR 0.833；无意义查询在不设阈值时召回 11 条，最高 cosine 0.3978，按阈值召回为空。实测内容贴切的记忆与相关查询的 cosine 为 0.63–0.70、与无意义查询为 0.32；以“测试用记忆”式标题与摘要写入的同一内容只有 0.35–0.39，低于阈值，pipeline e2e 的预埋记忆因此改为按生成记忆的写法填写标题与摘要。
 - 耗时：e2e 中端到端检索（含重排，候选池 20）约 127 ms，其中混合召回约 34–46 ms。
-- “不在本 Todo 范围”的加权融合尺度问题转入 [Patchouli 检索](../../patchouli/retrieval.md)第 9 节的当前限制。
+- “不在本 Todo 范围”的加权融合尺度问题转入 [Patchouli 检索](../legacy-architecture/patchouli/retrieval.md)第 9 节的当前限制。

@@ -32,7 +32,7 @@ last_reviewed: 2026-10-30
 
 # 工具解析链路重写
 
-> 状态：Archived（2026-10-30，随[工具解析链路重写计划](../plans/v0.7.1-tool-call-parsing-chain.md)实施后归档；当前事实见[数据模型](../../architecture/data-model.md)、[感知与短期话题](../../patchouli/perception.md)与 [Patchouli 生成](../../patchouli/generation.md)）。以下为设计讨论原文；实施中另决定把一次工具调用与它的结局合并为一个事件，与本文第 3–6 节的调用、结果分开的形态不同，以计划第 5.1 节为准。
+> 状态：Archived（2026-10-30，随[工具解析链路重写计划](../plans/v0.7.1-tool-call-parsing-chain.md)实施后归档；当前事实见[数据模型](../../architecture/data-model.md)、[感知与短期话题](../legacy-architecture/patchouli/perception.md)与 [Patchouli 生成](../legacy-architecture/patchouli/generation.md)）。以下为设计讨论原文；实施中另决定把一次工具调用与它的结局合并为一个事件，与本文第 3–6 节的调用、结果分开的形态不同，以计划第 5.1 节为准。
 
 **文档状态**：Idea。2026-10-30 已形成[计划](../plans/v0.7.1-tool-call-parsing-chain.md)：本文的候选设计在计划中采纳或调整，此后以计划为准，本文不再同步。
 

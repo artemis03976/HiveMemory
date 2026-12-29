@@ -1,31 +1,21 @@
 ---
-title: Patchouli Retrieval
-status: current
+title: Patchouli Retrieval（重建前）
+status: archived
 owner: patchouli
 scope: memory-recall-ranking-and-read-side-effects
-code_paths:
-  - src/hivememory/engines/retrieval/
-  - src/hivememory/patchouli/services/retrieval.py
-  - src/hivememory/infrastructure/storage/vector_store.py
-  - src/hivememory/memory_library/mid_term/
-  - src/hivememory/infrastructure/rerank/
-  - src/hivememory/patchouli/service.py
-  - src/hivememory/core/models/agent.py
-  - src/hivememory/patchouli/services/agent_profiles.py
-related_contracts:
-  - docs/contracts/subsystem-contracts.md
-  - docs/contracts/mtp.md
-  - docs/architecture/boundaries.md
-related_docs:
-  - docs/workspace/README.md
-last_reviewed: 2026-12-23
+archived_at: 2026-12-29
+implemented_by: "1350ccb5"
+source_path: docs/patchouli/retrieval.md
+superseded_by: docs/patchouli/README.md
 ---
 
-# 记忆检索
+# Patchouli Retrieval（重建前）
+
+> **历史资料。** 本文保留拆除前 `1350ccb5` 的设计与行为，文中的“当前”、配置和代码路径均指该版本。现有能力见 [Patchouli](../../../patchouli/README.md)。
 
 Retrieval 的职责是从当前可检索书库中找出候选记忆，而不是把候选直接写进 prompt，也不是替 Agent 判断哪条事实最终正确。它返回 `MemoryAtom[]` 与搜索元信息；MemoryCompiler 再根据主动 chat、MTP READ、子 Agent 共享或 embedding 等用途编译文本视图。
 
-每个公共 `RetrievalRequest` 必须携带授权点组装的 `IdentityScope`。Patchouli 在公共应用服务边界把它转换为内部 `RetrievalQuery`，独立保存 `belong_to: WorkspaceIdentity` 与 `from_actor: ActorIdentity`；Familiar、Engine、Retriever 和 MemoryLibrary 不再传递 scope。读取先限定请求 Workspace 的资源归属，再应用记忆自身的 actor read policy；身份坐标与资源寻址以[Workspace](../workspace/README.md)为准。
+每个公共 `RetrievalRequest` 必须携带授权点组装的 `IdentityScope`。Patchouli 在公共应用服务边界把它转换为内部 `RetrievalQuery`，独立保存 `belong_to: WorkspaceIdentity` 与 `from_actor: ActorIdentity`；Familiar、Engine、Retriever 和 MemoryLibrary 不再传递 scope。读取先限定请求 Workspace 的资源归属，再应用记忆自身的 actor read policy；身份坐标与资源寻址以[Workspace](../../../workspace/README.md)为准。
 
 这个分离修正了旧设计中的一个根本混淆：检索器应该优化“找什么、排多高”，编译器应该决定“给谁看、展示多少、用何种语言”。若 Retrieval 同时持有 renderer，任何 prompt 变化都会污染排序接口，其他消费者也只能重复实现一套记忆格式。
 
@@ -47,7 +37,7 @@ RetrievalRequest
   -> caller-owned MemoryCompiler
 ```
 
-`RetrievalEngine` 是很薄的执行层：编排召回与重排两个阶段，在重排之后做唯一一次截取，并统计 latency/count。业务过滤、话题读取和生命周期副作用由 RetrievalFamiliar 承担。
+`RetrievalEngine` 是很薄的执行层：编排召回与重排两个阶段，在重排之后做唯一一次截取，并统计 latency/count。业务过滤、话题读取、Agent Profile 读取和生命周期副作用由 RetrievalFamiliar 承担。
 
 ## 2. 读取面
 
@@ -67,25 +57,11 @@ RetrievalFamiliar 通过 MemoryLibrary.short_term 返回不可变 `TopicData` �
 
 ### 2.4 Agent Profile 解析
 
-> 本节描述当前实现。检索能力尚未重建，图纸的解析由 `AgentProfileFamiliar` 负责，不依赖检索。
+`RetrievalFamiliar.get_agent_profile` 是 Profile 解析的唯一实现，读取 AgentProfileStore 中的文件（[MemoryLibrary](./memory-library.md#15-agent-profile人偶图纸)第 1.5 节），任务进程加载执行者的图纸与 CALL 解析被调用方都经它。只有未指定 Profile 时才使用内置 `OMNI_DOLL_PROFILE`；`default` / `omni_doll` 是对该内置 Profile 的直接选择，每次交出独立副本。其余 `agent_id` 读取同名的 Profile 文件：没有文件时为 `ResourceNotFoundError`；文件不合格时为 `ProfileResolutionError(reason="invalid_config")`；`enabled` 为假时为 `ProfileResolutionError(reason="profile_disabled")`。三种失败都不降级为内置 Profile。每次解析都直接读文件，改动在下一次解析时生效。
 
-解析回答一个问题：以这个名字运行 Agent 时，用哪一份图纸。任务进程加载执行者的图纸与 CALL 解析被调用方都经公开路由 `patchouli.public.get_agent_profile` 到达同一处实现，得到同一个判定。
+Profile 是全局的，没有可见性，解析路由不接收 `IdentityScope`：调用方在解析之前已经完成授权（任务进程以 root 授权，CALL 以 `agent.call`）。以停用的 Agent 发起对话时，任务进程在 PREPARE 开始解析 Profile 时失败；CALL 到停用的子 Agent 时，调用方得到“目标不可用”（[错误模型](../../../contracts/error-model.md#45-memory-输入校验与存储错误)）。停用只决定图纸能否用于执行，不是操作权限，权限仍只由 Workspace 访问登记表达；Agent Profile 列表照常返回停用的 Profile，管理页据此显示与切换。拒绝放在唯一的解析实现中，任务进程与 CALL 两条加载路径因此得到同一个判定。
 
-| 给出的名字 | 结果 |
-|:---|:---|
-| 没有给出、只有空白，或 `default`、`omni_doll` | 内置图纸 `OMNI_DOLL_PROFILE`，每次交出独立的副本，不读文件 |
-| 一份启用的自定义图纸 | 文件中的图纸（[MemoryLibrary](./memory-library.md#15-agent-profile人偶图纸)第 1.5 节），不带保存时间 |
-| 没有对应的文件 | `ResourceNotFoundError` |
-| 文件不合格 | `ProfileResolutionError(reason="invalid_config")` |
-| 图纸的 `enabled` 为假 | `ProfileResolutionError(reason="profile_disabled")` |
-
-三种失败都不改用内置图纸：用户点名要一个 Agent，悄悄换成另一个，得到的回答会被误认为出自前者。每次解析都直接读文件，改动在下一次解析时生效。
-
-**图纸有效与能否执行是两个判断。** 停用只挡住执行，图纸本身仍然有效：管理列表照常返回它，管理页据此显示、修改与重新启用。以停用的 Agent 发起对话时，任务进程在 PREPARE 开始解析图纸时失败；CALL 到停用的子 Agent 时，调用方得到“目标不可用”（[错误模型](../contracts/error-model.md#45-memory-输入校验与存储错误)）。停用不是操作权限，权限仍只由 Workspace 访问登记表达。
-
-图纸是全局的，没有可见性，解析路由不接收 `IdentityScope`：调用方在解析之前已经完成授权（任务进程以 root 授权，CALL 以 `agent.call`）。
-
-图纸不是记忆，不出现在检索结果中：预检索、MTP SEARCH 与 MCP `memory_search` 都只返回记忆原子。
+Profile 不是记忆，不出现在检索结果中：预检索、MTP SEARCH 与 MCP `memory_search` 都只返回记忆原子。迁移之前留在中期库的 `AGENT_PROFILE` 原子照常解码，按普通记忆交付，但不再被解析为 agent。
 
 ## 3. 身份与可见性过滤
 
@@ -130,7 +106,7 @@ Hybrid 融合 Dense/Sparse `SearchResults` 后，按调用方请求的候选数�
 
 重排阶段始终存在：`retrieval.reranker` 关闭时由 `NoopReranker` 顶替，候选数等于 top-k、结果原样返回；配置开启但未装配重排服务时同样退化为 `NoopReranker` 并记录 warning。CrossEncoderReranker 以配置的 `top_k`（默认 20）作为候选池，通过 MemoryCompiler 的 `DENSE_EMBEDDING` target 构造候选文本，避免维护另一套排序文本拼接。
 
-CrossEncoderReranker 不等待重排模型加载：模型空闲卸载后或尚未加载完成时（驻留状态不是已加载，见 [Patchouli](./README.md#41-模型驻留与空闲卸载)），这一次按召回顺序原样返回、由引擎截取最终条数，记录 warning 并触发后台预取，之后的检索恢复重排。重排计算抛出异常时同样返回召回结果并记录 warning。两种降级的结果相同：这一次的排序质量下降，只在日志中可见。重排是对召回的精排，让一次检索等待 2～3 秒的模型加载，代价高于一次未经精排的结果；嵌入模型没有这样的退路，dense 召回与写入都等待它加载。
+CrossEncoderReranker 不等待重排模型加载：模型空闲卸载后或尚未加载完成时（驻留状态不是已加载，见 [Patchouli](./overview.md#41-模型驻留与空闲卸载)），这一次按召回顺序原样返回、由引擎截取最终条数，记录 warning 并触发后台预取，之后的检索恢复重排。重排计算抛出异常时同样返回召回结果并记录 warning。两种降级的结果相同：这一次的排序质量下降，只在日志中可见。重排是对召回的精排，让一次检索等待 2～3 秒的模型加载，代价高于一次未经精排的结果；嵌入模型没有这样的退路，dense 召回与写入都等待它加载。
 
 召回、融合与重排的分数尺度互不相同，同一个阈值数字只能对其中一种有意义，因此分数阈值只作用于 Dense 召回，交给重排的候选即粗筛后的结果：
 
@@ -138,7 +114,7 @@ CrossEncoderReranker 不等待重排模型加载：模型空闲卸载后或尚�
 - 融合分数不设阈值：RRF 只反映名次，无意义查询的第 1 名与相关查询的第 1 名得分相同；加权融合直接相加 cosine 与 BM25 原始分，尺度随查询变化；
 - 重排分数不设阈值：CrossEncoderReranker 用 sigmoid 把分数映射到 0–1，只用于排序与展示。
 
-阈值与条数都不由调用方传入。检索结果条数只由 `patchouli.retrieval.retriever.top_k` 决定（混合检索默认 5）：任务进程的预检索、MTP SEARCH 与 MCP 检索都不携带条数，三者每次得到的条数上限相同；经 dense 阈值粗筛后可能更少。Import Bus 不检索。引擎在每次检索时读取这一项，按它向重排器索取候选池，并且只在重排之后截取一次；运行配置中的这一项被原地改写后，下一次检索即按新值截取，设置页保存后立即生效（[System 配置](../system/configuration.md#21-个人覆盖与保存)）。检索器为 dense 或 sparse 时，同一字段（默认 50）既是该检索器的召回条数，也是结果条数；在混合检索中，`retriever.dense.top_k` 与 `retriever.sparse.top_k` 只是两路召回的条数。
+阈值与条数都不由调用方传入。检索结果条数只由 `patchouli.retrieval.retriever.top_k` 决定（混合检索默认 5）：任务进程的预检索、MTP SEARCH 与 MCP 检索都不携带条数，三者每次得到的条数上限相同；经 dense 阈值粗筛后可能更少。Import Bus 不检索。引擎在每次检索时读取这一项，按它向重排器索取候选池，并且只在重排之后截取一次；运行配置中的这一项被原地改写后，下一次检索即按新值截取，设置页保存后立即生效（[System 配置](../../../system/configuration.md#21-个人覆盖与保存)）。检索器为 dense 或 sparse 时，同一字段（默认 50）既是该检索器的召回条数，也是结果条数；在混合检索中，`retriever.dense.top_k` 与 `retriever.sparse.top_k` 只是两路召回的条数。
 
 已删除的配置键在出现时使配置加载显式失败，而不是被静默忽略：`retrieval.retriever.sparse.score_threshold`（以及 Sparse 检索器的 `score_threshold`）、Hybrid 顶层的 `score_threshold`、融合配置的 `final_top_k`（由 `retrieval.retriever.top_k` 取代）。
 
@@ -167,7 +143,7 @@ Retrieval 只返回 atoms。当前主要调用者分别编译：
 
 ## 8. 失败与降级
 
-普通检索传播中立的存储故障、未知程序异常与取消；dense/sparse/hybrid 的失败不伪装为空成功。重排阶段是唯一的保守降级：重排模型未加载或重排计算失败时返回召回结果（第 5 节），不影响召回本身的失败传播。Profile 缺失使用 `ResourceNotFoundError`，文件不合格或已停用使用 `ProfileResolutionError`，由 CALL 或 CPU 分配边界各自处理，不回退 Omni-Doll。这个边界让调用方区分书库离线、配置损坏与真正无命中；分类见[错误模型](../contracts/error-model.md)。
+普通检索传播中立的存储故障、未知程序异常与取消；dense/sparse/hybrid 的失败不伪装为空成功。重排阶段是唯一的保守降级：重排模型未加载或重排计算失败时返回召回结果（第 5 节），不影响召回本身的失败传播。Profile 缺失使用 `ResourceNotFoundError`，文件不合格或已停用使用 `ProfileResolutionError`，由 CALL 或 CPU 分配边界各自处理，不回退 Omni-Doll。这个边界让调用方区分书库离线、配置损坏与真正无命中；分类见[错误模型](../../../contracts/error-model.md)。
 
 空 response 表示成功读取后没有命中，或调用策略显式跳过检索；健康判断使用独立的 health 契约，不能从一次空结果推断依赖状态。
 

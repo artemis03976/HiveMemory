@@ -8,7 +8,7 @@ last_reviewed: 2026-12-12
 related_docs:
   - docs/ideas/memory-read-side.md
   - docs/ideas/query-length-and-score-thresholds.md
-  - docs/patchouli/retrieval.md
+  - docs/archive/legacy-architecture/patchouli/retrieval.md
   - docs/patchouli/memory-library.md
 ---
 
@@ -110,6 +110,6 @@ HiveMemory 场景下按查询长度测得的噪声底与 0.5 阈值的效果，�
 
 ## 5. 对 HiveMemory 的对照
 
-- 检索链路是“稠密 + 稀疏，RRF 融合，交叉编码器重排”（[记忆检索](../patchouli/retrieval.md)），已经覆盖第 1.3 节建议的方向之一：重排用的交叉编码器把查询与记忆放在一起读，不受单向量上限的约束；但它只作用于召回之后的候选。
+- 检索链路是“稠密 + 稀疏，RRF 融合，交叉编码器重排”（[记忆检索（重建前）](../archive/legacy-architecture/patchouli/retrieval.md)），已经覆盖第 1.3 节建议的方向之一：重排用的交叉编码器把查询与记忆放在一起读，不受单向量上限的约束；但它只作用于召回之后的候选。
 - 记忆一侧的向量文本只有标题、类型、标签与摘要，查询一侧是 agent 写的原文，没有做第 2 节中任何一种改写。
 - 交付（HIT）与读取全文（CITATION）已经是两个不同的事件，这正是第 3 节去偏所需的“曝光”与“点击”之分；但两者都不记录查询与话题，使用记录还不能用作隐式反馈。

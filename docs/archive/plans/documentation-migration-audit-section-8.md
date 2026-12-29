@@ -78,7 +78,7 @@ source_inventory: docs/archive/plans/documentation-migration-inventory.md
 - **已承接内容**：runtime shadow memory、WRITE/UPDATE 临时句柄、intent 关联、三级 alias 解析、canonical redirect、settlement 与回收窗口已经进入 PendingAtom、MTP Runtime 和 Patchouli Generation 当前文档。
 - **保留的设计理念**：PendingAtom 是 write-back/store buffer，而不是未分配 UUID 的 MemoryAtom；pending alias 像运行时 handle，允许 Agent 在物化前继续寻址；intent_id 负责异步相关性；ACK、正式持久化和 completion 必须分开表达。
 - **明确不继承**：当前没有 durable ledger/WAL、墙钟 TTL、事件重放、跨进程恢复或完整 completion queue；三级缓存不等于权限沙箱；所有 Agent 的写入不自动升级为 GLOBAL；Patchouli 不反向读取 Alice 的可变 PendingAtom。
-- **替代入口**：[Alice PendingAtom](../../alice/pending-atom.md)、[MTP Runtime](../../alice/mtp-runtime.md)、[记忆生成](../../patchouli/generation.md)。
+- **替代入口**：[Alice PendingAtom](../../alice/pending-atom.md)、[MTP Runtime](../../alice/mtp-runtime.md)、[记忆生成](../legacy-architecture/patchouli/generation.md)。
 
 ### 2.8 `PendingAtomMaterializeTaskDesign.md`
 
@@ -86,7 +86,7 @@ source_inventory: docs/archive/plans/documentation-migration-inventory.md
 - **已承接内容**：Focus 作为纯参数 DTO、`PendingAtomMaterializeTask` 作为不可变投影、Task/Settlement 请求应答对偶、Alice 按 run 收尾组装任务，以及 `AgentRunResult.materialize_tasks` 边界已经进入 Alice 与 Patchouli 当前文档。
 - **保留的设计理念**：执行层的可变状态不应穿透到记忆域；跨边界只传本次物化所需的最小冻结请求，Patchouli 返回显式 settlement。子帧 IPC alias 收割服务主 Agent 当前认知，run 级 task 投影服务跨子系统交接，两者正交。
 - **明确不继承**：`ChatResult.write_focus/update_focus/pending_aliases` 不再是主结果边界；loop executor 不维护另一套 Focus 累积器；Patchouli finalize 不向 Alice 查询可变对象；旧文件中的代码行号和目录布局只用于追溯当时的重构背景。
-- **替代入口**：[Alice PendingAtom](../../alice/pending-atom.md)、[Agent Runtime](../../alice/agent-runtime.md)、[记忆生成](../../patchouli/generation.md)、[子系统公共契约](../../contracts/subsystem-contracts.md)。
+- **替代入口**：[Alice PendingAtom](../../alice/pending-atom.md)、[Agent Runtime](../../alice/agent-runtime.md)、[记忆生成](../legacy-architecture/patchouli/generation.md)、[子系统公共契约](../../contracts/subsystem-contracts.md)。
 
 ### 2.9 `PendingAtomRuntimeDesign.md`
 

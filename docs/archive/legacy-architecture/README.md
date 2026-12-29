@@ -3,12 +3,21 @@ title: Legacy Architecture
 status: current
 owner: project
 scope: superseded-architecture
-last_reviewed: 2026-07-29
+last_reviewed: 2026-12-29
 ---
 
 # Legacy Architecture
 
 本目录保存已经被当前系统边界替代的历史架构总纲和架构演进材料。历史文档不得作为当前实现依据；仍然有效的事实和决策必须先合并到当前架构文档或 ADR。
+
+## Patchouli 重建前
+
+以下文档取自 `1350ccb5`，即 `4792dd0c` 拆除旧实现之前的版本。保留当时的机制、例子和失败边界，按当时的仓库路径核对代码与测试。它们不说明重建分支的可用能力，现状从 [Patchouli](../../patchouli/README.md) 进入。
+
+- [系统总览](./patchouli/overview.md)与[书库](./patchouli/memory-library.md)记录旧装配、资源与启停关系。
+- [短期记忆](./patchouli/short-term-memory.md)与[感知](./patchouli/perception.md)记录话题池、折叠、沉淀与交互摄入。
+- [记忆生成](./patchouli/generation.md)与[来源资料](./patchouli/artifacts.md)记录提取、修订、合并和版本写入。
+- [检索](./patchouli/retrieval.md)、[材料编译](./patchouli/memory-compiler.md)与[生命周期](./patchouli/lifecycle.md)记录旧读取、视图和维护机制。
 
 ## 已归档材料
 

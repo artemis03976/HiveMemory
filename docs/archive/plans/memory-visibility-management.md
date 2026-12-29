@@ -36,7 +36,7 @@ related_docs:
 
 # 管理页修改记忆可见性
 
-> **状态**：Archived（2026-11-11，已实施，实施记录见第 10 节）。当前事实见[管理页面](../../frontend/management-views.md#111-可见范围)第 1.1.1 节、[MemoryLibrary](../../patchouli/memory-library.md#12-中期记录系统与派生索引)第 1.2 节与 [Patchouli 生成](../../patchouli/generation.md#33-mode-c主动-update)第 3.3 节。以下为实施时的计划原文，链接已按归档位置改正。方向来自[身份与访问体系 Idea](../../ideas/identity-and-access-model.md#6-资源可见性与资源授权)第 6 节，原 Todo“Memory 可见性策略前端组件”并入本计划（删除前的最后版本见 commit `3cfdec9d`）。本计划的前提由 owner 于 2026-11-11 决定：
+> **状态**：Archived（2026-11-11，已实施，实施记录见第 10 节）。当前事实见[管理页面](../../frontend/management-views.md#111-可见范围)第 1.1.1 节、[MemoryLibrary](../legacy-architecture/patchouli/memory-library.md#12-中期记录系统与派生索引)第 1.2 节与 [Patchouli 生成](../legacy-architecture/patchouli/generation.md#33-mode-c主动-update)第 3.3 节。以下为实施时的计划原文，链接已按归档位置改正。方向来自[身份与访问体系 Idea](../../ideas/identity-and-access-model.md#6-资源可见性与资源授权)第 6 节，原 Todo“Memory 可见性策略前端组件”并入本计划（删除前的最后版本见 commit `3cfdec9d`）。本计划的前提由 owner 于 2026-11-11 决定：
 >
 > - 记忆的可见性只由用户在管理页修改；被动提取、Agent 写入、手动创建的默认值与 Agent Profile 仍然生成 PUBLIC；
 > - TEAM 保留在模型中，HTTP 与页面不开放；
@@ -48,7 +48,7 @@ related_docs:
 
 记忆的可见性机制是完整的，但没有任何入口能让它产生效果：
 
-- **模型与授权已经就绪**：`MemoryAccessPolicy` 有 PUBLIC、PRIVATE、TEAM 三种，只表达读取。检索的存储预过滤、引用解析、Profile 缓存命中与合并守卫都已按它执行；管理读取跳过 Agent 可见性，只检查 Workspace 归属（[身份与授权](../../workspace/identity-and-authorization.md#5-资源归属与寻址)第 5 节、[MemoryLibrary](../../patchouli/memory-library.md)）。
+- **模型与授权已经就绪**：`MemoryAccessPolicy` 有 PUBLIC、PRIVATE、TEAM 三种，只表达读取。检索的存储预过滤、引用解析、Profile 缓存命中与合并守卫都已按它执行；管理读取跳过 Agent 可见性，只检查 Workspace 归属（[身份与授权](../../workspace/identity-and-authorization.md#5-资源归属与寻址)第 5 节、[MemoryLibrary](../legacy-architecture/patchouli/memory-library.md)）。
 - **产生记忆的路径全部写 PUBLIC**：被动提取与 Agent 写入经生成引擎落库，手动创建与新建 Agent 经 `MemoryGenerationFamiliar.create_external_memory`；手动编辑与合并沿用原有策略。
 - **修改策略的存储路径没有生产调用方**：`patch_payload` 已能整体替换 `meta.access_policy`，并发布记忆变更、失效读取视图，但只有测试调用它。
 - **生产中没有 Team**：`ActorIdentity.team_id` 从未被赋值，TEAM 记忆对任何 Agent 都不可见。
@@ -115,13 +115,13 @@ related_docs:
 所有写入仍由 `MemoryGenerationFamiliar` 完成，它是手动创建与编辑的唯一写入者。
 
 - **创建**：`create_external_memory` 接收策略，缺省 PUBLIC，与原子一起写入。
-- **修改**：`update_external_memory` 先按现在的方式处理内容字段（有变化才推进版本、写版本记录），再在策略有变化时以 `patch_payload` 整体替换 `meta.access_policy`。只改策略时只有后一步：不推进内容版本、不写版本记录、不改内容时间，与 [MemoryLibrary](../../patchouli/memory-library.md) 中“`patch_payload` 是动态状态与资源策略的唯一持久化路径”一致。策略与当前值相同时不写入。
+- **修改**：`update_external_memory` 先按现在的方式处理内容字段（有变化才推进版本、写版本记录），再在策略有变化时以 `patch_payload` 整体替换 `meta.access_policy`。只改策略时只有后一步：不推进内容版本、不写版本记录、不改内容时间，与 [MemoryLibrary](../legacy-architecture/patchouli/memory-library.md) 中“`patch_payload` 是动态状态与资源策略的唯一持久化路径”一致。策略与当前值相同时不写入。
 - **先内容、后策略**：内容提交写回的是编辑开始时读到的整条原子，策略若先写，会被随后的内容提交改回旧值。两步之间不是原子的：策略更新失败时内容已经提交，请求按失败返回；重新提交同一份编辑时，内容没有变化，只补上策略。
 - **生效**：策略的 patch 照常发布记忆变更，workspace 失效该原子并推进代次（[读取视图与写入意图](../../workspace/read-view-and-write-intents.md#12-canonical-变更与失效)第 1.2 节）；检索的存储预过滤读取的是持久化的策略。下一次检索与读取即按新策略执行，不需要另外处理失效。
 
 ### 4.5 Agent 修订写回时沿用当前策略
 
-UPDATE 的生成任务在构建时读取基础记忆，并随任务保存（正常关闭时一起写盘）；写回时以这份快照为底提交整条原子（[Patchouli 生成](../../patchouli/generation.md#8-当前限制)第 8 节）。如果用户在这期间修改了策略，写回就会把它改回去。
+UPDATE 的生成任务在构建时读取基础记忆，并随任务保存（正常关闭时一起写盘）；写回时以这份快照为底提交整条原子（[Patchouli 生成](../legacy-architecture/patchouli/generation.md#8-当前限制)第 8 节）。如果用户在这期间修改了策略，写回就会把它改回去。
 
 - UPDATE 写回前按复合键重读基础记忆，确认它仍对发起者可读，再沿用重读得到的策略提交。这与合并写回前的重读相同。
 - 基础记忆已被删除或对发起者不可读时不写回，任务以 `ResourceNotFoundError` 失败；缺失与不可读同样按不存在处理。原因码按已有的“其他领域错误取它的 `code`”规则为 `workspace.resource.not_found`，不新增错误类型（实施时的调整）。现在这种情况会把已删除的记忆重新写回。
@@ -219,8 +219,8 @@ cd frontend && npm run lint && npm test && npm run build
 ## 9. 完成时必须更新的当前文档
 
 - [管理页面](../../frontend/management-views.md)第 1.1 节与第 4 节：可见范围的显示与修改、候选 Agent 的来源、失败语义；
-- [MemoryLibrary](../../patchouli/memory-library.md)：策略由管理编辑经 `patch_payload` 修改；
-- [Patchouli 生成](../../patchouli/generation.md)：UPDATE 写回前的重读与失败、第 8 节当前限制；
+- [MemoryLibrary](../legacy-architecture/patchouli/memory-library.md)：策略由管理编辑经 `patch_payload` 修改；
+- [Patchouli 生成](../legacy-architecture/patchouli/generation.md)：UPDATE 写回前的重读与失败、第 8 节当前限制；
 - [能力层](../../workspace/capability.md)：`RootMemoryService` 的创建与编辑字段；
 - [路由与事件](../../contracts/routes-and-events.md)：`patchouli.public.memory.create/update` 的参数说明；
 - [身份与授权](../../workspace/identity-and-authorization.md)：资源策略由谁设定、何时修改；
@@ -248,4 +248,4 @@ cd frontend && npm run lint && npm test && npm run build
 
 尚未完成的手动验收：以本分支重启后端，在页面把一条记忆设为只有 dsh 可见，确认 dsh 经 MCP 能检索并读取、Claude Code 检索不到且按别名读取得到 not_found，改回所有 Agent 后两者都能检索到；只改策略后详情中的更新时间不变。由 owner 进行。
 
-发现但没有处理：排队中的 UPDATE 写回仍会覆盖这期间的手动内容编辑（第 8 节、[Patchouli 生成](../../patchouli/generation.md#8-当前限制)第 8 节），未登记 Todo，由 owner 决定是否跟踪。
+发现但没有处理：排队中的 UPDATE 写回仍会覆盖这期间的手动内容编辑（第 8 节、[Patchouli 生成](../legacy-architecture/patchouli/generation.md#8-当前限制)第 8 节），未登记 Todo，由 owner 决定是否跟踪。

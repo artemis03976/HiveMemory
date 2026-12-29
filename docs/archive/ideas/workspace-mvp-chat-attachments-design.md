@@ -11,7 +11,7 @@ related_docs:
   - docs/archive/plans/v0.6.2-w1-chat-attachments.md
   - docs/archive/plans/v0.6.2-workspace-mvp.md
   - docs/workspace/README.md
-  - docs/patchouli/artifacts.md
+  - docs/archive/legacy-architecture/patchouli/artifacts.md
 last_reviewed: 2026-09-27
 ---
 

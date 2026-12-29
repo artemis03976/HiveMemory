@@ -20,7 +20,7 @@ related_docs:
   - docs/architecture/boundaries.md
 related_inventories:
   - docs/governance/baselines/data-model-phase-i-inventory.md
-last_reviewed: 2026-12-27
+last_reviewed: 2026-12-29
 ---
 
 # 数据模型与可变性边界
@@ -38,7 +38,7 @@ HiveMemory 不把固定 token 切片或整段 session 直接当作长期记忆�
 这个粒度不是“只保存最终答案”的机械清洗规则。原始过程里可能包含决定结论可信度的证据、失败尝试和约束；系统应把适合工作上下文的精炼内容与可追溯的原始材料分开，而不是为了降低 token 成本删除证据。由此形成了延续至当前模型的冰山结构：
 
 - `index` 是水面上的检索视图，保存 title、summary、tags、type 等用于发现记忆的信息；向量不在原子中，由派生的向量索引从这些字段编译的文本计算；
-- `payload` 是 Agent 真正消费的主体内容，保存结构化正文与 append-only 的 artifacts 聚合（引用、生命周期事件、冷存储定位）；Agent Profile 不是记忆，不在 MemoryAtom 中（[MemoryLibrary](../patchouli/memory-library.md#15-agent-profile人偶图纸)第 1.5 节）；
+- `payload` 是 Agent 真正消费的主体内容，保存结构化正文与 append-only 的 artifacts 聚合（引用、生命周期事件、冷存储定位）；Agent Profile 不是记忆，不在 MemoryAtom 中（[MemoryLibrary](../patchouli/memory-library.md#图纸文件)）；
 - `artifacts`（payload 内）通过 `ArtifactRef` 引用原始输入与版本历史，使精炼结论仍能回到证据；
 - `meta` 保存归属与读取策略（`workspace_identity`/`access_policy`）、结构化来源（`provenance`）、内容修订序号（`version`）与生命周期动态状态（`lifecycle`）四类互不替代的治理信息；
 
@@ -75,12 +75,11 @@ Memory type 是系统对“这份资产应如何被使用”的结构化提示�
 
 当前形成较完整不可变链路的模型包括：
 
-- `ActorIdentity` 与仅含两个字符串的 `ExecutionLabels`；
-- `TurnEvent`、`TurnRecord` 与 `LogicalBlock`（字段见第 4.9 节）；
-- `Interaction`、`Topic` 与 `TopicInteraction`（第 4.10 节）；
-- `TopicData`、`TopicSnapshot` 与相关展示值对象；
-- Gateway 的公共 decision / command outcome 及多项私有分析结果；
-- PendingAtom 领域中的 `WriteFocus`、`UpdateFocus`、`RuntimeScope`、`PendingAtomSnapshot` 和 `PendingAtomMaterializeTask`。
+- `ActorIdentity` 与只含两个字符串的 `ExecutionLabels`
+- `TurnEvent` 与封口的 `Interaction`（第 4.9、4.10 节）
+- `Topic`、`TopicInteraction` 与 `ProgressEntry`
+- Gateway 的公共 decision / command outcome 及多项私有分析结果
+- 写入意图中的 `WriteFocus` 和 `UpdateFocus`
 
 它们通常以重新构造、tuple 聚合或 `model_copy()` 生成新值。Pydantic 的 `model_copy(update=...)` 不会完整重复构造时的字段验证，因此带有业务语义的变化仍应逐步收敛到命名方法或明确的转换器；`TopicData` 已经收敛为只经两个写函数以完整构造产生新快照（第 4.3 节）。
 
@@ -102,21 +101,19 @@ Memory type 是系统对“这份资产应如何被使用”的结构化提示�
 
 ### 4.3 Topic 实体与读取模型
 
-每个话题是一条只追加的日志（一个 JSON Lines 文件），话题上发生的事各记一条；`TopicData` 是由日志依次套用每条记录组装出来的读取值，短期存储在内存中放池中话题的冻结 `TopicData`，读取方只拿到不可变的 `TopicData` 或 `TopicSnapshot`；执行占用不建模为记录字段，由 TopicWorkingSet 的 lease 表达。日志的记录与套用函数在 `memory_library.topic_log`，存储与 Port 契约见[短期记忆](short-term-memory.md#7-保存与重启)。
+话题、原文与进展各自有独立的读取单位。话题库交付 `Topic` 和按位置排列的 `TopicInteraction`（第 4.10 节）。短期库交付 `ProgressEntry`，记下正文和它覆盖的整轮范围。追加进展不会改写话题，读取进展也无须先装载话题的全部原文。见[话题原文](../patchouli/memory-library.md#话题原文)与[短期进展](../patchouli/memory-library.md#短期进展)。
 
-`TopicData` 只存两份原始数据：按接收顺序、只追加的交互记录 `interactions`（`LogicalBlock` tuple），与每次折叠追加一条的折叠记录 `folds`（`TopicFold`：被折叠的块标识、这一次折叠的摘要与折叠时间）。话题只由折叠记录推出折叠到第几轮（`folded_until`），不提供折叠之后的视图：读折叠摘要的只有一次性生成，它在沉淀任务里由冻结的交互与折叠记录自己推出材料。`total_tokens` 是全部交互的 token 估算之和，`TopicSnapshot` 的 `block_count` 是收到的交互轮数、`total_tokens` 同样统计全部交互，折叠不让它们变小。构造时校验全部折叠记录依次拼接等于交互记录开头同样数量的块标识；模型拒绝未声明字段。话题的四个“处理到第几轮”的位置并排在读取值上：`interaction_count`、`folded_until`（由折叠记录推出）、`recorded_until`（由进展记录推出）与字段 `settled_until`（日志中 `settled` 记录的 `interaction_count` 套用而来），彼此独立推进；在途沉淀与写进展记录失败的位置只在进程内，记在 `TopicWorkingSet` 每个驻留话题的一条 `ResidentTopic` 上。进展记录 `progress_record`（`TopicProgressEntry` tuple）是对交互记录的整理，只往后追加，构造时校验各条依次覆盖交互记录中相邻的区间；`TopicSnapshot` 带出进展记录、还没有整理的轮数与其中最近至多 3 轮的节选（`TopicTurnExcerpt`），以及最后一轮的节选（`last_turn_excerpt`，同样的截法；进展记录覆盖到最后一轮时也带，供话题路由的候选菜单）。语义与理由见[短期记忆](short-term-memory.md#3-基本概念)。
-
-“不可变快照 + 单写者编排”是当前最清晰的聚合边界：调用方可以观察话题，但不能通过读取结果改写 Store 内部状态（frozen 模型 + adapter 原样返回存储实例）。新增追加、沉淀、退役、删除或摘要更新行为时，应继续由 Patchouli 所有者执行，不能把可变实体直接返回给 public route。当前实现中 Perception 经短期存储的写入方法完成领域更新（`append_interaction` 追加交互，`append_fold` 追加折叠记录等）：存储读当前的读取值 → 用这种记录的套用函数以完整构造产生新值 → 追加一行日志 → 替换内存中的值；套用函数不用 `model_copy`，构造校验因此不会被绕过。每一次“读 → 套用 → 追加 → 替换”由存储自己的锁保证不被另一次读写打断；先读话题、跨 await 再写回的操作由 TopicWorkingSet 的 lease 防止交错（接收交互、沉淀与删除），只往后追加、写回前检查前提的操作不取 lease（写进展记录、命名与一次性沉淀的折叠）。
+`TopicData`、`LogicalBlock`、`TopicFold` 等旧模型仍在 Core 中。[重建前的话题池](../archive/legacy-architecture/patchouli/short-term-memory.md)用它们表示一份聚合快照。当前话题库不保存折叠视图或估算的 token 数，积量由[感知](../patchouli/perception.md)按消费目的计算。
 
 ### 4.4 PendingAtom 状态机
 
 `PendingAtom` 是 workspace 登记持有的可变记录，分开保存 `belong_to: WorkspaceIdentity`、`from_actor: ActorIdentity` 与只作观测关联的 `process_id`、`thread_id`（发起写入的任务进程与执行线程，回读与授权不读取它们；外部 harness 经 MCP 的请求级提交没有进程与线程，二者为空）；不再保存 `identity` 或 Alice 的 `runtime_scope`。登记即进入 MATERIALIZING，随后推进为 SETTLED、FAILED 或 CANCELLED，三者都是终态；FAILED 可带生成侧失败事件的原因码 `failure_reason`。登记在正常关闭时写盘、启动时读回，句柄自登记起保留 7 天（默认）后删除，过期不是状态，只是读取时的解析结果（[读取视图与写入意图](../workspace/read-view-and-write-intents.md#31-写盘读回与保留期)）。UPDATE 的 `UpdateFocus` 带登记时基础原子的内容版本 `base_version`，只作记录，不参与写回判断。
 
-登记与解析器均交付深复制结果，调用方修改返回对象不会改写权威登记或缓存。`ReferenceResolution` 是 core 中立 dataclass，携带逐项状态、独立的 pending/atom 与结算视图；redirect 目标不可读时清空引用并省略 pending，避免 UPDATE focus 泄露基础 UUID。actor API 提交携带登记标识与内容的 `MemoryIntent`，物化任务由 Patchouli 意图服务内部构造，独立携带归属与发起者。
+登记与解析器均交付深复制结果，调用方修改返回对象不会改写权威登记或缓存。`ReferenceResolution` 是 core 中立 dataclass，携带逐项状态、独立的 pending/atom 与结算视图；redirect 目标不可读时清空引用并省略 pending，避免 UPDATE focus 泄露基础 UUID。
 
 ### 4.5 可变累积后冻结
 
-Alice 在请求内用 `ExecutionProgress` 等对象累积事件，Perception 在交互完成后构造 tuple 化的 `TurnRecord` 与 `LogicalBlock`。Builder/Accumulator 在有限生命周期内可变，完成后产出稳定快照，是合理边界；累积器不应跨 run 传播，也不需要为了形式统一而冻结。
+Alice 在请求内用 `ExecutionProgress` 等对象累积事件。交付时将事件收为有序的 tuple，读取方不持有运行中的累积器。两种交付模型的差异见第 4.9、4.10 节。
 
 ### 4.6 身份收敛与读侧兼容投影收口
 
@@ -130,34 +127,28 @@ Alice 在请求内用 `ExecutionProgress` 等对象累积事件，Perception 在
 | `ExecutionLabels` | 只有 `agent_id` 与 `workspace_id` 两个观测字符串；拒绝额外字段 | 进程级标签在注册认证通过后创建一次，CPU 清单与运行事件共享；线程描述携带线程自己的标签（主线程与注册标签相同，CALL 子线程为被调用方与注册时的 workspace），frame 取所属线程的标签；不用于授权 |
 | 线程描述（`ThreadDescriptor`） | `thread_id`、观测标签、图纸 `AgentProfile` 与操作快照；不含工作 actor | 线程表在派生时生成并冻结，随执行线程交给 CPU；快照只供提示词与执行策略 |
 | 线程句柄（`ThreadHandle`） | 只有 `process_id` 与 `thread_id`（`main` 或 `child-N`），用于定位，不含身份 | 线程表登记线程时创建，按对象身份核对，标识相同的另一个句柄被拒；与线程描述一起作为执行线程交给 CPU 驱动。线程的工作 actor 留在线程表的线程记录中：主线程为进程的执行者，CALL 子线程为同一用户、经准入的被调用方 |
-| `InteractionSubmission` | 必需的 `belong_to`、`from_actor`（交互的参与者） | 交互提交与重试；内容由 payload 保存 |
-| `MemoryGenerationTaskSpec` / `MemoryGenerationTask` | 必需的 `belong_to`、`from_actor` | 生成输入与对外任务快照；归属用于观察与取消检查 |
-| `PendingAtomMaterializeTask` | 必需的 `belong_to`、`from_actor` | Patchouli 意图服务根据 `MemoryIntent` 与当次授权身份构造的内部只读生成请求 |
-| `TopicSettleMaterial` / Topic lease | `belong_to` | 沉淀材料与占用；不保存最近访问者 |
+| `Interaction` | `identity` 记录参与者 | 封口时由来源方给出。提交权限取决于本次授权，参与者不能替代发起者 |
+| `ProgressTask` | `belong_to` 指明 Workspace | 连同话题标识与首末位置确定取材范围，不携带工作 actor、授权或原文 |
 
-手动与后台 SETTLE 的发起者统一由 `system_actor_for_workspace()` 构造：Workspace owner 用户、`agent_id="system"`、`team_id=None`。参与内容的 Agent 只记入贡献者；WRITE/UPDATE 保留提交 Agent 的身份。资源授权只使用目标归属与当次发起者的 policy，不使用资源来源或贡献者字段。
+资源授权使用目标归属与当次发起者的策略。参与者和贡献者只记录来源。
 
 当前已经落地的事实：
 
 - `InteractionTurnSnapshot` 的执行者身份由单一 `actor_identity: ActorIdentity` 承载，不再平铺 `user_id/agent_id/team_id` 三元组；旧平铺 JSON 的读取升级分支已随 V1 存量数据迁移完成而删除，缺 `actor_identity` 的记录反序列化 fail closed，历史记录只能通过迁移工具的 canonical replacement 访问。
 - `ActorIdentity.session_id` 已删除；历史 Artifact 中 actor 的额外 `session_id` 字段按 Pydantic 的额外字段忽略行为读取，重新输出时不保留。Chat 请求体使用 `session_id` 绑定会话资源；它仍不构造身份，交互提交使用进程关联。
-- Interaction submission codec 为 v9，generation codec 的 `schema_version` 为字符串 `"1.1"`，归属与发起者分别 round-trip；进程内队列只注册当前版本，不提供旧任务 scope payload 的兼容重放。
-- V1 存储数据迁移与 legacy 兼容分支删除已完成：Memory payload 只接受 schema v2（`decode_memory_payload` 不再解释缺 `schema_version` 的记录），检索过滤只按 canonical owner/workspace 投影与 v2 actor read policy（`meta.user_id` OR 分支与 legacy visibility 分支已删除），ArtifactStore 不再把仅含 owner 字段的历史文件解释为 `main_workspace` 归属。迁移报告与旧新 ID 映射见归档 Plan（[v0.6.2 V1 Memory Legacy 迁移](../archive/plans/v0.6.2-v1-memory-legacy-migration.md)）。
+- 当前话题提交没有持久化的队列载荷。写成的交互从话题文件读回，进展任务在下次检查时重新规划。早期存储格式的处置见[旧数据迁移记录](../archive/plans/v0.6.2-v1-memory-legacy-migration.md)。
 - 读侧兼容属性已收口：`TopicData.user_id`、沉淀材料的 `user_id`、`StreamMessage` 的 `user_id/agent_id/session_id` 兼容 property 与 `ActorIdentity.buffer_key` 已删除；`ExecutionFrame` 与 `MTPExecutionContext` 不再派生 `.identity` 或 `identity_scope`。`RuntimeScope` 与 `CPUInputManifest` 只保存 `labels: ExecutionLabels`，资源身份由线程记录的工作 actor 与逐次授权决定，CPU 只持有不透明的线程句柄。
 - Import Bus 的 `ImportConversationKey` 由认证通过的参与者平铺的 `user_id`、`agent_id` 与外部 `source`、外部会话标识组成，只作进程内串行门的稳定命名域，不解释 scope 对象、不参与授权；`MemoryAccessPolicy` 对 `PUBLIC/PRIVATE/TEAM` 的 target 组合校验在模型层完整执行，管理读取（owner-management 语义）跳过 actor 可见性过滤但保留 ownership hard boundary。
 
 ### 4.7 Memory schema 2.1 与受控写入（v0.7.0 A2-P）
 
-Memory 持久化契约已收敛到 schema `"2.1"`（codec 只解码 `"2.1"`，fail closed；旧整数 `2` 存量已于 2026-09-23 全量迁移，兼容入口已移除）：
+`MemoryAtom` 的 `schema_version` 为 `"2.1"`。中期库写入完整原子的 JSON，读回时由原子模型校验。数据库文件格式的版本由记录库另行管理。
 
 - `meta.provenance`（`MemoryProvenance`）与 `meta.lifecycle`（`MemoryLifecycleState`：access_count、last_accessed_at、event_vitality_boost、vitality_score、confidence_score、verification_status、decay_anchor_at）取代旧平铺字段；`session_id` 与 `payload.history_summary` 已从 schema 删除。
-- 四个时间字段职责互不替代：`created_at` 仅创建时设置；`updated_at` 仅由实际内容修订推进；`lifecycle.last_accessed_at` 记录最近访问/引用；`lifecycle.decay_anchor_at` 是遗忘衰减唯一基准（创建时等于 created_at，CITATION 与内容修订推进）。全部持久化时间为 UTC-aware，naive 值在模型校验与 codec 边界 fail closed；领域模型开启 `validate_assignment`，就地赋值同样执行约束。生命周期字段的取值约束（访问次数、事件加成、生命力、置信度与生命周期时间）在 `core.models.memory` 定义一次，完整状态与中期库的元数据变更共用。
-- 中期记录库的写入有四种，每次只涉及一条记忆：新增（内容版本为 1）、内容修订（以读到的版本为底稿替换索引内容与正文，过期即拒绝）、元数据更新（`MetadataChanges` 只替换给出的读取策略或生命周期字段，不推进内容版本）与手动删除。新增与修订按字段值重新构造一次，模型的规范化因此在入库前生效，写下的值与调用方的对象分开。访问、反馈、评分、策略修改走元数据更新，不得整原子回写。休眠、复活与合并没有重建（[MemoryLibrary](../patchouli/memory-library.md#12-中期记录系统与派生索引)第 1.2 节）。
-- 中期记忆的真相保存在记录库（一个 SQLite 文件）中：每条一行，保存完整原子的 canonical JSON，提取列由同一个原子写出；检索索引只存预过滤投影、签名与向量，从记录库派生、可以随时重建。`MemoryAtom` 不再有 `relations`：它从未被写入或读取，与记录系统一起删除（[MemoryLibrary](../patchouli/memory-library.md#12-中期记录系统与派生索引)第 1.2 节）。
-- 版本历史由 schema `"2"` 的 `MemoryVersionArtifact` 承载，`snapshot_before/after` 直接嵌入捕获时完整原子的 canonical JSON；旧裁剪快照模型已删除。生成的内容版本另带 `cited_segments`：模型引用的交互段，每段是轮次标识加首尾都包含的事件序号区间（`CitedSegment`），只留在版本记录中，不进入原子与 `ArtifactRef`（[Artifacts 与来源追踪](../patchouli/artifacts.md)）。
+- 四个时间字段职责互不替代：`created_at` 仅创建时设置；`updated_at` 仅由实际内容修订推进；`lifecycle.last_accessed_at` 记录最近访问/引用；`lifecycle.decay_anchor_at` 记录衰减基准。全部持久化时间为 UTC-aware，naive 值在模型校验时拒绝；领域模型开启 `validate_assignment`，就地赋值同样执行约束。生命周期字段的取值约束（访问次数、事件加成、生命力、置信度与生命周期时间）在 `core.models.memory` 定义一次，完整状态与中期库的元数据变更共用。
+- 新增与内容修订写入完整正文。元数据更新只接受 `MetadataChanges` 中的读取策略和生命周期字段，不推进内容版本。写入、删除和派生索引的处理见[中期记录与检索索引](../patchouli/memory-library.md#中期记录与检索索引)。
 
-事实细节与失败语义见 [MemoryLibrary](../patchouli/memory-library.md)、[Memory 生命周期](../patchouli/lifecycle.md)、[Artifacts 与来源追踪](../patchouli/artifacts.md)与[记忆生成](../patchouli/generation.md)。
-
+[重建前的版本记录](../archive/legacy-architecture/patchouli/artifacts.md#24-memoryversionartifact)使用 `MemoryVersionArtifact` 保存修订前后的快照和交互引用。当前中期库不生成这些记录。
 
 ### 4.8 ConversationSession 与轮次结局
 
@@ -169,7 +160,7 @@ Memory 持久化契约已收敛到 schema `"2.1"`（codec 只解码 `"2.1"`，fa
 
 ### 4.9 交互记录：TurnEvent 与 InteractionPayload
 
-一轮 Agent 交互只有一份记录：有序的 `TurnEvent` 集合（`core/models/interaction.py`）。Alice 的 MTP 指令与外部 harness 的工具调用汇入同一套下游；事件、动作与轨迹若各存一份，读取方会从不同的表达解析出不一致的结果。因此事件集是唯一的内容事实，载荷与逻辑块不保存由它派生或与它重复的表达，对事件的解析只在感知层进行一次（[感知](../patchouli/perception.md)）。两种来源写出同形的事件：字段含义相同，来源之间真实存在的差异只体现为取值，读取方不判断来源。
+一轮交互的正文由有序的 `TurnEvent` 集合表达（`core/models/interaction.py`）。Alice 的 MTP 指令与外部 harness 的工具调用共用事件结构。使用方可以据此取出正文、衡量原文或[编译材料](../patchouli/memory-compiler.md)，无须再保存一份动作列表或执行轨迹。
 
 | kind | content | 可以携带的字段 |
 |:---|:---|:---|
@@ -196,8 +187,6 @@ Memory 持久化契约已收敛到 schema `"2.1"`（codec 只解码 `"2.1"`，fa
 
 `InteractionPayload`（`core/protocol/models.py`）只以 `turn_events` 表达交互内容，其余字段是本轮结局 `outcome`、执行者实际使用的模型 `model_used` 与实际进入上下文的附件 `used_attachments`，它们不是对事件的解析。用户消息与回复正文是从事件读取的只读属性，不保存、不序列化：`user_message` 取序号 0 的用户消息，`reply_text` 把全部助手正文按序号以空行拼接（没有助手正文时为空串）；执行者交给交付方的最终回复由执行者自己组装，不受它影响。Gateway 的改写查询不进入载荷；载荷拒绝额外字段。
 
-`TurnRecord` 是感知层写入话题的单轮记录，只有结局、`turn_id`、产出本轮的 actor（由构造方显式给出）与事件集 tuple。`LogicalBlock` 包装一条 `TurnRecord`，另有块标识、写入时间与对本轮渲染材料估算的 `total_tokens`；它的 `user_message` 与 `reply_text` 同样从事件读取，不另存。
-
 ### 4.10 话题时间线：Interaction 与 TopicInteraction
 
 话题库长期保存来源方交来的每一轮。它要在进程重启、读取方式变化之后仍能核对“这一轮是谁、说了什么、放在哪里”，所以保存的不是第 4.9 节的载荷，而是三个各自完整的模型：
@@ -217,7 +206,7 @@ Memory 持久化契约已收敛到 schema `"2.1"`（codec 只解码 `"2.1"`，fa
 
 位置与接收时间放在 `TopicInteraction`，不放进 `Interaction`，因为它们是收下时才确定的。重交时比较的是两份 `Interaction` 是否相等，话题、位置与接收时间都不参与。话题不内嵌历史，有几轮由时间线得出。`topic_id` 由话题库在建立话题时独立生成，不从交互标识推出；原文到达之前登记的归属没有对应的模型，只在话题库开馆期间保存在内存里。
 
-三个模型都已冻结并拒绝未知字段，同时决定了话题文件的保存格式，修改字段或校验规则前要先看[话题库](../patchouli/memory-library.md#16-话题库每个话题一份完整的原文)的规则。目前对话与 Import Bus 仍构造 `InteractionPayload`，还没有生产调用方构造 `Interaction`（[接收一轮交互](../patchouli/README.md#接收一轮交互)）。
+三个模型都已冻结并拒绝未知字段，同时决定了话题文件的保存格式，修改字段或校验规则前要先看[话题库](../patchouli/memory-library.md#话题原文)的规则。目前对话与 Import Bus 仍构造 `InteractionPayload`，还没有生产调用方构造 `Interaction`（[接收一轮交互](../patchouli/README.md#接收一轮交互)）。
 
 ## 5. 当前仍然可变或仅浅层冻结的区域
 

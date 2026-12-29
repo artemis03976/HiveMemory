@@ -13,7 +13,7 @@ code_paths:
   - src/hivememory/infrastructure/llm/
 related_docs:
   - docs/frontend/desktop-client.md
-  - docs/patchouli/retrieval.md
+  - docs/archive/legacy-architecture/patchouli/retrieval.md
   - docs/patchouli/generation.md
   - docs/patchouli/README.md
 last_reviewed: 2026-12-14
@@ -25,7 +25,7 @@ last_reviewed: 2026-12-14
 
 轻量化是项目的目标之一：减轻对 embedding 与 reranker 模型的依赖，降低运行内存与包体大小。不需要研究的减量先做（第 4.1 节，已实施），其余方向在评测数据的指引下研究。
 
-第 4.2 节起是候选方向与开放问题，不代表排期。当前事实见[桌面客户端](../frontend/desktop-client.md)、[检索](../patchouli/retrieval.md)与[记忆生成](../patchouli/generation.md)。
+第 4.2 节起是候选方向与开放问题，不代表排期。背景见[桌面客户端](../frontend/desktop-client.md)、[检索（重建前）](../archive/legacy-architecture/patchouli/retrieval.md)与[记忆生成（重建前）](../archive/legacy-architecture/patchouli/generation.md)。
 
 ## 1. 问题
 
@@ -59,7 +59,7 @@ HiveMemory 是在用户自己电脑上常驻运行的个人软件。资源占用
 
 ### 4.1 不需要研究的减量（已实施）
 
-**现状**：下面五项已经实现，当前事实见[桌面客户端](../frontend/desktop-client.md)第 8 节与 [MemoryLibrary](../patchouli/memory-library.md#12-中期记录系统与派生索引)。实施后实测：安装后 16,111 个文件、848 MB → 14,570 个、779 MB；安装包 254 MB → 304 MB（zip 压缩率低于 7z）；直接解压到安装目录约 25 s，省去复制到安装目录（20～34 s）与删除临时目录（13～26 s）两步；475 个点的已有集合由 8 个 segment、865 MB 合并为 1 个、164 MB，点数不变。
+**现状**：下面五项已经实现，背景见[桌面客户端](../frontend/desktop-client.md)第 8 节与 [MemoryLibrary](../patchouli/memory-library.md#中期记录与检索索引)。实施后实测：安装后 16,111 个文件、848 MB → 14,570 个、779 MB；安装包 254 MB → 304 MB（zip 压缩率低于 7z）；直接解压到安装目录约 25 s，省去复制到安装目录（20～34 s）与删除临时目录（13～26 s）两步；475 个点的已有集合由 8 个 segment、865 MB 合并为 1 个、164 MB，点数不变。
 
 - **打包精简**：随包 Python 不带 pip 与各包的测试目录；Electron 只保留中文与英文语言包。
 - **安装程序直接解压到安装目录**：electron-builder 的 7z 安装包先解压到临时目录再复制，改为 zip 载荷直接解压到安装目录（`useZip`；不做自动升级，用不上差分包），省掉复制与删除临时目录两遍。代价是安装包变大，安装中途失败时不再整体回退。

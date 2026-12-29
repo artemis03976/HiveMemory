@@ -267,7 +267,7 @@ Patchouli 负责记忆资产的形成、检索、演化和治理。HiveMemory �
 
 **已经具备的工程基础**
 
-- [话题进展与原文读回](./architecture/short-term-memory.md)、[中期记忆的存储与检索](./patchouli/memory-library.md)、[版本与来源](./patchouli/artifacts.md)为恢复工作和核对依据提供了基础。
+- [话题进展与原文读回（重建前）](./archive/legacy-architecture/patchouli/short-term-memory.md)、[中期记忆的存储与检索](./patchouli/memory-library.md)、[版本与来源（重建前）](./archive/legacy-architecture/patchouli/artifacts.md)为恢复工作和核对依据提供了基础。
 - 外部 harness 可以回流交互并主动访问记忆，Alice 可以在原生执行中操作记忆。具体职责和权限边界见[系统架构](./architecture/overview.md)。
 
 **近期需要验证的假设**

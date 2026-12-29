@@ -62,5 +62,5 @@ Accepted（2026-12-26）。适用于核心资源的身份和关联，不规定�
 - [持久化资产与临时上下文](../../VISION.md#31-持久化资产与临时上下文)
 - [记忆与内容版本](../../../src/hivememory/core/models/memory.py)、[来源引用与版本记录](../../../src/hivememory/core/models/artifact.py)
 - [话题与时间线记录](../../../src/hivememory/memory_library/topics/models.py)、[交互原文](../../../src/hivememory/core/models/interaction.py)
-- [话题库的建题与归属认定](../../patchouli/memory-library.md#16-话题库每个话题一份完整的原文)
+- [话题库的建题与归属认定](../../patchouli/memory-library.md#话题原文)
 - [标识与引用的工程规范](../../governance/data-model/identifiers.md)

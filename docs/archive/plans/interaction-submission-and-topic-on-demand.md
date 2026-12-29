@@ -25,8 +25,8 @@ updates:
   - docs/system/composition.md
   - docs/patchouli/README.md
   - docs/patchouli/perception.md
-  - docs/patchouli/retrieval.md
-  - docs/patchouli/lifecycle.md
+  - docs/archive/legacy-architecture/patchouli/retrieval.md
+  - docs/archive/legacy-architecture/patchouli/lifecycle.md
   - docs/patchouli/generation.md
   - docs/patchouli/memory-library.md
   - docs/components/runtime-and-bus.md
@@ -474,7 +474,7 @@ git diff --check
   - [身份与授权](../../workspace/identity-and-authorization.md)：授权调用位置。
 - **contracts**：[子系统公共契约](../../contracts/subsystem-contracts.md)；[路由与事件](../../contracts/routes-and-events.md)（Patchouli 路由与 `done.topic_id`）；[MCP](../../contracts/mcp.md)（写入的顺序）；[MTP](../../contracts/mtp.md)（检索命中）；[错误模型](../../contracts/error-model.md)。
 - **system**：[Import Bus](../../system/import-bus.md) 第 4 节的编排、进度查询与重发、等待应用与写入时确定话题；[应用服务](../../system/application-services.md)；[组合根](../../system/composition.md)。
-- **patchouli**：[README](../../patchouli/README.md)；[感知](../../patchouli/perception.md)（建立话题的时点、不再清理）；[检索](../../patchouli/retrieval.md)、[生命周期](../../patchouli/lifecycle.md)、[生成](../../patchouli/generation.md)、[记忆库](../../patchouli/memory-library.md) 中的命中、prepare 与 finalize 表述。
+- **patchouli**：[README](../legacy-architecture/patchouli/overview.md)；[感知](../legacy-architecture/patchouli/perception.md)（建立话题的时点、不再清理）；[检索](../legacy-architecture/patchouli/retrieval.md)、[生命周期](../legacy-architecture/patchouli/lifecycle.md)、[生成](../legacy-architecture/patchouli/generation.md)、[记忆库](../legacy-architecture/patchouli/memory-library.md) 中的命中、prepare 与 finalize 表述。
 - **其他当前文档**：[运行时与总线](../../components/runtime-and-bus.md)；[PendingAtom](../../alice/pending-atom.md)；[系统架构概览](../../architecture/overview.md) 第 5、6 节；[边界](../../architecture/boundaries.md)；[数据模型](../../architecture/data-model.md)；[Chat 视图](../../frontend/chat-view.md)；[身份与执行安全](../../governance/security/identity-and-execution-safety.md)；[PROJECT](../../PROJECT.md)。
 - **Idea 与索引**：
   - [外部会话与 Topic 投影 Idea](../../ideas/external-session-and-topic-projection.md) §0、§4、§8、§10：记录实施；
@@ -508,7 +508,7 @@ git diff --check
   - [Chat 附件链路](../../system/attachments.md)、[配置](../../system/configuration.md)；
   - [Gateway 分析](../../gateway/analysis.md)、[Gateway 工作流](../../gateway/workflow.md)；
   - Alice 的 [README](../../alice/README.md) 与[编排](../../alice/orchestration.md)；
-  - [记忆编译](../../patchouli/memory-compiler.md)、[Artifact](../../patchouli/artifacts.md)；
+  - [记忆编译](../legacy-architecture/patchouli/memory-compiler.md)、[Artifact](../legacy-architecture/patchouli/artifacts.md)；
   - [幂等与重试](../../governance/reliability/idempotency-and-retry.md)；
   - [MealAssistant 规格](../../applications/MealAssistantProductSpec.md)；
   - 前端 `chatStore.ts` 的一处注释。

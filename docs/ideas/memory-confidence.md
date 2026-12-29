@@ -15,14 +15,14 @@ code_paths:
 related_docs:
   - docs/ideas/memory-type-system.md
   - docs/ideas/VitalityScoringLongTermEvolutionIdeas.md
-  - docs/patchouli/lifecycle.md
+  - docs/archive/legacy-architecture/patchouli/lifecycle.md
   - docs/patchouli/generation.md
 last_reviewed: 2026-12-07
 ---
 
 # 记忆置信度：起始值与浮动
 
-本文是候选方向：让置信度重新成为一个有信号的浮动值。置信度回答“这条记忆凭什么可信”，与生命力回答的“还值不值得留”分开；生命力的演进见[生命力分数长期演进](./VitalityScoringLongTermEvolutionIdeas.md)，当前的强化事件与提交规则以[记忆生命周期](../patchouli/lifecycle.md)和[记忆生成](../patchouli/generation.md)为准。
+本文是候选方向：让置信度重新成为一个有信号的浮动值。置信度回答“这条记忆凭什么可信”，与生命力回答的“还值不值得留”分开；生命力的演进见[生命力分数长期演进](./VitalityScoringLongTermEvolutionIdeas.md)，早期的强化事件与提交规则见[记忆生命周期（重建前）](../archive/legacy-architecture/patchouli/lifecycle.md)和[记忆生成（重建前）](../archive/legacy-architecture/patchouli/generation.md)。
 
 ## 1. 观察到的问题与证据
 

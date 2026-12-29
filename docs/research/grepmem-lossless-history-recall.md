@@ -7,7 +7,7 @@ snapshot_at: 2026-11-28
 source_commit: b1b80789
 last_reviewed: 2026-11-28
 related_docs:
-  - docs/architecture/short-term-memory.md
+  - docs/archive/legacy-architecture/patchouli/short-term-memory.md
   - docs/ideas/short-term-memory-and-context-compaction.md
   - docs/ideas/long-running-agent-intra-turn-context-folding.md
   - docs/research/agent-context-compaction-research.md
@@ -89,7 +89,7 @@ GREPMEM 的出发点是重新划定“短期工作上下文”与“长期历史
 
 ## 3. 与 HiveMemory v0.8.1 的对照分析
 
-HiveMemory v0.8.1（基线 `b1b80789`）已落地的短期记忆机制见[短期记忆](../architecture/short-term-memory.md)，两者在“保留无损原文 + 轻量导航 + 按需回查”这一底层方向上高度一致，但在导航方式与作用域上形成互补：
+HiveMemory v0.8.1（基线 `b1b80789`）已落地的短期记忆机制见[短期记忆（重建前）](../archive/legacy-architecture/patchouli/short-term-memory.md)，两者在“保留无损原文 + 轻量导航 + 按需回查”这一底层方向上高度一致，但在导航方式与作用域上形成互补：
 
 | 维度 | GREPMEM | HiveMemory v0.8.1（进展目录 + 区间读页） |
 |:---|:---|:---|
@@ -143,6 +143,6 @@ HiveMemory 的短期话题已经持有无损只追加原文与 `(turn_id, event_
 3. **与长 Turn（V2）的衔接**：当 V2 接入单轮进行中的流式事件并把坐标下沉到 `(turn_id, event_seq)` 时，话题内 `grep` 的命中定位应直接返回统一区间/事件坐标，不绑定“整轮”假设。
 
 **相关承接文档**：
-- 当前事实：[短期记忆](../architecture/short-term-memory.md)
+- 研究时的对照见[短期记忆（重建前）](../archive/legacy-architecture/patchouli/short-term-memory.md)
 - 活动设计：[短期记忆：话题的进展及其维护](../ideas/short-term-memory-and-context-compaction.md)、[长时间运行 Agent 的 Turn 内上下文折叠](../ideas/long-running-agent-intra-turn-context-folding.md)
 - 相邻调研：[Agent Harness 会话压缩技术调研](./agent-context-compaction-research.md)

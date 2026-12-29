@@ -492,7 +492,7 @@ uv run --no-sync mypy --warn-unused-ignores src scripts/typecheck_bus_routes.py
   - [能力层](../../workspace/capability.md)：两个授权方法、root API 的“提交交互”与操作入口；
   - [读取视图与写入意图](../../workspace/read-view-and-write-intents.md)：Profile 的管理读取；
   - [Workspace](../../workspace/README.md)：停止流程。
-- **Patchouli**：[Patchouli](../../patchouli/README.md)：prepare 与 finalize 的身份。
+- **Patchouli**：[Patchouli](../legacy-architecture/patchouli/overview.md)：prepare 与 finalize 的身份。
 - **契约**：
   - [子系统公共契约](../../contracts/subsystem-contracts.md)：访问上下文与 Patchouli 公共路由；
   - [路由与事件契约](../../contracts/routes-and-events.md)第 6 节；

@@ -8,10 +8,10 @@ owner: patchouli
 scope: settlement-multi-memory-extraction-dedup-signal-and-update-mechanism
 related_current:
   - docs/patchouli/generation.md
-  - docs/patchouli/retrieval.md
+  - docs/archive/legacy-architecture/patchouli/retrieval.md
   - docs/patchouli/memory-compiler.md
   - docs/patchouli/memory-library.md
-  - docs/patchouli/lifecycle.md
+  - docs/archive/legacy-architecture/patchouli/lifecycle.md
 related_todos:
   - docs/todo/generation-dedup-decision-signal.md
 related_ideas:
@@ -23,11 +23,11 @@ last_reviewed: 2026-11-01
 
 # 话题结算的多条提取、查重与更新
 
-> 已归档（2026-11-01，v0.7.2）。G-1、G-3 已随两份计划实施，当前事实见 [Patchouli 生成](../../patchouli/generation.md)；未决定的 G-2 判定信号移交[查重 Todo](../../todo/generation-dedup-decision-signal.md)，其余事项的去向见文末“归档说明”。以下正文保留归档前的原文，链接已改为归档后的相对路径。
+> 已归档（2026-11-01，v0.7.2）。G-1、G-3 已随两份计划实施，当前事实见 [Patchouli 生成](../legacy-architecture/patchouli/generation.md)；未决定的 G-2 判定信号移交[查重 Todo](../../todo/generation-dedup-decision-signal.md)，其余事项的去向见文末“归档说明”。以下正文保留归档前的原文，链接已改为归档后的相对路径。
 
 ## 0. 文档性质
 
-本文是 v0.7.2（生成质量）的设计讨论，为两份计划供料：一个话题提取多条记忆，以及查重与更新机制。两份计划各自在阻塞问题决定、能够立即执行时建立，彼此不预设先后。当前行为以 [Patchouli 生成](../../patchouli/generation.md)为准；查重失灵的证据与完成条件见[生成查重的决策信号 Todo](../../todo/generation-dedup-decision-signal.md)。
+本文是 v0.7.2（生成质量）的设计讨论，为两份计划供料：一个话题提取多条记忆，以及查重与更新机制。两份计划各自在阻塞问题决定、能够立即执行时建立，彼此不预设先后。当前行为以 [Patchouli 生成](../legacy-architecture/patchouli/generation.md)为准；查重失灵的证据与完成条件见[生成查重的决策信号 Todo](../../todo/generation-dedup-decision-signal.md)。
 
 同一版本的另外两个方向分别在其他 Idea 中讨论：生成材料修正与 Topic 之后的原始证据保存见 [Raw Evidence Idea](../../ideas/PatchouliPageFoldingRawEvidenceDesign.md#0-topic-之后的原始证据保存与生成材料) 第 0 节；plugin 模式开放 WRITE 与 UPDATE 见[外部 Actor Idea](../../ideas/external-actor-registration-and-runtime-access.md#v072plugin-模式开放-write-与-update)。
 
@@ -46,7 +46,7 @@ last_reviewed: 2026-11-01
 
 ### 2.1 一个话题至多一条记忆
 
-Mode A 的 extractor 对整段话题材料只返回一份草稿，同一话题中讨论过的多项决定、事实或偏好只能压进一条记忆，次要内容往往只留在正文里。检索的稠密与稀疏向量只由标题、类型、标签与摘要编译，只写在正文中的内容因此检索不到（[Patchouli 生成](../../patchouli/generation.md#8-当前限制)第 8 节）。MCP 记忆访问的第一个检索落空样本，原因之一就是这一点（[已归档的观察 Todo](../todo/import-bus-real-use-observation.md)）。
+Mode A 的 extractor 对整段话题材料只返回一份草稿，同一话题中讨论过的多项决定、事实或偏好只能压进一条记忆，次要内容往往只留在正文里。检索的稠密与稀疏向量只由标题、类型、标签与摘要编译，只写在正文中的内容因此检索不到（[Patchouli 生成](../legacy-architecture/patchouli/generation.md#8-当前限制)第 8 节）。MCP 记忆访问的第一个检索落空样本，原因之一就是这一点（[已归档的观察 Todo](../todo/import-bus-real-use-observation.md)）。
 
 ### 2.2 查重分不开相关记忆，命中后整体覆盖
 
@@ -63,13 +63,13 @@ Todo 登记时查重只做过 CREATE。2026-10-29 晚至 10-30，同一项目的
 
 ## 3. 现状事实（代码核对，2026-10-30）
 
-> 查重与两种 UPDATE 两条已随[查重与更新计划](../plans/v0.7.2-dedup-merge.md)改变（2026-10-31），提取一条已随[多条提取计划](../plans/v0.7.2-multi-memory-extraction.md)改变（2026-11-01），当前行为见 [Patchouli 生成](../../patchouli/generation.md)第 3.1、4 节；其余各条仍然成立。
+> 查重与两种 UPDATE 两条已随[查重与更新计划](../plans/v0.7.2-dedup-merge.md)改变（2026-10-31），提取一条已随[多条提取计划](../plans/v0.7.2-multi-memory-extraction.md)改变（2026-11-01），当前行为见 [Patchouli 生成](../legacy-architecture/patchouli/generation.md)第 3.1、4 节；其余各条仍然成立。
 
 - **提取**：`BaseMemoryExtractor.extract` 返回 `ExtractedMemoryDraft | None`（[生成接口](../../../src/hivememory/engines/generation/interfaces.py)）；Mode B 以 `WriteFocus` 为核心，Mode C 以 `UpdateFocus` 为核心，各自只产出一份草稿。
 - **查重**：Mode A/B 以 `title + summary` 对中期库做 dense top-1 检索；大于 0.95 时按内容是否一致判为 TOUCH 或 UPDATE，0.75～0.95 判为 UPDATE，其余判为 CREATE（[Deduplicator](../../../src/hivememory/engines/generation/deduplicator.py)，阈值见 `configs/config.yaml` 的 `patchouli.generation.deduplicator`）。
-- **两种 UPDATE**：查重判出的 UPDATE 用草稿内容整体覆盖已有记忆的 head；显式的 UPDATE（Mode C）用 extractor merge 生成新正文与 changelog，merge 失败时有追加或保留旧正文的回退（[Patchouli 生成](../../patchouli/generation.md#33-mode-c主动-update)第 3.3、4 节）。
+- **两种 UPDATE**：查重判出的 UPDATE 用草稿内容整体覆盖已有记忆的 head；显式的 UPDATE（Mode C）用 extractor merge 生成新正文与 changelog，merge 失败时有追加或保留旧正文的回退（[Patchouli 生成](../legacy-architecture/patchouli/generation.md#33-mode-c主动-update)第 3.3、4 节）。
 - **嵌入文本**：入库按 `Title/Type/Tags/Summary` 模板编译，查询文本是 `title summary`，两者形态不同（[嵌入处理器](../../../src/hivememory/engines/memory_compiler/handlers/embedding.py)）。
-- **来源**：一次结算捕获一份 InteractionArtifact，按生成结果挂载来源引用（[Artifacts](../../patchouli/artifacts.md)）。
+- **来源**：一次结算捕获一份 InteractionArtifact，按生成结果挂载来源引用（[Artifacts](../legacy-architecture/patchouli/artifacts.md)）。
 
 ## 4. 待决问题
 
@@ -81,7 +81,7 @@ Todo 登记时查重只做过 CREATE。2026-10-29 晚至 10-30，同一项目的
 
 **owner（2026-11-01）**：采用选项 A，Librarian 的输出上限提高到 16384 或更高；问题关闭（第 1 节）。
 
-> 2026-11-01 已随[多条提取计划](../plans/v0.7.2-multi-memory-extraction.md)落地，当前事实以 [Patchouli 生成](../../patchouli/generation.md#31-mode-a被动观察--archive)第 3.1 节为准；本节的选项、影响与回放记录保留为设计依据，不再随实现更新。
+> 2026-11-01 已随[多条提取计划](../plans/v0.7.2-multi-memory-extraction.md)落地，当前事实以 [Patchouli 生成](../legacy-architecture/patchouli/generation.md#31-mode-a被动观察--archive)第 3.1 节为准；本节的选项、影响与回放记录保留为设计依据，不再随实现更新。
 
 | 选项 | 内容 | 影响 |
 |:---|:---|:---|
@@ -165,11 +165,11 @@ Todo 登记时查重只做过 CREATE。2026-10-29 晚至 10-30，同一项目的
 
 ### 5.1 先落库再融合
 
-> 2026-10-31 已随[查重与更新计划](../plans/v0.7.2-dedup-merge.md)落地，当前事实以 [Patchouli 生成](../../patchouli/generation.md#4-查重与合并)第 4 节为准；本节保留为设计依据，不再随实现更新。
+> 2026-10-31 已随[查重与更新计划](../plans/v0.7.2-dedup-merge.md)落地，当前事实以 [Patchouli 生成](../legacy-architecture/patchouli/generation.md#4-查重与合并)第 4 节为准；本节保留为设计依据，不再随实现更新。
 
 现状核对（2026-10-31）：
 
-- 记忆没有“已被合并”的状态。离开中期库只有删除与归档两种方式；归档进入长期库，是可以复活的冷存储（[MemoryLibrary](../../patchouli/memory-library.md#13-休眠记忆)第 1.3 节）。
+- 记忆没有“已被合并”的状态。离开中期库只有删除与归档两种方式；归档进入长期库，是可以复活的冷存储（[MemoryLibrary](../legacy-architecture/patchouli/memory-library.md#13-休眠记忆)第 1.3 节）。
 - 读取视图的重定向只用于写入句柄：句柄结算后，按结算中的 canonical 身份读取正式记忆（[读取视图](../../../src/hivememory/workspace/resolution/memory.py)）。
 - 已结算的句柄只能转入 EXPIRED（[PendingAtom 模型](../../../src/hivememory/core/models/pending.py)）。
 
@@ -213,7 +213,7 @@ Todo 登记时查重只做过 CREATE。2026-10-29 晚至 10-30，同一项目的
   - 融合失败不改变这个句柄。
   - `MERGED` 现在表示“查重判出 UPDATE”，这个产生方随覆盖路径一起删除，此后它的含义改为“新建后被融合”。
 - **失败**：以下情况任务失败，两条记忆都保留，不回退为追加或覆盖：提供商失败、输出无法解析、任一记忆缺失、不再满足融合条件、版本冲突。关闭时尚未执行的融合任务会丢失，结果同样是两条都保留，排空不需要等待它们。
-- **所有权**：查重提供这一次的融合信号，融合任务在 Generation 中计算内容，写回与删除经 MemoryLibrary 执行，Artifact 保存两边的历史。这与 [Lifecycle](../../patchouli/lifecycle.md#8-当前限制)第 8 节对将来 split/merge 的所有权约定一致。以后由 Lifecycle 定期发现的合并（[生命力演进 Idea](../../ideas/VitalityScoringLongTermEvolutionIdeas.md) 方向 2）可以复用同一个融合任务。
+- **所有权**：查重提供这一次的融合信号，融合任务在 Generation 中计算内容，写回与删除经 MemoryLibrary 执行，Artifact 保存两边的历史。这与 [Lifecycle](../legacy-architecture/patchouli/lifecycle.md#8-当前限制)第 8 节对将来 split/merge 的所有权约定一致。以后由 Lifecycle 定期发现的合并（[生命力演进 Idea](../../ideas/VitalityScoringLongTermEvolutionIdeas.md) 方向 2）可以复用同一个融合任务。
 - **暂不处理**：
   - 不经句柄、直接按 N 的 alias 或 UUID 读取或更新时得不到结果，与访问已归档的记忆相同；融合紧随新建，这个窗口通常很短。更完整的可选做法是为被吸收的记忆保留重定向记录；
   - 同一条 M 上的并发融合：后写回的一方版本冲突失败，留下重复；
@@ -230,10 +230,10 @@ Todo 登记时查重只做过 CREATE。2026-10-29 晚至 10-30，同一项目的
 
 ## 7. 升级为 Plan 的条件
 
-- 多条提取的计划：G-1 已决定（2026-11-01）。计划已于同日建立并实施、归档：[一个话题提取多条记忆](../plans/v0.7.2-multi-memory-extraction.md)；当前事实见 [Patchouli 生成](../../patchouli/generation.md#31-mode-a被动观察--archive)。
-- 查重与更新的计划：G-3 已决定（2026-10-31），G-2 不阻塞，验收样本取第 5.1 节的两条覆盖链。计划已于 2026-10-31 建立并实施，同日归档：[查重与更新：先落库再合并](../plans/v0.7.2-dedup-merge.md)；当前事实见 [Patchouli 生成](../../patchouli/generation.md#4-查重与合并)。
+- 多条提取的计划：G-1 已决定（2026-11-01）。计划已于同日建立并实施、归档：[一个话题提取多条记忆](../plans/v0.7.2-multi-memory-extraction.md)；当前事实见 [Patchouli 生成](../legacy-architecture/patchouli/generation.md#31-mode-a被动观察--archive)。
+- 查重与更新的计划：G-3 已决定（2026-10-31），G-2 不阻塞，验收样本取第 5.1 节的两条覆盖链。计划已于 2026-10-31 建立并实施，同日归档：[查重与更新：先落库再合并](../plans/v0.7.2-dedup-merge.md)；当前事实见 [Patchouli 生成](../legacy-architecture/patchouli/generation.md#4-查重与合并)。
 
-两份计划都以 `target: v0.7.2` 建立，在 [Plans 导航](../../plans/README.md)登记（已归档，见 [Archived Plans](../plans/README.md#v072)）；实施、验收与代码审查完成后，按最终代码更新 [Patchouli 生成](../../patchouli/generation.md)与相关事实文档。
+两份计划都以 `target: v0.7.2` 建立，在 [Plans 导航](../../plans/README.md)登记（已归档，见 [Archived Plans](../plans/README.md#v072)）；实施、验收与代码审查完成后，按最终代码更新 [Patchouli 生成](../legacy-architecture/patchouli/generation.md)与相关事实文档。
 
 ## 归档说明（2026-11-01）
 
@@ -242,6 +242,6 @@ v0.7.2 的两份计划都已实施并归档，本文不再跟踪以下事项：
 | 事项 | 去向 |
 |:---|:---|
 | G-2 查重的判定信号 | [查重 Todo](../../todo/generation-dedup-decision-signal.md)：第 4 节 G-2 的选项与影响、第 5 节的评估样本，以及 G-1 回放中草稿两两比较的结果一并移入 |
-| 正文进入检索索引（第 6 节） | 搁置，不单独跟踪；限制见 [Patchouli 生成](../../patchouli/generation.md#8-当前限制)第 8 节 |
+| 正文进入检索索引（第 6 节） | 搁置，不单独跟踪；限制见 [Patchouli 生成](../legacy-architecture/patchouli/generation.md#8-当前限制)第 8 节 |
 | 第 5.1 节“暂不处理”的各项 | 随查重与更新计划收口，当前限制以 Patchouli 生成第 8 节为准；Lifecycle 定期发现的合并见[生命力演进 Idea](../../ideas/VitalityScoringLongTermEvolutionIdeas.md)方向 2 |
 | G-1 回放中的进度与状态类条目 | 不单独跟踪 |

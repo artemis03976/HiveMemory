@@ -31,8 +31,8 @@ last_reviewed: 2026-09-04
 # Perception Topic Buffer 边界重组计划（第三版）
 
 > **已归档（2026-09-05）**：本计划已实施完成并通过评审，当前设计事实见
-> [感知与短期话题](../../patchouli/perception.md) 与
-> [MemoryLibrary 与存储层](../../patchouli/memory-library.md)。本文件仅供追溯实施过程与设计取舍。
+> [感知与短期话题](../legacy-architecture/patchouli/perception.md) 与
+> [MemoryLibrary 与存储层](../legacy-architecture/patchouli/memory-library.md)。本文件仅供追溯实施过程与设计取舍。
 
 ## 0. 执行摘要
 

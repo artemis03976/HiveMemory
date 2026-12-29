@@ -12,10 +12,10 @@ code_paths:
   - src/hivememory/memory_library/mid_term/
 related_current:
   - docs/patchouli/generation.md
-  - docs/patchouli/artifacts.md
   - docs/patchouli/memory-library.md
-  - docs/patchouli/lifecycle.md
 related_docs:
+  - docs/archive/legacy-architecture/patchouli/artifacts.md
+  - docs/archive/legacy-architecture/patchouli/lifecycle.md
   - docs/plans/memory-flow-write-path.md
   - docs/ideas/memory-read-side.md
   - docs/ideas/memory-confidence.md
@@ -54,7 +54,7 @@ last_reviewed: 2026-12-12
 
 用户刚刚明确更改了生产规定，写入时就可以修订那条决定。另一份几个月前写的部署手册可能仍让人跳过确认，维护可以沿这次变化去检查它。即使没有新材料，手册里一项临时豁免到期，也足以触发复核。至于是否改写手册，还需查清豁免有没有续期、适用于哪些环境。
 
-[当前生命周期机制](../patchouli/lifecycle.md#4-gardening-与垃圾回收)按生命力管理活跃集合。很少用的规定可能仍然有效，常被读到的手册也可能一直有错。[生命力](./VitalityScoringLongTermEvolutionIdeas.md)可以帮助决定先检查什么，[置信度](./memory-confidence.md)可以表达已有依据带来的把握。要改动一项结论，还需找到针对它的证据。
+[重建前的生命周期机制](../archive/legacy-architecture/patchouli/lifecycle.md#4-gardening-与垃圾回收)按生命力管理活跃集合。很少用的规定可能仍然有效，常被读到的手册也可能一直有错。[生命力](./VitalityScoringLongTermEvolutionIdeas.md)可以帮助决定先检查什么，[置信度](./memory-confidence.md)可以表达已有依据带来的把握。要改动一项结论，还需找到针对它的证据。
 
 ## 3. 从线索到判断（候选）
 
@@ -66,9 +66,9 @@ last_reviewed: 2026-12-12
 
 ### 3.2 回到当时的证据
 
-先核对对象、适用条件和生效时间，再对照[版本与引用段](../patchouli/artifacts.md#24-memoryversionartifact)。一份工具结果被助手转述、又被写进两条记忆，仍然只有一份原始依据。引用缺失或无权读取时，应缩小判断范围，必要时保留未知。
+先核对对象、适用条件和生效时间，再对照[版本与引用段（重建前）](../archive/legacy-architecture/patchouli/artifacts.md#24-memoryversionartifact)。一份工具结果被助手转述、又被写进两条记忆，仍然只有一份原始依据。引用缺失或无权读取时，应缩小判断范围，必要时保留未知。
 
-有些错误只需修订原记忆的一句话。如果一条记忆里的两项约定各有生效时间、经常独立变化，可以考虑把它们拆开。若两条记忆确实表达同一件事，合并前要确认各自独有的条件、来源和可见范围都能保住。当前[写入时的合并](../patchouli/generation.md#41-合并任务)会保留一条、吸收另一条。第 1 节中生产与测试仍各有适用规则，直接吸收其中一条容易丢掉例外。
+有些错误只需修订原记忆的一句话。如果一条记忆里的两项约定各有生效时间、经常独立变化，可以考虑把它们拆开。若两条记忆确实表达同一件事，合并前要确认各自独有的条件、来源和可见范围都能保住。[重建前的写入合并](../archive/legacy-architecture/patchouli/generation.md#41-合并任务)会保留一条、吸收另一条。第 1 节中生产与测试仍各有适用规则，直接吸收其中一条容易丢掉例外。
 
 ### 3.3 哪些判断需要保存
 
@@ -80,9 +80,9 @@ last_reviewed: 2026-12-12
 
 ### 3.4 让改动可以核实
 
-馆长可以在结算之外承担复核。涉及正式内容的修订、分拆或合并仍应经过 Patchouli 的[生成与提交入口](../patchouli/generation.md#5-artifact-与持久化顺序)，保留变更依据。只修复派生索引时，按[记录系统中的内容对账](../patchouli/memory-library.md#12-中期记录系统与派生索引)，无需改动知识正文。
+馆长可以在结算之外承担复核。涉及正式内容的修订、分拆或合并仍应经过 Patchouli 的[生成与提交入口（重建前）](../archive/legacy-architecture/patchouli/generation.md#5-artifact-与持久化顺序)，保留变更依据。只修复派生索引时，按[记录系统中的内容对账](../patchouli/memory-library.md#中期记录与检索索引)，无需改动知识正文。
 
-提交前要重查受影响的版本与可见范围。不能把受限来源里的细节写进公开记忆，也不能让读者通过一条关联推知不可见的另一端。复核期间内容已被修订或删除时，重新判断这次修改是否还成立。[显式删除记录](../patchouli/memory-library.md#24-显式删除)能说明哪一条被删过，不能单凭一次删除推断用户今后拒绝保存整类知识。
+提交前要重查受影响的版本与可见范围。不能把受限来源里的细节写进公开记忆，也不能让读者通过一条关联推知不可见的另一端。复核期间内容已被修订或删除时，重新判断这次修改是否还成立。[显式删除记录](../patchouli/memory-library.md#记录系统)能说明哪一条被删过，不能单凭一次删除推断用户今后拒绝保存整类知识。
 
 ## 4. 怎样验证维护有没有帮助
 

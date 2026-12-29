@@ -194,7 +194,7 @@ patchouli:
 
 关闭时 Agent 页读不到列表，新建与保存都会失败，对话也取不到执行所用的 Agent，内置的默认 Agent 同样如此。已有的文件留在原处，再次启用后照常可用。
 
-启用之后，Agent 页中的每个 Agent 是一个 Markdown 文件：`<root_dir>/<agent_id>.md`，全部 Workspace 共用。目录 `patchouli.memory_library.agent_profiles.root_dir` 默认是 `.hivememory/agent_profiles`，相对路径按工作目录解析（桌面客户端即数据根）。文件名就是 Agent ID；frontmatter 只能写 `title`、`summary`、`model`、`temperature`、`top_p` 与 `enabled`，正文是系统指令。格式与校验规则见 [MemoryLibrary](../patchouli/memory-library.md#15-agent-profile人偶图纸)。
+启用之后，Agent 页中的每个 Agent 是一个 Markdown 文件：`<root_dir>/<agent_id>.md`，全部 Workspace 共用。目录 `patchouli.memory_library.agent_profiles.root_dir` 默认是 `.hivememory/agent_profiles`，相对路径按工作目录解析（桌面客户端即数据根）。文件名就是 Agent ID；frontmatter 只能写 `title`、`summary`、`model`、`temperature`、`top_p` 与 `enabled`，正文是系统指令。格式与校验规则见 [MemoryLibrary](../patchouli/memory-library.md#图纸文件)。
 
 - 直接编辑文件与在 Agent 页保存等同，不需要重启，后端下一轮对话就按新文件运行；Agent 页与对话页要重新进入才显示改动；
 - 文件名只能用小写字母、数字、`_` 与 `-`，至多 60 个字符，其他文件名不会被当作 Agent，也没有提示；

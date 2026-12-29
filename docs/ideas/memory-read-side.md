@@ -15,16 +15,16 @@ code_paths:
   - src/hivememory/core/models/memory.py
 related_current:
   - docs/patchouli/README.md
-  - docs/architecture/short-term-memory.md
   - docs/patchouli/generation.md
-  - docs/patchouli/retrieval.md
-  - docs/patchouli/artifacts.md
   - docs/patchouli/memory-library.md
   - docs/patchouli/memory-compiler.md
   - docs/contracts/mcp.md
   - docs/contracts/mtp.md
   - docs/workspace/task-process.md
 related_docs:
+  - docs/archive/legacy-architecture/patchouli/short-term-memory.md
+  - docs/archive/legacy-architecture/patchouli/retrieval.md
+  - docs/archive/legacy-architecture/patchouli/artifacts.md
   - docs/VISION.md
   - docs/ideas/topic-system.md
   - docs/ideas/short-term-memory-and-context-compaction.md
@@ -104,7 +104,7 @@ flowchart TD
 沿用共用发布逻辑的情形。假设库里有一条决定“生产环境发布须经人工确认”。搜“流水线能不能无人值守”却没找到它。负责改进检索的人想弄清，怎样让这条决定更容易被找到？一个想法是让馆长在摘要里多写几种未来可能的用法。
 
 1. 先查摘要交给谁看。摘要既参与检索，也直接出现在读者面前。假如加上“用户以后想做无人值守发布”，下次读到它的人很可能把这句猜测当成用户的计划。
-2. 沿着这条线索深入读[记忆生成原则](../patchouli/generation.md#3-三种生成模式)（材料 A）。馆长不能替以后的助手补写原始材料里没有的用法。若任务只要求判断这句话该不该写进摘要，就可以停下。
+2. 沿着这条线索深入读[记忆生成原则（重建前）](../archive/legacy-architecture/patchouli/generation.md#3-三种生成模式)（材料 A）。馆长不能替以后的助手补写原始材料里没有的用法。若任务只要求判断这句话该不该写进摘要，就可以停下。
 3. 但读者还想解决漏读。现在可以问得更具体了。**怎样让“无人值守”找到“人工确认”，同时让摘要忠实于当时的决定？** 这个问题把查找范围从记忆生成扩展到了[查询与文档两侧的改写](../research/single-vector-retrieval-limits-and-usage-signals.md#2-查询一侧与文档一侧的改写)（材料 B）。
 4. 结合两份材料，可以保留原摘要，对比两种做法。一种是预先把“无人值守”作为指向这条决定的额外线索。另一种是这次才用“发布是否需要人工介入”补查。两种做法都要核对找到的是哪个环境、哪一版决定。补查成功本身无法说明原来漏在召回、排序还是交付。
 
@@ -117,10 +117,10 @@ flowchart TD
 更早的完整基线可用于对照两条阅读路径。
 
 - [任务进程](../workspace/task-process.md#5-四阶段骨架)在执行前按计划预检索。执行中，Alice 可经 [MTP](../contracts/mtp.md)、外部 agent 可经 [MCP](../contracts/mcp.md#3-工具)主动检索、读取、写入和更新。工具提供了再次访问的机会，是否意识到需要查仍取决于执行者。
-- [生成原则](../patchouli/generation.md#3-三种生成模式)约束馆长从交互中提炼什么。摘要既用于[构造检索向量](../../src/hivememory/engines/memory_compiler/handlers/embedding.py)，也用于[向读者展示候选](../patchouli/memory-compiler.md#compact)。[生产检索](../patchouli/retrieval.md)默认对活跃中期记忆做稠密与稀疏召回、融合和重排，读者可按别名读正文。休眠记忆退出普通检索与精确读取。
-- [话题句柄](../architecture/short-term-memory.md#61-拉取按句柄读话题)能从池中话题的进展目录展开一条进展覆盖的原文。退役后句柄失效，话题日志在最后一次沉淀完成后删除。[交互快照](../patchouli/artifacts.md#21-interactionartifact)可能还在，但不含进展目录，捕获也可能失败。
+- [生成原则（重建前）](../archive/legacy-architecture/patchouli/generation.md#3-三种生成模式)约束馆长从交互中提炼什么。摘要既用于[构造检索向量](../../src/hivememory/engines/memory_compiler/handlers/embedding.py)，也用于[向读者展示候选](../patchouli/memory-compiler.md#compact)。[生产检索（重建前）](../archive/legacy-architecture/patchouli/retrieval.md)默认对活跃中期记忆做稠密与稀疏召回、融合和重排，读者可按别名读正文。休眠记忆退出普通检索与精确读取。
+- [话题句柄（重建前）](../archive/legacy-architecture/patchouli/short-term-memory.md#61-拉取按句柄读话题)能从池中话题的进展目录展开一条进展覆盖的原文。退役后句柄失效，话题日志在最后一次沉淀完成后删除。[交互快照（重建前）](../archive/legacy-architecture/patchouli/artifacts.md#21-interactionartifact)可能还在，但不含进展目录，捕获也可能失败。
 - 从摘要到正文、从进展到原文，读者在两条路径上都可以逐步展开。困难在于怎样从一条路径走到另一条。[进展记录](../../src/hivememory/core/models/topic.py)和[记忆版本的段引用](../../src/hivememory/core/models/artifact.py)都用轮次标识与轮内事件序号定位，前台却不能从一版记忆直接打开引用段。没有产出记忆的交互也可能没有任何记忆指向它。
-- [检索交付与引用](../patchouli/retrieval.md#7-访问与生命力副作用)分开记录，访问计数无法还原读者为何改换了问题。[查询长度试验](./query-length-and-score-thresholds.md)只测了替身数据上的稠密召回，[现有评测](../evaluation/memory-evaluation.md)中的 HaluMem 与 MERIT 也没有单独评判生产检索。[项目的 MERIT 基线](../evaluation/merit-2026-12-11.md#2-被测代码数据与设置)比较了不用记忆（C0）、提供原始历史（C1）与提供 HiveMemory 检索结果（HM）。HM 只在每个任务开头检索一次，这组对照无法说明中途再查有没有帮助。
+- [检索交付与引用（重建前）](../archive/legacy-architecture/patchouli/retrieval.md#7-访问与生命力副作用)分开记录，访问计数无法还原读者为何改换了问题。[查询长度试验](./query-length-and-score-thresholds.md)只测了替身数据上的稠密召回，[现有评测](../evaluation/memory-evaluation.md)中的 HaluMem 与 MERIT 也没有单独评判生产检索。[项目的 MERIT 基线](../evaluation/merit-2026-12-11.md#2-被测代码数据与设置)比较了不用记忆（C0）、提供原始历史（C1）与提供 HiveMemory 检索结果（HM）。HM 只在每个任务开头检索一次，这组对照无法说明中途再查有没有帮助。
 
 ## 3. 读到一份材料之后（候选）
 
@@ -242,7 +242,7 @@ $$
 | 某一版引用了一段交互 | 从哪里核对当时的依据 | 这项决定今天仍然有效 |
 | 某次工作中检索到或打开了一条记忆 | 当时看到了哪些候选、选读了什么 | 这条记忆由该工作产生，或读者认可了它 |
 
-旧链路记录的[本话题生成的记忆](../patchouli/generation.md#42-本话题生成的记忆)供后续沉淀对照。按当时的结果记录规则，退役时最后一次沉淀新建的记忆不会列入这份清单，馆长修订旧记忆也不会因此把它加入清单。要回答“改过什么”，须核对实际提交的版本和来源。没有精确引用时，只能展示可核实的来源范围，不能把整份快照当作逐段引用。
+旧链路记录的[本话题生成的记忆（重建前）](../archive/legacy-architecture/patchouli/generation.md#42-本话题生成的记忆)供后续沉淀对照。按当时的结果记录规则，退役时最后一次沉淀新建的记忆不会列入这份清单，馆长修订旧记忆也不会因此把它加入清单。要回答“改过什么”，须核对实际提交的版本和来源。没有精确引用时，只能展示可核实的来源范围，不能把整份快照当作逐段引用。
 
 ### 4.3 退役以后保留什么
 
@@ -293,7 +293,7 @@ $$
 
 **即使目录分错了组，读者也应能独立找到原记忆。** 假设部署手册同时涉及测试和生产，目录只把它归到测试。若馆长下次只在生产目录里寻找要修订的手册，就可能新建一条重复记忆，之后的查找又会不断强化这次错误归组。读者和馆长都应能用手册原文中的配置名或出处另行查找。
 
-可以沿用[热索引对账](../patchouli/memory-library.md#12-中期记录系统与派生索引)的思路，用来源版本或已覆盖的交互范围检查目录是否过期。来源变化时可以按需补齐，再用源记录重建一份作对照。对于模型生成的目录，比较的是关键材料能否找回、出处和可见范围是否正确，无须两次措辞相同。修复目录不改变记忆的身份、正文版本或访问权限。
+可以沿用[热索引对账](../patchouli/memory-library.md#中期记录与检索索引)的思路，用来源版本或已覆盖的交互范围检查目录是否过期。来源变化时可以按需补齐，再用源记录重建一份作对照。对于模型生成的目录，比较的是关键材料能否找回、出处和可见范围是否正确，无须两次措辞相同。修复目录不改变记忆的身份、正文版本或访问权限。
 
 “当时说了什么”“什么时候写进库”“现在还适用吗”分别看交互、版本与现行依据。导入时间不能证明发生时间，缺少原始时间的批量导入材料不支持精确日期判断。若要按明确线索回查休眠资料，可以单独试验。一次回查是否值得恢复其活跃状态，仍由生命周期策略判断。
 

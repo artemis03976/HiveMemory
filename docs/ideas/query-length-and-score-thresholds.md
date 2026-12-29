@@ -11,7 +11,7 @@ code_paths:
   - src/hivememory/infrastructure/embedding/bge_m3.py
   - configs/config.yaml
 related_docs:
-  - docs/patchouli/retrieval.md
+  - docs/archive/legacy-architecture/patchouli/retrieval.md
   - docs/contracts/mcp.md
   - docs/todo/generation-dedup-decision-signal.md
   - docs/ideas/experiment-field.md
@@ -30,7 +30,7 @@ last_reviewed: 2026-12-11
 
 ### 现状
 
-- MCP `memory_search` 把 agent 给的 `query` 原样作为 `semantic_query`（`mcp_server/server.py`，[MCP 契约](../contracts/mcp.md)）。dense 与 sparse 两路都用它生成向量；Gateway 给出的 keywords 还没有进入检索（[检索](../patchouli/retrieval.md)第 4 节）。
+- MCP `memory_search` 把 agent 给的 `query` 原样作为 `semantic_query`（`mcp_server/server.py`，[MCP 契约](../contracts/mcp.md)）。dense 与 sparse 两路都用它生成向量；Gateway 给出的 keywords 还没有进入检索（[检索（重建前）](../archive/legacy-architecture/patchouli/retrieval.md)第 4 节）。
 - 记忆一侧的向量文本由标题（不超过 200 字符）、类型、标签与摘要（不超过 500 字符）编译而成。agent 的查询常常只有一二十个字，两侧长度相差一个数量级。
 - 已有的缓解：混合检索按 RRF 融合 dense 与 sparse 两路，之后由 bge-reranker-base 重排。
 - 已有的证据（[生成查重的决策信号](../todo/generation-dedup-decision-signal.md)，2026-10-29）：5 个问题式短查询在 30 条记忆中，dense 检索都把目标排在第 1（0.556～0.744）；重排只把其中 3 个排在第 1。库很小，这个结论不能外推。
@@ -53,7 +53,7 @@ last_reviewed: 2026-12-11
 
 ### 现状
 
-- dense 召回对原始余弦设了 0.5 的阈值，这是检索链路中唯一的分数阈值（[检索](../patchouli/retrieval.md)第 4 节，`configs/config.yaml` 的 `patchouli.retrieval.retriever.dense.score_threshold`）。
+- dense 召回对原始余弦设了 0.5 的阈值，这是检索链路中唯一的分数阈值（[检索（重建前）](../archive/legacy-architecture/patchouli/retrieval.md)第 4 节，`configs/config.yaml` 的 `patchouli.retrieval.retriever.dense.score_threshold`）。
 - 查重用 0.95 与 0.75 两个阈值。查重比较的是记忆对记忆，两侧模板已于 2026-11-01 对齐，长度相近，长度带来的偏差较小。那里的问题是相关对与无关对之间没有分数间隔，已由[生成查重的决策信号](../todo/generation-dedup-decision-signal.md)跟踪，本文不重复。
 - 检索的 0.5 则是查询对记忆，两侧长度相差很大。无关文本之间的分数分布（噪声底）会随文本长度移动。如果 BGE-M3 上也是这样，同一个 0.5 对一句十个字的查询和一段一百字的查询，就是两种不同的严格程度。
 - 已知的噪声底只有记忆对记忆的：40 条记忆两两比较，p50 为 0.451、p90 为 0.542、p99 为 0.655（2026-10-29）。查询对记忆的噪声底没有测过，更没有按查询长度分开测过。

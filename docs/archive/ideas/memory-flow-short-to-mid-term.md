@@ -39,7 +39,7 @@ related_docs:
   - docs/ideas/short-term-memory-and-context-compaction.md
   - docs/archive/ideas/memory-as-tool-skill-plugin-boundary.md
   - docs/governance/reliability/durability-and-recovery.md
-  - docs/patchouli/artifacts.md
+  - docs/archive/legacy-architecture/patchouli/artifacts.md
   - docs/todo/generation-dedup-decision-signal.md
   - docs/todo/passive-extraction-volume-and-retention.md
 last_reviewed: 2026-12-12
@@ -49,7 +49,7 @@ last_reviewed: 2026-12-12
 
 > 2026-12-01 归档：决定要做的方向改为在 `plans/` 中从未成型的计划开始设计，不再设总纲。v0.8 的目标、原则与顺序并入 [ROADMAP](../../ROADMAP.md) 第 3 节；第 4.2 节的评判方式与“样本统计不作为设计依据”并入评测集计划第 7 节（现为[记忆评测](../../evaluation/memory-evaluation.md)第 2 节）；第 3 节的启发并入[写入链路](../../plans/memory-flow-write-path.md)第 3.4 节与《库的形状》第 3.2 节；第 5 节的搁置项并入这两份计划与已有的 Todo；第 2 节的代码现状不再单独维护，以代码与事实文档为准；第 4.1 节的开放问题以各计划的阻塞问题为准。下文是归档时的原文。
 >
-> 下文《库的形状》的章节号沿用归档时的版本，见 `ac8df14e` 中的 `docs/plans/memory-library-shape-and-index.md`。拆分前最后一版见 `827ff6d4`。存储机制见 [MemoryLibrary](../../patchouli/memory-library.md)，设计分别见[读取链路](../../ideas/memory-read-side.md)、[写入链路](../../plans/memory-flow-write-path.md)和[记忆的维护与演化](../../ideas/memory-maintenance.md)。
+> 下文《库的形状》的章节号沿用归档时的版本，见 `ac8df14e` 中的 `docs/plans/memory-library-shape-and-index.md`。拆分前最后一版见 `827ff6d4`。存储机制见 [MemoryLibrary](../legacy-architecture/patchouli/memory-library.md)，设计分别见[读取链路](../../ideas/memory-read-side.md)、[写入链路](../../plans/memory-flow-write-path.md)和[记忆的维护与演化](../../ideas/memory-maintenance.md)。
 
 ## 0. 文档性质与阅读路径
 
@@ -64,7 +64,7 @@ last_reviewed: 2026-12-12
 | [记忆评测](../../evaluation/memory-evaluation.md) | 用公开评测集与 agent 工作流数据检验记忆核心 |
 | [外部参考](../../research/memory-core-external-references.md) | 调研过的项目与文章的外部事实 |
 
-三层存储的当前设计见 [MemoryLibrary 与存储层](../../patchouli/memory-library.md)，生成、查重与合并见[记忆生成](../../patchouli/generation.md)，话题与沉淀见[短期记忆](../../architecture/short-term-memory.md)。正文是已定的设计，候选设计标“候选”。
+三层存储的当前设计见 [MemoryLibrary 与存储层](../legacy-architecture/patchouli/memory-library.md)，生成、查重与合并见[记忆生成](../legacy-architecture/patchouli/generation.md)，话题与沉淀见[短期记忆](../legacy-architecture/patchouli/short-term-memory.md)。正文是已定的设计，候选设计标“候选”。
 
 ## 1. 目标与原则
 
@@ -95,7 +95,7 @@ last_reviewed: 2026-12-12
 **两条写入路径的相遇**
 
 - 交互材料有意不渲染 WRITE、UPDATE 与 CALL（[交互材料](../../../src/hivememory/engines/perception/material.py)）。
-- 话题结算有两种方式，由用户选择（[记忆生成](../../patchouli/generation.md#31-mode-a被动观察--archive)第 3.1 节）：一次性生成只看话题材料，不带中期库中的任何记忆，两条路径只在查重时碰面：控制面记下本话题生成的记忆（`GenerationRequest.topic_generated_memory_ids`），被动草稿查重命中其中一条时丢弃；馆长先以工具查看这些记忆，再检索库中相关的记忆，然后只新建，不查重、不修订。
+- 话题结算有两种方式，由用户选择（[记忆生成](../legacy-architecture/patchouli/generation.md#31-mode-a被动观察--archive)第 3.1 节）：一次性生成只看话题材料，不带中期库中的任何记忆，两条路径只在查重时碰面：控制面记下本话题生成的记忆（`GenerationRequest.topic_generated_memory_ids`），被动草稿查重命中其中一条时丢弃；馆长先以工具查看这些记忆，再检索库中相关的记忆，然后只新建，不查重、不修订。
 - 生成提示词按模式分开（被动、写入、更新、合并，以及馆长），被动一侧用同一份提示词处理所有来源，其中已经有针对 agent 工作过程的规则：思考不作为事实依据，工具调用与结果可以作为事实依据，子 Agent 交回的消息按结论对待（[生成提示词](../../../src/hivememory/i18n/prompts.py)）。
 
 **主动写入生成时的材料**
@@ -107,19 +107,19 @@ last_reviewed: 2026-12-12
 **判断与修订**
 
 - 外部的价值标记已经移除，代码中没有 `worth_saving`。
-- 修订以编辑集落地：馆长的修订、Mode C 与合并都输出编辑集（片段替换、追加、整篇改写正文与逐个增删标签），以计算时读到的版本为底，提交前按同一条规则重放（[记忆生成](../../patchouli/generation.md#34-编辑集修订已有记忆的共同形式)第 3.4 节）。
+- 修订以编辑集落地：馆长的修订、Mode C 与合并都输出编辑集（片段替换、追加、整篇改写正文与逐个增删标签），以计算时读到的版本为底，提交前按同一条规则重放（[记忆生成](../legacy-architecture/patchouli/generation.md#34-编辑集修订已有记忆的共同形式)第 3.4 节）。
 - 修订可以有限地改索引层：标题与摘要只做片段替换，标签逐个增删，编译文本变化时向量重算（[编辑集](../../../src/hivememory/engines/generation/edits.py)）。管理页的手动编辑可以改标题、摘要、标签与正文（[记忆生成服务](../../../src/hivememory/patchouli/services/memory_generation.py)）；修订、合并与手动编辑都不改类型，类型只在产生时决定一次。
-- 证据引用到段：事件记下来自本轮第几次模型响应，段由事件派生；被动提取、主动写入、修订与馆长的模型引用段，代码换算为轮次标识加事件序号区间，保存在这一版记忆的版本记录中。记忆原子中的 `ArtifactRef` 仍指向整个 Artifact；版本记录中的引用现在没有读取方（[记忆生成](../../patchouli/generation.md#22-段标签与记忆引用)）。
+- 证据引用到段：事件记下来自本轮第几次模型响应，段由事件派生；被动提取、主动写入、修订与馆长的模型引用段，代码换算为轮次标识加事件序号区间，保存在这一版记忆的版本记录中。记忆原子中的 `ArtifactRef` 仍指向整个 Artifact；版本记录中的引用现在没有读取方（[记忆生成](../legacy-architecture/patchouli/generation.md#22-段标签与记忆引用)）。
 
 ### 2.2 中期库：平铺、查重与生成形式
 
-**查重只看索引层**：草稿按 `Title / Type / Tags / Summary` 四行编译成稠密向量的输入（[embedding handler](../../../src/hivememory/engines/memory_compiler/handlers/embedding.py)），在整个 Workspace 中取最近的一条，按阈值判为相同、相似（先新建，再由合并任务补进命中的记忆）或不同（[记忆生成](../../patchouli/generation.md#4-查重与合并)第 4 节）。正文不参与，正文的长短影响不了相似度。查重只服务主动写入与一次性生成。
+**查重只看索引层**：草稿按 `Title / Type / Tags / Summary` 四行编译成稠密向量的输入（[embedding handler](../../../src/hivememory/engines/memory_compiler/handlers/embedding.py)），在整个 Workspace 中取最近的一条，按阈值判为相同、相似（先新建，再由合并任务补进命中的记忆）或不同（[记忆生成](../legacy-architecture/patchouli/generation.md#4-查重与合并)第 4 节）。正文不参与，正文的长短影响不了相似度。查重只服务主动写入与一次性生成。
 
 **中期库是平铺的**：
 
 - `MemoryAtom` 只有 Workspace 归属、来源、读取策略与生命周期，索引层（标题、摘要、标签、类型、alias），正文与 Artifact 引用；关系层的 `relates_to`、`supersedes`、`depends_on` 是预留字段，生产代码不写入，前后端都没有读取方，却被序列化进每一个 Qdrant point，记忆版本快照也把它列为必备字段（[记忆模型](../../../src/hivememory/core/models/memory.py)）。
 - 检索的业务过滤只有类型、来源 agent、时间范围、标签与最低置信度（`QueryFilters`），没有“属于哪一组”。
-- 话题是系统中唯一按内容归组的结构，但只存在于短期：沉淀之后话题留在话题池，退役之后、最后一次沉淀完成时连同它的日志删除（[短期记忆](../../architecture/short-term-memory.md#46-退役与删除)第 4.6 节）。之后一条记忆与它的话题只剩间接的联系：它引用的来源 InteractionArtifact 记着 `topic_id`。
+- 话题是系统中唯一按内容归组的结构，但只存在于短期：沉淀之后话题留在话题池，退役之后、最后一次沉淀完成时连同它的日志删除（[短期记忆](../legacy-architecture/patchouli/short-term-memory.md#46-退役与删除)第 4.6 节）。之后一条记忆与它的话题只剩间接的联系：它引用的来源 InteractionArtifact 记着 `topic_id`。
 - 合并以另一种形式记录了“取代”：被吸收的记忆被删除，旧 alias 改指到保留的记忆，版本记录以 MERGE 来源记下这次合并。
 
 **生成的形式为平铺检索而定**（[生成提示词](../../../src/hivememory/i18n/prompts.py)）：被动提取要求“将内容拆解为独立、自包含的知识点”，标题与摘要要让人能单独检索到它；主动写入沿用 agent 拟定的标题，但标题缺少让人检索到它的关键名词时要修改；合并要求标题与摘要覆盖合并后的全部要点，因为检索只使用标题、类型、标签与摘要，不读取正文。
@@ -128,7 +128,7 @@ last_reviewed: 2026-12-12
 
 **存储层的真相与跨存储的一致性**
 
-- 中期层的真相就是 Qdrant：向量、索引层与正文在同一个 point 上，它是检索、生成与生命周期共同依赖的当前记忆事实库（[MemoryLibrary 与存储层](../../patchouli/memory-library.md#12-中期记录系统与派生索引)第 1.2 节）。
+- 中期层的真相就是 Qdrant：向量、索引层与正文在同一个 point 上，它是检索、生成与生命周期共同依赖的当前记忆事实库（[MemoryLibrary 与存储层](../legacy-architecture/patchouli/memory-library.md#12-中期记录系统与派生索引)第 1.2 节）。
 - 跨存储的写入都不在一个事务里（[耐久性与故障恢复](../../governance/reliability/durability-and-recovery.md#1-当前状态与问题证据)第 1 节）：MemoryAtom 与 Artifact 的写入失败时可能留下未被引用的 Artifact；archive 与 revive 在中期库与冷藏库之间搬运，失败时可能留下重复副本或中间态。
 - 读取视图的失效经进程内的变更事件，尽力而为、不重放；读取视图本身不跨重启，所以这样成立。
 - 启动时，记忆 payload 只接受 schema 2.1，其他版本拒绝解码；已有的 Qdrant 集合不核对向量配置，存在即直接使用（[向量存储](../../../src/hivememory/infrastructure/storage/vector_store.py)）。
@@ -146,16 +146,16 @@ last_reviewed: 2026-12-12
 ### 2.4 读取与交付
 
 - **USER_PROFILE** 是普通类型：由被动提取与写入产出，只能经相同的相似度检索找到，系统中没有任何常驻注入；它不按生命力归档，理由是“长时间未被检索不代表已经过时”（[垃圾回收器](../../../src/hivememory/engines/lifecycle/garbage_collector.py)）。合并不排除它，合并结果的类型由模型给出，一条偏好可能被并进其他类型的记忆。
-- **Agent Profile** 不在中期库中：它是 AgentProfileStore 中的文件，可用 agent 的列表常驻提示词，检索结果中不再有 Profile（[MemoryLibrary 与存储层](../../patchouli/memory-library.md#15-agent-profile人偶图纸)第 1.5 节）。
+- **Agent Profile** 不在中期库中：它是 AgentProfileStore 中的文件，可用 agent 的列表常驻提示词，检索结果中不再有 Profile（[MemoryLibrary 与存储层](../legacy-architecture/patchouli/memory-library.md#15-agent-profile人偶图纸)第 1.5 节）。
 - **外部入口**：外部 harness 经 MCP 只有检索、读取、写入、更新四个工具（[MCP 入口](../../../src/hivememory/mcp_server/server.py)），交互原文没有检索入口；RUN 与 CALL 只在 Alice 的 MTP 中存在，RUN 的用户工具路径已关闭，解析到的记忆一律以不可运行拒绝。
-- **预检索只在 Alice 中存在**：Alice 的任务进程在 PREPARE 阶段以主线程做预检索（[任务进程](../../workspace/task-process.md)）。外部 harness 上没有预检索：Claude Code 与 Codex 插件的 hook 只在会话开始、结束与每轮结束时登记会话记录，并在写入、更新与读当前话题之前为工具参数补上当前一轮的信息（[hooks 配置](../../../integrations/hivememory/hooks/hooks.json)）；Claude Code 压缩会话之后注入的只是话题句柄的指针，不含记忆内容（[短期记忆](../../architecture/short-term-memory.md#63-推送会话压缩之后的指针)第 6.3 节）；dsh 与 pi 插件向系统提示词注入的是 MCP 的使用说明，不是记忆。记忆能否进入上下文，取决于 agent 依照这份说明与 skill 自己调用检索。
+- **预检索只在 Alice 中存在**：Alice 的任务进程在 PREPARE 阶段以主线程做预检索（[任务进程](../../workspace/task-process.md)）。外部 harness 上没有预检索：Claude Code 与 Codex 插件的 hook 只在会话开始、结束与每轮结束时登记会话记录，并在写入、更新与读当前话题之前为工具参数补上当前一轮的信息（[hooks 配置](../../../integrations/hivememory/hooks/hooks.json)）；Claude Code 压缩会话之后注入的只是话题句柄的指针，不含记忆内容（[短期记忆](../legacy-architecture/patchouli/short-term-memory.md#63-推送会话压缩之后的指针)第 6.3 节）；dsh 与 pi 插件向系统提示词注入的是 MCP 的使用说明，不是记忆。记忆能否进入上下文，取决于 agent 依照这份说明与 skill 自己调用检索。
 
 ### 2.5 外部来源与 agent 循环
 
 - **agent 循环**：`agent_runtime` 是 Alice 走 MTP 的单帧执行内核，Patchouli 不能导入它；馆长的工具循环由 Patchouli 自己定义（`engines/generation/librarian.py`），以模型服务的原生工具调用使用工具。
 - **附件只留下了元数据**：Alice 对话中的附件在结算产出新建或更新时被提升为 DocumentArtifact（`MemoryGenerationFamiliar._promote_attachment_bindings`），但只写元数据：`source_uri` 指向不跨重启保留的附件存储，没有内容快照，返回的引用被丢弃，没有挂到任何记忆上。
 - **外部 harness 的工具结果完整保存，但没有被识别为来源**：网页、文件等工具结果作为轮次事件完整保存在交互 Artifact 中。
-- **DocumentArtifact 模型是齐的**：来源 URI、取回时间、内容快照地址，以及页码、标题路径、行号、引文等定位符都有，只是没有接入主流程（[Artifacts 与来源追踪](../../patchouli/artifacts.md)第 2.2、7 节）。
+- **DocumentArtifact 模型是齐的**：来源 URI、取回时间、内容快照地址，以及页码、标题路径、行号、引文等定位符都有，只是没有接入主流程（[Artifacts 与来源追踪](../legacy-architecture/patchouli/artifacts.md)第 2.2、7 节）。
 
 ## 3. 外部调研中尚未写进子文档的启发（候选）
 

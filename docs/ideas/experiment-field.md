@@ -18,7 +18,7 @@ related_docs:
   - docs/ideas/ae2-hivememory-architecture-analogy.md
   - docs/frontend/desktop-client.md
   - docs/contracts/mcp.md
-  - docs/patchouli/artifacts.md
+  - docs/archive/legacy-architecture/patchouli/artifacts.md
 last_reviewed: 2026-12-11
 ---
 
@@ -71,7 +71,7 @@ last_reviewed: 2026-12-11
   数据根由 `HIVEMEMORY_DATA_ROOT` 指定（[`config/files.py`](../../src/hivememory/config/files.py)），路径不能超过 100 个字符（`qdrant.exe` 的路径限制）。Qdrant 的地址、端口与集合名都是 `patchouli.storage` 的配置项（[`config/patchouli.py`](../../src/hivememory/config/patchouli.py)），配置里没有进程内的本地模式；集成测试用的 `:memory:` 是在测试里替换客户端得到的。
 - **可以当作标签的使用信号**：
   - 经 MCP 的检索、读取、写入与更新，都会作为普通工具调用留在会话记录里，回流时带回声标记再次导入（[MCP 记忆访问](../contracts/mcp.md)第 6 节）；
-  - 工具调用与结果的原文随 InteractionArtifact 的 `turn_events` 快照保存（[Artifacts](../patchouli/artifacts.md)）。
+  - 工具调用与结果的原文随 InteractionArtifact 的 `turn_events` 快照保存（[Artifacts（重建前）](../archive/legacy-architecture/patchouli/artifacts.md)）。
   - 推断：从中可以还原"检索了什么、随后读了哪几条"，需要核对。
   - 删除不留单独的记录。被动提取的留存统计，是用 memory_creation Artifact 与库的现状对比得出的（[被动提取的膨胀与留存](../todo/passive-extraction-volume-and-retention.md)）；owner 只顺手删过一部分，删除信号偏弱（[记忆评测](../evaluation/memory-evaluation.md)第 1 节）。
 - **试验实例与第一个插座**：[`instance.py`](../../src/hivememory_lab/instance.py) 在一次运行目录下建立独立的数据根，有自己的配置覆盖、访问登记、Qdrant 存储与端口，每个用户一个 Workspace，每次从空库开始；端口被占用或属于安装版时拒绝启动。[`eval/halumem.py`](../../src/hivememory_lab/eval/halumem.py) 是“写”插座的驱动、评分器与报告：把 HaluMem 的对话逐次会话导入试验实例，按官方协议判抽取与更新，报告可以并排几次运行并向账本追加一条。用法见[在 HaluMem 上评测记忆生成](../help/halumem-evaluation.md)。

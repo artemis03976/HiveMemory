@@ -27,7 +27,7 @@ last_reviewed: 2026-11-16
 
 ## 0. 文档性质
 
-本文记录一个尚未排期的方向：用同一套记忆架构，把任何形式的交互整理成记忆资产。它不描述当前行为，也不代表排期。当前的生成设计见 [Patchouli 生成](../../patchouli/generation.md)与[感知与短期话题](../../patchouli/perception.md)；v0.7.3 的过渡措施与证据见已归档的[主动写入与被动提取的收敛](./generation-source-convergence.md)。
+本文记录一个尚未排期的方向：用同一套记忆架构，把任何形式的交互整理成记忆资产。它不描述当前行为，也不代表排期。当前的生成设计见 [Patchouli 生成](../legacy-architecture/patchouli/generation.md)与[感知与短期话题](../legacy-architecture/patchouli/perception.md)；v0.7.3 的过渡措施与证据见已归档的[主动写入与被动提取的收敛](./generation-source-convergence.md)。
 
 ## 1. 出发点（owner，2026-11-03）
 

@@ -23,7 +23,7 @@ related_docs:
   - docs/workspace/README.md
   - docs/architecture/data-model.md
   - docs/system/import-bus.md
-last_reviewed: 2026-12-26
+last_reviewed: 2026-12-29
 ---
 
 # 系统边界与所有权
@@ -140,7 +140,7 @@ Patchouli 负责话题和记忆系统的运行。上层经 [Workspace 的资源�
 
 - 话题系统维护每个话题的原文、交互位置和索引，读写时核对 Workspace 归属。
 - 图纸系统与话题系统共用书库，按 Agent 保存和解析全局图纸。
-- 记忆的生成、检索、版本维护和来源追踪也是 Patchouli 的职责。当前分支尚未恢复这些能力。
+- 短期进展从话题原文规划和生成。中期记录可以独立读写，选装索引只提供库内检索。中期生成、对外检索、版本历史和来源追踪尚未接通。装配关系见 [Patchouli](../patchouli/README.md#配置决定装配哪些业务)。
 
 ### 6.2 预检索、话题与交互提交的边界
 

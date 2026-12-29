@@ -22,7 +22,7 @@ related_docs:
   - ../plans/v0.6.2-v1-memory-legacy-migration.md
   - ../../ideas/PatchouliPageFoldingRawEvidenceDesign.md
   - ../../patchouli/perception.md
-  - ../../patchouli/artifacts.md
+  - ../legacy-architecture/patchouli/artifacts.md
   - docs/workspace/README.md
   - ../../governance/data-model/identifiers.md
   - ../../governance/reliability/idempotency-and-retry.md
@@ -31,7 +31,7 @@ completed_at: 2026-09-06
 archived_at: 2026-09-06
 implemented_by: branch refactor/identity-cleanup
 superseded_by:
-  - docs/patchouli/artifacts.md
+  - docs/archive/legacy-architecture/patchouli/artifacts.md
   - docs/patchouli/generation.md
 ---
 
@@ -41,7 +41,7 @@ superseded_by:
 
 **本事项已在 `refactor/identity-cleanup` 分支完成（2026-09-06）。**
 
-落地内容：`MetaData.contributing_agent_ids` 贡献者集合；manual / idle / LRU / shutdown 四类 SETTLE 来源统一为保留 `SYSTEM_AGENT_ID` 并聚合 block 贡献者；`BaseArtifact.owner_agent_id` 删除，MemoryCreation/VersionArtifact 改为记录 `source_agent_id` 与 `contributing_agent_ids`；来源 Agent 查询匹配贡献者集合；`TopicData.current_agent_id` 删除。本文只保留问题证据、目标裁定与完成条件，当前系统归属语义以[Artifacts 与来源追踪](../../patchouli/artifacts.md)与[记忆生成](../../patchouli/generation.md)为准。
+落地内容：`MetaData.contributing_agent_ids` 贡献者集合；manual / idle / LRU / shutdown 四类 SETTLE 来源统一为保留 `SYSTEM_AGENT_ID` 并聚合 block 贡献者；`BaseArtifact.owner_agent_id` 删除，MemoryCreation/VersionArtifact 改为记录 `source_agent_id` 与 `contributing_agent_ids`；来源 Agent 查询匹配贡献者集合；`TopicData.current_agent_id` 删除。本文只保留问题证据、目标裁定与完成条件，当前系统归属语义以[Artifacts 与来源追踪](../legacy-architecture/patchouli/artifacts.md)与[记忆生成](../legacy-architecture/patchouli/generation.md)为准。
 
 ## 事项定位
 

@@ -29,14 +29,14 @@ last_reviewed: 2026-10-31
 
 # 生成材料的筛选与截断
 
-> 已归档（2026-10-31）。两项完成条件随 [v0.7.2 生成材料修正计划](../plans/v0.7.2-generation-material-and-raw-evidence.md)完成，处置见文末“归档结论”；当前事实见 [Patchouli 生成](../../patchouli/generation.md)与[感知与短期话题](../../patchouli/perception.md)。以下正文保留归档前的原文，链接已改为归档后的相对路径。
+> 已归档（2026-10-31）。两项完成条件随 [v0.7.2 生成材料修正计划](../plans/v0.7.2-generation-material-and-raw-evidence.md)完成，处置见文末“归档结论”；当前事实见 [Patchouli 生成](../legacy-architecture/patchouli/generation.md)与[感知与短期话题](../legacy-architecture/patchouli/perception.md)。以下正文保留归档前的原文，链接已改为归档后的相对路径。
 
 ## 问题
 
 Claude Code 单个会话的上下文常达数十万 token，而每个话题送到提取模型的材料只有 1～2 万 token。2026-10-29 对真实导入做了逐段对账：读取会话记录损失的对话内容很少，缩减来自服务端两处。
 
 1. **入口价值预判整轮丢弃材料**：Gateway 在只看到用户消息的情况下判断价值，判为不值得保存的轮次在结算时被整轮过滤。
-   - Owner 决定（2026-10-29）：`worth_saving` 不得再影响材料去留。结算已于同日改为不按 `worth_saving` 筛选，当前事实见[感知与短期话题](../../patchouli/perception.md)第 2 节。
+   - Owner 决定（2026-10-29）：`worth_saving` 不得再影响材料去留。结算已于同日改为不按 `worth_saving` 筛选，当前事实见[感知与短期话题](../legacy-architecture/patchouli/perception.md)第 2 节。
    - Owner 决定（2026-10-30）：价值体系由 owner 重新设计，不在现有信号上增补；`worth_saving` 没有保留与否的问题，只做移除。
 2. **一轮交互的内容被上限数字截断**：保留下来的轮次里，思考与工具步骤大多被截断，多数工具调用只剩工具名与参数，看不到结果。
    - Owner 决定（2026-10-30）：一轮交互的内容不得被任何一个上限数字截断，最多只允许单次工具调用的结果受限。
@@ -89,4 +89,4 @@ Claude Code 单个会话的上下文常达数十万 token，而每个话题送�
 
 两项完成条件随计划完成：生成材料只截断单条工具结果（`max_result_chars`），思考、工具参数与一轮的全部条目原样渲染；`worth_saving` 与 Gateway 的价值信号整条链路移除，`PASSIVE_MEMORY` 不再运行查询分析。计划还让 Topic 保存全部交互记录与折叠记录，来源 InteractionArtifact 覆盖已折叠的轮次，补回了证据一节所说的原文缺口。
 
-与上表 2026-10-29 数据的对比属于计划的实测项，owner 决定随日常使用进行，不作为归档条件，归档时还没有新代码产生的样本。删除上限后的超窗、折叠变频与体积风险记为 [Patchouli 生成](../../patchouli/generation.md#8-当前限制)与[感知与短期话题](../../patchouli/perception.md#8-当前限制)的已知限制。连接器读取会话记录的取舍不在本 Todo 内，保持原状。
+与上表 2026-10-29 数据的对比属于计划的实测项，owner 决定随日常使用进行，不作为归档条件，归档时还没有新代码产生的样本。删除上限后的超窗、折叠变频与体积风险记为 [Patchouli 生成](../legacy-architecture/patchouli/generation.md#8-当前限制)与[感知与短期话题](../legacy-architecture/patchouli/perception.md#4-当前限制)的已知限制。连接器读取会话记录的取舍不在本 Todo 内，保持原状。

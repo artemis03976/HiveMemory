@@ -1,24 +1,17 @@
 ---
-title: Patchouli Artifacts and Provenance
-status: current
+title: Patchouli Artifacts and Provenance（重建前）
+status: archived
 owner: patchouli
 scope: immutable-evidence-and-memory-versioning
-code_paths:
-  - src/hivememory/core/models/artifact.py
-  - src/hivememory/engines/artifacts/
-  - src/hivememory/memory_library/artifacts/filesystem.py
-  - src/hivememory/patchouli/services/memory_generation.py
-  - src/hivememory/engines/perception/material.py
-related_contracts:
-  - docs/architecture/boundaries.md
-  - docs/contracts/subsystem-contracts.md
-related_docs:
-  - docs/workspace/README.md
-  - docs/system/attachments.md
-last_reviewed: 2026-12-11
+archived_at: 2026-12-29
+implemented_by: "1350ccb5"
+source_path: docs/patchouli/artifacts.md
+superseded_by: docs/patchouli/README.md
 ---
 
-# Artifacts 与来源追踪
+# Patchouli Artifacts and Provenance（重建前）
+
+> **历史资料。** 本文保留拆除前 `1350ccb5` 的设计与行为，文中的“当前”、配置和代码路径均指该版本。现有能力见 [Patchouli](../../../patchouli/README.md)。
 
 记忆不是原始证据本身。`MemoryAtom` 会被提炼、合并、修订和降权，如果系统只保存当前正文，就无法回答它来自哪轮交互、某次更新改了什么、当时引用了哪些外部材料。Artifact 层因此保存与当前记忆头部相邻、但不随头部一起改写的历史事实。
 
@@ -39,9 +32,9 @@ ArtifactStore
 
 Artifact 不进入普通向量检索，不承担 alias，也不因为某条记忆被合并就随之改写。相反，一份原始 InteractionArtifact 可以成为记忆创建或更新的 source artifact；一个 MemoryVersionArtifact 又可以记录某次完整状态变化。
 
-`TopicAssetBinding.asset_ref` 不是 `ArtifactRef`，也不代表已经生成了一份 Artifact。它只是 Topic 对已使用 WorkspaceAsset 的不透明关系事实，随 `InteractionArtifactInput` 进入生成任务；Artifact 链不会把 WorkspaceAsset 原地转换为 Artifact，也不会在本层复制资产状态机或可见性策略。WorkspaceAsset 的所有权和 ref 生命周期以[Workspace](../workspace/README.md)为准。
+`TopicAssetBinding.asset_ref` 不是 `ArtifactRef`，也不代表已经生成了一份 Artifact。它只是 Topic 对已使用 WorkspaceAsset 的不透明关系事实，随 `InteractionArtifactInput` 进入生成任务；Artifact 链不会把 WorkspaceAsset 原地转换为 Artifact，也不会在本层复制资产状态机或可见性策略。WorkspaceAsset 的所有权和 ref 生命周期以[Workspace](../../../workspace/README.md)为准。
 
-Chat 附件的来源 promotion 已接入本链路（见[Chat 附件链路](../system/attachments.md)）：记忆生成确实产生 CREATE/UPDATE 时，生成数据面对 task 中的每个 binding 按 `asset_ref` acquire READY representation，创建一份独立的 `DocumentArtifact` 后释放 lease；产物的 `source_uri` 钉住源 asset/representation 标识、revision 与 parser producer/version，`content_hash` 保存 representation 哈希。它只写元数据，不保存内容快照，返回的引用也不挂到任何记忆上；`source_uri` 指向的附件存储不跨重启保留。ref 已 remove、Store 已关闭或写入失败时按 best-effort 跳过并记录 warning，已提交的 binding 与 Memory 结果不变。
+Chat 附件的来源 promotion 已接入本链路（见[Chat 附件链路](../../../system/attachments.md)）：记忆生成确实产生 CREATE/UPDATE 时，生成数据面对 task 中的每个 binding 按 `asset_ref` acquire READY representation，创建一份独立的 `DocumentArtifact` 后释放 lease；产物的 `source_uri` 钉住源 asset/representation 标识、revision 与 parser producer/version，`content_hash` 保存 representation 哈希。它只写元数据，不保存内容快照，返回的引用也不挂到任何记忆上；`source_uri` 指向的附件存储不跨重启保留。ref 已 remove、Store 已关闭或写入失败时按 best-effort 跳过并记录 warning，已提交的 binding 与 Memory 结果不变。
 
 ## 2. 当前四种类型
 
@@ -60,7 +53,7 @@ InteractionArtifact 是一个话题材料快照，保存 `topic_id/title/summary
 
 它刻意不保存 memory id、alias、source intent、capture policy，也不设置顶层 Agent 来源字段：来源 provenance 由每个 block 冻结的 `actor_identity` 承载，因为同一 Workspace 话题内可以切换不同 Agent，话题级单值来源无法表达这一事实。原始交互先保持中立，哪条记忆由它派生则由 MemoryCreation/Version Artifact 表达。这样同一份证据不会因为生成出不同记忆而被重复解释为不同“原文”。
 
-当前生成任务在执行前根据 `InteractionArtifactInput` 构建它。话题结算（Mode A）使用话题接收到的全部交互记录与全部折叠记录：`turns` 覆盖已折叠的轮次，而一次性生成的材料只是各次折叠的摘要加最后一次折叠之后的原文，需要时在任务里先折叠；捕获取自冻结的材料，这一次新写的折叠不进入它（[短期记忆](../architecture/short-term-memory.md#44-折叠)）。话题结算提取出多条记忆时，它们共享这一份 InteractionArtifact，各自在来源引用与创建记录中指向它。主动 WRITE/UPDATE 捕获作为背景的交互记录中最近 `active_recent_blocks`（默认 5）轮，没有折叠记录；背景中的进展记录不在其中。若一轮产生多个主动任务，每个 task 目前会独立捕获自己的 InteractionArtifact，并不共享单一 task-group artifact。
+当前生成任务在执行前根据 `InteractionArtifactInput` 构建它。话题结算（Mode A）使用话题接收到的全部交互记录与全部折叠记录：`turns` 覆盖已折叠的轮次，而一次性生成的材料只是各次折叠的摘要加最后一次折叠之后的原文，需要时在任务里先折叠；捕获取自冻结的材料，这一次新写的折叠不进入它（[短期记忆](./short-term-memory.md#44-折叠)）。话题结算提取出多条记忆时，它们共享这一份 InteractionArtifact，各自在来源引用与创建记录中指向它。主动 WRITE/UPDATE 捕获作为背景的交互记录中最近 `active_recent_blocks`（默认 5）轮，没有折叠记录；背景中的进展记录不在其中。若一轮产生多个主动任务，每个 task 目前会独立捕获自己的 InteractionArtifact，并不共享单一 task-group artifact。
 
 ### 2.2 DocumentArtifact
 
@@ -68,7 +61,7 @@ DocumentArtifact 表达某一时点的外源文档引用，可保存 source/cano
 
 当前已经有 model、builder 和 filesystem persistence，但完整 Document Ingestion 尚未接入当前主流程。因此它是已落地的数据基础，不等于系统已经能够抓取、切分、审核和生成文档记忆。
 
-DocumentArtifact 是完整来源快照；某条 Memory 精确使用了哪些页码、行号或 quote，长期更适合由 Memory/Artifact 之间的细粒度 `SourceEvidenceRef` 表达。该 locator 的归属尚未裁定，相关候选方向见 [ROADMAP](../ROADMAP.md)第 4.4 节；当前模型字段保持兼容。
+DocumentArtifact 是完整来源快照；某条 Memory 精确使用了哪些页码、行号或 quote，长期更适合由 Memory/Artifact 之间的细粒度 `SourceEvidenceRef` 表达。该 locator 的归属尚未裁定，相关候选方向见 [ROADMAP](../../../ROADMAP.md)第 4.4 节；当前模型字段保持兼容。
 
 ### 2.3 MemoryCreationArtifact
 
@@ -130,7 +123,7 @@ CREATE 会挂载 v1、creation 和 interaction refs，并追加 CREATED event；
 
 完整性校验以从文件解析的原始 JSON 为输入，在恢复领域模型之前进行，不用忽略未知字段后的模型投影重新计算 hash。历史 InteractionArtifact 中 `actor_identity.session_id` 可以只读兼容：恢复 `ActorIdentity` 时忽略该旧字段，原文件与原 hash 保持不变；新写入不再包含 session。此兼容不允许缺失 Workspace 归属，也不放宽队列 codec 对当前 canonical 布局的校验。
 
-原始旧 JSON 的固定 hash、只读模型恢复与文件不改写由 [ArtifactStore 回归测试](../../tests/unit/engines/artifacts/test_artifact_store.py)验证。
+原始旧 JSON 的固定 hash、只读模型恢复与文件不改写由 ArtifactStore 回归测试（`tests/unit/engines/artifacts/test_artifact_store.py`）验证。
 
 写入时持久化 artifact 索引（`.artifact_index.json`）支撑 `list_by_memory()`；同一 `(workspace, artifact_id)` 已存在且规范内容不同时，`put()` 直接拒绝（append-only 硬校验），内容相同则幂等返回既有 ref。Artifact 的“不可变”由该 append-only 校验、随机 artifact id、版本模型与只追加调用方式共同保证。
 

@@ -19,7 +19,7 @@ last_reviewed: 2026-11-09
 
 # engines 对上层的既有导入
 
-> 状态：Archived（2026-11-09）。owner 决定（2026-11-09）：不为这些导入新增端口协议，因为端口要多次跳转才能读懂；改为把被导入的包下移。当前事实见[系统架构概览](../../architecture/overview.md)的分层表与 [MemoryLibrary](../../patchouli/memory-library.md)。以下为登记时的内容，链接已按归档位置调整。
+> 状态：Archived（2026-11-09）。owner 决定（2026-11-09）：不为这些导入新增端口协议，因为端口要多次跳转才能读懂；改为把被导入的包下移。当前事实见[系统架构概览](../../architecture/overview.md)的分层表与 [MemoryLibrary](../legacy-architecture/patchouli/memory-library.md)。以下为登记时的内容，链接已按归档位置调整。
 
 ## 状态
 

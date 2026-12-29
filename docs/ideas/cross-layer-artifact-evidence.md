@@ -8,7 +8,6 @@ code_paths:
   - src/hivememory/core/models/artifact.py
   - src/hivememory/core/models/interaction.py
 related_current:
-  - docs/patchouli/artifacts.md
   - docs/system/attachments.md
   - docs/workspace/assets.md
   - docs/architecture/decisions/0008-resource-access-and-authorization.md
@@ -18,6 +17,8 @@ related_ideas:
   - docs/ideas/tool-results-in-memory-processing.md
   - docs/ideas/memory-read-side.md
 last_reviewed: 2026-12-27
+related_docs:
+  - docs/archive/legacy-architecture/patchouli/artifacts.md
 ---
 
 # Artifact 如何为各层记忆保存证据
@@ -26,13 +27,13 @@ last_reviewed: 2026-12-27
 
 评测 A 的第 2 条进展说“两组实验初步显示提升”。当时 Agent 看过用户上传的报告，交互里只留下对几行结果的转述。第 3 条进展说“两组实验都读了旧缓存，需要重跑”。三个月后，用户想核对报告当时列出的缓存键。即使没有生成过中期记忆，这个问题也成立。
 
-沿[进展条目](./short-term-memory-and-context-compaction.md#2-进展如何接上原文)可以找到当时的交互，看出 Agent 说了什么。[话题时间线](../patchouli/memory-library.md#16-话题库每个话题一份完整的原文)保留的附件引用却可能已经失效。若交互中没有那几行原文，只靠进展、文件名或哈希都无法回答。
+沿[进展条目](./short-term-memory-and-context-compaction.md#2-进展如何接上原文)可以找到当时的交互，看出 Agent 说了什么。[话题时间线](../patchouli/memory-library.md#话题原文)保留的附件引用却可能已经失效。若交互中没有那几行原文，只靠进展、文件名或哈希都无法回答。
 
 **候选方向是让各层记忆可以共同引用一份独立保存的证据。** 资料何时可能消失，决定最迟何时需要保全。哪条进展、哪个记忆版本实际使用过它，决定引用记在哪里。两件事可以相隔很久。
 
 ## 2. 来源记录能证明什么
 
-[资料模型](../../src/hivememory/core/models/artifact.py)为 Artifact 保留独立身份和 Workspace 归属。交互与文档可以独立存在，创建记录与版本快照则描述特定记忆的历史。[重建分支](../patchouli/README.md#当前实现)尚未装配 Artifact 库。下文对照[早期生成链路](../patchouli/artifacts.md)和冻结原型 `18154947` 中保留的文件实现。
+[资料模型](../../src/hivememory/core/models/artifact.py)为 Artifact 保留独立身份和 Workspace 归属。交互与文档可以独立存在，创建记录与版本快照则描述特定记忆的历史。[重建分支](../patchouli/README.md#当前实现)尚未装配 Artifact 库。下文对照[早期生成链路（重建前）](../archive/legacy-architecture/patchouli/artifacts.md)和冻结原型 `18154947` 中保留的文件实现。
 
 旧链路主要在中期生成时捕获资料。多次沉淀同一话题时，交互快照反复保存共同的原文前缀。只写进展、没有中期新建或更新时，[附件提升](../system/attachments.md#7-settlement-与-artifact-promotion)却不会发生。即使提升成功，旧路径也只写文档元数据，返回的引用没有挂到相应记忆上。仅接收交互可以保存附件使用引用，仍无法据此恢复文档正文。
 

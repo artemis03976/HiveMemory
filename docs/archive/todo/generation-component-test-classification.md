@@ -22,7 +22,7 @@ last_reviewed: 2026-11-01
 
 # 生成组件测试的分类与重复覆盖
 
-> 状态：Archived（2026-11-01，已处理，处置见文末一节）。查重查询的当前事实见 [Patchouli 生成](../../patchouli/generation.md#4-查重与合并)第 4 节。以下为登记时的原文，指向已删除测试文件的链接改为纯文本。
+> 状态：Archived（2026-11-01，已处理，处置见文末一节）。查重查询的当前事实见 [Patchouli 生成](../legacy-architecture/patchouli/generation.md#4-查重与合并)第 4 节。以下为登记时的原文，指向已删除测试文件的链接改为纯文本。
 
 ## 问题与证据
 

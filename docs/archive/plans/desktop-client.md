@@ -274,4 +274,4 @@ cd desktop && node --check src/main.js && npm run package
 - **当前文档**：第 9 节列出的文档已经更新，另外一并更新了：
   - [System 配置](../../system/configuration.md)、[认证与访问登记](../../workspace/authentication.md)与[能力层](../../workspace/capability.md)中关于注入脚本与 `hivememory:profile-injector` 的段落；
   - 提到 `/health/ready` 的[应用服务](../../system/application-services.md)、[安装与启动](../../help/setup.md)与[故障排查](../../help/troubleshooting.md)。
-  - [路由与事件契约](../../contracts/routes-and-events.md)、[Patchouli](../../patchouli/README.md)、[状态与传输](../../frontend/state-and-transports.md)与[身份与访问体系 Idea](../../ideas/identity-and-access-model.md)。
+  - [路由与事件契约](../../contracts/routes-and-events.md)、[Patchouli](../legacy-architecture/patchouli/overview.md)、[状态与传输](../../frontend/state-and-transports.md)与[身份与访问体系 Idea](../../ideas/identity-and-access-model.md)。

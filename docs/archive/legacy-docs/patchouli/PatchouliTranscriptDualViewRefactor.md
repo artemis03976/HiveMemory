@@ -7,10 +7,10 @@ archived_at: 2026-07-28
 superseded_by:
   - docs/patchouli/perception.md
   - docs/patchouli/generation.md
-  - docs/patchouli/artifacts.md
+  - docs/archive/legacy-architecture/patchouli/artifacts.md
 ---
 
-> 本文保留 transcript 从字符串回填转向结构化事实的重构记录，已停止维护。当前 TurnRecord/LogicalBlock、GenerationContext 与 InteractionArtifact 的分工分别以[感知与短期话题](../../../patchouli/perception.md)、[记忆生成](../../../patchouli/generation.md)和[Artifacts](../../../patchouli/artifacts.md)为准。
+> 本文保留 transcript 从字符串回填转向结构化事实的重构记录，已停止维护。当前 TurnRecord/LogicalBlock、GenerationContext 与 InteractionArtifact 的分工分别以[感知与短期话题](../../legacy-architecture/patchouli/perception.md)、[记忆生成](../../legacy-architecture/patchouli/generation.md)和[Artifacts](../../legacy-architecture/patchouli/artifacts.md)为准。
 
 # Patchouli Transcript 重构设计与落地总结
 

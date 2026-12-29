@@ -42,70 +42,57 @@ last_reviewed: 2026-12-29
 | 区域 | 模块 | 主要内容 | 责任边界 |
 |:---|:---|:---|:---|
 | `system` / `logging` / `i18n` | `config.app` | server 自身的 principal 标识 `server_principal_id`、旧版本写入预设 Agent 时留下的标记文件的路径 `preset_agent_profiles_marker`（默认 `.hivememory/preset_agent_profiles_seeded`，相对工作目录；现在不再写入，只在删除记忆数据时一并删除）、插件服务记下各 harness 安装版本的文件 `plugin_install_record`（默认 `.hivememory/plugin_installs.json`，相对工作目录）、是否代为安装插件 `plugin_installation_enabled`（默认关闭，只有桌面安装版以环境变量打开）；日志级别、格式、控制台与文件输出及 WebSocket 日志广播（第 4 节）；默认语言 | System / 全局文本解析 |
-| `scheduler` / `runtime_events` | `config.runtime` | tick、关闭等待，感知的周期检查（`perception_scan`，按周期写成短期进展）、lifecycle GC 与推理模型空闲卸载任务的开关与间隔；事件 ring buffer 与订阅队列大小 | 共享运行时设施 |
+| `scheduler` / `runtime_events` | `config.runtime` | tick、关闭等待、周期任务开关与间隔、事件缓冲与订阅队列。Patchouli 目前只注册进展的周期检查 | 共享运行时设施 |
 | `shared` | `config.shared` | 默认 embedding 模型 | 共享模型能力 |
 | `gateway` | `config.gateway` | 模型选择与生成参数（`llm`）、interceptor、commands、workflow、topic router、query analysis | Gateway |
 | `import_bus` | `config.import_bus` | 导入请求体上限、提交后等待应用的时限 | System Import Bus |
 | `memory_compiler` | `config.memory_compiler` | 编译策略 | MemoryCompiler 所有者；由组合根注入 workspace 任务进程（检索结果编译）与 Alice（MTP 输出编译） |
 | `attachment_parser` / `attachment_compiler` | `config.attachments` | 附件解析资源限制；附件编译预算 | 附件解析器 / AttachmentCompiler；`attachment_compiler` 由组合根注入 workspace 任务进程 |
 | `workspace` | `config.workspace` | 读取视图的原子缓存容量、会话容量、任务进程关闭等待与写入句柄登记 | workspace |
-| `patchouli` / `alice` | `config.patchouli` / `config.alice` | 各自的运行时配置；Patchouli 目前有两项业务的开关（`agent_profiles`、`topics`）、两个库的开关（`short_term`、`mid_term`，后者另有检索索引的 `index_enabled`）、进展规划的开关（`perception`）与进展写作的开关（`short_term.generation_enabled`），各自的存储位置在 `memory_library` 下的同名小节；Qdrant 连接（`storage`）只在选中中期检索索引时读取，模型选择（`llm`）只在开启进展写作时解析（第 3 节） | 对应子系统 |
+| `patchouli` / `alice` | `config.patchouli` / `config.alice` | [Patchouli 开关与存储位置](#patchouli)、模型选择、Alice 执行与 MTP 配置 | 各子系统 |
 
-Patchouli 的记忆能力正在重建，`patchouli` 段的其余配置已随旧实现删除。`patchouli.perception` 现在只有 `enabled`、`progress_record_after_seconds` 与 `progress_record_after_tokens` 三项，`patchouli.short_term` 只有 `enabled`、`generation_enabled` 与 `generation_timeout_seconds` 三项，见下文“进展规划”与“进展写作与周期检查”两段。本文对 `patchouli.perception` 其他键、`patchouli.generation`、`patchouli.retrieval` 与 `patchouli.lifecycle` 的说明属于拆除之前的实现，现在写进配置会被当作未知键拒绝，启动失败；其中提到的两个同名阈值也按旧实现描述，代码缺省与用法以下文为准。
+访问登记不在 `HiveMemoryConfig` 中，见下文“访问登记文件”。System 只直接拥有顶层设施、接入登记和 Import Bus 配置；Gateway 的 workflow timeout、Patchouli 的进展规划 和 Alice 的 MTP 权限仍由各自所有者解释。当前没有用于创建、切换或复制 Workspace 的配置项；默认 `main_workspace` 由入口按用户身份解析，Workspace 资源边界和 AssetStore 生命周期见 [Workspace](../workspace/README.md)。
 
-访问登记不在 `HiveMemoryConfig` 中，见下文“访问登记文件”。System 只直接拥有顶层设施、接入登记和 Import Bus 配置；Gateway 的 workflow timeout、Patchouli 的 retrieval 和 Alice 的 MTP 权限仍由各自所有者解释。当前没有用于创建、切换或复制 Workspace 的配置项；默认 `main_workspace` 由入口按用户身份解析，Workspace 资源边界和 AssetStore 生命周期见 [Workspace](../workspace/README.md)。
+`import_bus`（`ImportBusConfig`）只有两项：`max_request_bytes`（默认 8 MiB，即 `8388608`，大于 0）是单次导入请求体的字节上限，超出以 413 拒绝；`apply_wait_seconds`（默认 30，大于 0）是提交后等待交互应用完成的时限，超时以可重试的 503 交回。Import Bus 的 Gateway 请求时限与最近轮数沿用 Gateway 配置段。随仓库发布的 `configs/config.yaml` 不含该段，按默认值运行，语义见 [Import Bus](./import-bus.md#7-配置)。
 
-主动写入的背景是话题的进展记录，加上交互记录中最近 N 轮的原文，不读折叠摘要；N 由 `patchouli.generation.active_recent_blocks` 控制，默认 5、最小 0，不含当前轮。该项与 `patchouli.perception.engine.fold_retain_recent_blocks` 的折叠保留轮数独立，见[Patchouli 生成](../patchouli/generation.md)。
+升级注意（Import Bus）：`passive_ingress` 配置段与 `scheduler.tasks` 的 `observer_idle_flush_interval_seconds`、`observer_idle_flush_timeout_seconds`、`enable_observer_idle_flush` 三项已删除，需要从配置中移除：配置文件中残留 `passive_ingress` 段时加载失败（第 2 节），残留的三项调度器键由 `scheduler.tasks` 拒绝未知键而失败。新增的 `import_bus` 段与 `patchouli.generation.transcript` 都有默认值，不需要补写。
 
-话题结算的生成方式由 `patchouli.generation.settle_mode` 选择，只接受 `one_shot`（一次性生成，默认）与 `librarian`（馆长）；旧配置文件没有这一项时取默认值，升级后的结算行为不变。`patchouli.generation.librarian`（`LibrarianConfig`）是馆长的预算，只在选馆长时使用：`max_steps`（默认 50，至少 1）是一次结算中模型最多调用几次工具，按目录读回原文也算一次，`search_top_k`（默认 5，至少 1）是每次检索最多返回的记忆条数。`extractor.enabled` 是两种方式共同的开关，关闭时结算不产生记忆；`deduplicator` 只服务主动写入与一次性生成。两项都不在立即生效的字段中，保存后重启生效，改回 `one_shot` 并重启即回到一次性生成，已建成的记忆不受影响。选 `librarian` 时 `patchouli.perception.engine.summary_writer.type` 必须是 `llm`：馆长按进展记录组成的目录读原文，进展记录只由用模型的写作者写；加载时校验，不满足时加载失败，经设置页保存时以 400（`request.validation_failed`）拒绝。设置页常用页“记忆”一节以下拉“话题结算时的生成方式”显示 `settle_mode`。两种方式的语义见 [Patchouli 生成](../patchouli/generation.md#31-mode-a被动观察--archive)第 3.1 节。
+会话配置为 `workspace.sessions.max_sessions_per_workspace=128` 与 `max_turns_per_session=512`，均要求至少 1。达到上限时显式拒绝创建或进程认领，不清理历史。`gateway.context_preparation.session_turn_limit=3` 控制 Gateway 的近期会话轮数（至少 1；任务进程从会话轮次截取，Import Bus 从请求的 `recent_turns` 截取）；Alice 始终接收全量原文，自行按 `alice.compaction` 构建预算受限的视图，不受该项与 Topic 的 `context_block_limit` 影响。`workspace.process.shutdown_wait_seconds=10`（至少 0）是 System 关闭时以 `system_shutdown` 停止在途任务进程后、等待进程 task 结束的上限，超时后硬取消进程 task 并等待它收尾。
 
-`patchouli.generation.transcript`（`GenerationTranscriptConfig`）只有一项 `max_result_chars`（默认 `800`，至少 1）：一轮交互材料中单条外部工具结果的字符上限。思考、工具参数与一轮的全部条目原样渲染，不受任何总量上限约束。记忆生成视图、LLM 接力摘要与逻辑块的 token 统计使用同一个上限，折叠阈值因此反映生成实际看到的材料。默认值写在 `configs/config.yaml` 中，渲染与截断规则见 [Patchouli 生成](../patchouli/generation.md)。
+写入句柄登记由 `workspace.write_intents` 配置：`record_file`（默认 `.hivememory/write_intents.json`，相对工作目录）是正常关闭时写盘、启动时读回的文件，`retention_days`（默认 7，至少 1）是句柄自登记起保留的天数（[读取视图与写入意图](../workspace/read-view-and-write-intents.md#31-写盘读回与保留期)）。
 
-该段拒绝未声明的键。本地自定义配置若仍保留 `max_thought_chars`、`max_args_chars` 或 `max_turn_action_chars`，启动时配置校验失败，需要手动删除这几项。
+会话升级后 `session_id` 实际绑定资源；缺省仍自动新建。SSE 首个事件回传会话 ID，done 以 `topic_id` 标注本轮材料归属；`topic_info` 与 `pool_topics` 已删除。Interaction codec 5 增加 `outcome`，旧版本不重放；会话仅在内存中，后端重启后前端需重新新建。
 
-`import_bus`（`ImportBusConfig`）只有两项：`max_request_bytes`（默认 8 MiB，即 `8388608`，大于 0）是单次导入请求体的字节上限，超出以 413 拒绝；`apply_wait_seconds`（默认 30，大于 0）是提交后等待感知应用完成的时限，超时以可重试的 503 交回。Import Bus 的 Gateway 请求时限与最近轮数沿用 Gateway 配置段。随仓库发布的 `configs/config.yaml` 不含该段，按默认值运行，语义见 [Import Bus](./import-bus.md#7-配置)。
+升级注意（语言设置改名）：`i18n.default_language` 改名为 `i18n.language`，类型收紧为 `zh` 或 `en`；个人覆盖文件或环境变量中留有旧键时启动失败，错误指出新键。Agent 图纸不再携带语言，存量图纸中的 `language` 键在读取时忽略。
 
-折叠摘要与话题写作者（进展记录与命名）的写法由 `patchouli.perception.engine.summary_writer` 决定：`type: llm`（随附配置）用 `patchouli.llm` 的模型写，`type: simple`（代码缺省）的折叠摘要只有标题与代码从原文取出的部分、不写进展记录、也不命名。`llm` 时另有 `summary_timeout_seconds`（默认 60，大于 0），是每次调用的时限；超时与提供商失败一样，这一次的折叠摘要只写代码取出的部分。`engine.fold_token_threshold` 与 `engine.fold_retain_recent_blocks` 是一次性生成沉淀时材料的上限与折叠时保留原文的轮数：冻结材料中最后一次折叠之后的原文超过阈值时，在生成队列执行沉淀任务时先折叠再生成；馆长沉淀与记忆提取关闭时不折叠。阈值要小于 `patchouli.llm` 模型的上下文窗口，启动时不校验。一次写摘要计入沉淀任务的时限（`patchouli.generation.queue_timeout_seconds`），这一项决定一次折叠最多占用多久。随仓库发布的 `configs/config.yaml` 不写 `summary_timeout_seconds`，按默认值运行，语义见[短期记忆](../architecture/short-term-memory.md#44-折叠)。
+升级注意（配置未知键）：各配置段改为拒绝未知键，存量 YAML 或 `HIVEMEMORY__*` 环境变量中写错的键会让启动失败。同时删除了从未生效的键：`i18n.fallback_language`、`i18n.supported_languages`、`shared.embedding.*.device`、`shared.embedding.*.batch_size`、`normalize_embeddings`、`dimension`（集合向量维度由嵌入模型决定）、`patchouli.storage.deployment`、`data_dir`、`binary_path`（及旧环境变量 `QDRANT__DEPLOYMENT`、`QDRANT__DATA_DIR`、`QDRANT__BINARY_PATH`）、`patchouli.perception.scan_interval_seconds`（扫描间隔由 `scheduler.tasks.perception_scan_interval_seconds` 决定）、`alice.koakuma.execution_timeout_seconds`、`tool_cache_size` 与 `gateway.commands.unknown_command_policy`，需要从配置中移除。示例配置中位置写错的 `patchouli.perception.engine.idle_timeout_seconds` 已移到 `patchouli.perception.idle_timeout_seconds`（此前该值被忽略、按默认 900 秒运行），残留的 `gateway.analyzer` 段已删除。
 
-话题停下多久按驻留话题的访问时间计（接收交互、为写入或读当前话题预先确定话题，以及启动读回，都会刷新它），沉淀与写进展记录两个阈值都看它：话题停下 `patchouli.perception.settle_after_seconds`（代码缺省与随附配置都是 3600）秒之后，把上次沉淀之后的新交互交给记忆生成，话题仍留在话题池；停下 `progress_record_after_seconds`（默认 1800，大于 0，随附配置 1800）秒之后，有还没整理的交互时写一条进展记录，这个阈值比沉淀的短，沉淀时通常已经写过一条。话题一直不停时，两件事也按积了多少触发：进展记录写到的位置之后各轮写入时估算的 token 之和超过 `progress_record_after_tokens`（代码缺省 8192，随附配置 32768）时写一条，已完成与在途的沉淀中较远的那个位置之后超过 `settle_after_tokens`（代码缺省 16384，随附配置 65536）时沉淀，两个键都要求大于 0；停下与积量满足一个就触发。两个按量的键与折叠阈值之间没有大小要求，加载时不校验；写进展记录的量比沉淀的量小时，沉淀时通常已经写过一条。写一条与用模型写的折叠摘要用同一个模型与时限（`summary_timeout_seconds`），只在 `summary_writer.type` 为 `llm`、且 `patchouli.llm` 配置了模型时写。两件事由同一个话题扫描检查：每个话题先看写进展记录、再看沉淀，周期与开关在 `scheduler.tasks.perception_scan_interval_seconds`、`enable_perception_scan`（周期默认 30 秒，默认开启）；关闭时既不写进展记录，也不按停下或积量沉淀。`patchouli.perception.max_resident_topics`（默认 5，随附配置 5）是每个 Workspace 同时驻留的话题数：建新话题时池满，最久没用的话题先沉淀再退役。语义见[短期记忆](../architecture/short-term-memory.md#3-基本概念)第 3 节。
+### Patchouli
 
-推理模型的驻留方式按模型配置：`shared.embedding.default` 与 `patchouli.retrieval.reranker` 各有 `residency` 与 `idle_timeout_seconds`。`residency` 取 `resident`（加载后一直驻留到进程结束）或 `idle_unload`（空闲超过时限即卸载，下一次使用时重新加载），两处默认都是 `idle_unload`；`idle_timeout_seconds` 是空闲时限（大于 0），嵌入模型默认 1800 秒、重排模型默认 600 秒。检查周期与开关在 `scheduler.tasks.model_idle_unload_interval_seconds`（默认 60 秒）与 `enable_model_idle_unload`（默认开启）；关闭该任务时模型不卸载。内存充足的机器可以把两处 `residency` 设为 `resident`。语义见 [Patchouli](../patchouli/README.md#41-模型驻留与空闲卸载)。重建分支上没有调度这项检查：中期检索索引第一次编码时加载嵌入模型，之后一直驻留到进程结束，`idle_unload` 与 `idle_timeout_seconds` 不会自动计时卸载。
+`patchouli` 下的七个开关都默认关闭，修改后重启生效。启用一项业务不会连带开启其他开关。哪些组合可以独立运行、哪些缺少依赖会在装配时报错，见 [Patchouli 装配](../patchouli/README.md#配置决定装配哪些业务)。
 
-Agent Profile 的管理与解析由 `patchouli.agent_profiles.enabled` 启用（代码缺省与随附配置都是 `false`），重启后生效。文件的根目录是 `patchouli.memory_library.agent_profiles.root_dir`（默认 `.hivememory/agent_profiles`，相对工作目录即数据根），一个 Profile 一个文件，不按 Workspace 分目录（[MemoryLibrary](../patchouli/memory-library.md#15-agent-profile人偶图纸)第 1.5 节）。只填位置不会启用业务，关闭业务也不改动已有的文件（[Patchouli](../patchouli/README.md#配置决定装配哪些业务)）。
+| 开关（相对 `patchouli`） | 存储位置（相对 `patchouli.memory_library`） | 默认值（相对工作目录） |
+| --- | --- | --- |
+| `agent_profiles.enabled` | `agent_profiles.root_dir` | `.hivememory/agent_profiles` |
+| `topics.enabled` | `topics.root_dir` | `.hivememory/memory_library/topics` |
+| `short_term.enabled` | `short_term.db_path` | `.hivememory/memory_library/short_term/progress.db` |
+| `mid_term.enabled` | `mid_term.db_path` | `.hivememory/memory_library/mid_term/memories.db` |
 
-接收交互由 `patchouli.topics.enabled` 启用（代码缺省与随附配置都是 `false`），重启后生效。话题库的目录是 `patchouli.memory_library.topics.root_dir`（默认 `.hivememory/memory_library/topics`，相对工作目录即数据根），每个话题一个文件，全部 Workspace 共用（[MemoryLibrary](../patchouli/memory-library.md#16-话题库每个话题一份完整的原文)第 1.6 节）。它与旧话题日志的目录 `.hivememory/topics` 不同，不读取也不改动旧日志。启用后，启动时会独占这个目录，两个进程不能指向同一处。对话与外部导入目前还不使用这项业务，启用它不改变对话的结果（[Patchouli](../patchouli/README.md#当前实现)）。
+话题库独占目录，不读写旧目录 `.hivememory/topics`。短期库和中期库的数据库及其 SQLite 伴随文件（`-journal`、`-wal`、`-shm`）不能放在话题目录里，两组文件也不能重名。即使某个库未启用，配置加载时仍会检查路径。
 
-进展规划由 `patchouli.perception.enabled` 开启（代码缺省与随附配置都是 `false`），重启后生效。它要求同时启用 `patchouli.topics` 与 `patchouli.short_term`，缺一项时装配报 `ValueError`、启动失败，不会顺带启用它们；关闭时两座库照常各自读取，只是没有规划入口（[Patchouli](../patchouli/README.md#配置决定装配哪些业务)）。`progress_record_after_seconds`（默认 1800）是一段原文的末轮之后停顿多少秒可以写成一条进展，`progress_record_after_tokens`（默认 32768）是一段原文的估算量超过多少时止于越过的这一轮，两者都要求是正整数，都只在开启规划时使用，随附配置写的是同样的值。两个阈值不在立即生效的字段中，保存后重启生效。规划本身只交回任务，不写进展（[感知](../patchouli/perception.md#当前实现规划进展生成任务)）。
+其余三个开关使用已有的库。
 
-进展写作由 `patchouli.short_term.generation_enabled` 开启（代码缺省与随附配置都是 `false`），重启后生效。它同样要求同时启用 `patchouli.topics` 与 `patchouli.short_term`，缺一项时装配报 `ValueError`。开启后在装配时把 `patchouli.llm` 经模型注册表解析一次：`patchouli.llm` 为 `null`、或者没有给出模型服务与解析入口时报 `ValueError`，模型不在清单里时报 `ModelNotFoundError`，都在启动之前。写作的请求参数在解析结果上要求 JSON 输出、清掉工具，配置对象与其他使用方的参数不变。`generation_timeout_seconds`（默认 60，大于 0）是写一条进展时一次模型调用的时限（[记忆生成](../patchouli/generation.md#当前实现写成短期进展)）。
+- `mid_term.index_enabled` 启用[中期检索索引](../patchouli/memory-library.md#中期记录与检索索引)，使用 `patchouli.storage` 指定的 Qdrant 和 `shared.embedding.default` 指定的嵌入配置。
+- `perception.enabled` 启用[进展规划](../patchouli/perception.md)。同段下的 `progress_record_after_seconds` 默认 1800，`progress_record_after_tokens` 默认 32768，两项都必须大于 0。
+- `short_term.generation_enabled` 启用[进展写作](../patchouli/generation.md)，由 `patchouli.llm` 选模型。`short_term.generation_timeout_seconds` 限制单次调用的时长，默认 60 秒，必须大于 0。
 
-规划与写作都开启时，`scheduler.tasks.enable_perception_scan`（默认开启）决定是否按周期自动加工，`perception_scan_interval_seconds`（默认 30）是检查的间隔，开启时必须大于 0，否则装配失败。因为周期检查默认开启，在已经有原文的实例上同时开启规划与写作，会自动写成全部还没有写的历史，没有进展的长话题可能产生多次模型调用；只想按需规划与写作时关闭这一项。两项都在重启后生效。
+**自动加工可能产生模型调用费用。** 规划和写作同时启用时，`scheduler.tasks.enable_perception_scan` 默认开启，`scheduler.tasks.perception_scan_interval_seconds` 默认 30 秒，开启扫描时，间隔必须大于 0。扫描会处理已有话题中符合条件的未覆盖原文，一个长话题可能触发多次调用。只想手动使用时，将扫描开关设为 `false` 并重启。
+
+旧配置里 `patchouli` 下的 `generation`、`retrieval`、`lifecycle` 和 `shutdown` 等配置段已删除，残留的键会导致加载失败。
 
 升级注意（Agent Profile 的开关与位置）：根目录原来的键 `patchouli.agent_profiles.root_dir` 改为 `patchouli.memory_library.agent_profiles.root_dir`，个人覆盖或环境变量中仍写着旧键时启动失败，按新键改写。业务默认关闭，要使用已有的 Profile 文件需要把 `patchouli.agent_profiles.enabled` 设为 `true`。
 
 升级注意（Agent Profile 移出记忆库）：Agent Profile 改为各自独立的文件，`workspace.cache.profile_capacity` 随 Profile 缓存删除，个人覆盖或 `HIVEMEMORY__*` 环境变量中仍写着它时启动失败，需要删除。中期库里已有的 Profile 原子不会自动转成文件：新版本把它们当作普通记忆，这些 Agent 不能执行，也不在 Agent 页中。一次性迁移脚本在换装之前、旧版本运行时把它们写成文件，日常库迁移后已删除（提交 `677baa51`）。
-
-升级注意（推理模型驻留）：新增的驻留配置都有默认值，旧配置无需修改即可加载；升级后两个模型默认空闲卸载，想保持加载后一直驻留的原行为，把两处 `residency` 设为 `resident`。`/health/ready` 的含义随之变化：它表示模型至少成功加载过一次，不再表示模型此刻在内存中（[应用服务](./application-services.md#3-系统级服务)）。
-
-升级注意（推理模型配置）：删除了从未生效的 `shared.embedding.*.device`、`patchouli.retrieval.reranker.device` 与 `use_fp16`，需要从配置中移除，残留时由所在配置段拒绝未知键而加载失败。推理只在 CPU 上进行，重排模型的精度由加载的模型文件决定，这三项此前都没有传给模型。`patchouli.retrieval.reranker.batch_size`（默认 32，至少 1）此前同样没有传给模型，现在决定每批送入重排模型的文本对数。
-
-升级注意（Import Bus）：`passive_ingress` 配置段与 `scheduler.tasks` 的 `observer_idle_flush_interval_seconds`、`observer_idle_flush_timeout_seconds`、`enable_observer_idle_flush` 三项已删除，需要从配置中移除：配置文件中残留 `passive_ingress` 段时加载失败（第 2 节），残留的三项调度器键由 `scheduler.tasks` 拒绝未知键而失败。新增的 `import_bus` 段与 `patchouli.generation.transcript` 都有默认值，不需要补写。
-
-升级注意（写入意图实时派发）：WRITE/UPDATE 的 ACK 现在等待生成队列接纳，可能在 ACK 前返回明确拒绝或未知结果；后续运行失败或取消不撤回已提交写入。SSE done 与 `chat.run.completed` 删除 `memory_task_ids`，消费者改用任务事件与 list/get。该次迁移删除了 payload 的 `materialize_tasks`（当前 codec 版本见下方会话升级说明）；当前队列为进程内队列，不提供旧版本重放。
-
-会话配置为 `workspace.sessions.max_sessions_per_workspace=128` 与 `max_turns_per_session=512`，均要求至少 1。达到上限时显式拒绝创建或进程认领，不清理历史。`gateway.context_preparation.session_turn_limit=3` 控制 Gateway 的近期会话轮数（至少 1；任务进程从会话轮次截取，Import Bus 从请求的 `recent_turns` 截取）；Alice 始终接收全量原文，自行按 `alice.compaction` 构建预算受限的视图，不受该项与 Topic 的 `context_block_limit` 影响。`workspace.process.shutdown_wait_seconds=10`（至少 0）是 System 关闭时以 `system_shutdown` 停止在途任务进程后、等待进程 task 结束的上限，超时后硬取消进程 task 并等待它收尾。
-
-写入句柄登记由 `workspace.write_intents` 配置：`record_file`（默认 `.hivememory/write_intents.json`，相对工作目录）是正常关闭时写盘、启动时读回的文件，`retention_days`（默认 7，至少 1）是句柄自登记起保留的天数（[读取视图与写入意图](../workspace/read-view-and-write-intents.md#31-写盘读回与保留期)）。记忆生成任务的历史在 `patchouli.shutdown`：`task_history_file`（默认 `.hivememory/memory_tasks.json`）是正常关闭时写入已结束任务的文件，`task_history_retention_days`（默认 7，至少 1）是已结束任务自结束起保留的天数，条数另受最近 100 条限制（[Patchouli 生成](../patchouli/generation.md#6-后台任务与终态)第 6 节）。短期话题的日志在 `patchouli.perception.topic_dir`（默认 `.hivememory/topics`）：每个话题一个只追加的文件，随时落盘、启动时重放读回（[短期记忆](../architecture/short-term-memory.md#7-保存与重启)第 7 节）。五项都有默认值，随仓库发布的 `configs/config.yaml` 不写它们。短期进展库与中期记录库的位置在 `patchouli.memory_library.short_term.db_path`（默认 `.hivememory/memory_library/short_term/progress.db`）与 `patchouli.memory_library.mid_term.db_path`（默认 `.hivememory/memory_library/mid_term/memories.db`），随仓库发布的配置写出了这两项：各是一个 SQLite 文件，连同写入时的伴随文件就是唯一的记录，Qdrant 中的检索索引从记录库派生、可以重建（[MemoryLibrary](../patchouli/memory-library.md#11-短期进展库)第 1.1、1.2 节）。加载配置时按路径检查：两个库都不能放进话题目录，彼此的数据库与 `-journal`、`-wal`、`-shm` 伴随文件也不能重合。`patchouli.lifecycle.archiver.archive_dir`（默认 `data/archived`）是旧版本冷归档的目录，只在第一次启动新版本时读取，把其中的休眠记忆迁入记录系统；`compression` 已没有读取方，为让既有配置继续合法而保留。
-
-会话升级后 `session_id` 实际绑定资源；缺省仍自动新建。SSE 首个事件回传会话 ID，done 以 `topic_id` 标注本轮材料归属；`topic_info` 与 `pool_topics` 已删除。Interaction codec 5 增加 `outcome`，旧版本不重放；会话仅在内存中，后端重启后前端需重新新建。
-
-升级注意（短期话题配置改名）：`patchouli.perception.idle_timeout_seconds` 改名为 `settle_after_seconds`，`progress_record_pause_seconds` 改名为 `progress_record_after_seconds`；`engine.max_resident_topics` 移到 `patchouli.perception.max_resident_topics`；`engine.relay` 改为 `engine.summary_writer`，去掉它的 `enable` 与中间的 `engine` 一层，`type` 直接写在 `summary_writer` 下；`engine.enable` 删除，感知总是开启。调度器的 `perception_idle_flush_interval_seconds`、`enable_perception_idle_flush` 改名为 `perception_scan_interval_seconds`、`enable_perception_scan`，这个话题扫描同时写进展记录。个人覆盖文件或环境变量中留有旧键时，因未知键启动失败，需要改为新键或删除；随附配置已改。
-
-升级注意（馆长按目录读取）：选了 `librarian`、而 `summary_writer` 按代码缺省 `simple` 运行或覆盖为 `simple` 的配置，升级后启动失败，要把 `summary_writer.type` 改为 `llm`，或改回 `one_shot`。`librarian.max_steps` 的默认值从 12 改为 50，读回原文也计一步；个人覆盖中写了它的按写的值运行。
-
-升级注意（语言设置改名）：`i18n.default_language` 改名为 `i18n.language`，类型收紧为 `zh` 或 `en`；个人覆盖文件或环境变量中留有旧键时启动失败，错误指出新键。Agent 图纸不再携带语言，存量图纸中的 `language` 键在读取时忽略。
-
-升级注意（配置未知键）：各配置段改为拒绝未知键，存量 YAML 或 `HIVEMEMORY__*` 环境变量中写错的键会让启动失败。同时删除了从未生效的键：`i18n.fallback_language`、`i18n.supported_languages`、`shared.embedding.*.batch_size`、`normalize_embeddings`、`dimension`（集合向量维度由嵌入模型决定）、`patchouli.storage.deployment`、`data_dir`、`binary_path`（及旧环境变量 `QDRANT__DEPLOYMENT`、`QDRANT__DATA_DIR`、`QDRANT__BINARY_PATH`）、`patchouli.perception.scan_interval_seconds`（扫描间隔由 `scheduler.tasks.perception_scan_interval_seconds` 决定）、`patchouli.generation.deduplicator.enable_vitality_tracking`、`patchouli.lifecycle.vitality_calculator.max_access_boost`、`points_per_access`、`alice.koakuma.execution_timeout_seconds`、`tool_cache_size` 与 `gateway.commands.unknown_command_policy`，需要从配置中移除。示例配置中位置写错的 `patchouli.perception.engine.idle_timeout_seconds` 已移到 `patchouli.perception.idle_timeout_seconds`（此前该值被忽略、按默认 900 秒运行），残留的 `gateway.analyzer` 段已删除。
 
 ### 1.1 访问登记文件
 
@@ -227,9 +214,6 @@ HIVEMEMORY__PROVIDERS__DEEPSEEK__API_KEY=...
 
 | 区域 | 字段 |
 |:---|:---|
-| 检索 | `patchouli.retrieval.retriever.top_k`；混合检索的 `retriever.dense.score_threshold`、`enable_time_decay`、`time_decay_days` |
-| 生成 | `patchouli.generation.deduplicator.high_similarity_threshold`、`low_similarity_threshold` |
-| 生命周期 | `patchouli.lifecycle.garbage_collector.low_watermark` |
 | 编译 | `memory_compiler.retrieval_context.strategy.max_memory_tokens`；`attachment_compiler.max_total_context_chars` |
 | Alice | `alice.compaction.enabled`、`trigger_ratio`；`alice.runtime.max_loop_iterations`、`default_context_window` |
 | 附件与会话 | `attachment_parser.max_raw_bytes`；`workspace.sessions.max_sessions_per_workspace`、`max_turns_per_session` |
@@ -247,7 +231,7 @@ HIVEMEMORY__PROVIDERS__DEEPSEEK__API_KEY=...
 3. 把 Gateway 的 `gateway.llm` 经 `ModelRegistry.resolve` 解析为 LLM 请求参数：模型取 `model_id` 对应的模型定义（`"default"` 或不给为注册表的默认模型），凭证取该模型 provider 的 Provider 凭证，选择中给出的 temperature、top_p 与 max_tokens 覆盖模型默认值，未给出的取模型默认值；思考强度 reasoning_effort 没有模型默认值，选择中给出时原样交给提供商，不给就不发送；配置为 `null` 时没有请求参数，Gateway 按无 LLM 运行；
 4. 把请求参数与唯一的 LLM 服务一同注入 Gateway。
 
-`patchouli.llm` 不在这里解析。组合根把注册表的 `resolve` 交给 Patchouli，只在开启进展写作时由它解析一次，这时模型不在清单里会让装配失败。没有开启写作时，它与只在选中中期检索索引时读取的 `patchouli.storage` 一样：填写它们不会启用任何能力，模型名不在清单里、存储地址连不上，也不影响装配与启动（[System 组合根](./composition.md#13-llm-bundle)）。
+[组合根](./composition.md#13-llm-bundle)把注册表的 `resolve` 交给 Patchouli。只有开启进展写作时才在装配阶段解析一次 `patchouli.llm`，此时未指定模型配置或找不到选中的模型都会让装配失败。
 
 组件配置的类型是 `ModelSelection`（`core.models.model_definition`），与 Alice 会话请求的选择同一类型：`model_id` 与四个生成参数都可以不给，模型与凭证不能在配置文件或环境变量中直接指定。随仓库发布的配置为两个组件写了生成参数，因为它们是组件任务的要求：Gateway 的话题路由与查询分析需要稳定的短 JSON 输出（temperature 0、max_tokens 512）；Patchouli 的 temperature 0.3 与 max_tokens 32768 是拆除之前的馆长一次结算输出多条记忆时定下的，输出被截断时任务失败，现在写一条进展只输出一段正文，用不到这个上限；放进模型定义会让它们随模型记录被其他使用方连带修改。Gateway 另外关闭了思考（reasoning_effort `none`）：DeepSeek 的模型默认开启思考，推理计入输出上限并拖长响应，话题路由常常超出几秒的步骤时限、改走续接上一轮的兜底，输出还可能在 JSON 写完之前被截断；思考模式下 temperature 也不生效。这个值原样交给提供商，换成不接受它的模型时要删掉，否则每次调用都会在 SDK 或提供商处被拒绝。Patchouli 没有写这一项，沿用提供商的默认。
 
@@ -280,9 +264,9 @@ HIVEMEMORY__PROVIDERS__DEEPSEEK__API_KEY=...
 - `system.name`、`system.debug`（随仓库发布的 `.env.example` 曾写有 `HIVEMEMORY__SYSTEM__DEBUG`，从 `.env` 中删除这一行）与 `gateway.commands.enabled`：没有使用方；
 - `shared.embedding.default.model_name`：存储层的嵌入模型固定为 BGE-M3（`Xenova/bge-m3`），配置的模型不是 BGE-M3 时此前也被换回；
 - `patchouli.storage.vector_dimension` 与旧环境变量 `QDRANT__VECTOR_DIMENSION`：建集合时取嵌入模型给出的维度（BGE-M3 为 1024）；
-- `scheduler.enabled`：关闭它只是不注册 Patchouli 的维护任务，调度器照常运行；各维护任务以 `scheduler.tasks` 中自己的开关启停；
+- `scheduler.enabled` 已删除，调度器照常运行，周期检查用 `scheduler.tasks.enable_perception_scan` 控制。
 - `alice.koakuma.enabled`：与 `alice.koakuma.mtp_prompt.enabled` 重复控制 MTP 教学，教学只由后者控制；
-- `gateway.user_query_analysis.default_top_k` 与 `patchouli.retrieval.default_top_k`：检索条数只由 `patchouli.retrieval.retriever.top_k` 控制（[Patchouli 检索](../patchouli/retrieval.md)），默认值同为 5。改过这两项的部署改为修改 `retriever.top_k`。
+- `gateway.user_query_analysis.default_top_k` 与 `patchouli.retrieval.default_top_k` 已删除，当前没有对外的记忆检索配置。
 
 升级注意（模型级凭证覆盖删除）：模型页面与 `/api/v1/models` 不再接受或返回模型级的 `api_key` 与 `api_base`（请求中的这两个字段被忽略，响应不再有 `api_key_masked` 与 `api_base`）。曾经在模型页面填写过覆盖值的 `models.yaml`，对应模型在启动时被跳过：把密钥与地址移到这个模型的 Provider（或为它另登记一个 Provider 名称），再删除这两个字段后重启。跳过的模型不在注册表中，修复之前经模型页面保存任何模型，都会让它从文件中消失；两项都为 `null` 的旧文件照常加载，下次保存时这两个字段被移除。
 

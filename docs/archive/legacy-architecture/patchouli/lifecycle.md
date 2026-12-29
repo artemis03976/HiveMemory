@@ -1,19 +1,17 @@
 ---
-title: Patchouli Memory Lifecycle
-status: current
+title: Patchouli Memory Lifecycle（重建前）
+status: archived
 owner: patchouli
 scope: vitality-reinforcement-gardening-and-archive
-code_paths:
-  - src/hivememory/engines/lifecycle/
-  - src/hivememory/patchouli/services/lifecycle.py
-  - src/hivememory/memory_library/library.py
-related_contracts:
-  - docs/components/runtime-and-bus.md
-  - docs/contracts/routes-and-events.md
-last_reviewed: 2026-12-11
+archived_at: 2026-12-29
+implemented_by: "1350ccb5"
+source_path: docs/patchouli/lifecycle.md
+superseded_by: docs/patchouli/README.md
 ---
 
-# 记忆生命周期
+# Patchouli Memory Lifecycle（重建前）
+
+> **历史资料。** 本文保留拆除前 `1350ccb5` 的设计与行为，文中的“当前”、配置和代码路径均指该版本。现有能力见 [Patchouli](../../../patchouli/README.md)。
 
 长期记忆不能只增不减。若每次检索命中都永久提高优先级、每次对话都新增副本而从不衰减，书库最终会被“曾经有用”但已经过时的内容占满。Lifecycle 为记忆建立一组可解释的时间、使用与反馈信号，并把低生命力记忆移出中期检索热集合，同时保留显式复活路径。
 
