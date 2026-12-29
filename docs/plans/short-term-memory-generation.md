@@ -435,7 +435,7 @@ librarian = params = None
 if short.generation_enabled:
     if config.llm is None or llm_service is None or resolve_model is None:
         raise ValueError("进展写作缺少模型依赖")
-    params = resolve_model(config.llm).model_copy(update={"json_output": True})
+    params = resolve_model(config.llm).model_copy(update={"json_output": True, "tools": ()})
     librarian = Librarian(llm_service)
 
 self.topics = TopicFamiliar(topics)
@@ -673,4 +673,6 @@ finally:
 - **交付。** 装配 Controller 时同时给出周期检查的规格（`patchouli.perception_scan`，间隔取周期维护的配置段），间隔非正时装配失败。门面借用调度器：请求周期检查却没有调度器时构造失败；开馆最后登记检查，同名任务已存在时启动失败、不覆盖它；停止时先撤销自己的登记。宿主传入全局调度器与 `scheduler.tasks`。配置说明写明，与感知和周期检查一同开启写作时会自动处理全部未写的历史。
 - **与示例的差异。** 没有设计偏差。宿主不公开调度器，宿主验证改为观察结果：宿主自己的周期检查写成进展，另一次装配重启后接着写下一条。
 - **验证。** 离线快速集 2807 项通过、1 项跳过，覆盖率 96%，门面、运行时与 Controller 100%。ruff、black、mypy、status_map 检查与 `git diff --check` 通过。植入的 9 处缺陷均被测试发现。用真实调度器的两项验证连续运行 6 次都通过。未运行 real_infra、live_llm 与 e2e，没有用真实模型抽查文案。
+- **验收修正。** Runtime 分开构建感知引擎、写作依赖和周期任务。独立空馆不加载模型 SDK，单步写作清除工具并要求 JSON。暂停日志保留领域错误码或意外错误的堆栈位置，省去异常正文和原因链。感知配置标明自动加工历史的条件。[宿主写作验证](../../tests/integration/system/test_patchouli_generation.py)移入集成测试，独立实例用真实调度器从第 8 轮续写到第 14 轮，再等下一次检查完成以确认没有重复写作。
+- **修正后复核。** 定向测试 143 项通过，离线快速集 2809 项通过、1 项跳过，覆盖率 95.90%。Ruff、Black 和 mypy 通过。未执行变异测试、真实基础设施、真实模型及 E2E 测试。
 - **回退。** 回退本阶段只撤下周期登记与宿主接入，规划、写作与接纳仍可由调用方组合，两库数据保留。

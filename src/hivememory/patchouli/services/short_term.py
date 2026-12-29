@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import Annotated, Any
+from typing import TYPE_CHECKING, Annotated, Any
 
 from pydantic import BaseModel, StringConstraints
 
@@ -12,12 +12,14 @@ from hivememory.core.models import WorkspaceIdentity
 from hivememory.engines.generation import Librarian
 from hivememory.engines.memory_compiler import compile_progress_material
 from hivememory.i18n import get_progress_record_prompt_text
-from hivememory.infrastructure.llm.base import LLMRequestParams
 from hivememory.memory_library.short_term.models import ProgressEntry, check_progress_start
 from hivememory.memory_library.short_term.store import ShortTermMemoryStore
 from hivememory.memory_library.topics.models import TopicInteraction
 from hivememory.patchouli.contracts.local_routes import PatchouliLocalRoutes as R
 from hivememory.patchouli.contracts.progress_tasks import ProgressTask
+
+if TYPE_CHECKING:
+    from hivememory.infrastructure.llm.base import LLMRequestParams
 
 
 class ProgressOutput(BaseModel):
@@ -61,8 +63,8 @@ class ShortTermFamiliar:
         """把任务的一段整轮写成下一条进展，只调用一次模型。
 
         先用已有进展的末条核对任务从哪里接上：错位的任务缺了中间的背景，不读原文也不调用模型。
-        模型调用期间别人可能已经接上同一末端，追加时由库在写事务里再核对一次。模型调用、解析或
-        存储失败时不写入，原样传出错误。
+        模型调用期间别人可能已经接上同一末端，追加时由库在写事务里再核对一次。模型调用或解析
+        失败时不追加。存储错误原样传出，写入失败时可能无法确认是否已经生效。
         """
         store, librarian, params = self._store, self._librarian, self._params
         assert store is not None and librarian is not None and params is not None

@@ -136,7 +136,9 @@ patchouli:
   # 感知：发现话题中新增的原文，对照已写的进展，划出要写成进展的范围。
   perception:
     # 是否开启进展规划。需要同时启用 topics 与 short_term，缺任一项时启动报错；关闭时两库照常
-    # 各自读取。只在 Patchouli 内部按需划分，不写进展、不排队，改动后重启生效。
+    # 各自读取。单开规划时只划分范围。若 short_term.generation_enabled 也开启，默认的周期扫描会
+    # 自动处理未写的历史并调用模型。只想按需规划和写作时关闭 scheduler.tasks.enable_perception_scan。
+    # 改动后重启生效。
     enabled: false
     # 一段原文的末轮之后停顿超过这么多秒，这一段就可以写成一条进展。
     progress_record_after_seconds: 1800

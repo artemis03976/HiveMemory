@@ -111,7 +111,7 @@ def _resolve(selection: ModelSelection) -> LLMRequestParams:
 
 
 async def _until(condition: Callable[[], bool]) -> None:
-    """等到后台的消费者让 ``condition`` 成立；处理链没有真实的等待，只需让出事件循环。"""
+    """让调度器与消费者运行，直到观察到指定结果。"""
     async with asyncio.timeout(5):
         while not condition():
             await asyncio.sleep(0)
@@ -229,20 +229,18 @@ def _config(
 def running(tmp_path, assembled):
     """启动一次，结束时停止；再次进入代表重启。``enabled`` 选择开启的业务，缺省三项全开；
     ``perception`` 覆盖感知段的阈值。给出 ``writer`` 时接上写作与周期检查，模型服务换成它；检查登记在
-    专用的调度器上，``periodic`` 时调度器每 0.02 秒检查一次，否则调度器不启动，由测试直接检查。
-    调度器在 Patchouli 启动之后启动、停止之前停止。"""
+    专用的调度器上。传入调度器时随实例启停，每 0.02 秒检查一次；否则只登记，由测试直接检查。"""
 
     @asynccontextmanager
     async def run(
         *,
         enabled: tuple[str, ...] = _ALL,
         writer: _Writer | None = None,
-        periodic: bool = False,
+        scheduler: AsyncMaintenanceScheduler | None = None,
         **perception,
     ) -> AsyncIterator[_Harness]:
         before = len(assembled)
         config = _config(tmp_path, enabled, writing=writer is not None, **perception)
-        scheduler = AsyncMaintenanceScheduler(tick_seconds=0.01)
         if writer is None:
             system = PatchouliSystem(config=config, global_bus=GlobalSystemBus())
         else:
@@ -252,17 +250,18 @@ def running(tmp_path, assembled):
                 llm_service=writer.service,
                 resolve_model=_resolve,
                 maintenance=MaintenanceTasksConfig(perception_scan_interval_seconds=0.02),
-                scheduler=scheduler,
+                scheduler=scheduler or AsyncMaintenanceScheduler(),
             )
         await system.start()
-        if periodic:
+        if scheduler is not None:
             scheduler.start()
         try:
             # 局部总线只在 Patchouli 内部，从运行时取得。
             yield _Harness(system, assembled[-1] if len(assembled) > before else None)
         finally:
             try:
-                await scheduler.stop()
+                if scheduler is not None:
+                    await scheduler.stop()
             finally:
                 if writer is not None:
                     writer.release()
@@ -480,23 +479,31 @@ async def test_a_workspace_that_cannot_be_planned_does_not_hold_up_the_others(ru
 
 
 async def test_a_running_scheduler_writes_the_history_left_by_the_last_run(running, clock):
-    """上次运行只收下原文、没有写进展；这次开馆后不再有新的交互，调度器的周期检查也发现停顿已久的
-    历史并写成一条，之后的检查不重复追加。"""
+    """上次写到第 8 轮，原文已有 14 轮。重启后没有新请求，调度器先写到 13，停顿到期后续写最后
+    一轮。再完成一次周期检查也不会重复写作。"""
     async with running(enabled=("topics", "short_term")) as harness:
-        clock.now = -10_000.0
-        a = await harness.deliver("a1")
-        for key in ("a2", "a3"):
-            await harness.deliver(key, a)
+        a, _ = await _written_until_8(harness, clock)
+        await _deliver_a(harness, clock, a, 9, 10, 11, 12, 13, 14)
 
-    clock.now = 0.0
+    clock.now = 5820
     writer = _Writer()
-    async with running(writer=writer, periodic=True) as harness:
-        await _until(lambda: harness.covered(a) == 3)
-        await asyncio.sleep(0.2)  # 再经过约十次检查。
-        covered = harness.covered(a)
+    scheduler = AsyncMaintenanceScheduler(tick_seconds=0.01)
+    async with running(writer=writer, scheduler=scheduler) as harness:
+        await _until(lambda: harness.covered(a) == 13)
+        clock.now = 5821
+        await _until(lambda: harness.covered(a) == 14)
+        key = "patchouli.perception_scan"
+        previous = scheduler.get_status()[key]["run_count"]
 
-    assert covered == 3
-    assert [_seen(prompt) for prompt in writer.prompts] == [([], [1, 2, 3])]
+        def checked_again() -> bool:
+            state = scheduler.get_status()[key]
+            return state["run_count"] > previous and not state["running"]
+
+        await _until(checked_again)
+        assert scheduler.get_status()[key]["failure_count"] == 0
+        assert harness.covered(a) == 14
+
+    assert [_seen(prompt)[1] for prompt in writer.prompts] == [[9, 10], [11, 12, 13], [14]]
 
 
 async def test_stopping_while_the_model_writes_keeps_what_it_needs_until_the_write_ends(running):

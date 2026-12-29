@@ -25,7 +25,7 @@ from hivememory.core.errors import (
 )
 from hivememory.core.models.model_definition import ModelSelection
 from hivememory.i18n import get_progress_record_prompt_text
-from hivememory.infrastructure.llm.base import BaseLLMService, LLMRequestParams
+from hivememory.infrastructure.llm.base import BaseLLMService, LLMRequestParams, LLMTool
 from hivememory.memory_library.short_term.models import ProgressEntry
 from hivememory.memory_library.short_term.store import ShortTermMemoryStore
 from hivememory.memory_library.topics.store import TopicStore
@@ -53,6 +53,7 @@ def _resolve(selection: ModelSelection) -> LLMRequestParams:
         model=f"provider/{selection.model_id}",
         temperature=selection.temperature,
         max_tokens=selection.max_tokens,
+        tools=(LLMTool(name="lookup", description="查询", parameters={"type": "object"}),),
     )
 
 
@@ -142,7 +143,7 @@ def _user_prompt(previous: str, *positions: int) -> str:
 
 async def test_each_entry_is_written_from_the_entries_before_it_and_its_own_turns(running):
     """第一条以占位说明作背景，之后每条以此前全部进展的正文作背景；模型只看到各自范围的整轮，请求参数
-    按配置的模型选择解析并要求 JSON 输出。正文去掉首尾空白，编号、范围与首末依据由写进的原文确定。"""
+    保留所选模型的生成参数，去掉工具并要求 JSON 输出。正文去掉首尾空白，编号、范围与首末依据由写进的原文确定。"""
     llm = ScriptedLLMService(
         '{"entry": "  第一条  "}', '```json\n{"entry": "第二条"}\n```', '{"entry": "第三条"}'
     )

@@ -7,12 +7,14 @@
 from __future__ import annotations
 
 import asyncio
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel
 
-from hivememory.infrastructure.llm.base import BaseLLMService, LLMRequestParams
 from hivememory.utils.json_parser import LLMJSONParser
+
+if TYPE_CHECKING:
+    from hivememory.infrastructure.llm.base import BaseLLMService, LLMRequestParams
 
 # 解析失败只交回异常，不写调试日志：校验错误的文本会带出模型回复的字段。
 _OUTPUT_PARSER = LLMJSONParser(log_errors=False)

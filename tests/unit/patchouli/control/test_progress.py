@@ -211,6 +211,25 @@ async def test_each_failure_is_retried_or_holds_its_topic(
     ]
 
 
+async def test_failure_logs_keep_diagnostics_without_exception_contents(controller, writer, caplog):
+    """意外错误保留出错位置，领域错误保留错误码，异常正文、底层原因和原始回复都不进入日志。"""
+    unexpected = RuntimeError("private-message")
+    unexpected.__cause__ = ValueError("private-cause")
+    writer.script("A", 1, unexpected)
+    writer.script("B", 1, StorageWriteError("private-write", details={"text": "private-entry"}))
+    writer.script("C", 1, JSONParseError("private-parse", raw_output="private-reply"))
+
+    for topic in ("A", "B", "C"):
+        assert await controller.accept(tasks=(_task(topic, 1),))
+    await _idle()
+
+    assert "error_class=RuntimeError" in caplog.text
+    assert "test_progress.py" in caplog.text
+    assert "error_code=storage.write_failed" in caplog.text
+    assert "error_class=JSONParseError" in caplog.text
+    assert "private-" not in caplog.text
+
+
 async def test_stopping_finishes_the_taken_task_and_drops_the_rest(controller, writer):
     """停止时立即拒绝接纳；已领取的一项写完才退出，暂停与延迟的任务不挡住退出，没有领取的不再写。"""
     writer.script("A", 1, ModelContextWindowExceededError("too long"))

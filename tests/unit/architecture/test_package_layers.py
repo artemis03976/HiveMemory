@@ -215,44 +215,50 @@ def test_cpu_input_compilation_does_not_depend_on_alice_or_its_configuration():
     assert violations == []
 
 
-def test_importing_core_layer_loads_no_higher_layer_package():
-    """导入 core 模型时，运行时加载的 hivememory 包都应位于 L0。"""
-    script = (
-        "import sys, hivememory.core.models, hivememory.core.protocol, hivememory.core.access\n"
-        "print(' '.join(sorted({m.split('.')[1] for m in sys.modules "
-        "if m.startswith('hivememory.')})))"
-    )
+def _loaded_modules(script: str) -> set[str]:
+    """在新进程中观察加载结果，避免其他测试已经导入的包影响判断。"""
     result = subprocess.run(
-        [sys.executable, "-c", script],
+        [sys.executable, "-c", f"import sys\n{script}\nprint(*sys.modules)"],
         capture_output=True,
         text=True,
         check=True,
         timeout=60,
         env={**os.environ, "PYTHONPATH": str(SRC_ROOT.parent)},
     )
-    loaded = set(result.stdout.split())
-    assert {package for package in loaded if LAYERS[package] > 0} == set()
+    return set(result.stdout.split())
+
+
+def test_importing_core_layer_loads_no_higher_layer_package():
+    """导入 core 模型时，运行时加载的 hivememory 包都应位于 L0。"""
+    loaded = _loaded_modules(
+        "import hivememory.core.models, hivememory.core.protocol, hivememory.core.access"
+    )
+    packages = {m.split(".")[1] for m in loaded if m.startswith("hivememory.")}
+    assert {package for package in packages if LAYERS[package] > 0} == set()
 
 
 def test_importing_patchouli_contracts_does_not_load_its_implementation():
     """其他子系统只依赖 Patchouli 的契约；导入契约时不加载门面、内部装配与存储层。"""
-    script = (
-        "import sys, hivememory.patchouli.contracts\n"
-        "print(' '.join(sorted(m for m in sys.modules "
-        "if m.startswith(('hivememory.patchouli.', 'hivememory.memory_library')))))"
-    )
-    result = subprocess.run(
-        [sys.executable, "-c", script],
-        capture_output=True,
-        text=True,
-        check=True,
-        timeout=60,
-        env={**os.environ, "PYTHONPATH": str(SRC_ROOT.parent)},
-    )
     contracts = "hivememory.patchouli.contracts"
-    loaded = result.stdout.split()
+    loaded = _loaded_modules("import hivememory.patchouli.contracts")
     assert contracts in loaded
-    assert [m for m in loaded if m != contracts and not m.startswith(contracts + ".")] == []
+    assert {
+        m
+        for m in loaded
+        if m.startswith(("hivememory.patchouli.", "hivememory.memory_library"))
+        and m != contracts
+        and not m.startswith(contracts + ".")
+    } == set()
+
+
+def test_assembling_an_empty_patchouli_does_not_load_the_model_sdk():
+    loaded = _loaded_modules(
+        "from hivememory.components.bus.global_bus import GlobalSystemBus\n"
+        "from hivememory.config.patchouli import PatchouliConfig\n"
+        "from hivememory.patchouli.system import PatchouliSystem\n"
+        "PatchouliSystem(config=PatchouliConfig(), global_bus=GlobalSystemBus())"
+    )
+    assert "litellm" not in loaded
 
 
 def test_neutral_producers_do_not_depend_on_mtp_exceptions():

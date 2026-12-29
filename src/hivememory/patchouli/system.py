@@ -8,7 +8,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Callable
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from hivememory.components.bus.global_bus import GlobalSystemBus
 from hivememory.components.scheduler.async_scheduler import AsyncMaintenanceScheduler
@@ -17,8 +17,10 @@ from hivememory.config.runtime import MaintenanceTasksConfig
 from hivememory.config.shared import EmbeddingConfig
 from hivememory.core.contracts.subsystem import SubsystemProtocol
 from hivememory.core.models.model_definition import ModelSelection
-from hivememory.infrastructure.llm.base import BaseLLMService, LLMRequestParams
 from hivememory.patchouli.runtime import PatchouliRuntime
+
+if TYPE_CHECKING:
+    from hivememory.infrastructure.llm.base import BaseLLMService, LLMRequestParams
 
 logger = logging.getLogger(__name__)
 
@@ -71,8 +73,8 @@ class PatchouliSystem(SubsystemProtocol):
         """先开馆，再挂载局部路由、启动进展的消费者，然后对外挂载公开路由，最后在调度器上登记周期
         检查；运行中重复调用没有效果。
 
-        调度器上已有同名的任务时启动失败，不覆盖它。途中失败或被取消时，先撤销自己的登记、撤下
-        已挂载的两级路由、停下消费者并闭馆，再传出原来的错误或取消。
+        调度器上已有同名的任务时启动失败，不覆盖它。途中失败或被取消时，按停机顺序收尾，
+        再传出原来的错误或取消。
         """
         if self._started:
             return
@@ -102,7 +104,7 @@ class PatchouliSystem(SubsystemProtocol):
 
         除进展的写作之外，各项请求从进入路由到最后一次读写文件都不让出事件循环，撤下路由时没有
         还在使用书库的请求。写作会等待模型：消费者停止接纳之后，已领取的一项写完、消费者退出才
-        撤下局部路由；没有排队的任务一并丢弃。单独组合写作能力、经局部总线请求写作的调用方要等
+        撤下局部路由；尚未领取的任务一并丢弃。单独组合写作能力、经局部总线请求写作的调用方要等
         请求退出再停止。感知的游标与候选只对这一次开馆有效，重新开馆后从首次扫描开始。
         """
         self._started = False

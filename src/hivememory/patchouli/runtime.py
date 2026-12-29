@@ -3,17 +3,17 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from typing import TYPE_CHECKING
 
 from hivememory.components.bus.async_bus import AsyncSystemBus
 from hivememory.components.bus.binding import RouteBinding
 from hivememory.components.scheduler.models import MaintenanceTaskSpec
-from hivememory.config.patchouli import PatchouliConfig
+from hivememory.config.patchouli import PatchouliConfig, PerceptionConfig
 from hivememory.config.runtime import MaintenanceTasksConfig
 from hivememory.config.shared import EmbeddingConfig
 from hivememory.core.models.model_definition import ModelSelection
 from hivememory.engines.generation import Librarian
 from hivememory.engines.perception import MemoryPerceptionEngine
-from hivememory.infrastructure.llm.base import BaseLLMService, LLMRequestParams
 from hivememory.memory_library.library import MemoryLibrary
 from hivememory.patchouli.application.agent_profiles import AgentProfilePublicApi
 from hivememory.patchouli.application.topics import TopicPublicApi
@@ -32,6 +32,9 @@ from hivememory.patchouli.services.agent_profiles import AgentProfileFamiliar
 from hivememory.patchouli.services.perception import PerceptionFamiliar
 from hivememory.patchouli.services.short_term import ShortTermFamiliar
 from hivememory.patchouli.services.topics import TopicFamiliar
+
+if TYPE_CHECKING:
+    from hivememory.infrastructure.llm.base import BaseLLMService, LLMRequestParams
 
 
 class PatchouliRuntime:
@@ -79,21 +82,8 @@ class PatchouliRuntime:
         ):
             raise ValueError("进展的规划与写作都需要同时启用话题与短期进展")
 
-        engine: MemoryPerceptionEngine | None = None
-        if config.perception.enabled:
-            engine = MemoryPerceptionEngine(
-                after_seconds=config.perception.progress_record_after_seconds,
-                after_tokens=config.perception.progress_record_after_tokens,
-            )
-
-        librarian: Librarian | None = None
-        params: LLMRequestParams | None = None
-        if short.generation_enabled:
-            if config.llm is None or llm_service is None or resolve_model is None:
-                raise ValueError("进展的写作需要模型选择、模型服务与模型解析")
-            # 进展专用的请求参数要求 JSON 输出；原配置与其他使用方的参数不变。
-            params = resolve_model(config.llm).model_copy(update={"json_output": True})
-            librarian = Librarian(llm_service)
+        engine = self._build_perception_engine(config.perception)
+        librarian, params = self._build_progress_writer(config, llm_service, resolve_model)
 
         self.agent_profiles = AgentProfileFamiliar(profiles)
         self.topics = TopicFamiliar(topics)
@@ -105,22 +95,12 @@ class PatchouliRuntime:
             timeout=short.generation_timeout_seconds,
         )
         self.perception = PerceptionFamiliar(bus=bus, engine=engine)
-        # 进展的接纳只有周期检查一个发起方：不检查时连同空等的消费者一起省去，规划与写作照常可用。
-        self.progress: ProgressController | None = None
-        self.scan_spec: MaintenanceTaskSpec | None = None
-        if (
-            engine is not None
-            and librarian is not None
-            and maintenance is not None
-            and maintenance.enable_perception_scan
-        ):
-            interval = maintenance.perception_scan_interval_seconds
-            if interval <= 0:
-                raise ValueError("感知的周期检查间隔必须大于零")
-            self.progress = ProgressController(bus=bus)
-            self.scan_spec = MaintenanceTaskSpec(
-                owner="patchouli", name="perception_scan", interval_seconds=interval
-            )
+
+        self.progress: ProgressController | None
+        self.scan_spec: MaintenanceTaskSpec | None
+        self.progress, self.scan_spec = self._build_progress_schedule(
+            engine, librarian, maintenance
+        )
 
         # 使魔总是存在，是否选入由依赖是否装配决定。公开 API 只持有本实例的局部总线。
         self.local_routes: tuple[RouteBinding, ...] = ()
@@ -139,6 +119,48 @@ class PatchouliRuntime:
             self.local_routes += progress_write_bindings(self.short_term)
         if self.progress is not None:
             self.local_routes += progress_accept_bindings(self.progress)
+
+    @staticmethod
+    def _build_perception_engine(config: PerceptionConfig) -> MemoryPerceptionEngine | None:
+        if not config.enabled:
+            return None
+        return MemoryPerceptionEngine(
+            after_seconds=config.progress_record_after_seconds,
+            after_tokens=config.progress_record_after_tokens,
+        )
+
+    @staticmethod
+    def _build_progress_writer(
+        config: PatchouliConfig,
+        llm_service: BaseLLMService | None,
+        resolve_model: Callable[[ModelSelection], LLMRequestParams] | None,
+    ) -> tuple[Librarian, LLMRequestParams] | tuple[None, None]:
+        if not config.short_term.generation_enabled:
+            return None, None
+        if config.llm is None or llm_service is None or resolve_model is None:
+            raise ValueError("进展的写作需要模型选择、模型服务与模型解析")
+        # 单步写作只要 JSON 正文，不能同时请求工具调用。其他使用方仍用原参数。
+        params = resolve_model(config.llm).model_copy(update={"json_output": True, "tools": ()})
+        return Librarian(llm_service), params
+
+    def _build_progress_schedule(
+        self,
+        engine: MemoryPerceptionEngine | None,
+        librarian: Librarian | None,
+        maintenance: MaintenanceTasksConfig | None,
+    ) -> tuple[ProgressController, MaintenanceTaskSpec] | tuple[None, None]:
+        """只有周期检查会发起接纳，消费者与检查一起装配。"""
+        if engine is None or librarian is None:
+            return None, None
+        if maintenance is None or not maintenance.enable_perception_scan:
+            return None, None
+        interval = maintenance.perception_scan_interval_seconds
+        if interval <= 0:
+            raise ValueError("感知的周期检查间隔必须大于零")
+        spec = MaintenanceTaskSpec(
+            owner="patchouli", name="perception_scan", interval_seconds=interval
+        )
+        return ProgressController(bus=self.local_bus), spec
 
     def mount_local_routes(self) -> None:
         """把选中的局部绑定挂上局部总线。"""

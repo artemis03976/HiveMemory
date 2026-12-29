@@ -5,12 +5,14 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+import traceback
 from collections.abc import Callable
 
 from hivememory.components.bus.async_bus import AsyncSystemBus
 from hivememory.components.cancellation import join_shielded
 from hivememory.components.work_queue import Work, WorkQueue, WorkQueueClosedError
 from hivememory.core.errors import (
+    DomainError,
     ModelContextWindowExceededError,
     ModelProviderError,
     StorageReadError,
@@ -127,9 +129,18 @@ def _retry(work: Work[ProgressTask], delay: float, error: Exception) -> None:
 def _hold(work: Work[ProgressTask], reason: str, error: Exception | None) -> None:
     work.hold()
     task = work.item
+    # 异常正文和原因链可能含模型回复。意外错误只保留堆栈位置，不把异常对象交给日志处理器。
+    diagnostic = ""
+    if isinstance(error, DomainError):
+        diagnostic = f", error_code={error.code}"
+    elif reason == "failed" and error is not None:
+        diagnostic = "".join(
+            f"\n  {frame.f_code.co_filename}:{line} in {frame.f_code.co_name}"
+            for frame, line in traceback.walk_tb(error.__traceback__)
+        )
     logger.error(
         "进展写作失败，暂停这个话题到本次运行结束: reason=%s, attempt=%d, "
-        "workspace_id=%s, topic_id=%s, first_position=%d, last_position=%d, error_class=%s",
+        "workspace_id=%s, topic_id=%s, first_position=%d, last_position=%d, error_class=%s%s",
         reason,
         work.attempt,
         task.belong_to.workspace_id,
@@ -137,8 +148,7 @@ def _hold(work: Work[ProgressTask], reason: str, error: Exception | None) -> Non
         task.first_position,
         task.last_position,
         "CancelledError" if error is None else type(error).__name__,
-        # 未预期的失败带上堆栈；预期的失败只记类别，异常正文可能带出模型回复。
-        exc_info=error if reason == "failed" else None,
+        diagnostic,
     )
 
 
