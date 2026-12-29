@@ -204,6 +204,17 @@ class TopicIndex:
         )
         return [InteractionRow(*row) for row in rows]
 
+    def timeline_owners(self) -> tuple[WorkspaceIdentity, ...]:
+        """有交互的话题所属的全部归属，每个归属一次；空话题不算。"""
+        rows = self._connection.execute(
+            "SELECT DISTINCT owner_user_id, workspace_key, workspace_id FROM topics"
+            " WHERE last_position > 0"
+        )
+        return tuple(
+            WorkspaceIdentity(owner_user_id=user, workspace_key=key, workspace_id=workspace)
+            for user, key, workspace in rows
+        )
+
     def timeline_ends(
         self, workspace: WorkspaceIdentity, *, after: int | None, include: tuple[str, ...]
     ) -> tuple[int, dict[str, int]]:

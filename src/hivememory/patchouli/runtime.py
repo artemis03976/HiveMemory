@@ -7,6 +7,7 @@ from collections.abc import Callable
 from hivememory.components.bus.async_bus import AsyncSystemBus
 from hivememory.components.bus.binding import RouteBinding
 from hivememory.config.patchouli import PatchouliConfig
+from hivememory.config.runtime import MaintenanceTasksConfig
 from hivememory.config.shared import EmbeddingConfig
 from hivememory.core.models.model_definition import ModelSelection
 from hivememory.engines.generation import Librarian
@@ -15,10 +16,12 @@ from hivememory.infrastructure.llm.base import BaseLLMService, LLMRequestParams
 from hivememory.memory_library.library import MemoryLibrary
 from hivememory.patchouli.application.agent_profiles import AgentProfilePublicApi
 from hivememory.patchouli.application.topics import TopicPublicApi
+from hivememory.patchouli.control.progress import ProgressController
 from hivememory.patchouli.route_bindings import (
     perception_local_bindings,
     profile_local_bindings,
     profile_public_bindings,
+    progress_accept_bindings,
     progress_write_bindings,
     short_term_local_bindings,
     topic_local_bindings,
@@ -41,7 +44,8 @@ class PatchouliRuntime:
     两份绑定在构造时确定，同一实例重新启动时照原样挂载。
 
     进展的写作是唯一用到模型的能力：选用它时才解析 ``patchouli.llm``，在构造时解析一次，找不到
-    模型或缺少模型依赖都在开馆之前失败。
+    模型或缺少模型依赖都在开馆之前失败。规划与写作都装配了、并且调用方开启了周期检查时，才装配
+    进展的接纳与执行；``progress`` 在其余情况下为空。
     """
 
     def __init__(
@@ -51,6 +55,7 @@ class PatchouliRuntime:
         embedding: EmbeddingConfig | None = None,
         llm_service: BaseLLMService | None = None,
         resolve_model: Callable[[ModelSelection], LLMRequestParams] | None = None,
+        maintenance: MaintenanceTasksConfig | None = None,
     ) -> None:
         self.local_bus = AsyncSystemBus()
         self.memory_library = MemoryLibrary(config.memory_library)
@@ -99,6 +104,15 @@ class PatchouliRuntime:
             timeout=short.generation_timeout_seconds,
         )
         self.perception = PerceptionFamiliar(bus=bus, engine=engine)
+        # 进展的接纳只有周期检查一个发起方：不检查时连同空等的消费者一起省去，规划与写作照常可用。
+        self.progress: ProgressController | None = None
+        if (
+            engine is not None
+            and librarian is not None
+            and maintenance is not None
+            and maintenance.enable_perception_scan
+        ):
+            self.progress = ProgressController(bus=bus)
 
         # 使魔总是存在，是否选入由依赖是否装配决定。公开 API 只持有本实例的局部总线。
         self.local_routes: tuple[RouteBinding, ...] = ()
@@ -115,6 +129,8 @@ class PatchouliRuntime:
             self.local_routes += perception_local_bindings(self.perception)
         if librarian is not None:
             self.local_routes += progress_write_bindings(self.short_term)
+        if self.progress is not None:
+            self.local_routes += progress_accept_bindings(self.progress)
 
     def mount_local_routes(self) -> None:
         """把选中的局部绑定挂上局部总线。"""

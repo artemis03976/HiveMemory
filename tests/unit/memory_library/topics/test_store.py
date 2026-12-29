@@ -392,6 +392,28 @@ def test_scan_lists_nothing_of_a_same_named_workspace_of_another_user(store):
     assert store.scan_timelines(SAME_NAME)[1] == {theirs: 2}
 
 
+def test_every_owner_with_turns_is_listed_once(store, root):
+    """有交互的话题所属的归属各列一次，同名 Workspace 属于另一个用户时分开列出；只有空话题、只登记了
+    一轮的归属不列出。原文缺失而停用的话题仍算在它的归属下，末位由扫描报告为空。"""
+    registered = make_workspace_identity(workspace_id="registered_workspace")
+    assert store.list_workspaces() == ()
+    a = store.create_topic(HERE).topic_id
+    b = store.create_topic(HERE).topic_id
+    store.append_interaction(HERE, make_interaction("a1"), a)
+    store.append_interaction(HERE, make_interaction("b1"), b)
+    theirs, _ = store.append_interaction(SAME_NAME, make_interaction("t1"), NEW_TOPIC)
+    store.create_topic(ELSEWHERE)
+    store.register_interaction(registered, "r1", NEW_TOPIC)
+    assert sorted(store.list_workspaces(), key=repr) == sorted([HERE, SAME_NAME], key=repr)
+
+    store.close()
+    (root / f"{theirs.topic_id}.jsonl").unlink()
+    store.open()
+
+    assert sorted(store.list_workspaces(), key=repr) == sorted([HERE, SAME_NAME], key=repr)
+    assert store.scan_timelines(SAME_NAME)[1] == {theirs.topic_id: None}
+
+
 # ---- 按位置读取 ----
 
 

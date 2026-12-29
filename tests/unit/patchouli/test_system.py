@@ -11,6 +11,7 @@ import pytest_asyncio
 
 from hivememory.components.bus.global_bus import GlobalSystemBus
 from hivememory.config.patchouli import PatchouliConfig
+from hivememory.config.runtime import MaintenanceTasksConfig
 from hivememory.config.shared import EmbeddingConfig
 from hivememory.core.constants import NEW_TOPIC, SYSTEM_AGENT_ID
 from hivememory.core.contracts.route import Route
@@ -55,6 +56,7 @@ LOCAL_ROUTES = {
     ],
     "topics": [
         PatchouliLocalRoutes.TOPIC_RECEIVE,
+        PatchouliLocalRoutes.TOPIC_LIST_WORKSPACES,
         PatchouliLocalRoutes.TOPIC_SCAN_TIMELINES,
         PatchouliLocalRoutes.TOPIC_GET_INTERACTIONS,
     ],
@@ -377,6 +379,54 @@ def test_a_selected_writer_with_an_unknown_model_fails_the_assembly(shared_bus, 
     assert list(tmp_path.iterdir()) == []
 
 
+@pytest.mark.parametrize(
+    ("enabled", "maintenance", "accepting"),
+    [
+        (("perception", "generation"), MaintenanceTasksConfig(), True),
+        (("perception", "generation"), MaintenanceTasksConfig(enable_perception_scan=False), False),
+        (("perception", "generation"), None, False),
+        (("perception",), MaintenanceTasksConfig(), False),
+        (("generation",), MaintenanceTasksConfig(), False),
+    ],
+    ids=["check-on", "check-off", "no-maintenance", "planning-only", "writing-only"],
+)
+@pytest.mark.asyncio
+async def test_tasks_are_accepted_only_when_a_periodic_check_drives_both_ends(
+    shared_bus, tmp_path, enabled, maintenance, accepting
+):
+    """接纳只有周期检查一个发起方：规划与写作都装配了、调用方开启了周期检查才挂载接纳入口，
+    其余情况下规划与写作各自的入口照常。停止之后不留下后台任务。"""
+    config = PatchouliConfig.model_validate(
+        {
+            "memory_library": _locations(tmp_path),
+            "llm": SELECTION,
+            **_sections(("topics", "short_term", *enabled)),
+        }
+    )
+    patchouli = PatchouliSystem(
+        config=config,
+        global_bus=shared_bus,
+        llm_service=ScriptedLLMService(),
+        resolve_model=_resolve,
+        maintenance=maintenance,
+    )
+    local_bus = patchouli._runtime.local_bus
+    before = asyncio.all_tasks()
+
+    await patchouli.start()
+    routes = local_bus.list_routes()
+    running = asyncio.all_tasks() - before
+    await patchouli.stop()
+
+    assert (PatchouliLocalRoutes.PROGRESS_ACCEPT in routes) == accepting
+    assert len(running) == (1 if accepting else 0)
+    assert asyncio.all_tasks() == before
+    assert set(routes) - {PatchouliLocalRoutes.PROGRESS_ACCEPT} == {
+        route for name in ("topics", "short_term", *enabled) for route in LOCAL_ROUTES[name]
+    }
+    assert local_bus.list_routes() == []
+
+
 @pytest.mark.asyncio
 async def test_an_unselected_writer_never_resolves_the_model(shared_bus, tmp_path):
     """只规划时，配置保留的模型名不在清单里、也没有给模型服务，照常启停并规划。"""
@@ -488,7 +538,7 @@ async def test_every_route_reaches_its_handler_through_both_buses(shared_bus, tm
     await patchouli.start()
     try:
         await patchouli.start()
-        assert len(local_bus.list_routes()) == 11
+        assert len(local_bus.list_routes()) == 12
         assert len(shared_bus.list_routes()) == len(before) + 6
 
         await shared_bus.request(PatchouliRoutes.AGENT_PROFILE_CREATE, "reviewer", {})

@@ -1,7 +1,8 @@
 """Patchouli 两级路由的声明式绑定：把已有的路由契约与提供它的处理者配成一对。
 
-这里只配对，不操作总线、不读配置，也不构造使魔或公开 API。选用哪些绑定由运行时按装配了的依赖
-决定，何时挂上总线由门面的启停决定。每条绑定经 ``RouteBinding.of`` 在汇总之前单独做静态检查。
+这里只配对，不操作总线、不读配置，也不构造使魔、控制器或公开 API。选用哪些绑定由运行时按装配了
+的依赖决定，何时挂上总线由门面的启停决定。每条绑定经 ``RouteBinding.of`` 在汇总之前单独做静态
+检查。
 """
 
 from __future__ import annotations
@@ -15,6 +16,7 @@ from hivememory.patchouli.contracts.public_routes import PatchouliRoutes as P
 if TYPE_CHECKING:
     from hivememory.patchouli.application.agent_profiles import AgentProfilePublicApi
     from hivememory.patchouli.application.topics import TopicPublicApi
+    from hivememory.patchouli.control.progress import ProgressController
     from hivememory.patchouli.services.agent_profiles import AgentProfileFamiliar
     from hivememory.patchouli.services.perception import PerceptionFamiliar
     from hivememory.patchouli.services.short_term import ShortTermFamiliar
@@ -44,6 +46,7 @@ def profile_public_bindings(api: AgentProfilePublicApi) -> tuple[RouteBinding, .
 def topic_local_bindings(familiar: TopicFamiliar) -> tuple[RouteBinding, ...]:
     return (
         RouteBinding.of(R.TOPIC_RECEIVE, familiar.receive),
+        RouteBinding.of(R.TOPIC_LIST_WORKSPACES, familiar.list_workspaces),
         RouteBinding.of(R.TOPIC_SCAN_TIMELINES, familiar.scan_timelines),
         RouteBinding.of(R.TOPIC_GET_INTERACTIONS, familiar.get_interactions),
     )
@@ -65,10 +68,15 @@ def perception_local_bindings(familiar: PerceptionFamiliar) -> tuple[RouteBindin
     return (RouteBinding.of(R.PERCEPTION_PLAN_PROGRESS_TASKS, familiar.plan_progress_tasks),)
 
 
+def progress_accept_bindings(controller: ProgressController) -> tuple[RouteBinding, ...]:
+    return (RouteBinding.of(R.PROGRESS_ACCEPT, controller.accept),)
+
+
 __all__ = [
     "perception_local_bindings",
     "profile_local_bindings",
     "profile_public_bindings",
+    "progress_accept_bindings",
     "progress_write_bindings",
     "short_term_local_bindings",
     "topic_local_bindings",

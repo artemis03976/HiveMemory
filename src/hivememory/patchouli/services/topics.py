@@ -67,6 +67,10 @@ class TopicFamiliar:
             appended=appended,
         )
 
+    async def list_workspaces(self) -> tuple[WorkspaceIdentity, ...]:
+        """有非空时间线的全部归属；只读索引。"""
+        return self._store.list_workspaces()
+
     async def scan_timelines(
         self, *, belong_to: WorkspaceIdentity, after: int | None = None
     ) -> tuple[int, dict[str, int | None]]:
