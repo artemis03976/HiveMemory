@@ -2,7 +2,8 @@
 照常各自读取。
 
 经 PatchouliSystem 启停，局部总线取自它的运行时；话题库与感知使魔改用测试时钟，进展由测试在感知
-之外写入。停止之后重新装配并启动代表重启，感知从首次扫描开始。
+之外写入。停止之后重新装配并启动代表重启，感知从首次扫描开始。另用通用工作队列按话题整批接纳交出的
+任务、逐项领取写成进展，检验这些任务能这样消费。
 """
 
 from __future__ import annotations
@@ -15,6 +16,7 @@ from pathlib import Path
 import pytest
 
 from hivememory.components.bus.global_bus import GlobalSystemBus
+from hivememory.components.work_queue import Work, WorkQueue
 from hivememory.config.patchouli import PatchouliConfig
 from hivememory.core.constants import NEW_TOPIC
 from hivememory.core.errors import StorageReadError, TopicConflictError
@@ -24,6 +26,7 @@ from hivememory.memory_library.short_term.store import ShortTermMemoryStore
 from hivememory.memory_library.topics.store import TopicStore
 from hivememory.patchouli import runtime as runtime_module
 from hivememory.patchouli.contracts.local_routes import PatchouliLocalRoutes as R
+from hivememory.patchouli.contracts.progress_tasks import ProgressTask
 from hivememory.patchouli.runtime import PatchouliRuntime
 from hivememory.patchouli.services.perception import PerceptionFamiliar
 from hivememory.patchouli.system import PatchouliSystem
@@ -237,6 +240,65 @@ async def test_progress_written_inside_a_range_starts_the_range_over(running, cl
         assert await harness.plan() == {}
         clock.now = 4020 + 1801
         assert await harness.plan() == {a: [(13, 14)]}
+
+
+# ---- 交出的任务按话题整批进入工作队列，逐项写成 ----
+
+
+async def _offer(
+    harness: _Harness, queue: WorkQueue[ProgressTask]
+) -> dict[str, tuple[list[tuple[int, int]], bool]]:
+    """把这一次交出的任务按话题整批提交：这个话题还有一批在队列中时，整批不接纳。返回各话题交出的
+    首末位置与是否接纳。"""
+    groups: dict[str, list[ProgressTask]] = {}
+    for task in await harness.bus.request(R.PERCEPTION_PLAN_PROGRESS_TASKS, belong_to=HERE):
+        groups.setdefault(task.topic_id, []).append(task)
+    offered = {}
+    for topic_id, group in groups.items():
+        key = (group[0].belong_to, topic_id)
+        accepted = not queue.has_pending(key)
+        if accepted:
+            queue.submit_many(tuple(group), key=key)
+        offered[topic_id] = ([(t.first_position, t.last_position) for t in group], accepted)
+    return offered
+
+
+async def test_batches_taken_one_by_one_through_the_queue_reach_the_last_round(running, clock):
+    """第 11～13 轮到第 5,821 秒仍在写：原批在队列中时重复检查、第 14 轮到来与停顿成段都不接纳新批；
+    写成一项直接领取同批的下一项；原批写完后的检查只交出第 14 轮，最终写到第 14 轮。"""
+    queue = WorkQueue[ProgressTask]()
+    written: list[tuple[int, int]] = []
+
+    async with running() as harness:
+
+        async def write(work: Work[ProgressTask]) -> None:
+            task = work.item
+            await harness.write_progress(task.topic_id, task.first_position, task.last_position)
+            written.append((task.first_position, task.last_position))
+
+        a, _ = await _written_until_8(harness, clock)
+        await _deliver_a(harness, clock, a, 9, 10, 11, 12, 13)
+        assert await _offer(harness, queue) == {a: ([(9, 10), (11, 13)], True)}
+        assert await _offer(harness, queue) == {a: ([(9, 10), (11, 13)], False)}
+        await _deliver_a(harness, clock, a, 14)
+        assert await _offer(harness, queue) == {a: ([(9, 10), (11, 13)], False)}
+
+        clock.now = 4200
+        async with queue.take() as work:
+            await write(work)
+        async with queue.take() as work:
+            clock.now = 4020 + 1801
+            assert await _offer(harness, queue) == {a: ([(11, 13), (14, 14)], False)}
+            await write(work)
+
+        clock.now += 1
+        assert await _offer(harness, queue) == {a: ([(14, 14)], True)}
+        async with queue.take() as work:
+            await write(work)
+        assert await _offer(harness, queue) == {}
+        assert harness.short_term.last_positions(HERE, (a,)) == {a: 14}
+
+    assert written == [(9, 10), (11, 13), (14, 14)]
 
 
 # ---- 不规划时两座库照常各自读取 ----

@@ -1,6 +1,6 @@
 ---
 title: 通用任务队列轻量化重构
-status: planned
+status: active
 owner: components
 scope: in-process-work-queue
 updates:
@@ -581,3 +581,28 @@ async def shutdown(self):
 各阶段按[计划验收规则](./README.md#分阶段实施与验收)独立验证、提交并等验收。先跑 `pytest tests/unit/components/work_queue tests/unit/architecture/test_package_layers.py`，再核对感知集成、组件测试及受影响的静态检查。按[测试设计规范](../governance/testing/test-design-standards.md)把机械行为留在组件层，组合回放只验证两种用法能成立，不在本次验收中声称已实现 ACK、意图结算或真实生成。
 
 最终收尾按实际代码改写[运行时机制](../components/runtime-and-bus.md#3-local-work-queue-runtime)和相关入口，核对[系统启停](../system/README.md)与[子系统契约](../contracts/subsystem-contracts.md)，清理旧实现的代码链接、观测说明与依赖 lane、codec、WorkStore 的现状描述。复核[多 lane 待办](../todo/work-queue-runtime-lane-topology.md)及索引，既有持久化设想不构成本次约束。按[晋升门禁](../DOCUMENTATION.md#27-开发分支设计稿晋升门禁)处理计划与路线图。
+
+## 7. 实施与收尾记录
+
+从 `31bffb35` 开始，在 `codex/lightweight-work-queue-plan` 分支上实施。
+
+### 阶段一（已实现并验证，等待 owner 验收）
+
+`components/work_queue` 只剩一个模块，导出 `WorkQueue`、`Work`、`WorkQueueCapacityError` 与 `WorkQueueClosedError`。旧的多 lane Runtime、Supervisor、策略与失败分类、编解码器、Store 端口、`work.*` 发射器、取消令牌与任务适配，连同 `infrastructure/work_queue` 的内存存储和两组旧测试一并删除。仓库内没有其他导入方。`RuntimeEventType` 的 `work.*` 成员与前端读取不变。
+
+实施时确定的细节：
+
+- 领取时交给消费者的对象公开为 `Work[T]`，消费者读取 `item`、`attempt`，调用 `retry_after`、`hold`。调度状态是私有字段，不定义相等，按对象身份移除。Controller 标注消费方法时要用到这个名字。
+- 容量拒绝沿用 `WorkQueueCapacityError`，停止接纳改名 `WorkQueueClosedError`，与 `close` 对应。两者直接继承 `RuntimeError`，不再保留没有捕获方的公共基类。
+- 第 5 节示例读取的 `closed` 只出现在候选 Controller 中，两个阶段都没有调用方，暂不提供。
+- 时钟可注入，默认 `time.monotonic`。等待的时限取最近的重试时刻与本次读数之差，到期后重新扫描。
+- 空批以 `ValueError` 拒绝：空列会让这个键一直在途，又没有首项可取。
+
+组合回放写在[感知集成测试](../../tests/integration/patchouli/test_perception.py)中。测试内按话题整批提交、逐项领取，用样例的范围读取与进展追加写入固定文本，得到第 3.3 节的接纳顺序，最终写到第 14 轮。没有新增 Controller、路由或写作者。
+
+验证：
+
+- `pytest tests/unit/components/work_queue tests/unit/architecture/test_package_layers.py` 28 项通过。
+- 离线快速集 `pytest tests/unit tests/integration -m "not live_llm and not e2e and not slow and not real_infra" -n auto --cov=hivememory` 2741 项通过、1 项跳过，覆盖率 96%，队列模块 100%。ruff、black、mypy（`src` 与 `scripts/typecheck_bus_routes.py`）与 `python scripts/status_map.py check` 通过。
+- 在工作树中逐个植入 21 处缺陷，测试后还原，均被队列测试发现：不查容量、延迟或暂停的项释放容量、在途判断忽略已领取的首项、同键并行、不轮转、暂停项被再次领取、取消放行后项、异常移除原项、重试不看时刻、到期不唤醒、不计尝试次数、领取后保留重试时刻、关闭不唤醒、关闭保留延迟与暂停项、关闭后仍按重试保留、关闭后仍接纳、关闭后仍领取、接纳空批、无键提交共用一列、提交不唤醒、交还不唤醒。脚本未提交。
+- 未运行 `real_infra`、`live_llm` 与 `e2e`。
