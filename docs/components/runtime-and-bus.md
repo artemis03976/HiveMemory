@@ -7,7 +7,6 @@ code_paths:
   - src/hivememory/components/bus/
   - src/hivememory/components/scheduler/
   - src/hivememory/components/work_queue/
-  - src/hivememory/infrastructure/work_queue/
   - src/hivememory/components/events/operations.py
   - src/hivememory/components/serial_gate.py
   - src/hivememory/components/cancellation.py
@@ -23,14 +22,14 @@ related_docs:
   - docs/patchouli/generation.md
   - docs/governance/reliability/durability-and-recovery.md
   - docs/archive/plans/v0.6.1-local-work-queue-runtime.md
-last_reviewed: 2026-12-03
+last_reviewed: 2026-12-28
 ---
 
 # 运行时机制：总线、调度器与 Work Queue
 
-共享运行时设施解决的是“如何让多个所有者交接”，不是“把所有行为放进一个中央控制器”。它们的机制实现位于 `components` 包（依赖层级在各子系统之下，只依赖 core），实例由 System 组合根创建并管理启停。GlobalSystemBus 负责跨子系统 public route，GlobalMaintenanceScheduler 负责系统级维护 tick，Local Work Queue Runtime 负责已接纳进程内工作的机械生命周期，RuntimeEventSink 负责观测旁路（语义见[运行时事件与可观测性](./observability.md)）。前台 chat 用例的阶段与停止控制不属于本包，见第 4 节。
+共享运行时设施解决的是“如何让多个所有者交接”，不是“把所有行为放进一个中央控制器”。它们的机制实现位于 `components` 包（依赖层级在各子系统之下，只依赖 core）。GlobalSystemBus 负责跨子系统 public route，GlobalMaintenanceScheduler 负责系统级维护 tick，RuntimeEventSink 负责观测旁路（语义见[运行时事件与可观测性](./observability.md)），它们的实例由 System 组合根创建并管理启停；工作队列让持有者把已接纳的进程内工作交给自己的消费者，实例由持有者创建。前台 chat 用例的阶段与停止控制不属于本包，见第 4 节。
 
-这些组件共享进程和 event loop，但不共享业务状态。把它们混成一个大总线会让观测、维护和业务 RPC 互相影响，也会让任何订阅者都看起来像新的状态所有者。公开操作的 route 参数可以携带不可变的 `IdentityScope`，由资源 owner 在入口拆为归属与发起者；交互记录与后台 payload 只保存这些独立字段。GlobalSystemBus、scheduler、work queue、registry 和 EventBus 本身仍是进程级共享底座，不按 Workspace 建立命名域。
+这些组件共享进程和 event loop，但不共享业务状态。把它们混成一个大总线会让观测、维护和业务 RPC 互相影响，也会让任何订阅者都看起来像新的状态所有者。公开操作的 route 参数可以携带不可变的 `IdentityScope`，由资源 owner 在入口拆为归属与发起者；交互记录与后台 payload 只保存这些独立字段。GlobalSystemBus、scheduler、registry 和 EventBus 本身仍是进程级共享底座，工作队列按工作的种类建立，它们都不按 Workspace 建立命名域。
 
 ## 1. GlobalSystemBus
 
@@ -121,120 +120,102 @@ callback 以返回值表明这一周期是否做了事。返回假值（None 或
 
 `start()` 必须在运行中的 event loop 内调用，重复启动只记录 warning。`stop()` 先停止调度 loop，再在 shutdown wait 窗口内等待正在运行的 task；超时后取消 loop 和仍未结束的任务。scheduler 的 stop 只负责调度资源，不负责撤销任务已经产生的业务副作用。
 
-## 3. Local Work Queue Runtime
+## 3. 进程内工作队列
 
-Local Work Queue Runtime 是 v0.6.1 落地的进程内工作执行底座。它统一 enqueue、claim、状态迁移、
-并发、retry wait、timeout、cancel、backpressure 和 shutdown drain，但不定义业务任务模型或成功条件。
+[`WorkQueue`](../../src/hivememory/components/work_queue/queue.py) 让持有它的一方把已经接纳的进程内工作交给自己的消费者。本节回答：工作怎样排队，谁在什么时候能取到哪一项，出错、撤下或停机时这一项留在哪里，以及哪些决定不归队列。它取代了 v0.6.1 落地的 Local Work Queue Runtime（多 lane、编解码、工作记录与存储端口），旧设计见[归档计划](../archive/plans/v0.6.1-local-work-queue-runtime.md)。
 
-当前组成如下：
+### 3.1 要解决的问题
 
-```text
-InteractionSubmissionQueue       MemoryGenerationTaskController
-             │                              │
-             └────── business adapters ─────┘
-                            │
-                   WorkQueueRuntime
-                   WorkQueueSupervisor
-                            │
-                   InMemoryWorkStore
-```
+记忆加工有两种在后台逐项执行的工作，它们对顺序的要求不同。进展写作要求同一话题的各段依次写成：前一段没写成，后一段不能越过，否则后一段读不到刚写成的进展；不同话题互不等待。正式记忆的沉淀同样要求同一话题按序执行，但前一次沉淀还没完成时，后一次也要能排进来；主动写入与更新即使属于这个话题，也可以和沉淀并行。
 
-`components/work_queue` 拥有公共状态机、port、policy、codec registry、worker 生命周期和通用
-RuntimeEvent；`infrastructure/work_queue` 只提供存储与唤醒机制；Patchouli 业务组件拥有 payload、
-成功条件、失败分类、幂等语义和领域投影。通用运行时不得 import Patchouli、Alice 或 server 模型，
-也不得根据 payload 中的 Workspace 字段创建第二套分区状态。
+两种用法能共用一个队列，是因为队列只做调度：还占多少容量，哪一项现在可取，何时再试。是否接纳一批，哪些工作必须先后执行，启动几个消费者，失败后重试还是暂停，以及取消与结算，都由持有队列的一方决定。队列不注册处理者，不创建执行任务，不保存执行结果，也不按 Workspace 分区：持有者用资源归属与话题组成键，队列只比较两个键是否相同。
 
-### 3.1 Work item、状态与 Store
+### 3.2 一个例子
 
-进入运行时的 `WorkItem` 是不可变信封，包含稳定 `work_id`、lane、kind、schema version、canonical
-JSON bytes，以及可选 ordering/correlation/idempotency key。业务 DTO 必须先经 versioned codec 投影，
-不能把可变对象或 coroutine closure 直接交给 Store。
+话题 A 有两段要写，A1 在前、A2 在后；话题 B 有一段 B1。A1 与 A2 以 A 为键整批提交，B1 以 B 为键提交。
 
-`schema_version` 支持正整数（不含 bool）或非空字符串；codec registry 按 `kind + schema_version`
-的原值精确匹配，不隐式转换类型。整数 `1` 与字符串 `"1"` 是不同的契约键，版本字符串不作为浮点数解释。
+- 只有一个消费者时，依次取到 A1、B1、A2：A1 交还后，A 排到 B 之后。
+- 有两个消费者时，它们同时取到 A1 与 B1。A2 要等 A1 交还，在此之前不占用任何消费者。
+- A1 的写作遇到确认没有生效的短暂故障，消费者选择 30 秒后重试。A1 留在 A 的队首，B1 照常交付；到期后，等待中的消费者自动取得 A1，这是它的第二次领取。
+- A1 说不清是否已经写成，消费者暂停 A。A2 不再可取，B 照常轮转，直到队列关闭。
 
-`WorkRecord` 是执行状态真相，状态机为：
+### 3.3 基本概念
 
-```text
-QUEUED -> RUNNING -> SUCCEEDED
-                  -> RETRY_WAIT -> QUEUED
-                  -> FAILED
-                  -> DEAD_LETTER
+- **项**：提交的一个值。值在提交时已经稳定，队列原样交给消费者，不复制，也不编码。
+- **键**：说明哪些项有先后关系。同键各项按提交顺序排成一列，不同键互不等待。不给键的单项自成一列。
+- **领取与交还**：消费者取得一项可执行的工作，处理完离开领取范围即交还。这一项在交还之前一直留在队首，交还时决定它的去向。
+- **在途**：一个键还有没移除的项，包括已领取、延迟与暂停的项。容量与等空都按在途的项计。
 
-QUEUED / RUNNING / RETRY_WAIT -> CANCELLED（仅 policy 允许时）
-```
+### 3.4 提交
 
-终态不可回退。Store 的状态迁移返回同一原子操作提交的权威记录；Runtime 不在迁移后自行推断
-时间戳或重新查询来拼装另一个终态。RuntimeEvent 只投影已经发生的转换，sink 失败不改变业务结果。
+一批工作整批排到一个键的队尾，要么全部接纳，要么一项也不接纳：队列已经关闭，或剩余容量放不下整批时，以明确的错误拒绝，不留下半批或占位。空批同样拒绝，因为空列会让这个键一直在途，又没有首项可取。不设容量时没有上限，免得历史导入的一大批永远放不进去。
 
-当前 `InMemoryWorkStore` 只承诺单进程、单 event loop 内的状态真相。进程退出后 pending、running、
-retry-wait 与有限终态记录均不可恢复，因此当前入口只能声称进程内 accepted，不能声称 durable accepted。
-跨重启恢复、SQLite、claim ownership 与 lease 的启动门槛由
-[持久化治理](../governance/reliability/durability-and-recovery.md#46-sqlite-workstore-持久化门槛与设计约束)
-维护，不属于 v0.6.1 的完成范围。
+这个键已有在途的项时，提交照样追加。一个键是否同时只能有一批，由持有者先查询在途再决定：进展写作需要独占，沉淀却要在前一次未完成时排进后一次，把“在途就拒绝”做进队列，后者就无法接纳。
 
-### 3.2 Lane 与业务所有权
+提交、在途查询、撤下、交还与关闭都是同步的。同一事件循环内，检查、登记与唤醒之间不让出事件循环，所以持有者先查在途、再提交，中间不会有别的提交插进来。
 
-当前生产装配使用两条相互隔离的业务 lane：
+### 3.5 领取与交还
 
-| Lane | 业务所有者 | 顺序与并发 | Retry / Cancel | 成功条件 |
-|:---|:---|:---|:---|:---|
-| `interaction_submission` | Patchouli Interaction Submission | 同 ordering key FIFO，不同 key 可并发 | 仅明确瞬态 apply 失败有限重试（为新话题腾位置时池满且全部话题正被占用）；默认不可取消；lane 不设时限，应用的时限由感知施加，只算等话题以外的步骤 | interaction 已被幂等应用 |
-| `memory_generation` | Patchouli Memory Generation | 受全局低并发限制，不要求全局 FIFO | 整条含副作用数据面固定单次 attempt；支持 queued/running cancel 与 timeout | 生成数据面完成并形成领域终态 |
+领取时按键轮流查看各列的首项：已领取、已暂停或重试时刻未到的首项跳过，同键后项不会越过它。取到的项记下这是第几次领取，从 1 开始。没有可取的项时，领取者等待新的提交、交还、撤下或最近一次重试到期，不为每个延迟项另起协程。交还之后，这个键排到轮转的末尾，一个键接连有工作也不会挡住其他键。
 
-两条 lane 不共享 payload、成功条件、retry classifier 或领域 API。通用 Runtime 虽保留多 lane registry，
-当前生产组件分别管理自己的 Runtime/Store 生命周期；是否收敛为单 lane 实例或共享 Store 需由真实拓扑
-需求触发，见[多 lane 拓扑 Todo](../todo/work-queue-runtime-lane-topology.md)。
+一次领取只有三种去向：
 
-### 3.3 Interaction Submission
+| 消费者的选择 | 结果 |
+|:---|:---|
+| 什么都不选，正常交还 | 移除这一项。队列不据此判断业务成功：已经处理完的失败也正常交还 |
+| 延迟重试 | 保留原项，到指定的单调时刻之后才能再次领取，同键后项继续等它 |
+| 暂停 | 保留原项，这个键不再交付，直到这一项被撤下或队列关闭；其他键照常轮转 |
 
-主动链路与 Import Bus 都通过唯一 `InteractionSubmissionQueue` 提交 versioned `InteractionSubmission`：
-两者都经 root API 的提交交互调用 Patchouli 公开的交互提交路由。稳定 `interaction_id`
-同时用于 work identity 和幂等定位；同 ID 相同 payload 的进程内重放返回原 receipt，等待中或已成功时
-同 ID 不同 canonical payload 被拒绝。应用失败（工作项终态未成功）的交互允许以同一 ID 重新提交，
-payload 可以不同，新提交以递增的尝试号区分工作项标识。为查重保留的旁路索引只存编码 payload 的摘要。
-`topic:{topic_id}` ordering key 只保证成功 apply 的 topic-local
-顺序，不代表执行时读取的 topic snapshot 或 Agent 因果顺序。队列只应用交互：话题的维护（写进展记录与命名）
-由感知直接执行，不进队列，也不占用话题；一轮写入时话题正被沉淀（等待生成队列接纳）或删除占着，感知让它排队等它做完，等待不计入应用的时限。折叠只在一次性生成沉淀时、在生成任务里进行。进展记录与折叠的语义见[短期记忆](../architecture/short-term-memory.md#44-折叠)第 4.3、4.4 节。
+异常（包括取消）逃出领取范围时按暂停处理，异常照常传出。消费者没有正常交还，就说不清这一项是否已经生效；放行后项，A2 就可能越过一个不知道有没有写成的 A1。
 
-提交路由在 admission 后等待 applied gate 到终态或调用方给出的时限，只有 work `SUCCEEDED` 才以成功结局交回：
-任务进程不设时限，成功后才以实际所在的话题写入会话并交付终态；Import Bus 以 `import_bus.apply_wait_seconds`
-为时限，成功才向调用方确认。查重在 root API 的提交方法内经交互状态查询完成，调用方都不持有队列。调用方
-在 admission 后取消等待或断开不会撤销已接纳的 interaction。
+### 3.6 撤下与等空
 
-### 3.4 Memory Generation
+撤下按值查找首个相等且尚未领取的项，延迟与暂停的项也能撤下。撤下即移除并让出容量，之后不会再交付；撤下的若是首项，同键后项随即可取，所以撤下也会唤醒等待的领取者。已领取的项撤不下，仍由领取它的消费者交还。撤下失败只说明没有撤下，不说明工作是否完成。按值查找要求调用方能把要撤的项与其他项区分开，例如传入唯一的任务标识。
 
-`MemoryGenerationTaskController` 通过 typed task adapter 把不可变 `MemoryGenerationTaskSpec` 编码为私有
-work item，并以 `TaskHandle` 将 `WorkRecord` 投影为只读领域任务。Controller 不维护第二套执行状态机；
-类型化 result、原始错误和取消原因只是当前进程内补充信息，不能反向决定 Store 终态。
+等空一直等到队内没有在途的项。它不停止接纳；暂停的项在关闭之前一直占位，所以有暂停项时等空不会结束。取消一次等空不影响队内的工作。
 
-Memory Generation 的生成、artifact 写入、Memory upsert 与 settlement 含有领域副作用，当前不自动重放
-整条数据面。确定性 spec/admission rejection 与执行失败由 Patchouli 按 PendingAtom 所有权结算；模糊失败
-不得被统一包装为成功或安全重试。
+### 3.7 关闭
 
-Codec 编码失败在接纳前拒绝，解码失败在已接纳 work 的 attempt 内进入 dead letter，两类异常分别保留。Controller 只将明确的 codec/lane/容量/停止接纳错误视为 REJECTED；未知异常保留 UNKNOWN，不抢先结算可能已接纳的意图。公开任务 error 使用固定说明，原始 WorkOutcome.error 只作内部诊断；失败原因码由生成 lane 的分类器按异常给出，进入工作记录、`work.failed` 与 `memory.task.failed`（[Patchouli 生成](../patchouli/generation.md#61-失败原因码)第 6.1 节）。队列观测原因码与诊断类名的边界见[事件契约](../contracts/routes-and-events.md#44-失败与降级观测)。
+关闭拒绝新的提交，停止领取，丢弃全部未领取的项（包括延迟与暂停的项），并唤醒空等的领取者，它们得到“没有工作”。已领取的项照常交还，交还时直接移除，不再延迟或暂停。重复关闭没有额外效果。关闭之后，等空仍会等已领取的项交还。
 
-### 3.5 Backpressure、取消与关闭
+停机时先等空还是直接关闭，看持有者会不会留下暂停的项：会留下时等空不会结束，只能直接关闭，未领取的工作随之丢弃；不会留下时可以先等空，让已接纳的工作全部交还，再关闭。队列构造之后即可使用，没有启动步骤；重新开始使用新的队列。
 
-- capacity 满时 admission 明确失败，不静默丢弃已接受 work；
-- per-key FIFO 中未 ready 的头部会阻止同 key 后续 work 越过，但不阻塞其他 key；
-- cancel 是否允许由 lane policy 与业务 handler 共同决定，Runtime 不强行回滚已发生副作用；
-- shutdown 先停止新接纳，再 drain 已接纳 work，最后按 policy 取消或保留明确终态；
-- `stop_dispatch()` 只停止取新工作：已在执行的 work 照常结束，入队照常接受，排队的 work 留在 store 中直到 `stop()`。业务方据此在关闭前先放入仍需接纳的 work，再自行处置排队的 work；Patchouli 的生成队列用它在关闭时保存未执行的工作（[记忆生成](../patchouli/generation.md#62-提交阶段关闭时保存与启动时继续））；
-- System shutdown 必须在关闭 Patchouli perception、artifact/storage 与 RuntimeEvent 基础设施前完成相关 queue drain。
+### 3.8 必须守住的规则
 
-### 3.6 Workspace 与共享运行时
+- 检查、登记与唤醒之间不让出事件循环；拒绝时不留下半批。
+- 已领取的项留在队首，交还之前同键后项不可取；异常逃出领取范围时按暂停处理，不放行后项。
+- 容量与等空按在途的项计，已领取、延迟与暂停的项都占位。
+- 队列只保存调度状态：不保存执行结果，不创建执行任务，也不导入 Patchouli 或其他子系统。执行结局与任务登记由持有者只保存一份。
+- 键只用于比较，不作授权或分区的依据；`workspace_id` 等观测标签不作键。
 
-`WorkspaceAssetStore` 不属于通用 Work Queue Runtime；它是 workspace 的进程级唯一 working set（`workspace.assets`），由 System 装配。`WorkspaceAssetRef` 只在当前 Store 生命周期内可反查，带有 asset binding 的 settlement/generation payload 通过 `belong_to` 和 ref 遵守窄化 Asset port 交接约定。System 在 Scheduler、Import Bus、Alice、Patchouli 和 Gateway 完成停止后，最后清空 AssetStore；该 Store 不调用 Patchouli 的等待控制器，也不参与 queue 的状态机。写入意图登记、引用读取和主/子帧使用的 Profile 派生缓存均属于 workspace；组合根在 Patchouli drain 后关闭 `WorkspaceReadView`、撤销结算/失效订阅并清空派生缓存。Alice 不持有资源读取缓存。这些资源状态不属于通用 Work Queue Runtime。
+[队列测试](../../tests/unit/components/work_queue/test_queue.py)覆盖这些规则；任何一条被破坏，对应的用例都会失败。
+
+### 3.9 已知限制
+
+- 只承诺单进程、单事件循环内的交接，不持久化：进程退出后在途的工作全部丢失。需要跨重启的工作由登记它的一方保存，见[持久化治理](../governance/reliability/durability-and-recovery.md)。
+- 重建分支上还没有生产调用方。[感知的集成测试](../../tests/integration/patchouli/test_perception.py)用它按话题整批接纳规划出的进展任务，逐项领取并写成进展。
+- 撤下按值逐项查找，代价随在途项数增长；值相等的几项只撤下第一项。
+- 队列不提供“是否已经关闭”的查询，也不发布运行时事件。
+
+### 3.10 参考
+
+| 概念 | 代码 |
+|:---|:---|
+| 队列 | `WorkQueue[T]`，构造参数 `capacity`（缺省不设上限）与可注入的单调时钟 `clock` |
+| 提交 | `submit(item, key=None)`、`submit_many(items, key)`；拒绝为 `WorkQueueCapacityError`、`WorkQueueClosedError`，空批为 `ValueError` |
+| 在途查询 | `has_pending(key)` |
+| 领取与交还 | `async with queue.take() as work`；`work.item`、`work.attempt`、`work.retry_after(seconds)`、`work.hold()`；队列关闭时 `work` 为 `None` |
+| 撤下、等空与关闭 | `withdraw(item)`、`join()`、`close()` |
+
+### 3.11 Workspace 与共享运行时
+
+`WorkspaceAssetStore` 不属于工作队列；它是 workspace 的进程级唯一 working set（`workspace.assets`），由 System 装配。`WorkspaceAssetRef` 只在当前 Store 生命周期内可反查，带有 asset binding 的 settlement/generation payload 通过 `belong_to` 和 ref 遵守窄化 Asset port 交接约定。System 在 Scheduler、Import Bus、Alice、Patchouli 和 Gateway 完成停止后，最后清空 AssetStore；该 Store 不调用 Patchouli 的等待控制器。写入意图登记、引用读取和主/子帧使用的 Profile 派生缓存均属于 workspace；组合根在 Patchouli drain 后关闭 `WorkspaceReadView`、撤销结算/失效订阅并清空派生缓存。Alice 不持有资源读取缓存。这些资源状态都不属于工作队列。
 
 同理，`RuntimeEvent.workspace_id` 只是可选观测标签，不参与 EventBus 路由、订阅、sequence、授权、幂等键或缓存分组。
 
-历史实施步骤、迁移取舍和已完成验收见
-[v0.6.1 Local Work Queue Runtime 归档计划](../archive/plans/v0.6.1-local-work-queue-runtime.md)。
-
 ## 4. 前台运行控制不属于本包
 
-chat run 的阶段、停止原因与可中断阶段 task 由 workspace 任务进程编排的 `ProcessTable`（`workspace/process/table.py`）持有，它是用例级控制状态，不是通用运行时机制。其结构、取消传播与不承诺的范围统一维护在[任务进程](../workspace/task-process.md)。本包只提供它所依赖的通用机制：总线 RPC、原生 `asyncio.CancelledError` 传播路径上的 work queue 取消语义，以及观测旁路。
+chat run 的阶段、停止原因与可中断阶段 task 由 workspace 任务进程编排的 `ProcessTable`（`workspace/process/table.py`）持有，它是用例级控制状态，不是通用运行时机制。其结构、取消传播与不承诺的范围统一维护在[任务进程](../workspace/task-process.md)。本包只提供它所依赖的通用机制：总线 RPC、取消收尾辅助（第 7 节），以及观测旁路。
 
 ## 5. KeyedSerialGate
 
@@ -259,7 +240,7 @@ chat run 的阶段、停止原因与可中断阶段 task 由 workspace 任务进
 ```text
 应用服务（chat 编排 / Import Bus / 能力层） -> GlobalSystemBus RPC -> subsystem owner
 Subsystem maintenance task -> GlobalMaintenanceScheduler callback
-Accepted local work -> WorkQueueRuntime -> business handler
+Accepted local work -> 持有者的 WorkQueue -> 持有者的消费者
 Any operation -> RuntimeEventSink (best-effort observation)
 Chat cancel -> ProcessTable（任务进程表，workspace.process，不属于本包） -> current phase task
 ```
@@ -267,7 +248,7 @@ Chat cancel -> ProcessTable（任务进程表，workspace.process，不属于本
 禁止：
 
 - 在 local bus 或 GlobalSystemBus 上模拟 scheduler；
-- 用 scheduler、Pub/Sub 或 RuntimeEvent 代替需要状态机和 backpressure 的 Work Queue；
+- 用 scheduler、Pub/Sub 或 RuntimeEvent 代替需要顺序、容量与交还语义的工作队列；
 - 在业务组件内创建 BackgroundScheduler、额外 event loop 或 `asyncio.run()` 回跳主链；
 - 用 Pub/Sub 替代需要确定结果的 RPC；
 - 用 RuntimeEvent 触发业务重试或交互提交；
@@ -283,7 +264,7 @@ Chat cancel -> ProcessTable（任务进程表，workspace.process，不属于本
 4. 这个通知是否真的不需要返回值？如果需要，为什么不是 RPC？
 5. 重入策略是跳过、合并还是排队，是否与任务的实际幂等性一致？
 6. stop 是否仅停止调度，还是误承诺可以回滚已执行的业务副作用？
-7. 一个 work 的状态真相是否仍只有 WorkStore，还是 controller、旁路索引和事件各自维护了一份？
+7. 队列是否只保存调度状态，执行结局与任务登记是否只在持有者一处，而不是队列、controller 与事件各自维护一份？
 
 ## 10. 验证入口
 
@@ -291,11 +272,7 @@ Chat cancel -> ProcessTable（任务进程表，workspace.process，不属于本
 - `tests/unit/components/bus/test_route_arguments.py`
 - `tests/integration/patchouli/test_bus_route_arguments.py`
 - `tests/unit/components/scheduler/test_async_scheduler.py`
-- `tests/unit/components/work_queue/`
-- `tests/unit/infrastructure/work_queue/`
-- `tests/unit/patchouli/control/test_interaction_submission.py`
-- `tests/unit/patchouli/control/test_memory_generation_*.py`
-- `tests/unit/patchouli/application/test_submission_services.py`
+- `tests/unit/components/work_queue/test_queue.py`
 - `tests/unit/components/events/test_operations.py`
 - `tests/unit/components/test_serial_gate.py`
 - `tests/unit/components/test_cancellation.py`

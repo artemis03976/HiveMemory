@@ -18,6 +18,7 @@ last_reviewed: 2026-12-28
 - 话题系统与短期记忆的分离，2026-12-23。旧库拆分方案作废，职责边界并入[话题与记忆加工](../../ideas/topic-system.md#7-让记忆加工成为可插拔的能力)。删除前最后一版 `a66b8d92`。
 - 话题历史的持续保存，2026-12-23。保留与重交约定并入[话题系统](../../ideas/topic-system.md#43-回执丢失后怎样认出重交)。删除前最后一版 `a66b8d92`。
 
+- 通用任务队列轻量化重构：进程内队列直接交付已稳定的值，由消费者主动领取，按键保序、异键轮转，整批接纳，交还时移除、延迟重试或暂停，支持撤下未领取的项、等待整体收尾与关闭；撤掉多 lane Runtime、编解码、工作记录与专用内存存储：2026-12-28，PR #310；计划与实施在同一个 PR 中，计划正文在该 PR 的提交 `2ee40c3e`；[运行时机制](../../components/runtime-and-bus.md#3-进程内工作队列)
 - 恢复感知系统并组装短期进展生成任务：话题库按归属扫描时间线的增长、按位置交付连续整轮；感知按原文估算量、停顿与积量划分进展范围，复用未写原文的划分，按需交回进展生成任务；使魔总是装配，局部路由随提供能力的库接通，两级路由只在运行期间挂载：2026-12-28，PR #309；计划与实施在同一个 PR 中，计划正文在该 PR 的提交 `de5f9d84`；[感知](../../patchouli/perception.md#当前实现规划进展生成任务)、[MemoryLibrary](../../patchouli/memory-library.md#16-话题库每个话题一份完整的原文)、[Patchouli](../../patchouli/README.md#配置决定装配哪些业务)
 - 短期记忆库与中期记忆库的存储恢复：进展库与中期记录库按配置单独或组合装配，中期可选 Qdrant 检索索引；记录库是唯一的事实，记录与索引各自封装，中期更新收敛为内容修订与元数据更新，休眠、复活与合并留在三层架构 Idea：2026-12-27，PR #308；计划与实施在同一个 PR 中，计划正文在该 PR 的提交 `0624ec34`；[MemoryLibrary](../../patchouli/memory-library.md#11-短期进展库)、[Patchouli](../../patchouli/README.md#当前实现)
 - 交互归属的统一确认与写回：话题标识独立生成，话题库在开馆期间登记原文到达前的归属，整轮交付不必先登记，重启后只凭写成的原文认定归属；话题库合并为一个具体的 `TopicStore`，移除存储端口：2026-12-27，PR #307；计划与实施在同一个 PR 中，计划正文在该 PR 的提交 `c33b182c`；[MemoryLibrary](../../patchouli/memory-library.md#16-话题库每个话题一份完整的原文)、[Patchouli](../../patchouli/README.md#接收一轮交互)、[子系统契约](../../contracts/subsystem-contracts.md#37-接收一轮交互)
@@ -31,7 +32,7 @@ last_reviewed: 2026-12-28
 ## v0.8.2
 
 - [v0.8.2 版本收尾审计](./v0.8.2-release-closeout-audit.md)：2026-12-06，PR #275；[PROJECT](../../PROJECT.md)
-- 交互提交队列只管交互：折叠与写进展记录离开队列，由感知直接执行，交互等正占着话题的折叠：2026-11-30，PR #261；删除前最后版本在 `f608a099`；[短期记忆](../../architecture/short-term-memory.md#44-折叠)、[运行时机制](../../components/runtime-and-bus.md#33-interaction-submission)
+- 交互提交队列只管交互：折叠与写进展记录离开队列，由感知直接执行，交互等正占着话题的折叠：2026-11-30，PR #261；删除前最后版本在 `f608a099`；[短期记忆](../../architecture/short-term-memory.md#44-折叠)
 - 话题路由：选择与命名分开：路由只为一轮交互选择话题，新话题由 Patchouli 在收到第一轮交互之后命名：2026-12-01，PR #263；删除前最后版本在 `1cfb4ac5`；[短期记忆](../../architecture/short-term-memory.md#47-命名)、[Gateway 分析](../../gateway/analysis.md#3-topic-router只做选择)
 - 历史会话记录导入：让原始记录进入话题：原始会话记录按时间导入试验实例，话题机制照生产跑一遍；配置只由 HiveMemory 决定：2026-12-02，PR #265；删除前最后版本在 `04a554e4`；[把历史会话记录导入试验实例的话题](../../help/history-import.md)、[运行时事件与可观测性](../../components/observability.md)、[配置](../../system/configuration.md#2-来源与优先级)
 - 短期记忆：折叠只为一次性生成服务：折叠离开话题的生命周期，只在一次性生成沉淀时、在生成任务里压缩材料；主动写入改读进展记录与最近几轮，写进展记录读原文：2026-12-03，PR #266；删除前最后版本在 `804fe4e8`；[短期记忆](../../architecture/short-term-memory.md#44-折叠)、[记忆生成](../../patchouli/generation.md#31-mode-a被动观察--archive)

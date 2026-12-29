@@ -29,7 +29,7 @@ related_docs:
   - docs/workspace/sessions.md
   - docs/governance/data-model/identifiers.md
   - docs/governance/reliability/idempotency-and-retry.md
-last_reviewed: 2026-12-26
+last_reviewed: 2026-12-28
 ---
 
 # HiveMemory 当前系统架构
@@ -188,15 +188,11 @@ Alice 是在图书馆中工作的 Agent 执行环境。它可以阅读书页、�
 
 全局调度器提供统一维护时钟和任务生命周期；子系统注册自己拥有的任务。当前 Patchouli 注册话题扫描（写进展记录与沉淀）、memory gardening 与推理模型的空闲卸载。调度器只回答“何时运行、如何停止和如何观测”，不回答“怎样整理记忆”，因此不会取得这些任务的业务所有权。
 
-### 4.4 Local Work Queue Runtime
+### 4.4 进程内工作队列
 
-Local Work Queue Runtime 统一进程内 work 的 enqueue、状态迁移、并发、retry wait、timeout、cancel、
-backpressure 与 shutdown drain。Interaction Submission 与 Memory Generation 使用独立业务 lane、payload、
-成功条件和失败策略；work queue 机制（`components.work_queue`）只拥有机械生命周期，不解释 Patchouli 业务。
+[工作队列](../components/runtime-and-bus.md#3-进程内工作队列)（`components.work_queue`）把已接纳的进程内工作交给持有者自己的消费者：同键各项按提交顺序逐项交付，异键轮转；一批工作要么整批接纳，要么明确拒绝；消费者交还时选择移除、延迟重试或暂停这个键。队列只负责调度，是否接纳、工作之间的先后、失败处置与结算都归持有者，它不保存执行结果，也不解释 Patchouli 业务。
 
-当前 Store 是 in-memory，只承诺单进程生命周期内的 accepted 与状态查询，不承诺重启恢复或 durable
-accepted。当前契约见 [运行时机制：总线、调度器与 Work Queue](../components/runtime-and-bus.md#3-local-work-queue-runtime)，
-SQLite 后续见[持久化治理](../governance/reliability/durability-and-recovery.md#46-sqlite-workstore-持久化门槛与设计约束)。
+队列只承诺单进程内的交接，不持久化，进程退出后在途的工作丢失；需要跨重启的工作由登记它的一方保存（[持久化治理](../governance/reliability/durability-and-recovery.md#45-已接纳工作的持久化门槛)）。重建分支上还没有生产调用方。
 
 ## 5. 主动对话：一次跨平面的受控交接
 

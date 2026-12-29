@@ -182,7 +182,7 @@ Workspace 身份隔离与附件链路已在 v0.6.2 落地：TXT/Markdown/DOCX �
 ### 5.4 运行与观测
 
 - `GlobalSystemBus` 公开 RPC / PubSub 和子系统 local bus；
-- Local Work Queue Runtime 的 lane、状态机、backpressure、retry、cancel、timeout 与 shutdown drain；
+- 进程内工作队列：整批接纳、按键保序与异键轮转、延迟重试、暂停、撤下、等空与关闭；
 - chat、Gateway、Agent、memory task、maintenance、Import Bus、system lifecycle 等 RuntimeEvent；
 - 有界事件回放与 stream gap 表达；
 - 全局维护调度器、模型 warmup、health/readiness（模型加载失败时就绪检查报告失败的模型）；
@@ -198,7 +198,7 @@ HiveMemorySystem（组合根与门面）
   │    ├─ ImportBusService        外部交互导入与为在途轮次确定话题（System 的 Import Bus）
   │    ├─ WorkspaceOperationEntry 操作入口（只供 MCP 入口使用其请求级提交）
   │    └─ Memory / Task / Profile / Topic / Asset 管理服务（workspace.capability 的 root API，只供 system）
-  ├─ 共享运行时（components）：GlobalSystemBus / RuntimeEventBus / Scheduler / Local Work Queue
+  ├─ 共享运行时（components）：GlobalSystemBus / RuntimeEventBus / Scheduler
   ├─ Workspace 设施：认证网关、认证一侧与操作授权者、写入意图登记、读取视图与失效订阅、WorkspaceAssetStore
   ├─ GatewaySystem   入口决策与命令
   ├─ PatchouliSystem 记忆与知识平面

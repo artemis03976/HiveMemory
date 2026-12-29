@@ -1,119 +1,14 @@
-"""Local Work Queue Runtime 的公共契约与单机运行时。
+"""进程内的类型化工作队列：消费者主动领取，按键保序、异键轮转。
 
-queue 决定 work item 何时获得执行资源；scheduler 只决定何时触发 enqueue。
-本包不接管 scheduler；具体 store adapter 位于 infrastructure 层。
+队列只负责调度：容量、哪个键的首项可取、何时再试，以及整批提交、轮转、唤醒、撤下、整体等待和关闭。
+是否接纳、工作之间的先后、启动几个消费者和失败后的处置都由持有队列的一方决定。
 """
 
-from hivememory.components.work_queue.cancellation import WorkCancellationToken
-from hivememory.components.work_queue.exceptions import (
-    DuplicateWorkItemError,
-    DuplicateWorkLaneError,
-    DuplicateWorkPayloadCodecError,
-    UnknownWorkLaneError,
-    UnknownWorkPayloadCodecError,
-    WorkPayloadCodecError,
-    WorkPayloadDecodeError,
-    WorkPayloadEncodeError,
-    WorkQueueCapacityError,
-    WorkQueueError,
-    WorkQueueStoppedError,
-    WorkStateConflictError,
-)
-from hivememory.components.work_queue.models import (
-    TERMINAL_WORK_STATES,
-    WORK_STATE_TRANSITIONS,
-    WorkErrorSnapshot,
-    WorkExecutionContext,
-    WorkItem,
-    WorkLaneShutdownSummary,
-    WorkLaneSnapshot,
-    WorkQueueShutdownSummary,
-    WorkReceipt,
-    WorkRecord,
-    WorkState,
-    can_transition_work_state,
-)
-from hivememory.components.work_queue.payloads import (
-    JsonScalar,
-    JsonValue,
-    WorkPayloadCodec,
-    WorkPayloadCodecRegistry,
-    decode_canonical_json,
-    encode_canonical_json,
-)
-from hivememory.components.work_queue.policies import (
-    FailureAction,
-    FailureDecision,
-    QueuePolicy,
-)
-from hivememory.components.work_queue.ports import (
-    WorkHandler,
-    WorkHandlerPort,
+from hivememory.components.work_queue.queue import (
+    Work,
     WorkQueue,
-    WorkQueuePort,
-    WorkStore,
-    WorkStorePort,
-)
-from hivememory.components.work_queue.runtime import (
-    WorkLane,
-    WorkQueueRuntime,
-)
-from hivememory.components.work_queue.supervisor import WorkQueueSupervisor
-from hivememory.components.work_queue.tasks import (
-    QueueTaskAdapter,
-    QueueTaskIdentity,
-    TaskHandle,
-    TaskOutcome,
-    adapt_queue_task,
+    WorkQueueCapacityError,
+    WorkQueueClosedError,
 )
 
-__all__ = [
-    "TERMINAL_WORK_STATES",
-    "WORK_STATE_TRANSITIONS",
-    "FailureAction",
-    "FailureDecision",
-    "QueuePolicy",
-    "QueueTaskAdapter",
-    "QueueTaskIdentity",
-    "DuplicateWorkItemError",
-    "DuplicateWorkLaneError",
-    "DuplicateWorkPayloadCodecError",
-    "JsonScalar",
-    "JsonValue",
-    "UnknownWorkLaneError",
-    "UnknownWorkPayloadCodecError",
-    "WorkCancellationToken",
-    "WorkErrorSnapshot",
-    "WorkExecutionContext",
-    "WorkHandler",
-    "WorkHandlerPort",
-    "WorkItem",
-    "WorkLane",
-    "WorkLaneShutdownSummary",
-    "WorkLaneSnapshot",
-    "WorkQueue",
-    "WorkQueueCapacityError",
-    "WorkQueueError",
-    "WorkQueuePort",
-    "WorkQueueRuntime",
-    "WorkQueueShutdownSummary",
-    "WorkQueueStoppedError",
-    "WorkPayloadCodec",
-    "WorkPayloadCodecError",
-    "WorkPayloadCodecRegistry",
-    "WorkPayloadDecodeError",
-    "WorkPayloadEncodeError",
-    "WorkReceipt",
-    "WorkRecord",
-    "WorkState",
-    "WorkStore",
-    "WorkStorePort",
-    "WorkQueueSupervisor",
-    "WorkStateConflictError",
-    "TaskHandle",
-    "TaskOutcome",
-    "adapt_queue_task",
-    "can_transition_work_state",
-    "decode_canonical_json",
-    "encode_canonical_json",
-]
+__all__ = ["Work", "WorkQueue", "WorkQueueCapacityError", "WorkQueueClosedError"]

@@ -3,7 +3,7 @@ title: 调用、通知与完成确认
 status: governance
 owner: project
 scope: communication-delivery-confirmation-and-cancellation
-last_reviewed: 2026-12-26
+last_reviewed: 2026-12-28
 ---
 
 # 调用、通知与完成确认
@@ -35,7 +35,7 @@ async def save_and_notify(bus, report):
 
 接收方只能确认自己已经完成的步骤。交付结果时，用调用方能据以行动的事实表达成功。
 
-例如，[工作队列](../../../src/hivememory/components/work_queue/runtime.py)的 `enqueue` 返回 `WorkReceipt`，表示队列已接纳工作项。需要执行结局的调用方还要根据工作记录判断。即使处理函数已成功返回，能否据此宣称持久化，仍取决于处理函数对写入的承诺。同步完成的操作可以直接返回最终结果，无须额外设计收据和查询接口。
+例如，[工作队列](../../../src/hivememory/components/work_queue/queue.py)的 `submit_many` 正常返回只表示这一批已经登记，不返回收据或句柄。执行结局由领取工作的一方记录；交还也不等于业务成功，处理完的失败同样正常交还。即使处理已经完成，能否据此宣称持久化，仍取决于写入方的承诺。同步完成的操作可以直接返回最终结果，无须额外设计收据和查询接口。
 
 ## 停止等待与取消工作
 

@@ -22,7 +22,7 @@ related_docs:
   - docs/system/import-bus.md
   - docs/architecture/data-model.md
   - docs/governance/security/identity-and-execution-safety.md
-last_reviewed: 2026-12-26
+last_reviewed: 2026-12-28
 ---
 
 # 身份与授权
@@ -173,7 +173,7 @@ Memory 在 `MetaData.workspace_identity` 中保存唯一持久化归属；读取
 
 ### 5.3 共享基础设施不分区
 
-work queue、ordering/idempotency key、task/run registry、scheduler、runtime container 和 EventBus 维持进程级共享语义。领域 TaskSpec 独立携带 `belong_to` 与需要的 `from_actor`，通用 WorkItem、WorkRecord 和 RuntimeEvent infrastructure 不解释这些身份字段。`RuntimeEvent.workspace_id` 只是可选观测标签，不参与路由、订阅、sequence、授权或缓存分组。派生缓存按派生源坐标键控的规则见[读取视图与写入意图](./read-view-and-write-intents.md#11-派生缓存的键控)。
+工作队列、ordering/idempotency key、task/run registry、scheduler、runtime container 和 EventBus 都不按 Workspace 分区：工作队列按工作的种类建立，其余维持进程级共享语义。领域 TaskSpec 独立携带 `belong_to` 与需要的 `from_actor`；工作队列只比较持有者给出的顺序键，与 RuntimeEvent infrastructure 一样不解释这些身份字段。`RuntimeEvent.workspace_id` 只是可选观测标签，不参与路由、订阅、sequence、授权或缓存分组。派生缓存按派生源坐标键控的规则见[读取视图与写入意图](./read-view-and-write-intents.md#11-派生缓存的键控)。
 
 ## 6. 操作身份与资源归属交接
 
@@ -203,7 +203,7 @@ MCP 工具调用同样是 Agent action：MCP 入口以 (user, `X-Agent-ID` 中�
 
 `InteractionSubmission`、`MemoryGenerationTaskSpec`、`MemoryGenerationTask` 与 `PendingAtomMaterializeTask` 独立保存必需的 `belong_to` 和 `from_actor`，并携带所需的 interaction、intent、topic 或 task ID；`TopicSettleMaterial` 和 Topic working set 的 lease 只保存归属。Topic working set 每个驻留话题一条记录，键为 `(WorkspaceIdentity, topic_id)`，值是访问时间、在途沉淀与写进展记录失败的位置；话题扫描与池满腾位置的候选只返回归属与 Topic ID，不保存最近访问者。
 
-Interaction codec 为 v9，generation codec 的 `schema_version` 为字符串 `"1.1"`，分别完整编码归属与发起者；当前队列是进程内队列，未注册旧 codec。Work Queue 只运输编码后的 payload 和执行状态，不解释 Workspace 领域模型。retry 从 payload 分别恢复身份与领域 ID，再到真正的 Workspace-owned resource 边界执行检查；它不重跑默认 resolver、不读取进程当前 Workspace，也不重新组装 scope。任务 list/get/cancel 以 task 的 `belong_to` 检查目标 Workspace，越域与不存在统一按 not found 处理。
+拆除前，Interaction codec 为 v9，generation codec 的 `schema_version` 为字符串 `"1.1"`，分别完整编码归属与发起者，旧工作队列只运输编码后的 payload 和执行状态。当前的[工作队列](../components/runtime-and-bus.md#3-进程内工作队列)直接交付不可变的值，不编码，也不解释 Workspace 领域模型。retry 从 payload 分别恢复身份与领域 ID，再到真正的 Workspace-owned resource 边界执行检查；它不重跑默认 resolver、不读取进程当前 Workspace，也不重新组装 scope。任务 list/get/cancel 以 task 的 `belong_to` 检查目标 Workspace，越域与不存在统一按 not found 处理。
 
 手动、idle、LRU 与 shutdown 结算都由 coordinator 创建 SETTLE 生成任务，发起者统一为 `system_actor_for_workspace(belong_to)`（Workspace owner 用户、保留的 `system`、无 Team）。参与内容的 Agent 只进入贡献者集合；结算查重按这个 system actor 的普通读取规则只看到本 Workspace 的 PUBLIC 记忆。WRITE/UPDATE 则保留提交 Agent 的可见性与来源。这是 `system` 的第二种用法：非主动路径的发起者只经记忆系统的普通可见性规则读取，从不经过 root API，与 `system` 作为 root 分属不同入口。队列的状态机和重试策略见[运行时机制：总线、调度器与 Work Queue](../components/runtime-and-bus.md)。
 

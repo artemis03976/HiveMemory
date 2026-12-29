@@ -5,12 +5,12 @@ owner: system
 scope: operation-identity-idempotency-retry-and-concurrency
 code_paths:
   - src/hivememory/memory_library/topics/store.py
-  - src/hivememory/infrastructure/work_queue/in_memory_store.py
+  - src/hivememory/components/work_queue/queue.py
 related_docs:
   - docs/governance/data-model/identifiers.md
   - docs/governance/reliability/communication-and-delivery.md
   - docs/governance/reliability/durability-and-recovery.md
-last_reviewed: 2026-12-27
+last_reviewed: 2026-12-28
 ---
 
 # 幂等、重试与并发保护
@@ -59,4 +59,4 @@ record, appended = store.append_interaction(workspace, interaction, topic_id)
 - **原子性。** 两个写入者都读到旧版本时，只按操作标识查重仍可能丢失一次修改。根据冲突语义选择串行更新、提交时核对版本或合并变更。
 - **范围。** 优先复用已有的写入入口和保护机制。不要为理论上的并发给所有读写加锁，或让每个调用方各自维护一份去重表。改变部署方式或增加写入路径时，重新核对保护范围。
 
-例如[进程内工作队列](../../../src/hivememory/infrastructure/work_queue/in_memory_store.py)在记录保留期间按 `work_id` 拒绝重复入队，开启按键排序时用 `ordering_key` 控制[领取次序](../../../tests/unit/infrastructure/work_queue/test_in_memory_store.py)。即使工作项携带 `idempotency_key`，队列也无法据此判断业务写入是否已经完成。
+例如[进程内工作队列](../../../src/hivememory/components/work_queue/queue.py)保证同一个键下前项交还之前后项不可取，前项延迟重试或暂停时仍留在原位，[后项不会越过它](../../../tests/unit/components/work_queue/test_queue.py)。队列不查重：同一工作提交两次就排两项，识别重交由登记任务的一方负责。
