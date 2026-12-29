@@ -13,7 +13,7 @@ related_contracts:
   - docs/contracts/subsystem-contracts.md
 related_docs:
   - docs/workspace/README.md
-last_reviewed: 2026-12-28
+last_reviewed: 2026-12-29
 ---
 
 # MemoryLibrary 与存储层
@@ -38,7 +38,7 @@ MemoryLibrary
        └─ QdrantIndex           可选的检索索引：从记录库派生，可以重建
 ```
 
-短期与中期是两层记忆存储。进展的写作与记忆的生成还没有接到这两个库，它们只由书库持有并开闭，没有公开路由。图纸库与话题库不在记忆的层次之中。
+短期与中期是两层记忆存储，都只由书库持有并开闭，没有公开路由。进展由短期使魔按给定范围写进进展库（[记忆生成](./generation.md#当前实现写成短期进展)），记忆的生成还没有接到中期记录库。图纸库与话题库不在记忆的层次之中。
 
 ### 1.1 短期：进展库
 
@@ -55,7 +55,7 @@ MemoryLibrary
 | 读第 -1 条，或第 -2～-1 条 | 末条，或最后两条 |
 | 查 A 与还没有进展的话题 B 覆盖到哪里 | A 为 13，B 为 0 |
 
-**接续在写事务里核对。** 追加在一个写事务里先看末条、再插入，所以两次追加同一末端只有一次成功。交来的整轮为空、夹杂别的话题或位置不连续时以 `ValueError` 拒绝，不写入。一条进展的末端说明下一条该从哪一轮开始；先查覆盖位置再写，中间可能已经有人写过，所以以写事务里看到的末条为准。
+**接续在写事务里核对。** 追加在一个写事务里先看末条、再插入，所以两次追加同一末端只有一次成功。交来的整轮为空、夹杂别的话题或位置不连续时以 `ValueError` 拒绝，不写入。一条进展的末端说明下一条该从哪一轮开始；先查覆盖位置再写，中间可能已经有人写过，所以以写事务里看到的末条为准。“从末条之后接上”这条规则不访问数据库，写作者在取材之前也用当时读到的末条核对一次，错位的任务不必读原文、调用模型就被拒绝；两次核对用的是不同时刻的末条，追加时的那一次才决定写不写。
 
 **末条按主键直接定位。** 追加、按负数编号读取与查覆盖位置都只需要末条。单个话题沿主键（话题标识、编号）从尾部取一条，多个话题在一次查询里各定位一次，工作量不随已有条目增加。编号 0 被拒绝；负数从这一次读到的末条往前数；超出已有编号的部分落空，倒置的区间为空。没有进展的话题覆盖位置为 0，不能据此断言话题不存在；空的查询不访问数据库。
 
@@ -65,7 +65,7 @@ MemoryLibrary
 
 **位置。** 进展库不能放进话题目录：话题库会移除自己用不了的索引，放进去就可能被当作索引删掉。数据库与 SQLite 的伴随文件也不能与中期记录库共用。这两条只比较配置中的路径，不打开任何库。
 
-代码与测试：`ShortTermMemoryStore` 提供追加 `append_entry`、按编号读 `get_entry`、按区间读 `list_entries` 与查覆盖位置 `last_positions`，条目模型是 `ProgressEntry`；两个正式库共用的开库、格式检查与事务在 [`infrastructure/sqlite_database.py`](../../src/hivememory/infrastructure/sqlite_database.py)。见 [`memory_library/short_term/`](../../src/hivememory/memory_library/short_term/)、[`tests/unit/memory_library/short_term/`](../../tests/unit/memory_library/short_term/) 与 [`tests/unit/infrastructure/test_sqlite_database.py`](../../tests/unit/infrastructure/test_sqlite_database.py)。
+代码与测试：`ShortTermMemoryStore` 提供追加 `append_entry`、按编号读 `get_entry`、按区间读 `list_entries` 与查覆盖位置 `last_positions`，条目模型是 `ProgressEntry`，接续规则是 `check_progress_start`；两个正式库共用的开库、格式检查与事务在 [`infrastructure/sqlite_database.py`](../../src/hivememory/infrastructure/sqlite_database.py)。见 [`memory_library/short_term/`](../../src/hivememory/memory_library/short_term/)、[`tests/unit/memory_library/short_term/`](../../tests/unit/memory_library/short_term/) 与 [`tests/unit/infrastructure/test_sqlite_database.py`](../../tests/unit/infrastructure/test_sqlite_database.py)。
 
 ### 1.2 中期：记录系统与派生索引
 
@@ -296,6 +296,8 @@ enabled: true
 
 游标是索引里交互行的上界。交互行只增不删，按登记的先后取得递增的行号，所以两次扫描之间新增的行正好落在两个上界之间。行号只用来划出新增的部分，话题内的先后仍看位置。游标只对同一次开馆期间、同一 Workspace 的下一次扫描有效：重新开馆可能重建索引，行号随之重排，因此话题库不保存跨开馆的游标，读者重开之后从第一次扫描开始。别的 Workspace 的增长也会让游标前进，但扫描不交出它们的话题。
 
+**列出有原文的 Workspace。** 周期检查要知道该扫描哪些 Workspace（[感知](./perception.md#周期检查)）。话题库从索引列出有交互的话题所属的全部归属，每个归属一次；空话题与只登记了归属、原文还没有到达的一轮都不算，有停用话题的归属仍然列出。这一步只查索引，不打开话题文件，也不另建一张 Workspace 表。
+
 **停用的话题每次扫描都列出，末位为空。** 停用不删除索引里的末位：开馆时发现 A 的文件变短，索引仍记着它有 10 轮。读者若照这个末位去读，每次都会报错，同一 Workspace 的其他话题也跟着拿不到结果。所以本次开馆期间，每次扫描都报告这个 Workspace 已经停用的话题，读者据此撤下为它准备的结果；别的 Workspace 的停用话题不列出。
 
 **按位置读取一段。** 读者按首末位置（都包含）取得一个话题中连续的整轮，交出的记录与按交互标识逐轮读取的相同。先像取题一样核对话题可用、首行与归属；末位超出时间线时报告这一轮不存在（`ResourceNotFoundError`，`resource=interaction`），首位小于 1 或首末颠倒时以 `ValueError` 拒绝，都不停用话题。然后一次取出索引里这段范围的行，只打开一次文件，从第一行顺读到最后一行，逐行与索引对照。
@@ -321,7 +323,7 @@ enabled: true
 - 第一次扫描按归属筛选话题表，归属没有建索引，要扫过整张表，全库话题越多越慢。
 - 带游标扫描时，归属和扫描区间占用 5 个查询参数，全库每个停用话题还各占 1 个。总数超过本机 SQLite 的变量数上限时，即使当前 Workspace 没有停用话题、没有新增交互，扫描也会失败。
 
-**一个具体的话题库。** `TopicStore` 同时负责归属、重交与追加顺序，以及文件、恢复与停用，没有存储端口；更换存储介质时要改写这个类。`TopicIndex` 封装 SQLite，一行的编解码单独放在 `records.py`。对外的操作是建题 `create_topic`、取题 `get_topic`、查归属 `topic_of`、读一轮 `get_interaction`、按位置读一段 `get_interactions`、扫描时间线 `scan_timelines`、登记 `register_interaction` 与追加 `append_interaction`。接收整轮的使魔只用追加，扫描与按位置读取经话题使魔在局部总线上提供；提前登记由使魔的 `determine_topic` 提供，目前只在 Patchouli 内部使用，没有挂载路由（[Patchouli](./README.md#接收一轮交互)）。
+**一个具体的话题库。** `TopicStore` 同时负责归属、重交与追加顺序，以及文件、恢复与停用，没有存储端口；更换存储介质时要改写这个类。`TopicIndex` 封装 SQLite，一行的编解码单独放在 `records.py`。对外的操作是建题 `create_topic`、取题 `get_topic`、查归属 `topic_of`、读一轮 `get_interaction`、按位置读一段 `get_interactions`、列出归属 `list_workspaces`、扫描时间线 `scan_timelines`、登记 `register_interaction` 与追加 `append_interaction`。接收整轮的使魔只用追加，列出归属、扫描与按位置读取经话题使魔在局部总线上提供；提前登记由使魔的 `determine_topic` 提供，目前只在 Patchouli 内部使用，没有挂载路由（[Patchouli](./README.md#接收一轮交互)）。
 
 代码与测试：[`memory_library/topics/`](../../src/hivememory/memory_library/topics/)、[`tests/unit/memory_library/topics/`](../../tests/unit/memory_library/topics/)。
 

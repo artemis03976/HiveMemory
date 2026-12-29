@@ -7,6 +7,7 @@ code_paths:
   - src/hivememory/engines/perception/
   - src/hivememory/patchouli/services/perception.py
   - src/hivememory/patchouli/contracts/progress_tasks.py
+  - src/hivememory/memory_library/topics/index.py
   - src/hivememory/memory_library/topics/store.py
   - src/hivememory/memory_library/short_term/store.py
 related_contracts:
@@ -14,12 +15,12 @@ related_contracts:
 related_docs:
   - docs/patchouli/memory-library.md
   - docs/architecture/short-term-memory.md
-last_reviewed: 2026-12-28
+last_reviewed: 2026-12-29
 ---
 
 # 感知：发现新增原文并规划进展
 
-本文第一节描述当前实现：Patchouli 怎样按需找出各话题新收到的原文，对照已经写成的进展，划出现在可以写成一条进展的整轮范围。读完能回答：感知从哪里知道话题变了，为什么还要查已写的进展，一段在什么时候结束，同一段原文为什么不必反复计量，以及关掉感知时其他部分会怎样。**第 1 节起描述拆除之前的交互接收**，供重建时核对，不能当作当前实现。
+本文第一节描述当前实现：Patchouli 怎样找出各话题新收到的原文，对照已经写成的进展，划出现在可以写成一条进展的整轮范围，并由周期检查把它们交给写作。读完能回答：感知从哪里知道话题变了，为什么还要查已写的进展，一段在什么时候结束，同一段原文为什么不必反复计量，周期检查怎样找到要检查的 Workspace，以及关掉感知时其他部分会怎样。**第 1 节起描述拆除之前的交互接收**，供重建时核对，不能当作当前实现。
 
 ## 当前实现：规划进展生成任务
 
@@ -31,7 +32,7 @@ last_reviewed: 2026-12-28
 
 这件事有三个难点。一个 Workspace 可能有几千个历史话题，每次都逐个检查，开销随历史增长；只看最近用过的话题，又会漏掉在别处收到新一轮的话题。一项工作可能连续几小时没有停顿，也可能谈到一半就停下：只等停顿，前者迟迟不整理；只看积了多少，后者最后那句“先别上生产”永远等不到整理。同一段原文还会被检查很多次，每次都从头计量，读取与计算就随积压一起增长。
 
-感知只做规划。它交出一批进展生成任务，每项说明哪个 Workspace 的哪个话题、从第几轮到第几轮要写成一条进展。写作、接纳、排队与写回都不在这里，现在也还没有接上（[Patchouli](./README.md#当前实现)）。
+感知只做规划。它交出一批进展生成任务，每项说明哪个 Workspace 的哪个话题、从第几轮到第几轮要写成一条进展。周期检查把各 Workspace 的任务交给进展的接纳；接纳、排队、写作与写回都不在这里（[记忆生成](./generation.md#当前实现写成短期进展)）。
 
 ### 一个例子
 
@@ -56,7 +57,7 @@ last_reviewed: 2026-12-28
 | 5,821 | 不读 | 14 |
 | 进展写到第 14 轮之后 | 不读 | 无，A 不再是候选 |
 
-表中进展的推进都来自别处的写入，感知自己从不写进展。重复检查、重交第 10 轮或重启之后，同样的原文、已写位置与观察时刻交出同样的任务。
+表中进展的推进都来自别处的写入，感知自己从不写进展。重复检查、重交第 10 轮或重启之后，同样的原文、已写位置与观察时刻交出同样的任务。这些任务经周期检查交出之后怎样接纳、写成，见[记忆生成的例子](./generation.md#一个例子)。
 
 ### 基本概念
 
@@ -90,6 +91,18 @@ last_reviewed: 2026-12-28
 
 例子中各次规划实际读了什么：第一次查 A、B 的已写位置，读 A 的第 9～10 轮，计量两轮；之后每次只查 A；只有新收到原文或进展写到段内时才读原文；A 写满之后，没有增长的规划只扫描一次，不查进度。
 
+### 周期检查
+
+周期检查把规划变成持续的加工。调度器每隔一段时间唤起一次，这一次检查做三件事：
+
+1. **列出要检查的 Workspace。** 原来的扫描要先指定 Workspace，只记本次运行接收过交互的归属又会漏掉再也没有新消息的历史话题。所以检查先向话题库要全部有原文的归属：只查索引，每个归属一次，空话题与只登记了归属、原文还没有到达的一轮都不算。有停用话题的归属照样列出，由随后的扫描报告它的末位为空，让规划撤下它的候选。
+2. **逐个归属规划。** 用的就是上文的规划，观察照样按归属保存。同一话题的任务按交出的先后组成一批，不重新排序。
+3. **把每一批交给接纳。** 接纳方只回答收不收：这个话题已有一批在途时整组不收。检查只数收下了几批，不记住交出过什么，下一次照常按原文与已写位置重新规划。
+
+一次检查只等接纳的结果，不等写作。列不出归属时整次检查失败。某个归属的规划失败时，它沿用原来的观察，照常检查其他归属，最后把第一个失败报告给调度器，已经接纳的工作照常执行。检查正常结束时返回接纳的批数，没有工作时为 0，调度器在空转时据此不发事件。处理链里只有同步的读取、计算与接纳，一次检查从头到尾不让出事件循环。
+
+只有规划与写作都装配了、并且开启了周期检查时，Patchouli 才在调度器上登记它（[记忆生成](./generation.md#怎样装配)）。关掉周期检查时，规划与写作仍然各自可用。
+
 ### 开关、启停与重启
 
 规划由 `patchouli.perception.enabled` 开启，默认关闭。它需要同时启用话题与短期进展，缺一项时装配报错，不顺带启用它们。关闭时只撤下规划入口，话题库的扫描与按位置读取、进展库的批量查询照常由各自的使魔提供（[Patchouli](./README.md#配置决定装配哪些业务)）。
@@ -105,11 +118,12 @@ last_reviewed: 2026-12-28
 - 每轮只计入一次，接着旧划分时只读其后的原文。改动划分规则时，要核对逐轮检查与一次检查仍得到相同的范围。
 - 游标与划分在一次规划的读取全部成功之后才更新。
 - 感知只经局部总线向话题使魔与短期使魔取材，不持有话题库或进展库。
+- 周期检查只把任务交给接纳方，自己不排队，也不记住交出过的任务；一个归属规划失败不妨碍其他归属。
 
 ### 已知限制
 
-- 交出的任务还没有接纳方，不会被执行，也不会被记住。以后接入生成时，已接纳而尚未写成的范围要由接收方提供，不能把这里的结果当作只投递一次的事件流。
-- 没有定时检查，对话与导入也还没有接上，只在有人请求时规划。
+- 对话与导入还没有接上，周期检查只会看到经接收入口写进话题库的原文。
+- 每次检查列一次归属，但各归属的扫描分别取全库交互行的上界，有增长时可能重复扫过相同的索引行；归属越多，一次检查的开销越大。
 - 估算量是固定的字符规则，不是模型的分词，工具密集的轮次会更早止住。是否限制工具结果的贡献还在研究（[感知 Idea](../ideas/memory-perception.md#31-同一份原文的不同用途)）。
 - 进度的批量查询为每个话题绑定一个参数，候选数受本机 SQLite 变量数上限限制。
 - 积压的原文在一次规划中同步读取与计算，积压越多，这一次占住事件循环越久。
@@ -122,11 +136,12 @@ last_reviewed: 2026-12-28
 | 划分、段、尾段 | `ProgressPlan`、`ProgressRange`、`PendingProgress`；进展写到某一位置之后保留什么，见 `ProgressPlan.remaining_after` |
 | 划分一段原文 | `MemoryPerceptionEngine.plan_progress_ranges`；它还接受明确截止（只结束尾段），规划入口不使用 |
 | 规划与闭馆清空 | `PerceptionFamiliar.plan_progress_tasks`、`clear` |
+| 周期检查 | `PerceptionFamiliar.scan`；列出归属 `TopicStore.list_workspaces` |
 | 进展生成任务 | `ProgressTask` |
-| 局部路由 | 规划 `patchouli.local.perception.plan_progress_tasks`；取材 `patchouli.local.topic.scan_timelines`、`patchouli.local.topic.get_interactions` 与 `patchouli.local.short_term.last_positions` |
-| 配置 | `patchouli.perception.enabled`、`progress_record_after_seconds`（默认 1800）、`progress_record_after_tokens`（默认 32768），都在重启后生效（[System 配置](../system/configuration.md)） |
+| 局部路由 | 规划 `patchouli.local.perception.plan_progress_tasks`；取材 `patchouli.local.topic.list_workspaces`、`patchouli.local.topic.scan_timelines`、`patchouli.local.topic.get_interactions` 与 `patchouli.local.short_term.last_positions`；交给接纳 `patchouli.local.progress.accept` |
+| 配置 | `patchouli.perception.enabled`、`progress_record_after_seconds`（默认 1800）、`progress_record_after_tokens`（默认 32768）；周期检查 `scheduler.tasks.enable_perception_scan`（默认开启）与 `perception_scan_interval_seconds`（默认 30）。都在重启后生效（[System 配置](../system/configuration.md)） |
 
-代码：[`engines/perception/`](../../src/hivememory/engines/perception/)、[`services/perception.py`](../../src/hivememory/patchouli/services/perception.py)、[`progress_tasks.py`](../../src/hivememory/patchouli/contracts/progress_tasks.py)。测试：划分与计量见 [`tests/unit/engines/perception/`](../../tests/unit/engines/perception/)，经真实局部总线与两座库的规划见 [`test_perception.py`](../../tests/integration/patchouli/test_perception.py)，装配与启停见 [`test_system.py`](../../tests/unit/patchouli/test_system.py)，话题库的扫描与按位置读取见 [`tests/unit/memory_library/topics/`](../../tests/unit/memory_library/topics/)。
+代码：[`engines/perception/`](../../src/hivememory/engines/perception/)、[`services/perception.py`](../../src/hivememory/patchouli/services/perception.py)、[`progress_tasks.py`](../../src/hivememory/patchouli/contracts/progress_tasks.py)。测试：划分与计量见 [`tests/unit/engines/perception/`](../../tests/unit/engines/perception/)，经真实局部总线与两座库的规划与周期检查见 [`test_perception.py`](../../tests/integration/patchouli/test_perception.py)，装配与启停见 [`test_system.py`](../../tests/unit/patchouli/test_system.py)，话题库的扫描与按位置读取见 [`tests/unit/memory_library/topics/`](../../tests/unit/memory_library/topics/)。
 
 ## 拆除之前的交互接收
 

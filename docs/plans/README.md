@@ -12,7 +12,7 @@ last_reviewed: 2026-12-29
 
 ## 实施中（`active`）
 
-- [恢复短期记忆生成系统](./short-term-memory-generation.md) | 周期检查各 Workspace 的话题，按话题整批接纳、逐项写成可回查原文的进展
+当前没有。
 
 ## 已成型（`planned`）
 

@@ -22,7 +22,7 @@ related_docs:
   - docs/patchouli/generation.md
   - docs/governance/reliability/durability-and-recovery.md
   - docs/archive/plans/v0.6.1-local-work-queue-runtime.md
-last_reviewed: 2026-12-28
+last_reviewed: 2026-12-29
 ---
 
 # 运行时机制：总线、调度器与 Work Queue
@@ -122,7 +122,7 @@ callback 以返回值表明这一周期是否做了事。返回假值（None 或
 
 ## 3. 进程内工作队列
 
-[`WorkQueue`](../../src/hivememory/components/work_queue/queue.py) 让持有它的一方把已经接纳的进程内工作交给自己的消费者。本节回答：工作怎样排队，谁在什么时候能取到哪一项，出错、撤下或停机时这一项留在哪里，以及哪些决定不归队列。它取代了 v0.6.1 落地的 Local Work Queue Runtime（多 lane、编解码、工作记录与存储端口），旧设计见[归档计划](../archive/plans/v0.6.1-local-work-queue-runtime.md)。
+[`WorkQueue`](../../src/hivememory/components/work_queue/queue.py) 让持有它的一方把已经接纳的进程内工作交给自己的消费者。本节回答：工作怎样排队，谁在什么时候能取到哪一项，出错、撤下或停机时这一项留在哪里，以及哪些决定不归队列。它取代了 v0.6.1 落地的 Local Work Queue Runtime（多 lane、编解码、工作记录与存储端口），旧设计见[归档计划](../archive/plans/v0.6.1-local-work-queue-runtime.md)。目前的使用方是 Patchouli 的进展生成控制器：每次开馆一份队列，按话题整批接纳感知交出的任务，由一个消费者逐项写成进展，失败后按自己的规则选择延迟重试或暂停这个话题（[记忆生成](../patchouli/generation.md#当前实现写成短期进展)）。
 
 ### 3.1 要解决的问题
 
@@ -193,7 +193,6 @@ callback 以返回值表明这一周期是否做了事。返回假值（None 或
 ### 3.9 已知限制
 
 - 只承诺单进程、单事件循环内的交接，不持久化：进程退出后在途的工作全部丢失。需要跨重启的工作由登记它的一方保存，见[持久化治理](../governance/reliability/durability-and-recovery.md)。
-- 重建分支上还没有生产调用方。[感知的集成测试](../../tests/integration/patchouli/test_perception.py)用它按话题整批接纳规划出的进展任务，逐项领取并写成进展。
 - 撤下按值逐项查找，代价随在途项数增长；值相等的几项只撤下第一项。
 - 队列不提供“是否已经关闭”的查询，也不发布运行时事件。
 
