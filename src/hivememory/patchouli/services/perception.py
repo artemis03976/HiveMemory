@@ -7,7 +7,7 @@ from collections.abc import Callable
 from typing import cast
 
 from hivememory.components.bus.async_bus import AsyncSystemBus
-from hivememory.core.errors import TopicConflictError
+from hivememory.core.errors import DomainError, TopicConflictError
 from hivememory.core.models import WorkspaceIdentity
 from hivememory.engines.perception import MemoryPerceptionEngine, ProgressPlan
 from hivememory.memory_library.topics.models import TopicInteraction
@@ -20,9 +20,10 @@ class PerceptionFamiliar:
 
     只读两座库，不写进展，也不接纳、排队或记住交出过的任务：原文、已写位置与观察条件相同时，重复
     调用得到同样的任务。观察只在开馆期间有效，闭馆时清空，重新开馆后从首次扫描开始。没有划分引擎
-    时不挂载规划入口，清空照常可以调用。
+    时不挂载规划入口，清空照常可以调用。周期检查 ``scan`` 把规划出的任务交给进展的接纳，接纳与否
+    由接纳方决定。
 
-    处理链只有同步的存储读取与内存计算，一次规划从头到尾不让出事件循环。
+    处理链只有同步的存储读取、内存计算与接纳，一次规划或检查从头到尾不让出事件循环。
     """
 
     def __init__(
@@ -41,6 +42,34 @@ class PerceptionFamiliar:
     def clear(self) -> None:
         """忘掉全部观察；闭馆时调用。"""
         self._observations.clear()
+
+    async def scan(self) -> int:
+        """检查有原文的全部归属，把各归属现在可以写的任务按话题整批交给进展的接纳，返回接纳的批数。
+
+        每个归属单独规划，同一话题的任务按交出的先后组成一批。这个话题已有一批在途时整批不接纳。
+        列不出归属时整次失败。一个归属规划失败时保留它原来的观察，照常检查其他归属，最后传出第一个
+        失败；已经接纳的工作不受影响。
+        """
+        owners = await self._bus.request(R.TOPIC_LIST_WORKSPACES)
+        accepted = 0
+        failure: DomainError | None = None
+        for owner in owners:
+            try:
+                tasks = await self.plan_progress_tasks(belong_to=owner)
+            except DomainError as error:
+                # 一个归属读不到时，其他归属仍有这一次检查的机会。
+                if failure is None:
+                    failure = error
+                continue
+            groups: dict[str, list[ProgressTask]] = {}
+            for task in tasks:
+                groups.setdefault(task.topic_id, []).append(task)
+            for group in groups.values():
+                if await self._bus.request(R.PROGRESS_ACCEPT, tasks=tuple(group)):
+                    accepted += 1
+        if failure is not None:
+            raise failure
+        return accepted
 
     async def plan_progress_tasks(
         self, *, belong_to: WorkspaceIdentity

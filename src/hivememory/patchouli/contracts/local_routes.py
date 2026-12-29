@@ -19,6 +19,7 @@ if TYPE_CHECKING:
         StoredAgentProfile,
         WorkspaceIdentity,
     )
+    from hivememory.memory_library.short_term.models import ProgressEntry
     from hivememory.memory_library.topics.models import TopicInteraction
     from hivememory.patchouli.contracts.interaction_submission import InteractionReceipt
     from hivememory.patchouli.contracts.progress_tasks import ProgressTask
@@ -62,6 +63,11 @@ class PatchouliLocalRoutes:
         """
         raise NotImplementedError  # 仅声明签名，不执行此函数。
 
+    @route("patchouli.local.topic.list_workspaces")
+    async def TOPIC_LIST_WORKSPACES() -> tuple[WorkspaceIdentity, ...]:
+        """有非空时间线的全部归属，每个归属一次；有停用话题的归属照样列出。"""
+        raise NotImplementedError  # 仅声明签名，不执行此函数。
+
     @route("patchouli.local.topic.scan_timelines")
     async def TOPIC_SCAN_TIMELINES(
         *, belong_to: WorkspaceIdentity, after: int | None = None
@@ -86,11 +92,29 @@ class PatchouliLocalRoutes:
         """各话题的进展已经覆盖到的位置，还没有进展的话题为 0。"""
         raise NotImplementedError  # 仅声明签名，不执行此函数。
 
+    @route("patchouli.local.short_term.write_progress")
+    async def SHORT_TERM_WRITE_PROGRESS(*, task: ProgressTask) -> ProgressEntry:
+        """把任务的一段整轮写成话题的下一条进展，返回写成的条目。
+
+        不从已有进展的末轮之后接上时以 ``TopicConflictError``（``progress_not_contiguous``）拒绝，
+        不读原文也不调用模型；模型调用或解析失败时不写入，原样传出错误。
+        """
+        raise NotImplementedError  # 仅声明签名，不执行此函数。
+
     @route("patchouli.local.perception.plan_progress_tasks")
     async def PERCEPTION_PLAN_PROGRESS_TASKS(
         *, belong_to: WorkspaceIdentity
     ) -> tuple[ProgressTask, ...]:
         """这一归属下现在可以写成进展的各段；只组装任务，不写进展，也不接纳或排队。"""
+        raise NotImplementedError  # 仅声明签名，不执行此函数。
+
+    @route("patchouli.local.progress.accept")
+    async def PROGRESS_ACCEPT(*, tasks: tuple[ProgressTask, ...]) -> bool:
+        """整批接纳同一话题、已按位置排列的一组任务，逐项写成进展。
+
+        这个话题已有一批没有移除的任务时整组不接纳，返回 ``False``；消费者没有运行时以
+        ``WorkQueueClosedError`` 拒绝。接纳不代表写成，实际写到哪里以进展库为准。
+        """
         raise NotImplementedError  # 仅声明签名，不执行此函数。
 
 

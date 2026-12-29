@@ -15,10 +15,10 @@ import time
 from collections.abc import Callable, Collection, Sequence
 from pathlib import Path
 
-from hivememory.core.errors import StorageOfflineError, TopicConflictError, WorkspaceMismatchError
+from hivememory.core.errors import StorageOfflineError, WorkspaceMismatchError
 from hivememory.core.models import WorkspaceIdentity
 from hivememory.infrastructure.sqlite_database import open_database, reading, writing
-from hivememory.memory_library.short_term.models import ProgressEntry
+from hivememory.memory_library.short_term.models import ProgressEntry, check_progress_start
 from hivememory.memory_library.topics.models import TopicInteraction
 
 _RESOURCE = "short_term"
@@ -134,10 +134,7 @@ class ShortTermMemoryStore:
             # 取得写入权之后再看末条：写作期间别人可能已经接上了同一末端。
             tail = _tail(conn, workspace, topic_id)
             number, covered = (0, 0) if tail is None else tail
-            if first.position != covered + 1:
-                raise TopicConflictError(
-                    details={"reason": "progress_not_contiguous", "recorded_until": covered}
-                )
+            check_progress_start(covered, first.position)
             entry = ProgressEntry(
                 topic_id=topic_id,
                 entry_number=number + 1,

@@ -1,4 +1,4 @@
-"""组合根的装配：进程默认语言，共享 LLM 服务与 Gateway 的请求参数，以及插件代为安装的开关。"""
+"""组合根的装配：进程默认语言，共享 LLM 服务与 Gateway、Patchouli 的模型解析，以及插件代为安装的开关。"""
 
 from types import SimpleNamespace
 
@@ -76,7 +76,7 @@ def test_gateway_without_model_gets_no_request_params():
 
 @pytest.mark.asyncio
 async def test_host_starts_without_resolving_the_patchouli_configuration():
-    """配置里写着清单外的模型和连不上的存储，也不影响完整宿主启停：没有能力读取它们。"""
+    """配置里写着清单外的模型和连不上的存储，也不影响完整宿主启停：没有选用写作与检索索引，就不读取它们。"""
     config = HiveMemoryConfig(
         runtime_events={"enabled": False},
         patchouli=PatchouliConfig(
@@ -123,6 +123,21 @@ async def test_host_hands_the_shared_embedding_configuration_to_a_selected_index
     assert health["subsystems"]["patchouli"] == {"status": "ok"}
     assert await qdrant.client.collection_exists("test_memories")
     await qdrant.client.close()
+
+
+def test_a_selected_writer_with_an_unknown_model_fails_the_host_assembly():
+    """选用写作时，宿主交给 Patchouli 的注册表解析配置的模型：清单外的模型名在装配时报错。"""
+    config = HiveMemoryConfig(
+        runtime_events={"enabled": False},
+        patchouli={
+            "llm": {"model_id": "not-in-the-registry"},
+            "topics": {"enabled": True},
+            "short_term": {"enabled": True, "generation_enabled": True},
+        },
+    )
+
+    with pytest.raises(ModelNotFoundError, match="not-in-the-registry"):
+        SystemAssembler(config).assemble()
 
 
 @pytest.mark.parametrize("enabled", [True, False])

@@ -15,6 +15,10 @@ Use repository-relative paths. Before changing or reviewing tests, read the appl
 
 ## Verify the result
 
-Use §§9–10 for coverage and review. Check `pyproject.toml` and `.github/workflows/ci.yml` for current commands and exclusions. Start with the affected case, then expand to the relevant suite. Run `real_infra`, `live_llm`, or `slow` cases only with the required resources, time, and cost authorization.
+Use §§9–10 for coverage and review. Identify which defects the assertions would catch (§2). Skip mutation testing, including manual fault seeding, by default.
+
+For staged plans, run only the tests affected by each stage. Save the full test suite and static checks for final acceptance of the whole plan (§3.5).
+
+Check `pyproject.toml` and `.github/workflows/ci.yml` for current commands and exclusions. Run `real_infra`, `live_llm`, or `slow` cases only with the required resources, time, and cost authorization.
 
 Report the protected behavior, its owning layer, test changes, commands and results, exclusions, and remaining gaps. In reviews, explain which defect could escape or which legitimate change could break a brittle test.

@@ -21,7 +21,7 @@ related_contracts:
 related_docs:
   - docs/workspace/README.md
   - docs/system/import-bus.md
-last_reviewed: 2026-12-27
+last_reviewed: 2026-12-29
 ---
 
 # System 组合根与生命周期
@@ -63,7 +63,7 @@ HiveMemorySystem.build(config)
             actor API：ActorMemoryService / ActorAgentService（workspace.capability.actor；注入操作授权者与统一读取视图，ActorMemoryService 另注入 ProcessThreads 作为线程端口）
             WorkspaceOperationEntry（workspace.capability；注入 actor API 与 ProcessThreads（线程端口）；线程提交接收线程句柄，请求级提交接收工作 actor，按请求类型直接分派到 actor API）
        -> subsystem bundle
-            GatewaySystem / PatchouliSystem / AliceSystem（各自只接收自己的配置段；Gateway 与 Alice 注入共享 LLM 服务，Alice 另注入操作入口）
+            GatewaySystem / PatchouliSystem / AliceSystem（各自只接收自己的配置段，都注入共享 LLM 服务；Patchouli 另注入模型的解析入口、全局调度器与周期维护的配置段，Alice 另注入操作入口）
        -> service bundle
             CPUAllocator（workspace.process；注入操作授权者、Profile 读取端口（读取视图的 ProfileResolver）、AssetStore 只读 reader 与 memory_compiler / attachment_compiler 配置段）
             RootInteractionService（workspace.capability.root；注入全局总线、操作授权者与 Gateway 请求时限；同一实例交给执行器与 Import Bus 的编排器，不经门面）
@@ -106,11 +106,11 @@ HiveMemorySystem.build(config)
 
 ### 1.3 LLM bundle
 
-System 只创建一个 `LiteLLMService`，它是 `infrastructure.llm.base.BaseLLMService` 的唯一实现，注入 Gateway 与 Alice。服务无状态：不读取配置、不持有默认模型或凭证，每次调用的模型、凭证与采样参数都由请求参数 `LLMRequestParams` 携带。服务不绑定配置是为了让共享实例不可能串用参数：按配置绑定实例再以单例共享时，后构造的组件会静默拿到先构造组件的模型与凭证；逐次携带参数从结构上排除这种情况。
+System 只创建一个 `LiteLLMService`，它是 `infrastructure.llm.base.BaseLLMService` 的唯一实现，注入 Gateway、Patchouli 与 Alice。服务无状态：不读取配置、不持有默认模型或凭证，每次调用的模型、凭证与采样参数都由请求参数 `LLMRequestParams` 携带。服务不绑定配置是为了让共享实例不可能串用参数：按配置绑定实例再以单例共享时，后构造的组件会静默拿到先构造组件的模型与凭证；逐次携带参数从结构上排除这种情况。
 
 组合根把 `gateway.llm`（`ModelSelection`）经 `ModelRegistry.resolve` 解析为请求参数，不写回配置对象（见 [System 配置与注册表](./configuration.md#3-registry-解析)）：选择中给出的 temperature、top_p 与 max_tokens 覆盖模型默认值，未给出的取模型定义的默认值；思考强度只在选择中给出时发送，停止序列不属于组件调参。配置为 `null` 时没有请求参数，Gateway 按无 LLM 降级。Alice 的请求参数逐帧由同一个 `resolve` 解析，见 [Agent Runtime](../alice/agent-runtime.md#4-模型选择与-mtp-生成器)。
 
-组合根不解析 `patchouli.llm`。子系统选了哪些能力、其中哪些要用模型，由子系统自己的装配决定，宿主不掌握这份清单。宿主替它提前解析，配置里一个用不到、又已从模型清单中删掉的模型名就会让整个系统装配失败。Patchouli 目前没有使用模型的能力，这一项填什么都不影响装配。
+组合根不解析 `patchouli.llm`。子系统选了哪些能力、其中哪些要用模型，由子系统自己的装配决定，宿主不掌握这份清单。宿主替它提前解析，配置里一个用不到、又已从模型清单中删掉的模型名就会让整个系统装配失败。所以组合根只把共享服务与注册表的 `resolve` 交给 Patchouli，由它在选用进展写作时自己解析一次（[记忆生成](../patchouli/generation.md#怎样装配)）；没有选用时，这一项填什么都不影响装配，选用了而模型不在清单里时装配失败。
 
 服务接口只有一个入口 `complete(messages, params, *, stream=False)`：
 
@@ -131,7 +131,7 @@ Gateway、Patchouli 和 Alice 由 System 平级装配。System 协调它们的�
 | 子系统 | System 负责的部分 | 子系统自己负责的部分 |
 |:---|:---|:---|
 | Gateway | 注入 `gateway` 配置段、共享 LLM 服务与 Gateway 请求参数、全局总线和观测 sink | GatewayRuntime、命令、上下文、workflow 与公共 process route |
-| Patchouli | 注入 `patchouli` 配置段、全局总线与 `shared.embedding.default` 的嵌入配置 | 按配置装配各项业务与书库里的库、书库的开闭与健康状态；目前有 Agent Profile 与接收交互两项业务，以及没有公开路由的短期进展库与中期记录库，默认都关闭；嵌入配置只在选中中期检索索引时使用（[Patchouli](../patchouli/README.md#当前实现)） |
+| Patchouli | 注入 `patchouli` 配置段、全局总线、`shared.embedding.default` 的嵌入配置、共享 LLM 服务与注册表的 `resolve`、全局调度器与 `scheduler.tasks` | 按配置装配各项业务与书库里的库、书库的开闭与健康状态；目前有 Agent Profile 与接收交互两项业务，没有公开路由的短期进展库与中期记录库，以及在内部规划、写作与按周期自动加工短期进展的能力，默认都关闭；嵌入配置只在选中中期检索索引时使用，模型只在选用写作时解析，周期检查只在规划与写作都开启时登记到全局调度器（[Patchouli](../patchouli/README.md#当前实现)） |
 | Alice | 注入 `alice` / `memory_compiler` 配置段、共享 LLM 服务、全局总线、模型解析端口（`ModelRegistry` 实现 `ModelResolver`）、操作入口（`WorkspaceOperationEntry` 实现 `OperationEntry`）和观测 sink | Agent run、frame、MTP 生成与执行、工具与 ACK alias 集合 |
 
 子系统之间通过 `GlobalSystemBus` 调用公开路由。任务进程从组合根取得 Alice 的 CPU 端口，执行者通过 Workspace 的操作入口发起请求。
@@ -159,7 +159,7 @@ Gateway.start
   -> SYSTEM_READY
 ```
 
-顺序背后的理由是：先挂载三个子系统的 route，使应用服务有可用的交接面；再启动调度器。Import Bus 没有维护任务，也没有启动步骤，组合根构建完成后即可接收导入。`start()` 要求在运行中的 `asyncio` loop 内执行，因为维护调度器不创建隐藏 event loop。
+顺序背后的理由是：先挂载三个子系统的 route，使应用服务有可用的交接面；再启动调度器。Patchouli 在自己启动的最后一步把周期检查登记到调度器，调度器启动之后才开始检查，这时检查要用的路由与消费者都已就绪；停止时调度器先停下，Patchouli 停止时再撤销自己的登记。Import Bus 没有维护任务，也没有启动步骤，组合根构建完成后即可接收导入。`start()` 要求在运行中的 `asyncio` loop 内执行，因为维护调度器不创建隐藏 event loop。
 
 重复 `start()` 不再重复挂载 route 或重启 scheduler，而是发布一次带 `already_started=true` 的生命周期观测并返回。已经停止的系统不能再启动，重启要重新装配。
 
@@ -254,7 +254,8 @@ System 作为门面对外暴露服务属性和 registry/sink 查询，例如 `pr
 - `src/hivememory/server/app.py`、`src/hivememory/server/deps.py`（Server 的收尾）
 - `tests/unit/system/test_hivememory_system.py`（启动中断的收尾、停止出错后继续或停下、重复启停）
 - `tests/unit/system/test_lifecycle.py`（停止期间的结算先落到登记再保存、取消优先于更早的错误）
-- `tests/unit/system/test_assembler.py`（Gateway 的请求参数，以及 Patchouli 的配置不影响装配）
+- `tests/unit/system/test_assembler.py`（Gateway 的请求参数，Patchouli 的配置不影响装配，选用写作时清单外的模型让装配失败）
+- `tests/integration/system/test_patchouli_generation.py`（宿主交出的模型服务、解析入口与调度器驱动 Patchouli 写进展，重新装配后接着写）
 - `tests/unit/server/routers/test_app_lifespan.py`（Server 每种退出方式的收尾）
 - `tests/unit/architecture/test_package_layers.py`（含 LLM SDK 与实现模块的导入边界）
 - `tests/unit/workspace/assets/test_store.py`

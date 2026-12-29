@@ -7,13 +7,20 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import Any
+from collections.abc import Callable
+from typing import TYPE_CHECKING, Any
 
 from hivememory.components.bus.global_bus import GlobalSystemBus
+from hivememory.components.scheduler.async_scheduler import AsyncMaintenanceScheduler
 from hivememory.config.patchouli import PatchouliConfig
+from hivememory.config.runtime import MaintenanceTasksConfig
 from hivememory.config.shared import EmbeddingConfig
 from hivememory.core.contracts.subsystem import SubsystemProtocol
+from hivememory.core.models.model_definition import ModelSelection
 from hivememory.patchouli.runtime import PatchouliRuntime
+
+if TYPE_CHECKING:
+    from hivememory.infrastructure.llm.base import BaseLLMService, LLMRequestParams
 
 logger = logging.getLogger(__name__)
 
@@ -30,11 +37,31 @@ class PatchouliSystem(SubsystemProtocol):
         global_bus: GlobalSystemBus,
         *,
         embedding: EmbeddingConfig | None = None,
+        llm_service: BaseLLMService | None = None,
+        resolve_model: Callable[[ModelSelection], LLMRequestParams] | None = None,
+        maintenance: MaintenanceTasksConfig | None = None,
+        scheduler: AsyncMaintenanceScheduler | None = None,
     ) -> None:
-        """``embedding`` 只在中期记录库选用检索索引时使用，选用时必须给出。"""
+        """``embedding`` 只在中期记录库选用检索索引时使用，选用时必须给出。
+
+        ``llm_service`` 与把模型选择解析为请求参数的 ``resolve_model`` 只在选用进展的写作时使用，
+        选用时都必须给出。``maintenance`` 是周期维护的配置段，不给出时不请求周期检查；规划、写作与
+        周期检查同时选用时必须给出 ``scheduler``，运行期间在它上面登记检查。借来的模型服务与调度器
+        都不由这里启停或关闭。
+        """
         # 借用的总线：只撤下自己挂载的路由，不关闭它。
         self._global_bus = global_bus
-        self._runtime = PatchouliRuntime(config, embedding=embedding)
+        self._runtime = PatchouliRuntime(
+            config,
+            embedding=embedding,
+            llm_service=llm_service,
+            resolve_model=resolve_model,
+            maintenance=maintenance,
+        )
+        if self._runtime.scan_spec is not None and scheduler is None:
+            raise ValueError("感知的周期检查需要调度器")
+        self._scheduler = scheduler
+        self._scan_key: str | None = None
         self._mounted_routes: list[str] = []
         self._started = False
 
@@ -43,16 +70,22 @@ class PatchouliSystem(SubsystemProtocol):
         return "patchouli"
 
     async def start(self) -> None:
-        """先开馆，再挂载局部路由，最后才对外挂载公开路由；运行中重复调用没有效果。
+        """先开馆，再挂载局部路由、启动进展的消费者，然后对外挂载公开路由，最后在调度器上登记周期
+        检查；运行中重复调用没有效果。
 
-        途中失败或被取消时，先撤下已挂载的两级路由并闭馆，再传出原来的错误或取消。
+        调度器上已有同名的任务时启动失败，不覆盖它。途中失败或被取消时，按停机顺序收尾，
+        再传出原来的错误或取消。
         """
         if self._started:
             return
+        runtime = self._runtime
         try:
-            await self._runtime.memory_library.open()
-            self._runtime.mount_local_routes()
+            await runtime.memory_library.open()
+            runtime.mount_local_routes()
+            if runtime.progress is not None:
+                runtime.progress.start()
             self._mount_public_routes()
+            self._register_scan()
         except BaseException:
             try:
                 await self.stop()
@@ -64,24 +97,48 @@ class PatchouliSystem(SubsystemProtocol):
         logger.info("Patchouli 已启动: public_routes=%d", len(self._mounted_routes))
 
     async def stop(self) -> None:
-        """先切断新的公开请求，再撤下局部路由、清空感知的观察，最后闭馆。
+        """先撤销周期检查、切断新的公开请求，再停下进展的消费者，然后撤下局部路由、清空感知的观察，
+        最后闭馆。
 
         启动失败或被取消后可以再次调用。实例尚未启动或已经停止时也可以安全调用。
 
-        各项请求从进入路由到最后一次读写文件都不让出事件循环，撤下路由时没有还在使用书库的请求。
-        感知的游标与候选只对这一次开馆有效，重新开馆后从首次扫描开始。
+        除进展的写作之外，各项请求从进入路由到最后一次读写文件都不让出事件循环，撤下路由时没有
+        还在使用书库的请求。写作会等待模型：消费者停止接纳之后，已领取的一项写完、消费者退出才
+        撤下局部路由；尚未领取的任务一并丢弃。单独组合写作能力、经局部总线请求写作的调用方要等
+        请求退出再停止。感知的游标与候选只对这一次开馆有效，重新开馆后从首次扫描开始。
         """
         self._started = False
+        runtime = self._runtime
+        if self._scan_key is not None:
+            assert self._scheduler is not None
+            self._scheduler.unregister(self._scan_key)
+            self._scan_key = None
         self._unmount_public_routes()
-        self._runtime.unmount_local_routes()
-        self._runtime.perception.clear()
-        await self._runtime.memory_library.close()
+        try:
+            if runtime.progress is not None:
+                await runtime.progress.stop()
+        finally:
+            runtime.unmount_local_routes()
+            runtime.perception.clear()
+            await runtime.memory_library.close()
 
     async def health(self) -> dict[str, Any]:
         """``empty`` 表示书库里没有任何库；装配了库时区分运行中（``ok``）与未运行（``stopped``）。"""
         if self._runtime.memory_library.empty:
             return {"status": "empty"}
         return {"status": "ok" if self._started else "stopped"}
+
+    def _register_scan(self) -> None:
+        """在借来的调度器上登记周期检查；调度器允许同名覆盖，先核对任务键，只撤销自己登记的任务。"""
+        spec = self._runtime.scan_spec
+        if spec is None:
+            return
+        assert self._scheduler is not None
+        if any(task.task_key == spec.task_key for task in self._scheduler.list_tasks()):
+            raise RuntimeError(f"调度器上已有同名的维护任务: {spec.task_key}")
+        # 先记下再登记：登记途中出错时也按这个键撤销，键不在调度器上时撤销没有效果。
+        self._scan_key = spec.task_key
+        self._scheduler.register(spec, self._runtime.perception.scan)
 
     def _mount_public_routes(self) -> None:
         """挂载启用的业务的公开路由；任何一个名称已被占用时都不挂载，保留原来的处理者。"""

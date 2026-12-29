@@ -165,6 +165,16 @@ class TopicStore:
         topic, _ = self._read_entry(index, workspace, topic_id)
         return topic
 
+    def list_workspaces(self) -> tuple[WorkspaceIdentity, ...]:
+        """有非空时间线的全部归属，每个归属一次；只读索引，不打开话题文件。
+
+        停用的话题仍按索引计入它的归属，由 ``scan_timelines`` 报告它的末位为 ``None``。空话题与只
+        登记了归属、原文还没有到达的一轮不计入。
+        """
+        index = self._ready_index()
+        with _reading("read"):
+            return index.timeline_owners()
+
     def scan_timelines(
         self, workspace: WorkspaceIdentity, *, after: int | None = None
     ) -> tuple[int, dict[str, int | None]]:

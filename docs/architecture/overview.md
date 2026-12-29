@@ -29,7 +29,7 @@ related_docs:
   - docs/workspace/sessions.md
   - docs/governance/data-model/identifiers.md
   - docs/governance/reliability/idempotency-and-retry.md
-last_reviewed: 2026-12-28
+last_reviewed: 2026-12-29
 ---
 
 # HiveMemory 当前系统架构
@@ -192,7 +192,7 @@ Alice 是在图书馆中工作的 Agent 执行环境。它可以阅读书页、�
 
 [工作队列](../components/runtime-and-bus.md#3-进程内工作队列)（`components.work_queue`）把已接纳的进程内工作交给持有者自己的消费者：同键各项按提交顺序逐项交付，异键轮转；一批工作要么整批接纳，要么明确拒绝；消费者交还时选择移除、延迟重试或暂停这个键。队列只负责调度，是否接纳、工作之间的先后、失败处置与结算都归持有者，它不保存执行结果，也不解释 Patchouli 业务。
 
-队列只承诺单进程内的交接，不持久化，进程退出后在途的工作丢失；需要跨重启的工作由登记它的一方保存（[持久化治理](../governance/reliability/durability-and-recovery.md#45-已接纳工作的持久化门槛)）。重建分支上还没有生产调用方。
+队列只承诺单进程内的交接，不持久化，进程退出后在途的工作丢失；需要跨重启的工作由登记它的一方保存（[持久化治理](../governance/reliability/durability-and-recovery.md#45-已接纳工作的持久化门槛)）。重建分支上的使用方是 Patchouli 的进展生成控制器，它不保存队列，重启后由感知按进展库实际写到的位置重新规划（[记忆生成](../patchouli/generation.md#当前实现写成短期进展)）。
 
 ## 5. 主动对话：一次跨平面的受控交接
 
