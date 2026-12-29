@@ -1,4 +1,4 @@
-"""ProgressController：整批接纳与在途去重，逐项写作的轮转、重试间隔与暂停，停止与重新启动。
+"""ProgressGenerationController：整批接纳与在途去重，逐项写作的轮转、重试间隔与暂停，停止与重新启动。
 
 使用真实的局部总线与工作队列；写作的处理者是按测试给定结局作答的替身，队列的时钟由测试推进。
 """
@@ -23,7 +23,7 @@ from hivememory.core.errors import (
 from hivememory.memory_library.short_term.models import ProgressEntry
 from hivememory.patchouli.contracts.local_routes import PatchouliLocalRoutes as R
 from hivememory.patchouli.contracts.progress_tasks import ProgressTask
-from hivememory.patchouli.control.progress import ProgressController
+from hivememory.patchouli.control.progress import ProgressGenerationController
 from hivememory.utils.json_parser import JSONParseError
 from tests.helpers.workspace import make_workspace_identity
 
@@ -102,10 +102,10 @@ def writer() -> _Writer:
 
 
 @pytest_asyncio.fixture
-async def controller(clock, writer) -> AsyncIterator[ProgressController]:
+async def controller(clock, writer) -> AsyncIterator[ProgressGenerationController]:
     bus = AsyncSystemBus()
     bus.register(R.SHORT_TERM_WRITE_PROGRESS, writer.write)
-    controller = ProgressController(bus=bus, clock=clock)
+    controller = ProgressGenerationController(bus=bus, clock=clock)
     controller.start()
     yield controller
     writer.release()
@@ -118,7 +118,7 @@ async def _idle() -> None:
         await asyncio.sleep(0)
 
 
-async def _advance(controller: ProgressController, clock: _Clock, now: float) -> None:
+async def _advance(controller: ProgressGenerationController, clock: _Clock, now: float) -> None:
     """把队列的时钟推进到 ``now``，再交来另一个话题的一项唤醒消费者。"""
     clock.now = now
     assert await controller.accept(tasks=(_task(f"wake-{now}", 1),))
@@ -271,7 +271,7 @@ async def test_a_cancelled_consumer_keeps_its_task_and_accepts_nothing_more(cloc
     """消费者自己被取消时传播取消，正在写的一项不算写完；之后的接纳以队列关闭拒绝，不再有人写。"""
     bus = AsyncSystemBus()
     bus.register(R.SHORT_TERM_WRITE_PROGRESS, writer.write)
-    controller = ProgressController(bus=bus, clock=clock)
+    controller = ProgressGenerationController(bus=bus, clock=clock)
     before = asyncio.all_tasks()
     controller.start()
     (consumer,) = asyncio.all_tasks() - before
@@ -289,7 +289,7 @@ async def test_a_cancelled_consumer_keeps_its_task_and_accepts_nothing_more(cloc
 
 
 async def test_nothing_is_accepted_before_the_first_start(writer):
-    controller = ProgressController(bus=AsyncSystemBus())
+    controller = ProgressGenerationController(bus=AsyncSystemBus())
 
     with pytest.raises(WorkQueueClosedError):
         await controller.accept(tasks=(_task("A", 1),))

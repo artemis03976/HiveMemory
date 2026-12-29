@@ -151,7 +151,7 @@ for topic, end in ends.items():
 ### 2.3 整批接纳与在途去重
 
 ```python
-# ProgressController，局部路由 PROGRESS_ACCEPT
+# ProgressGenerationController，局部路由 PROGRESS_ACCEPT
 async def accept(self, *, tasks: tuple[ProgressTask, ...]) -> bool:
     if self._consumer is None or self._consumer.done():
         raise WorkQueueClosedError("Progress consumer is not running")
@@ -313,7 +313,7 @@ class Librarian:
 Controller 启动一个消费者。领取覆盖整次写作，正常退出领取范围才移除这个任务。既有队列负责异键轮转、计时和唤醒。单消费者下其他话题等当前尝试结束，不等这个话题的重试延迟。
 
 ```python
-# ProgressController
+# ProgressGenerationController
 async def _consume(self, queue: WorkQueue[ProgressTask]):
     delays = (30, 300)
     while True:
@@ -450,7 +450,7 @@ if (engine is not None and librarian is not None
     interval = maintenance.perception_scan_interval_seconds
     if interval <= 0:
         raise ValueError("感知检查间隔必须大于零")
-    self.progress = ProgressController(bus=bus)
+    self.progress = ProgressGenerationController(bus=bus)
     self.scan_spec = MaintenanceTaskSpec(
         owner="patchouli", name="perception_scan", interval_seconds=interval,
     )
@@ -534,7 +534,7 @@ entry = await bus.request(
 路由绑定的是跨启停复用的 Controller 实例。已关闭的队列不能再打开。新一轮运行由同一个 Controller 创建新的队列和消费者，旧的队列、尝试次数和暂停状态随上一次运行结束。
 
 ```python
-# ProgressController，初始 _consumer 为 None
+# ProgressGenerationController，初始 _consumer 为 None
 def start(self):
     self._queue = WorkQueue[ProgressTask]()
     self._consumer = asyncio.create_task(self._consume(self._queue))
@@ -661,7 +661,7 @@ finally:
 
 起始于第一阶段的提交 `2106a5e8`，owner 已验收。
 
-- **交付。** 话题库的 `list_workspaces` 与局部路由 `TOPIC_LIST_WORKSPACES`，感知使魔的 `scan`，`patchouli/control` 的 `ProgressController` 与接纳路由 `PROGRESS_ACCEPT`。门面开馆时在局部路由之后启动消费者，停止时先停下消费者再撤下局部路由。装配条件已是最终形态：规划、写作与开启的周期检查同时成立才装配 Controller，门面多了 `maintenance` 参数。宿主尚未传入它，调度器登记留到第三阶段，本阶段由组合验证直接调用 `scan`。
+- **交付。** 话题库的 `list_workspaces` 与局部路由 `TOPIC_LIST_WORKSPACES`，感知使魔的 `scan`，`patchouli/control` 的 `ProgressGenerationController` 与接纳路由 `PROGRESS_ACCEPT`。门面开馆时在局部路由之后启动消费者，停止时先停下消费者再撤下局部路由。装配条件已是最终形态：规划、写作与开启的周期检查同时成立才装配 Controller，门面多了 `maintenance` 参数。宿主尚未传入它，调度器登记留到第三阶段，本阶段由组合验证直接调用 `scan`。
 - **与示例的差异。** Controller 接收队列的时钟，供验证重试间隔，生产中是单调时钟。失败日志带原因、处置、尝试次数、`workspace_id`、话题、范围与异常类；重试记 warning，暂停记 error，只有未预期的失败带堆栈。原组合回放中测试自行分组、提交队列并写入固定正文的用例，改为经生产的检查、接纳、消费者与写作完成。
 - **验证。** 离线快速集 2797 项通过、1 项跳过，覆盖率 96%，Controller、感知、运行时与门面 100%。ruff、black、mypy、status_map 检查与 `git diff --check` 通过。植入的 17 处缺陷均被测试发现。未运行 real_infra、live_llm 与 e2e，调度器与宿主尚未接上。
 - **回退。** 回退本阶段只撤下归属查询、检查与接纳，规划与单条写作照常可用，已写的进展留在库里。

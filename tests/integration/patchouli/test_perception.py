@@ -40,7 +40,7 @@ from hivememory.memory_library.topics.store import TopicStore
 from hivememory.patchouli import runtime as runtime_module
 from hivememory.patchouli.contracts.local_routes import PatchouliLocalRoutes as R
 from hivememory.patchouli.contracts.progress_tasks import ProgressTask
-from hivememory.patchouli.control.progress import ProgressController
+from hivememory.patchouli.control.progress import ProgressGenerationController
 from hivememory.patchouli.services.perception import PerceptionFamiliar
 from hivememory.patchouli.system import PatchouliSystem
 from tests.helpers.llm import CallbackLLMService
@@ -363,14 +363,14 @@ async def test_progress_written_inside_a_range_starts_the_range_over(running, cl
 def handoffs(monkeypatch) -> list[tuple[list[tuple[int, int]], bool]]:
     """每次交给接纳的一批任务的首末位置，以及是否接纳；接纳照常进行。"""
     log: list[tuple[list[tuple[int, int]], bool]] = []
-    accept = ProgressController.accept
+    accept = ProgressGenerationController.accept
 
     async def recording(self, *, tasks: tuple[ProgressTask, ...]) -> bool:
         accepted = await accept(self, tasks=tasks)
         log.append(([(task.first_position, task.last_position) for task in tasks], accepted))
         return accepted
 
-    monkeypatch.setattr(ProgressController, "accept", recording)
+    monkeypatch.setattr(ProgressGenerationController, "accept", recording)
     return log
 
 

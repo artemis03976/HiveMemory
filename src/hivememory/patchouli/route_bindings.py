@@ -16,7 +16,7 @@ from hivememory.patchouli.contracts.public_routes import PatchouliRoutes as P
 if TYPE_CHECKING:
     from hivememory.patchouli.application.agent_profiles import AgentProfilePublicApi
     from hivememory.patchouli.application.topics import TopicPublicApi
-    from hivememory.patchouli.control.progress import ProgressController
+    from hivememory.patchouli.control.progress import ProgressGenerationController
     from hivememory.patchouli.services.agent_profiles import AgentProfileFamiliar
     from hivememory.patchouli.services.perception import PerceptionFamiliar
     from hivememory.patchouli.services.short_term import ShortTermFamiliar
@@ -68,7 +68,7 @@ def perception_local_bindings(familiar: PerceptionFamiliar) -> tuple[RouteBindin
     return (RouteBinding.of(R.PERCEPTION_PLAN_PROGRESS_TASKS, familiar.plan_progress_tasks),)
 
 
-def progress_accept_bindings(controller: ProgressController) -> tuple[RouteBinding, ...]:
+def progress_accept_bindings(controller: ProgressGenerationController) -> tuple[RouteBinding, ...]:
     return (RouteBinding.of(R.PROGRESS_ACCEPT, controller.accept),)
 
 

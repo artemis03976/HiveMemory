@@ -17,7 +17,7 @@ from hivememory.engines.perception import MemoryPerceptionEngine
 from hivememory.memory_library.library import MemoryLibrary
 from hivememory.patchouli.application.agent_profiles import AgentProfilePublicApi
 from hivememory.patchouli.application.topics import TopicPublicApi
-from hivememory.patchouli.control.progress import ProgressController
+from hivememory.patchouli.control.progress import ProgressGenerationController
 from hivememory.patchouli.route_bindings import (
     perception_local_bindings,
     profile_local_bindings,
@@ -96,7 +96,7 @@ class PatchouliRuntime:
         )
         self.perception = PerceptionFamiliar(bus=bus, engine=engine)
 
-        self.progress: ProgressController | None
+        self.progress: ProgressGenerationController | None
         self.scan_spec: MaintenanceTaskSpec | None
         self.progress, self.scan_spec = self._build_progress_schedule(
             engine, librarian, maintenance
@@ -148,7 +148,7 @@ class PatchouliRuntime:
         engine: MemoryPerceptionEngine | None,
         librarian: Librarian | None,
         maintenance: MaintenanceTasksConfig | None,
-    ) -> tuple[ProgressController, MaintenanceTaskSpec] | tuple[None, None]:
+    ) -> tuple[ProgressGenerationController, MaintenanceTaskSpec] | tuple[None, None]:
         """只有周期检查会发起接纳，消费者与检查一起装配。"""
         if engine is None or librarian is None:
             return None, None
@@ -160,7 +160,7 @@ class PatchouliRuntime:
         spec = MaintenanceTaskSpec(
             owner="patchouli", name="perception_scan", interval_seconds=interval
         )
-        return ProgressController(bus=self.local_bus), spec
+        return ProgressGenerationController(bus=self.local_bus), spec
 
     def mount_local_routes(self) -> None:
         """把选中的局部绑定挂上局部总线。"""

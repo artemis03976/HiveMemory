@@ -1,4 +1,4 @@
-"""ProgressController：整批接纳进展生成任务，逐项交给短期使魔写成，决定失败之后同一话题能否继续。"""
+"""ProgressGenerationController：整批接纳进展生成任务，逐项交给短期使魔写成，决定失败之后同一话题能否继续。"""
 
 from __future__ import annotations
 
@@ -27,7 +27,7 @@ logger = logging.getLogger(__name__)
 _RETRY_DELAYS = (30, 300)
 
 
-class ProgressController:
+class ProgressGenerationController:
     """进展写作的唯一调用方：每次开馆一份队列与一个消费者。
 
     同一话题的任务按位置逐项写，不同话题轮流写；一项写成就交还，同话题的下一项不必等下一次检查。
@@ -152,4 +152,4 @@ def _hold(work: Work[ProgressTask], reason: str, error: Exception | None) -> Non
     )
 
 
-__all__ = ["ProgressController"]
+__all__ = ["ProgressGenerationController"]
