@@ -16,7 +16,7 @@ last_reviewed: 2026-12-28
 
 ## 已成型（`planned`）
 
-当前没有。
+- [通用任务队列轻量化重构](./lightweight-work-queue.md) | 短期进展整批接纳、逐项执行，中期沉淀按序执行、主动写入独立调度
 
 ## 未成型（`draft`）
 
