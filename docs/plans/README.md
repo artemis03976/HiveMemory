@@ -3,7 +3,7 @@ title: Plans
 status: current
 owner: project
 scope: plan-rules-and-navigation-by-maturity
-last_reviewed: 2026-12-28
+last_reviewed: 2026-12-29
 ---
 
 # Plans
@@ -16,7 +16,7 @@ last_reviewed: 2026-12-28
 
 ## 已成型（`planned`）
 
-当前没有。
+- [恢复短期记忆生成系统](./short-term-memory-generation.md) | 周期检查各 Workspace 的话题，按话题整批接纳、逐项写成可回查原文的进展
 
 ## 未成型（`draft`）
 
