@@ -3,7 +3,7 @@ title: Research
 status: current
 owner: project
 scope: external-systems-papers-and-technical-research
-last_reviewed: 2026-12-28
+last_reviewed: 2026-12-29
 ---
 
 # 调研资料
@@ -32,6 +32,7 @@ last_reviewed: 2026-12-28
 | Agent 上下文与记忆管理 | [Agent Harness 会话压缩技术调研](./agent-context-compaction-research.md) | 2026-10-16 | Claude Code、Codex、Hermes、pi、OpenCode V2 的固定源码/文档快照；预算、历史投影、检查点、取消与恢复。保留当时的适配建议，未做真实长会话质量对比。 |
 | 记忆系统设计 | [记忆核心的外部参考](./memory-core-external-references.md) | 2026-11-14、2026-11-15 | 八个记忆项目的写入路径与保存形态（依据 DeeperResearch 工作区的调研报告，不是源码）、VCPToolBox 的 Rust 运行时与 OneRing（基线 `73fd165`）、Anthropic 与 Perplexity 的文章、Obelisk 与 Nowledge Mem（仓库说明、演讲材料与论文摘要）；为 v0.8 记忆核心的讨论供料 |
 | 记忆系统设计 | [从 Routed Continual Learning 看经历的组织与记忆维护](./routed-continual-learning.md) | 2026-12-28 | 核对论文 v1 的方法与实验，按图 5 分任务比较历史分组和机制选择的收益。讨论跨话题取材与维护的驱动方式，整合归属哪一层仍开放。未核对论文源码或复现实验。 |
+| 记忆系统设计 | [从 SkillCompiler 看流程性记忆的提炼与选择性编译](./skillcompiler-procedural-memory.md) | 2026-12-29 | 核对论文 v1 正文与附录，用测试结果比较的例子推演怎样从 Agent 执行轨迹提炼流程、编译并验证其中的确定步骤。未核对作者源码或复现实验。 |
 | Agent 上下文与记忆管理 | [GrepMem 无索引历史回查调研与适配备忘](./grepmem-lossless-history-recall.md) | 2026-11-28 | 论文 *Forget Freely, Grep Later*（`arXiv:2611.25123v1`，2026-11-18）全文与附录核对；有损压缩配无损纯文本日志与 `grep_history`、五项基准与 RL 对比、与 HiveMemory v0.8.1 进展目录的对照及话题内 `grep` 适配备忘（未复现源码与实验）。 |
 | 话题路由 | [Decision Model 技术调研与 HiveMemory 话题路由评估](./decision-models-for-topic-routing.md) | 2026-11-29 | 核对 Jev、Gemini Decision 1、OpenAI Decisions 的接口与公开实验，对照 v0.8.1 路由契约、历史误并案例和 36 项本地测试，提出区分误并、误拆与候选缺失的回放方法。真实模型路由质量待测。 |
 | 记忆评测 | [记忆评测集调研](./memory-evaluation-benchmarks-survey.md) | 2026-11-16 | 对话记忆与 agent 工作流的公开评测集：测什么、规模、发布与已知问题。依据论文摘要与数据页，没有读全文，也没有复现数字；MERIT 一行另按代码仓库核对（2026-12-10）。HiveMemory 的选用与读数见 [Evaluation](../evaluation/README.md)。 |
