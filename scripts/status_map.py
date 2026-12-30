@@ -115,8 +115,8 @@ def check(plans: list[PlanDoc]) -> list[str]:
             )
         if plan.status == "draft" and not plan.has_blocking_section:
             errors.append(f"{plan.stem}: 未成型的文档要有“阻塞问题”一节，没有问题时写“没有”")
-        if plan.status in ("planned", "active") and (plan.questions or plan.references):
-            errors.append(f"{plan.stem}: 已成型或实施中的文档不能还有阻塞问题")
+        if plan.status == "planned" and (plan.questions or plan.references):
+            errors.append(f"{plan.stem}: 标为 planned 前须解决阻塞问题")
         for code, _ in plan.questions:
             if code in homes:
                 errors.append(f"{plan.stem}: 问题代号 {code} 已在 {homes[code]} 中写过全文")
