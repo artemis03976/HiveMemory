@@ -22,7 +22,7 @@ last_reviewed: 2026-12-31
 
 # 生成短期进展
 
-一条进展说明一个话题在连续几轮里做到了哪里。短期使魔可以按范围直接写一条。自动加工时，[感知](./perception.md#周期检查)把同一话题新结束的一组范围交给进展生成控制器，控制器负责接纳、排队、重试和暂停。两种用法最终由同一个使魔取材和写回，区别在于谁决定何时执行。
+一条进展说明一个话题在连续几轮里做到了哪里。短期使魔可以按范围直接写一条，自行装配的调用方（例如 [Lab 的回放](../help/lab-replay.md)）就这样逐项请求、每项等它写成。自动加工时，[感知](./perception.md#周期检查)把同一话题新结束的一组范围交给进展生成控制器，控制器负责接纳、排队、重试和暂停。两种用法最终由同一个使魔取材和写回，区别在于谁决定何时执行。
 
 同一话题内，第二条要读第一条的结果，不能越过失败的前一条；前一批还在写时，新交来的一批排在后面。不同话题可以轮流执行，所以一个话题等重试时，另一个仍能前进。范围交出之后由短期负责：感知不再记着它们，短期回答自己已经接手到哪一轮。组合条件见 [Patchouli](./README.md#配置决定装配哪些业务)。
 
@@ -107,7 +107,7 @@ last_reviewed: 2026-12-31
 
 | 概念 | 代码中的名字 |
 |:---|:---|
-| 进展生成任务 | `ProgressTask` |
+| 进展生成任务 | `ProgressTask`；由一次划分组装 `progress_tasks` |
 | 控制器：接纳、启停与消费者 | `ProgressGenerationController.accept`、`start`、`stop`；重试间隔 `_RETRY_DELAYS` |
 | 已安排位置 | `ProgressGenerationController.scheduled_until`，读队尾 `WorkQueue.peek_last`；没有控制器时由 `ShortTermFamiliar.last_positions` 回答 |
 | 写一条进展 | `ShortTermFamiliar.write_progress`，输出结构 `ProgressOutput` |
@@ -115,7 +115,7 @@ last_reviewed: 2026-12-31
 | 生成材料 | `compile_progress_material` |
 | 提示词 | `get_progress_record_prompt_text` |
 | 馆长 | `Librarian.generate` |
-| 局部路由 | 写作 `patchouli.local.short_term.write_progress`；接纳 `patchouli.local.progress.accept`；已安排位置 `patchouli.local.short_term.get_scheduled_until`；已写位置 `patchouli.local.short_term.last_positions` |
+| 局部路由 | 写作 `patchouli.local.short_term.write_progress`；接纳 `patchouli.local.progress.accept`；已安排位置 `patchouli.local.short_term.get_scheduled_until`；已写位置 `patchouli.local.short_term.last_positions`；按编号读出条目 `patchouli.local.short_term.list_entries`（`ShortTermFamiliar.list_entries`，沿用进展库的区间读取） |
 | 生成时限与模型选择 | [System 配置](../system/configuration.md#patchouli) |
 | 日志 | 重试 `进展写作失败，稍后重试`（warning），暂停 `进展写作失败，暂停这个话题到本次运行结束`（error），`reason` 取 `transient`、`context_window_exceeded`、`retries_exhausted`、`cancelled` 或 `failed` |
 

@@ -12,7 +12,7 @@ last_reviewed: 2026-12-31
 
 ## 实施中（`active`）
 
-- [Lab 话题原文导入与短期记忆回放](./lab-topic-import-and-short-term-replay.md) | 导入一次原文，无模型查看划分，换模型分别写进展，重开后按条目回查依据
+当前没有。
 
 ## 已成型（`planned`）
 
