@@ -59,6 +59,7 @@ LOCAL_ROUTES = {
     "topics": [
         PatchouliLocalRoutes.TOPIC_RECEIVE,
         PatchouliLocalRoutes.TOPIC_LIST_WORKSPACES,
+        PatchouliLocalRoutes.TOPIC_GET_TIMELINE_POSITIONS,
         PatchouliLocalRoutes.TOPIC_SCAN_TIMELINES,
         PatchouliLocalRoutes.TOPIC_GET_INTERACTIONS,
     ],
@@ -688,7 +689,7 @@ async def test_every_route_reaches_its_handler_through_both_buses(shared_bus, tm
     await patchouli.start()
     try:
         await patchouli.start()
-        assert len(local_bus.list_routes()) == 12
+        assert len(local_bus.list_routes()) == 13
         assert len(shared_bus.list_routes()) == len(before) + 6
 
         await shared_bus.request(PatchouliRoutes.AGENT_PROFILE_CREATE, "reviewer", {})

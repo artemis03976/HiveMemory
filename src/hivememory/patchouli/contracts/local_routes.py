@@ -68,6 +68,17 @@ class PatchouliLocalRoutes:
         """有非空时间线的全部归属，每个归属一次；有停用话题的归属照样列出。"""
         raise NotImplementedError  # 仅声明签名，不执行此函数。
 
+    @route("patchouli.local.topic.get_timeline_positions")
+    async def TOPIC_GET_TIMELINE_POSITIONS(
+        *, belong_to: WorkspaceIdentity
+    ) -> Mapping[str, int | None]:
+        """这一归属下各非空时间线此刻的末位，以话题标识作键；停用的话题末位为 ``None``。
+
+        每次交出一份新的只读位置表，之后写成的轮次不改变它；建空话题、登记归属与原样重交都不占位置。
+        读者自行记下观测时刻并保存观测，比较两次观测得到各话题新增的区间。
+        """
+        raise NotImplementedError  # 仅声明签名，不执行此函数。
+
     @route("patchouli.local.topic.scan_timelines")
     async def TOPIC_SCAN_TIMELINES(
         *, belong_to: WorkspaceIdentity, after: int | None = None

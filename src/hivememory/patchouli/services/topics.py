@@ -1,6 +1,8 @@
-"""TopicFamiliar：为一轮交互确定话题，把封口的一轮写进它的话题，并为感知交付时间线的增长与原文。"""
+"""TopicFamiliar：为一轮交互确定话题，把封口的一轮写进它的话题，并为读者交付时间线的末位、增长与原文。"""
 
 from __future__ import annotations
+
+from collections.abc import Mapping
 
 from hivememory.core.errors import ResourceNotFoundError
 from hivememory.core.models import Interaction, WorkspaceIdentity
@@ -70,6 +72,12 @@ class TopicFamiliar:
     async def list_workspaces(self) -> tuple[WorkspaceIdentity, ...]:
         """有非空时间线的全部归属；只读索引。"""
         return self._store.list_workspaces()
+
+    async def get_timeline_positions(
+        self, *, belong_to: WorkspaceIdentity
+    ) -> Mapping[str, int | None]:
+        """这一归属下各非空时间线此刻的末位，停用的话题为 ``None``；只读索引。"""
+        return self._store.timeline_positions(belong_to)
 
     async def scan_timelines(
         self, *, belong_to: WorkspaceIdentity, after: int | None = None

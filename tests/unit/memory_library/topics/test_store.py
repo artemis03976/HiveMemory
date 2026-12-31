@@ -332,6 +332,69 @@ def test_nothing_is_answered_until_recovery_succeeds(store):
     assert (found.topic_id, found.position) == (a, 1)
 
 
+# ---- 时间线的末位 ----
+
+
+def test_positions_list_the_end_of_every_timeline_with_turns(store):
+    """空库的位置表为空；有交互的话题各列出末位，空话题不列出。"""
+    assert store.timeline_positions(HERE) == {}
+    a = store.create_topic(HERE).topic_id
+    b = store.create_topic(HERE).topic_id
+    store.create_topic(HERE)
+    for interaction_id, topic_id in [("a1", a), ("b1", b), ("a2", a)]:
+        store.append_interaction(HERE, make_interaction(interaction_id), topic_id)
+
+    assert store.timeline_positions(HERE) == {a: 2, b: 1}
+
+
+def test_positions_move_only_when_a_turn_is_written(store):
+    """建空题、登记归属与原样重交都不改变位置表；写成的一轮推进它所在话题的末位，新话题从 1 起。"""
+    a = store.create_topic(HERE).topic_id
+    b = store.create_topic(HERE).topic_id
+    store.append_interaction(HERE, make_interaction("a1"), a)
+    store.append_interaction(HERE, make_interaction("b1"), b)
+
+    store.create_topic(HERE)
+    store.register_interaction(HERE, "r", b)
+    store.append_interaction(HERE, make_interaction("a1"), b)
+    assert store.timeline_positions(HERE) == {a: 1, b: 1}
+
+    store.append_interaction(HERE, make_interaction("a2"), a)
+    d, _ = store.append_interaction(HERE, make_interaction("d1"), NEW_TOPIC)
+    assert store.timeline_positions(HERE) == {a: 2, b: 1, d.topic_id: 1}
+
+
+def test_each_position_table_is_a_read_only_snapshot(store):
+    """交出的位置表不随之后的写入变化，读者也不能改写它。"""
+    a = store.create_topic(HERE).topic_id
+    store.append_interaction(HERE, make_interaction("a1"), a)
+    seen = store.timeline_positions(HERE)
+
+    store.append_interaction(HERE, make_interaction("a2"), a)
+
+    assert (seen, store.timeline_positions(HERE)) == ({a: 1}, {a: 2})
+    with pytest.raises(TypeError):
+        seen[a] = 5  # type: ignore[index]
+
+
+def test_turn_recovered_into_the_index_shows_in_the_positions(store):
+    """原文写成、索引提交失败的一轮在下一次调用开头补进索引，位置表计入它。"""
+    a = _written_without_index(store)
+
+    assert store.timeline_positions(HERE) == {a: 1}
+
+
+def test_positions_hold_nothing_of_a_same_named_workspace_of_another_user(store):
+    mine = store.create_topic(HERE).topic_id
+    theirs = store.create_topic(SAME_NAME).topic_id
+    store.append_interaction(HERE, make_interaction("m1"), mine)
+    store.append_interaction(SAME_NAME, make_interaction("t1"), theirs)
+    store.append_interaction(SAME_NAME, make_interaction("t2"), theirs)
+
+    assert store.timeline_positions(HERE) == {mine: 1}
+    assert store.timeline_positions(SAME_NAME) == {theirs: 2}
+
+
 # ---- 时间线的增长 ----
 
 

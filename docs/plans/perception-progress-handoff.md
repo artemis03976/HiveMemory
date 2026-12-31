@@ -1,6 +1,6 @@
 ---
 title: 话题时间线观测、感知划分与短期进展任务交接
-status: planned
+status: active
 owner: patchouli
 scope: perception-progress-handoff
 updates:
@@ -420,6 +420,17 @@ async def accept(self, *, tasks: tuple[ProgressTask, ...]) -> None:
 每阶段按[阶段验收规则](./README.md#分阶段实施与验收)运行所改组件与装配用例，复跑感知集成用例。自审、提交后，报告实际主调用链和上述运行记录，标明与基线、设计的差异，等 owner 验收。第三阶段再验证[宿主装配](../../tests/integration/system/test_patchouli_generation.py)，运行 [PR 快速集](../governance/testing/test-design-standards.md#35-运行集合)与静态检查。全部通过后按[晋升门禁](../DOCUMENTATION.md#27-开发分支设计稿晋升门禁)收尾。
 
 各阶段都可独立读库和运行周期检查，无需迁移数据。回退前正常停机，等已领取的写作收尾，保留话题原文、索引和已写进展。按实施逆序整阶段回退，重开后从实际已写位置重新规划。未领取的任务随进程内队列清空。
+
+## 8. 实施与收尾记录
+
+### 第一阶段　只装话题库，两个读者各自求增量
+
+起始于计划提交 `5e4816fd`，等待 owner 验收。
+
+- **交付。** 局部路由 `TOPIC_GET_TIMELINE_POSITIONS` 经话题使魔的 `get_timeline_positions`、`TopicStore.timeline_positions` 与 `TopicIndex.timeline_positions`，一次查询读出该归属下各非空话题的末位，停用的话题标为 `None`，以 `MappingProxyType` 交出。`TimelineObservation` 及其 `diff` 按第 1 节的示例实现。原扫描路由与感知的调用不变，新路由暂时只有测试调用方。
+- **与示例的差异。** `TimelineObservation` 放在话题库的领域模型 `memory_library/topics/models.py`，与 `TopicInteraction` 同处，计划没有指定位置。索引新增独立的末位查询，与旧扫描的查询条件相同，旧查询在第三阶段随扫描一起删除。
+- **验证。** 只装话题库，经局部总线重放第 1 节的三次观测，位置表、两个读者的区间和读回的轮次都与表格一致。两个读者的观测先后互换，结果不变。续写第 14 轮后旧观测仍到 13，下一次比较只得 14。停用、重交、补进索引、同名归属和只读快照由话题库单元测试覆盖。位置表路由开馆后可用、闭馆后撤下。感知集成用例照原样通过。
+- **回退。** 回退本阶段只撤下位置表路由与观测值，扫描与感知不受影响，无需迁移数据。
 
 ## 阻塞问题
 

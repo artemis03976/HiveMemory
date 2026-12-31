@@ -27,9 +27,10 @@ import os
 import sqlite3
 import sys
 import time
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
+from types import MappingProxyType
 from typing import BinaryIO, NamedTuple, NoReturn, cast
 from uuid import uuid4
 
@@ -168,12 +169,28 @@ class TopicStore:
     def list_workspaces(self) -> tuple[WorkspaceIdentity, ...]:
         """有非空时间线的全部归属，每个归属一次；只读索引，不打开话题文件。
 
-        停用的话题仍按索引计入它的归属，由 ``scan_timelines`` 报告它的末位为 ``None``。空话题与只
-        登记了归属、原文还没有到达的一轮不计入。
+        停用的话题仍按索引计入它的归属，由 ``timeline_positions`` 与 ``scan_timelines`` 报告它的末位
+        为 ``None``。空话题与只登记了归属、原文还没有到达的一轮不计入。
         """
         index = self._ready_index()
         with _reading("read"):
             return index.timeline_owners()
+
+    def timeline_positions(self, workspace: WorkspaceIdentity) -> Mapping[str, int | None]:
+        """这一归属下各非空时间线此刻的末位；停用的话题在本次开馆期间保留，末位为 ``None``。
+
+        每次交出这次查询新建的只读位置表，之后写成的轮次不改变它。建空话题、登记归属与原样重交都
+        不占时间线上的位置。只读索引，不打开话题文件。
+        """
+        index = self._ready_index()
+        with _reading("read"):
+            ends = index.timeline_positions(workspace)
+        return MappingProxyType(
+            {
+                topic_id: None if topic_id in self._disabled else end
+                for topic_id, end in ends.items()
+            }
+        )
 
     def scan_timelines(
         self, workspace: WorkspaceIdentity, *, after: int | None = None

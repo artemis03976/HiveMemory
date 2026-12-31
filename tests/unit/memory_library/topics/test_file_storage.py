@@ -287,7 +287,8 @@ async def test_clean_reopening_opens_no_topic_file(root, monkeypatch):
 
     monkeypatch.setattr(topic_store, "open", recording_open, raising=False)
     async with _opened(root) as store:
-        # 扫描时间线也只读索引。
+        # 时间线的末位与扫描也只读索引。
+        assert store.timeline_positions(HERE) == {TOPIC_A: 2, TOPIC_B: 1}
         assert store.scan_timelines(HERE)[1] == {TOPIC_A: 2, TOPIC_B: 1}
         assert [name for name in opened if name.endswith(".jsonl")] == []
         store.get_topic(HERE, TOPIC_B)
@@ -483,6 +484,26 @@ async def test_every_scan_reports_a_disabled_topic_without_its_end(root):
 
         elsewhere, _ = store.scan_timelines(ELSEWHERE)
         assert store.scan_timelines(ELSEWHERE, after=elsewhere)[1] == {}
+
+
+async def test_positions_keep_a_topic_disabled_while_open_without_its_end(root):
+    """读一段时才发现原文不在了：这次开馆期间位置表保留它的键、末位为空，其他话题照常推进，其他归属
+    看不到它；恢复文件之后重新开馆，末位重新可读。"""
+    await _populate(root)
+    original = _file(root, TOPIC_A).read_bytes()
+
+    async with _opened(root) as store:
+        _file(root, TOPIC_A).unlink()
+        assert _reason(lambda: store.get_interactions(HERE, TOPIC_A, 1, 2)) == "file_missing"
+        assert store.timeline_positions(HERE) == {TOPIC_A: None, TOPIC_B: 1}
+
+        store.append_interaction(HERE, make_interaction("b2"), TOPIC_B)
+        assert store.timeline_positions(HERE) == {TOPIC_A: None, TOPIC_B: 2}
+        assert store.timeline_positions(ELSEWHERE) == {}
+
+    _file(root, TOPIC_A).write_bytes(original)
+    async with _opened(root) as store:
+        assert store.timeline_positions(HERE) == {TOPIC_A: 2, TOPIC_B: 2}
 
 
 @pytest.mark.parametrize(

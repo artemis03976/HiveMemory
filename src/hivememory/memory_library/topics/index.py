@@ -215,6 +215,16 @@ class TopicIndex:
             for user, key, workspace in rows
         )
 
+    def timeline_positions(self, workspace: WorkspaceIdentity) -> dict[str, int]:
+        """这一归属下有交互的话题及其末位；空话题不列出。"""
+        rows = self._connection.execute(
+            "SELECT topic_id, last_position FROM topics"
+            " WHERE owner_user_id = ? AND workspace_key = ? AND workspace_id = ?"
+            " AND last_position > 0",
+            (workspace.owner_user_id, workspace.workspace_key, workspace.workspace_id),
+        )
+        return dict(rows)
+
     def timeline_ends(
         self, workspace: WorkspaceIdentity, *, after: int | None, include: tuple[str, ...]
     ) -> tuple[int, dict[str, int]]:

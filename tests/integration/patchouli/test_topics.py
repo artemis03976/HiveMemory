@@ -1,11 +1,12 @@
-"""独立运行的 Patchouli 经公开入口接收交互：中断、重交、越权与业务开关，都不改变已经写成的时间线。"""
+"""独立运行的 Patchouli 经公开入口接收交互：中断、重交、越权与业务开关，都不改变已经写成的时间线；
+只装话题库时，读者经局部总线观测时间线，各自按上次观测求增量。"""
 
 from __future__ import annotations
 
 import asyncio
 import json
 import sqlite3
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from pathlib import Path
@@ -13,6 +14,7 @@ from pathlib import Path
 import pytest
 
 from hivememory.components.bus.arguments import RouteArgumentError
+from hivememory.components.bus.async_bus import AsyncSystemBus
 from hivememory.components.bus.global_bus import GlobalSystemBus
 from hivememory.config.patchouli import PatchouliConfig
 from hivememory.core.constants import SYSTEM_AGENT_ID
@@ -27,7 +29,9 @@ from hivememory.core.errors import (
 from hivememory.core.models import IdentityScope, Interaction
 from hivememory.memory_library.topics import store as topic_store
 from hivememory.memory_library.topics.index import TopicIndex
+from hivememory.memory_library.topics.models import TimelineObservation
 from hivememory.patchouli.contracts import NEW_TOPIC, InteractionReceipt, PatchouliRoutes
+from hivememory.patchouli.contracts.local_routes import PatchouliLocalRoutes as R
 from hivememory.patchouli.system import PatchouliSystem
 from tests.helpers.topics import TOPIC_B, make_background_interaction, make_interaction
 from tests.helpers.workspace import make_identity_scope
@@ -270,3 +274,110 @@ async def test_timeline_survives_the_loss_of_its_index(root):
     assert _files(root) == before
     [content] = before.values()
     assert len(content.splitlines()) == 3
+
+
+# ---- 只装话题库：读者经局部总线观测时间线，各自按上次观测求增量 ----
+
+
+@asynccontextmanager
+async def _topics_only(root: Path) -> AsyncIterator[tuple[GlobalSystemBus, AsyncSystemBus]]:
+    """只装话题库启动一次，交出公开总线与 Patchouli 的局部总线。"""
+    bus = GlobalSystemBus()
+    config = PatchouliConfig.model_validate(
+        {"topics": {"enabled": True}, "memory_library": {"topics": {"root_dir": str(root)}}}
+    )
+    patchouli = PatchouliSystem(config=config, global_bus=bus)
+    await patchouli.start()
+    try:
+        yield bus, patchouli._runtime.local_bus
+    finally:
+        await patchouli.stop()
+
+
+class _Timelines:
+    """经公开入口续写 A、B、C 三个话题，经局部总线观测与按区间读回；结果都按话题名列出。"""
+
+    def __init__(self, bus: GlobalSystemBus, local_bus: AsyncSystemBus) -> None:
+        self._bus = bus
+        self._local_bus = local_bus
+        self._topics: dict[str, str] = {}
+        self._turns: dict[str, int] = {}
+
+    async def write(self, name: str, through: int) -> None:
+        """把话题 ``name`` 续写到第 ``through`` 轮；第 n 轮的交互标识是名字的小写加 n。"""
+        for position in range(self._turns.get(name, 0) + 1, through + 1):
+            turn = make_interaction(f"{name.lower()}{position}")
+            receipt = await _deliver(self._bus, turn, self._topics.get(name, NEW_TOPIC))
+            self._topics[name] = receipt.topic_id
+        self._turns[name] = through
+
+    async def observe(self, at: float) -> TimelineObservation:
+        workspace = HERE.workspace_identity
+        positions = await self._local_bus.request(
+            R.TOPIC_GET_TIMELINE_POSITIONS, belong_to=workspace
+        )
+        return TimelineObservation(workspace, at, positions)
+
+    def named(self, by_topic: Mapping[str, object]) -> dict[str, object]:
+        names = {topic_id: name for name, topic_id in self._topics.items()}
+        return {names[topic_id]: value for topic_id, value in by_topic.items()}
+
+    async def read_back(self, spans: Mapping[str, tuple[int, int]]) -> dict[str, list[str]]:
+        """按各话题的区间读回的交互标识。"""
+        read = {}
+        for topic_id, (first, last) in spans.items():
+            rows = await self._local_bus.request(
+                R.TOPIC_GET_INTERACTIONS,
+                belong_to=HERE.workspace_identity,
+                topic_id=topic_id,
+                first_position=first,
+                last_position=last,
+            )
+            read[topic_id] = [row.interaction.interaction_id for row in rows]
+        return self.named(read)
+
+
+@pytest.mark.parametrize("first_reader", ["behind", "ahead"])
+async def test_two_readers_each_get_the_turns_after_their_own_last_observation(root, first_reader):
+    """读者“落后”只在第 300 秒观测过，读者“领先”在第 300 秒与第 3,720 秒观测过。第 3,900 秒两者各自
+    观测，按自己的上次观测求增量并读回原文；谁先观测都不改变对方的结果。之后续写的轮次不改变已经
+    取得的观测，下一次观测只交出新增的一轮。"""
+    async with _topics_only(root) as (bus, local_bus):
+        timelines = _Timelines(bus, local_bus)
+        await timelines.write("A", 10)
+        await timelines.write("B", 3)
+        behind_last = ahead_first = await timelines.observe(300)
+        assert timelines.named(behind_last.positions) == {"A": 10, "B": 3}
+
+        await timelines.write("A", 12)
+        ahead_last = await timelines.observe(3720)
+        assert timelines.named(ahead_last.positions) == {"A": 12, "B": 3}
+        assert timelines.named(ahead_last.diff(ahead_first)) == {"A": (11, 12)}
+
+        await timelines.write("A", 13)
+        await timelines.write("B", 4)
+        await timelines.write("C", 2)
+        readers = {"behind": behind_last, "ahead": ahead_last}
+        order = [first_reader, *(name for name in readers if name != first_reader)]
+        current = {name: await timelines.observe(3900) for name in order}
+        spans = {name: current[name].diff(readers[name]) for name in order}
+
+        assert timelines.named(current["behind"].positions) == {"A": 13, "B": 4, "C": 2}
+        assert current["ahead"].positions == current["behind"].positions
+        assert timelines.named(spans["behind"]) == {"A": (11, 13), "B": (4, 4), "C": (1, 2)}
+        assert timelines.named(spans["ahead"]) == {"A": (13, 13), "B": (4, 4), "C": (1, 2)}
+        assert await timelines.read_back(spans["behind"]) == {
+            "A": ["a11", "a12", "a13"],
+            "B": ["b4"],
+            "C": ["c1", "c2"],
+        }
+        assert await timelines.read_back(spans["ahead"]) == {
+            "A": ["a13"],
+            "B": ["b4"],
+            "C": ["c1", "c2"],
+        }
+
+        await timelines.write("A", 14)
+        assert timelines.named(current["behind"].positions) == {"A": 13, "B": 4, "C": 2}
+        later = await timelines.observe(4020)
+        assert timelines.named(later.diff(current["behind"])) == {"A": (14, 14)}
