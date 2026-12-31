@@ -103,6 +103,17 @@ class PatchouliLocalRoutes:
         """各话题的进展已经覆盖到的位置，还没有进展的话题为 0。"""
         raise NotImplementedError  # 仅声明签名，不执行此函数。
 
+    @route("patchouli.local.short_term.get_scheduled_until")
+    async def SHORT_TERM_GET_SCHEDULED_UNTIL(
+        *, belong_to: WorkspaceIdentity, topic_ids: tuple[str, ...]
+    ) -> dict[str, int]:
+        """各话题的已安排位置，即短期已经连续承担到的轮次；还没有进展也没有任务的话题为 0。
+
+        排队、正在写、等待重试或暂停的任务都算已安排，取这个话题最后一项的末轮；没有这样的任务时就是
+        进展已经写到的位置。没有进展的接纳与执行时，已安排与已写相同。
+        """
+        raise NotImplementedError  # 仅声明签名，不执行此函数。
+
     @route("patchouli.local.short_term.write_progress")
     async def SHORT_TERM_WRITE_PROGRESS(*, task: ProgressTask) -> ProgressEntry:
         """把任务的一段整轮写成话题的下一条进展，返回写成的条目。

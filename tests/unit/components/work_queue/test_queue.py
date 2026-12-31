@@ -1,4 +1,4 @@
-"""进程内工作队列：整批接纳与容量，按键保序、异键轮转，延迟、暂停与异常退出，撤下、等空与关闭，
+"""进程内工作队列：整批接纳、容量与队尾，按键保序、异键轮转，延迟、暂停与异常退出，撤下、等空与关闭，
 以及两个队列互不影响。"""
 
 from __future__ import annotations
@@ -83,6 +83,35 @@ async def test_taken_delayed_and_held_items_keep_their_place():
 
     assert not queue.has_pending("T")
     queue.submit("X1")  # 正常交还的 T1 让出了位置。
+
+
+async def test_the_last_item_of_a_key_stays_readable_until_it_leaves():
+    """队尾是这个键最后提交、没有移除的一项：首项领取中、延迟或暂停时不变，追加之后换成新的一项，
+    其他键看不到它；这个键的项全部移除之后没有队尾。"""
+    clock = _Clock()
+    queue = WorkQueue[str](clock=clock)
+    assert queue.peek_last("A") is None
+    queue.submit_many(("A1", "A2"), key="A")
+    queue.submit("B1", key="B")
+
+    tails = []
+    async with queue.take() as work:
+        tails.append(queue.peek_last("A"))
+        work.retry_after(30)
+    tails.append(queue.peek_last("A"))
+    assert await _take_item(queue) == "B1"
+    clock.now = 30
+    async with queue.take() as work:
+        work.hold()
+    tails.append(queue.peek_last("A"))
+    queue.submit("A3", key="A")
+    tails.append(queue.peek_last("A"))
+    assert tails == ["A2", "A2", "A2", "A3"]
+    assert queue.peek_last("B") is None
+
+    assert queue.withdraw("A1")
+    assert [await _take_item(queue), await _take_item(queue)] == ["A2", "A3"]
+    assert queue.peek_last("A") is None
 
 
 async def test_an_empty_batch_is_refused():

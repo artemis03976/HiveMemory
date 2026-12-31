@@ -17,6 +17,7 @@ from hivememory.core.errors import (
     ModelProviderError,
     StorageReadError,
 )
+from hivememory.core.models import WorkspaceIdentity
 from hivememory.patchouli.contracts.local_routes import PatchouliLocalRoutes as R
 from hivememory.patchouli.contracts.progress_tasks import ProgressTask
 from hivememory.utils.json_parser import JSONParseError
@@ -33,7 +34,8 @@ class ProgressGenerationController:
     同一话题的任务按位置逐项写，不同话题轮流写；一项写成就交还，同话题的下一项不必等下一次检查。
     写入之前的暂时失败（超时、提供商失败、回复不合格、读不到存储）按间隔重试，原范围重新取材与生成；
     次数用尽、超窗、接续冲突、写入结果不明、写作被单独取消与其他失败都暂停这个话题直到这次运行结束，
-    后项不越过它，新的一批也不追加。实际写到哪里以进展库为准，队列不另记进度。
+    后项不越过它，新的一批也不追加。实际写到哪里以进展库为准，队列不另记进度；已经安排到哪里由队尾
+    回答，队里没有任务时就是已写的位置。
 
     队列、尝试次数与暂停只属于一次运行，停止时一并丢弃；下次开馆由感知按实际写成的位置重新规划。
     """
@@ -78,6 +80,30 @@ class ProgressGenerationController:
             return False
         queue.submit_many(tasks, key=key)
         return True
+
+    async def scheduled_until(
+        self, *, belong_to: WorkspaceIdentity, topic_ids: tuple[str, ...]
+    ) -> dict[str, int]:
+        """各话题的已安排位置：队里有这个话题的任务时取队尾的末轮，否则取进展已经写到的位置。
+
+        等待、领取中、延迟重试与暂停的任务都算已安排。没有队尾的话题合查一次进展库，还没有进展的
+        为 0；全部都有队尾时不查库。启动之前与停止之后队里没有任务，全部按已写的位置回答。
+        """
+        queue = self._queue
+        positions: dict[str, int] = {}
+        missing: list[str] = []
+        for topic_id in topic_ids:
+            tail = queue.peek_last((belong_to, topic_id)) if queue is not None else None
+            if tail is None:
+                missing.append(topic_id)
+            else:
+                positions[topic_id] = tail.last_position
+        if missing:
+            written = await self._bus.request(
+                R.SHORT_TERM_LAST_POSITIONS, belong_to=belong_to, topic_ids=tuple(missing)
+            )
+            positions.update(written)
+        return positions
 
     async def _consume(self, queue: WorkQueue[ProgressTask]) -> None:
         while True:

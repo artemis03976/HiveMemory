@@ -63,7 +63,10 @@ LOCAL_ROUTES = {
         PatchouliLocalRoutes.TOPIC_SCAN_TIMELINES,
         PatchouliLocalRoutes.TOPIC_GET_INTERACTIONS,
     ],
-    "short_term": [PatchouliLocalRoutes.SHORT_TERM_LAST_POSITIONS],
+    "short_term": [
+        PatchouliLocalRoutes.SHORT_TERM_LAST_POSITIONS,
+        PatchouliLocalRoutes.SHORT_TERM_GET_SCHEDULED_UNTIL,
+    ],
     "mid_term": [],
     "perception": [PatchouliLocalRoutes.PERCEPTION_PLAN_PROGRESS_TASKS],
     "generation": [PatchouliLocalRoutes.SHORT_TERM_WRITE_PROGRESS],
@@ -689,7 +692,7 @@ async def test_every_route_reaches_its_handler_through_both_buses(shared_bus, tm
     await patchouli.start()
     try:
         await patchouli.start()
-        assert len(local_bus.list_routes()) == 13
+        assert len(local_bus.list_routes()) == 14
         assert len(shared_bus.list_routes()) == len(before) + 6
 
         await shared_bus.request(PatchouliRoutes.AGENT_PROFILE_CREATE, "reviewer", {})

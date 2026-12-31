@@ -1,5 +1,6 @@
 """感知经真实的局部总线读取话题库与进展库，按时间线与已写的进展交回现在可以写的各段；周期检查把各归属
-的任务按话题整批交给进展的接纳，逐项写成进展；不规划时两座库照常各自读取。
+的任务按话题整批交给进展的接纳，逐项写成进展，写作期间短期分别回答已安排与已写的位置；不规划时两座
+库照常各自读取。
 
 经 PatchouliSystem 启停，局部总线取自它的运行时；话题库与感知使魔改用测试时钟。只规划时进展由测试在
 感知之外写入；接上写作时只替换模型服务，回复按材料里的轮号写出，可以让一次调用停在模型里。停止之后
@@ -438,6 +439,44 @@ async def test_periodic_checks_write_the_timeline_through_the_last_turn(
     assert reads == [(9, 13), (9, 10), (14, 14), (11, 13), (14, 14)]
 
 
+async def test_scheduled_and_written_positions_are_answered_apart(running, clock):
+    """一批接纳 9～10、11～13，两项先后停在模型里：已安排位置从接纳起就到 13，已写的位置随写成从
+    8 到 10 再到 13；B 没有任务，两个位置都是已写的 2。"""
+    writer = _Writer()
+    async with running(writer=writer) as harness:
+        a, b = await _written_until_8(harness, clock)
+        await _deliver_a(harness, clock, a, 9, 10, 11, 12, 13)
+        first, second = writer.pause_next(), writer.pause_next()
+
+        async def positions() -> tuple[dict[str, int], dict[str, int]]:
+            scheduled = await harness.bus.request(
+                R.SHORT_TERM_GET_SCHEDULED_UNTIL, belong_to=HERE, topic_ids=(a, b)
+            )
+            written = await harness.bus.request(
+                R.SHORT_TERM_LAST_POSITIONS, belong_to=HERE, topic_ids=(a, b)
+            )
+            return scheduled, written
+
+        record = [await positions()]
+        batch = tuple(ProgressTask(HERE, a, first, last) for first, last in ((9, 10), (11, 13)))
+        assert await harness.bus.request(R.PROGRESS_ACCEPT, tasks=batch)
+        await _until(lambda: len(writer.prompts) == 1)
+        record.append(await positions())
+        first.set()
+        await _until(lambda: len(writer.prompts) == 2)
+        record.append(await positions())
+        second.set()
+        await _until(lambda: harness.covered(a) == 13)
+        record.append(await positions())
+
+    assert [(s[a], w[a], s[b], w[b]) for s, w in record] == [
+        (8, 8, 2, 2),
+        (13, 8, 2, 2),
+        (13, 10, 2, 2),
+        (13, 13, 2, 2),
+    ]
+
+
 async def test_a_check_hands_each_workspace_only_its_own_batches(running):
     """两个归属各有话题：一次检查各自规划、各自接纳，写成的进展落在各自的归属下。"""
     writer = _Writer()
@@ -566,12 +605,19 @@ async def _timeline_reads(harness: _Harness, a: str) -> tuple[int, list[int]]:
 
 
 async def _progress_read(harness: _Harness, a: str) -> dict[str, int]:
-    return await harness.bus.request(R.SHORT_TERM_LAST_POSITIONS, belong_to=HERE, topic_ids=(a,))
+    """A 的进展写到的位置；没有接纳与执行时，已安排位置与它相同。"""
+    written = await harness.bus.request(R.SHORT_TERM_LAST_POSITIONS, belong_to=HERE, topic_ids=(a,))
+    scheduled = await harness.bus.request(
+        R.SHORT_TERM_GET_SCHEDULED_UNTIL, belong_to=HERE, topic_ids=(a,)
+    )
+    assert scheduled == written
+    return written
 
 
 async def test_each_library_reads_back_without_planning(running, clock):
     """A 有 14 轮、进展写到第 10 轮。只开话题、只开短期、两库同开而不规划时，读取都由各自的库回答，
-    规划入口没有接通；之后开启规划，从同一份数据得出与时间线相同的任务。"""
+    没有接纳与执行，已安排就是已写，规划入口没有接通；之后开启规划，从同一份数据得出与时间线相同的
+    任务。"""
     async with running(enabled=("topics", "short_term")) as harness:
         a, _ = await _written_until_8(harness, clock)
         await _deliver_a(harness, clock, a, 9, 10, 11, 12, 13, 14)

@@ -98,6 +98,14 @@ class WorkQueue[T]:
         """这个键还有没移除的项，包括已领取、延迟与暂停的项。"""
         return key in self._groups
 
+    def peek_last(self, key: Hashable) -> T | None:
+        """这个键最后提交、还没移除的一项，可能正被领取、延迟或暂停；这个键没有项时为 ``None``。
+
+        只读，不改变任何项的状态。
+        """
+        group = self._groups.get(key)
+        return group[-1].item if group else None
+
     @asynccontextmanager
     async def take(self) -> AsyncIterator[Work[T] | None]:
         """领取一项可执行的工作，在范围内交给消费者；队列关闭时给出 ``None``。
