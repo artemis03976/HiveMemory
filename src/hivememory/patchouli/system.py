@@ -7,9 +7,11 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
+from hivememory.components.bus.async_bus import AsyncSystemBus
 from hivememory.components.bus.global_bus import GlobalSystemBus
 from hivememory.components.scheduler.async_scheduler import AsyncMaintenanceScheduler
 from hivememory.config.patchouli import PatchouliConfig
@@ -36,13 +38,17 @@ class PatchouliSystem(SubsystemProtocol):
         config: PatchouliConfig,
         global_bus: GlobalSystemBus,
         *,
+        clock: Callable[[], float] = time.time,
         embedding: EmbeddingConfig | None = None,
         llm_service: BaseLLMService | None = None,
         resolve_model: Callable[[ModelSelection], LLMRequestParams] | None = None,
         maintenance: MaintenanceTasksConfig | None = None,
         scheduler: AsyncMaintenanceScheduler | None = None,
     ) -> None:
-        """``embedding`` 只在中期记录库选用检索索引时使用，选用时必须给出。
+        """``clock`` 只交给话题库，作为建题与首次接收一轮的取时，缺省用系统时间；重现历史接收时刻的
+        调用方在每次交付前设定它。
+
+        ``embedding`` 只在中期记录库选用检索索引时使用，选用时必须给出。
 
         ``llm_service`` 与把模型选择解析为请求参数的 ``resolve_model`` 只在选用进展的写作时使用，
         选用时都必须给出。``maintenance`` 是周期维护的配置段，不给出时不请求周期检查；规划、写作与
@@ -53,6 +59,7 @@ class PatchouliSystem(SubsystemProtocol):
         self._global_bus = global_bus
         self._runtime = PatchouliRuntime(
             config,
+            clock=clock,
             embedding=embedding,
             llm_service=llm_service,
             resolve_model=resolve_model,
@@ -68,6 +75,15 @@ class PatchouliSystem(SubsystemProtocol):
     @property
     def name(self) -> str:
         return "patchouli"
+
+    @property
+    def local_bus(self) -> AsyncSystemBus:
+        """这个实例自己的局部总线，跨启停是同一条；只在运行期间挂着启用的业务的局部路由。
+
+        自行装配独立实例的调用方可以直接请求已挂载的路由，不在上面注册、替换或撤下处理者。总线本身
+        不做权限隔离，接入宿主时其他子系统只经全局总线的公开路由请求。
+        """
+        return self._runtime.local_bus
 
     async def start(self) -> None:
         """先开馆，再挂载局部路由、启动进展的消费者，然后对外挂载公开路由，最后在调度器上登记周期

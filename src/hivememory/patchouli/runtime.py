@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from collections.abc import Callable
 from typing import TYPE_CHECKING
 
@@ -47,6 +48,8 @@ class PatchouliRuntime:
     引擎。``local_routes`` 与 ``public_routes`` 只含装配了依赖的能力，缺少依赖的能力不挂路由；
     两份绑定在构造时确定，同一实例重新启动时照原样挂载。
 
+    ``clock`` 只交给话题库，作为建题与首次接收一轮的取时；进展库与感知照旧各自取时。
+
     进展的写作是唯一用到模型的能力：选用它时才解析 ``patchouli.llm``，在构造时解析一次，找不到
     模型或缺少模型依赖都在开馆之前失败。规划与写作都装配了、并且调用方开启了周期检查时，才装配
     进展的接纳与执行，以及交给调度器的周期检查规格；``progress`` 与 ``scan_spec`` 在其余情况下为空。
@@ -56,6 +59,7 @@ class PatchouliRuntime:
         self,
         config: PatchouliConfig,
         *,
+        clock: Callable[[], float] = time.time,
         embedding: EmbeddingConfig | None = None,
         llm_service: BaseLLMService | None = None,
         resolve_model: Callable[[ModelSelection], LLMRequestParams] | None = None,
@@ -67,7 +71,7 @@ class PatchouliRuntime:
         short = config.short_term
 
         profiles = library.add_agent_profiles() if config.agent_profiles.enabled else None
-        topics = library.add_topics() if config.topics.enabled else None
+        topics = library.add_topics(clock=clock) if config.topics.enabled else None
         progress = library.add_short_term() if short.enabled else None
         # 记录库只由书库持有并开闭，没有使魔，也不挂载路由。
         if config.mid_term.enabled:

@@ -242,8 +242,7 @@ async def test_routes_are_served_only_while_the_library_is_open(
 ):
     """开馆之后才挂载两级路由，闭馆之前先撤下；同一实例可以重新启动，健康状态随之变化。"""
     patchouli = PatchouliSystem(config=profile_config, global_bus=shared_bus)
-    # 局部总线只在 Patchouli 内部，从运行时取得。
-    local_bus = patchouli._runtime.local_bus
+    local_bus = patchouli.local_bus
     routes_at: list[tuple[str, list[str], list[str]]] = []
 
     def record(name: str) -> None:
@@ -352,7 +351,7 @@ async def test_each_business_serves_its_routes_only_while_running(shared_bus, tm
         llm_service=ScriptedLLMService(),
         resolve_model=_resolve,
     )
-    local_bus = patchouli._runtime.local_bus
+    local_bus = patchouli.local_bus
     outside = ([], [NEIGHBOUR_PING])
     assert (local_bus.list_routes(), shared_bus.list_routes()) == outside
 
@@ -461,7 +460,7 @@ async def test_a_periodic_check_is_assembled_only_with_both_ends(
         maintenance=maintenance,
         scheduler=scheduler,
     )
-    local_bus = patchouli._runtime.local_bus
+    local_bus = patchouli.local_bus
     before = asyncio.all_tasks()
 
     await patchouli.start()
@@ -545,7 +544,7 @@ async def test_a_failed_start_leaves_no_consumer_or_registration_of_its_own(
     撤销自己的登记并闭馆；借来的总线与调度器上别人的处理者和周期任务原样保留。"""
     scheduler = _scheduler_with_neighbour()
     patchouli = _automatic(shared_bus, tmp_path, scheduler=scheduler)
-    local_bus = patchouli._runtime.local_bus
+    local_bus = patchouli.local_bus
     occupied = MaintenanceTaskSpec(owner="patchouli", name="perception_scan", interval_seconds=60)
     if fault == "local-mount":
         register = local_bus.register
@@ -617,7 +616,7 @@ async def test_withdrawing_the_writer_keeps_its_entries(shared_bus, tmp_path):
     )
     await writer.start()
     try:
-        local_bus = writer._runtime.local_bus
+        local_bus = writer.local_bus
         receipt = await local_bus.request(
             PatchouliLocalRoutes.TOPIC_RECEIVE,
             belong_to=WORKSPACE,
@@ -642,7 +641,7 @@ async def test_withdrawing_the_writer_keeps_its_entries(shared_bus, tmp_path):
     await reader.start()
     try:
         with pytest.raises(KeyError, match="not registered"):
-            await reader._runtime.local_bus.request(
+            await reader.local_bus.request(
                 PatchouliLocalRoutes.SHORT_TERM_WRITE_PROGRESS,
                 task=ProgressTask(
                     belong_to=WORKSPACE,
@@ -685,7 +684,7 @@ async def test_every_route_reaches_its_handler_through_both_buses(shared_bus, tm
         llm_service=ScriptedLLMService('{"entry": "第一轮的进展"}'),
         resolve_model=_resolve,
     )
-    local_bus = patchouli._runtime.local_bus
+    local_bus = patchouli.local_bus
     perception = patchouli._runtime.perception
     scope = make_identity_scope(agent_id=SYSTEM_AGENT_ID)
     workspace = scope.workspace_identity
@@ -766,7 +765,7 @@ async def test_restarting_the_same_instance_starts_perception_over(shared_bus, t
     )
     patchouli = PatchouliSystem(config=config, global_bus=shared_bus)
     # 感知还没有公开路由，从内部的局部总线进入。
-    local_bus = patchouli._runtime.local_bus
+    local_bus = patchouli.local_bus
     perception = patchouli._runtime.perception
     scope = make_identity_scope(agent_id=SYSTEM_AGENT_ID)
 
@@ -856,7 +855,7 @@ async def test_occupied_route_fails_the_start_and_keeps_its_handler(
     with pytest.raises(RuntimeError, match=PatchouliRoutes.GET_AGENT_PROFILE):
         await patchouli.start()
     assert library_steps == ["open", "close"]
-    assert patchouli._runtime.local_bus.list_routes() == []
+    assert patchouli.local_bus.list_routes() == []
 
     await patchouli.stop()
     assert shared_bus.list_routes() == routes_before
@@ -871,7 +870,7 @@ async def test_interrupted_mounting_withdraws_every_route_of_this_start(
     """公开路由挂载到最后一条时出错，这条已经写入总线：前后几条一起撤下，再撤下局部路由并闭馆。
     每一条公开路由写入时，局部路由都已经挂好。"""
     patchouli = PatchouliSystem(config=profile_config, global_bus=shared_bus)
-    local_bus = patchouli._runtime.local_bus
+    local_bus = patchouli.local_bus
     register = shared_bus.register
     local_at_public: list[list[str]] = []
 
@@ -889,7 +888,7 @@ async def test_interrupted_mounting_withdraws_every_route_of_this_start(
     assert local_at_public == [sorted(LOCAL_ROUTES["agent_profiles"])] * len(PROFILE_ROUTES)
     assert library_steps == ["open", "close"]
     assert shared_bus.list_routes() == [NEIGHBOUR_PING]
-    assert patchouli._runtime.local_bus.list_routes() == []
+    assert patchouli.local_bus.list_routes() == []
     assert await shared_bus.request(NEIGHBOUR_PING) == "pong"
 
 
@@ -900,7 +899,7 @@ async def test_interrupted_local_mounting_withdraws_it_and_the_instance_starts_a
     """局部注册到第三条时出错，这一条已经写入：按局部绑定整批撤下，公开总线没有变动，再闭馆；
     故障解除之后同一实例照常启动。"""
     patchouli = PatchouliSystem(config=profile_config, global_bus=shared_bus)
-    local_bus = patchouli._runtime.local_bus
+    local_bus = patchouli.local_bus
     register = local_bus.register
 
     def fail_on_the_third(route, handler):
@@ -946,7 +945,7 @@ async def test_interrupted_opening_still_closes_the_library(
         await starting
 
     assert library_steps == ["close"]
-    assert patchouli._runtime.local_bus.list_routes() == []
+    assert patchouli.local_bus.list_routes() == []
     assert await shared_bus.request(NEIGHBOUR_PING) == "pong"
 
     # 宿主收尾时还会再停止一次。

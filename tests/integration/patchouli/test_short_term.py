@@ -83,8 +83,7 @@ def running(tmp_path):
         )
         await system.start()
         try:
-            # 局部总线只在 Patchouli 内部，从运行时取得。
-            yield system._runtime.local_bus
+            yield system.local_bus
         finally:
             await system.stop()
 
