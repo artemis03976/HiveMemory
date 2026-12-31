@@ -17,7 +17,7 @@ related_docs:
   - docs/ideas/memory-perception.md
   - docs/ideas/short-term-memory-and-context-compaction.md
   - docs/ideas/memory-three-tier-architecture.md
-last_reviewed: 2026-12-28
+last_reviewed: 2026-12-31
 ---
 
 # Patchouli 的最小架构与组件职责
@@ -133,7 +133,7 @@ PatchouliSystem
 
 **正常运行、Lab 实验与自动化测试共用生产装配和业务实现。** Lab 选择要观察的能力和数据，通过正式入口送入材料，再读取结果。测试单个组件可以直接驱动它，验证组件协作时则要经过真实的装配边界。
 
-[回放进展写作](../plans/lab-tools-on-production-implementation.md#5-阻塞问题)时，若只按记录的顺序快速送入交互，原来的两小时停顿可能缩成几毫秒。候选做法是让回放者按原时间推进时钟，由生产的感知逻辑判断何时触发、划成几批。能否只控制时钟，还是还需要控制调度时机，取决于两次交互之间的扫描能否复现。
+[回放进展写作](../plans/lab-topic-import-and-short-term-replay.md)时，若只按记录的顺序快速送入交互，原来的两小时停顿可能缩成几毫秒。要分别固定各轮的接收时间和读者的观测时刻，让生产感知判断哪些段已经结束。只看一次划分不需要周期调度。研究连续加工时，还要区分哪次观测被采用、哪些段已经接纳、哪些进展实际写成。
 
 拿同一项工作改变一个条件，观察其他组件是否也被迫改变。
 

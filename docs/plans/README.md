@@ -20,13 +20,14 @@ last_reviewed: 2026-12-31
 
 ## 未成型（`draft`）
 
+- [Lab 话题原文导入与短期记忆回放](./lab-topic-import-and-short-term-replay.md) | 导入一次原文，无模型查看划分，换模型分别写进展，重开后按条目回查依据
 - [记忆生成的来源引用](./memory-generation-source-references.md)：按版本定位生成时的交互范围，核对实际引用的原话
 - [生成任务的材料引用与按需装配](./memory-generation-task-material.md)：接纳时固定取材范围，执行时按引用装配生成材料
 - [生成任务的持久化与恢复](./memory-generation-task-recovery.md)：重启后按原顺序和范围继续已接纳的工作，避免遗漏或重复提交
 - [短期向中期的有序沉淀](./ordered-short-to-mid-term-settlement.md)：先让进展覆盖本批交互，再交给中期处理，后续交互仍可进入话题
 - [记忆核心：写入链路](./memory-flow-write-path.md)：从短期到中期：两条写入路径的汇合、主动写入的背景、Patchouli 作为馆长与保存来源
 - [话题路由：新话题只由明确的请求开启](./topic-opened-by-explicit-request.md) | 派生会话如何交代来源，没有请求又无处续接的一轮如何处理
-- [Lab 工具的重建：回放、提示词评测与提示词工作台](./lab-tools-on-production-implementation.md)：四个已删除的工具改为驱动生产装配，实验只装配要观察的能力
+- [Lab 中期回放、提示词评测与工作台](./lab-tools-on-production-implementation.md) | 在相同材料上比较中期生成与提示词，复用生产实现
 
 ## 规则
 
