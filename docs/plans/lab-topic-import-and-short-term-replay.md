@@ -1,6 +1,6 @@
 ---
 title: Lab 话题原文导入与短期记忆回放
-status: draft
+status: planned
 owner: project
 scope: lab-topic-import-and-short-term-replay
 code_paths:
@@ -12,6 +12,12 @@ related_docs:
   - docs/patchouli/perception.md
   - docs/patchouli/generation.md
   - docs/patchouli/memory-library.md
+updates:
+  - docs/patchouli/README.md
+  - docs/patchouli/perception.md
+  - docs/patchouli/generation.md
+  - docs/help/README.md
+  - docs/ROADMAP.md
 last_reviewed: 2026-12-31
 ---
 
@@ -19,7 +25,7 @@ last_reviewed: 2026-12-31
 
 把同一批已有归属的交互导入一次，先看哪些轮次会写成一条进展，再换两种模型分别写。第二天关掉模型和感知，仍能按编号查看两次写出的正文，回到各自依据的原文。**导入、规划、写作与回查分别可用。**
 
-本稿以重建线 `009d9294`（#314）为基线。旧 Lab 分支曾验收独立实例的时钟、局部总线访问和导入回查，撤销后这些改动没有留在重建线。沿用当时确定的实验边界，已定的观测方式见[第 4 节](#4-观测与独立规划)。其余新增接口、命令和代码为候选。
+本计划以重建线 `009d9294`（#314）为基线，用一个 PR 交付 `import / read / plan / write / show` 及其所需的独立装配和短期读取能力。旧 Lab 分支已撤销，三个阶段都在当前基线上重新验收。已定的实验边界和[观测方式](#4-观测与独立规划)贯穿各阶段，新增接口的具体写法与命令参数为候选。
 
 ## 1. 一份原文怎样走完回放
 
@@ -49,16 +55,16 @@ show → 按进展编号读回条目 → 需要原文时按条目覆盖的轮次
 
 ## 2. 一份原文，多次实验
 
-拟恢复的命令如下。`scripts/replay/` 下的脚本只转交给 `src/hivememory_lab/replay/`。`A` 是样本中的话题标识，`other` 代表清单中的另一个模型。只有 `write` 涉及模型调用。
+以下命令使用第 6 节的样本，观测到第 5,401 秒时 A 有两段可写。`scripts/replay/` 下的脚本只转交给 `src/hivememory_lab/replay/`。`A` 是样本中的话题标识，`other` 代表清单中的另一个模型。只有 `write` 涉及模型调用。
 
 ```powershell
 $root = ".hivememory/lab/replay/demo"
 python scripts/replay/topics.py import --dir $root --source topics.jsonl
 python scripts/replay/topics.py read --dir $root --topic A --first 1 --last 2
-python scripts/replay/short_term.py plan --dir $root
-python scripts/replay/short_term.py write --dir $root --run baseline --stop-tokens 100000
+python scripts/replay/short_term.py plan --dir $root --at 5401
+python scripts/replay/short_term.py write --dir $root --run baseline --at 5401 --stop-tokens 100000
 python scripts/replay/short_term.py plan --dir $root --run baseline
-python scripts/replay/short_term.py write --dir $root --run candidate --model other --stop-tokens 100000
+python scripts/replay/short_term.py write --dir $root --run candidate --model other --at 5401 --stop-tokens 100000
 python scripts/replay/short_term.py show --dir $root --run baseline --topic A
 python scripts/replay/short_term.py show --dir $root --run candidate --topic A --entry 2 --with-source
 ```
@@ -85,7 +91,7 @@ demo/
 | `write` | 开 | 本次运行的库 | 开 | 开 |
 | `show` | 仅 `--with-source` 开 | 指定运行的库 | 关 | 关 |
 
-[独立装配](../patchouli/README.md#配置决定装配哪些业务)已经支持这些组合。各命令都不传 `maintenance`，因此没有周期检查、进展控制器或队列。`plan` 的临时库随预览结束释放。`show` 不带原文时，即使话题目录不在，也能凭清单定位进展。
+[独立装配](../patchouli/README.md#配置决定装配哪些业务)已经支持这些组合。各命令都不传 `maintenance`，因此没有周期检查、进展控制器或队列。`plan` 的临时库随预览结束释放。读取清单只核对样本身份和导入完成状态，按上表另行检查所需的库。`show` 不带原文时，即使话题目录不在，也能凭清单定位进展。
 
 **装配还缺哪些入口**
 
@@ -139,7 +145,7 @@ async def import_turns(bus, owner, clock, turns, report):
             raise ValueError("source topic split")
         at = receipt.received_at
         latest = at if latest is None else max(latest, at)
-        report(receipt)
+        report(key, receipt)
     return ids, latest
 ```
 
@@ -247,7 +253,7 @@ async def write_plans(bus, sample, observation, plans, usage_path, stop_tokens):
 
 每次尝试在 `usage.jsonl` 写一行，关联话题、范围、结局、用量和耗时。失败记错误类别，不记异常正文。复用[模型服务的用量统计](../../src/hivememory/infrastructure/llm/base.py)，包括模型已返回、后续解析或写回失败的用量。未报告记未知。记录从请求到返回的写作耗时，包含取材与写回。停止线按提供商已报告的 token 总量在下一项前判断，当前一项可能越线，不保证账单上限。取消和非预期错误继续向外传播。只有实际返回的条目算成功，超窗原样失败，不截短、不跳段。
 
-`run.json` 记录数据集、[代码版本](../../src/hivememory_lab/common.py)、观测时刻、阈值、语言、模型选择和写作时限。模型解析回调保留[实际模型与默认参数](../../src/hivememory/system/model_registry.py)中的非敏感字段，如模型名、温度、`top_p`、输出上限和推理强度，排除凭据。新运行从空进展库开始，续写前核对条件。允许提高停止线，改变输入或生成条件则另开运行。
+新运行从空进展库开始，在第一项写作前将数据集、[代码版本](../../src/hivememory_lab/common.py)、观测时刻、阈值、语言、模型选择和写作时限记入 `run.json`。模型解析回调保留[实际模型与默认参数](../../src/hivememory/system/model_registry.py)中的非敏感字段，如模型名、温度、`top_p`、输出上限和推理强度，排除凭据。续写前核对条件。允许提高停止线，改变输入或生成条件则另开运行。
 
 重新打开时按短期库的实际末位接续。即使写入结果不明，尝试记录也不能作为“已经写成”或“必然没写成”的依据。内容、编号和来源只以正式进展为准。
 
@@ -269,12 +275,18 @@ for entry in entries:
             R.TOPIC_GET_INTERACTIONS, belong_to=owner, topic_id=topic_id,
             first_position=entry.first_position, last_position=entry.last_position,
         )
+        if (
+            rows[0].interaction.interaction_id != entry.from_interaction_id
+            or rows[-1].interaction.interaction_id != entry.to_interaction_id
+            or rows[-1].interaction.turn_events[-1].sequence != entry.to_event_seq
+        ):
+            raise ValueError("progress source mismatch")
         report_source(rows)
 ```
 
 只看进展时不开话题库。`--with-source` 用条目的首末轮取材，核对首末交互标识和末事件序号。条目编号与原文轮次分开。编号未命中沿用库的空结果，缺库、路由未挂载或原文读取失败分别报告。Lab 不解析库文件，不持有 Store，不另存一份正文供下次加工。
 
-## 6. 如何核对回放
+## 6. 在现有实现上核对回放
 
 **已在 `009d9294` 核对的行为。** 在临时话题库导入第 4 节的 A 和第 300 秒收到一轮的 B。按第 4 节代码自行构造观测，预览和逐项写作均未调用感知使魔的观测或推进方法。第 3,600、5,400、5,401 秒的预览与表中一致，两个话题的已写位置都保持为 0。
 
@@ -286,14 +298,43 @@ for entry in entries:
 | 重开后续写 | 3 | 无 | 3，1 |
 | 再次重开 | 无 | 无 | 3，1 |
 
-A 的第 3 轮取材时已看到 1～2 的进展。与周期加工相比，三次成功写作的用户提示词相同，重开后条目序号、范围、正文和来源相同。本次由测试装配取得局部总线，读回使用短期库。Lab 命令、装配入口和短期条目读取路由仍待实现。
+A 的第 3 轮取材时已看到 1～2 的进展。与周期加工相比，三次成功写作的用户提示词相同，重开后条目序号、范围、正文和来源相同。
 
-**恢复工具后要核对的差异。**
+另一次用第 5 节的写作循环，每次模型回复报告 7 个 token，A 的第二项首次返回空白正文。三次尝试共计 21，A 写到 2，B 写到 1。以 21 为停止线重开，没有新调用。提高到 28 后只补写 A 的第 3 轮，只开短期库按编号 2 读回的正是这一轮。
 
-- 导入与回查。用可分发的小样本验证空组、不完整组和坏轮次。交错交付 A、B、A，中途重启并重交，核对映射、位置、首次接收时间与内容冲突。停机后局部路由撤下，目录可重开。
-- 无模型预览。重放第 4 节的时刻，核对每次只取一份末位表，规划收到的时刻和末位与 Lab 的观测一致。记录实际读取区间、段与残余。确认预览不建正式运行、不写进展。停用和已有运行的进度越界要可辨认。
-- 写作与续跑。经 `write` 重现上表。验证解析失败仍记录已报告的用量，提高停止线续跑不漏算。换模型另开运行，再关闭模型和感知分别读回两份正文，按需回查原文。
-- 与生产对照。用[模型替身](../../tests/helpers/llm.py)按材料给出回复。按来源话题配对，逐项比较范围、次数、模型消息、非敏感参数和写成的条目。不同话题之间的先后和实际写成时刻可以不同。生产侧用 `SHORT_TERM_LAST_POSITIONS` 限时等待写成，接纳批数和停机都不能证明写成。
+以上试算由测试装配取得局部总线，临时脚本记录用量，读回直接使用短期库。Lab 命令、装配入口和短期条目读取路由仍待实现。
+
+## 7. 分阶段实施与验收
+
+各阶段按[阶段验收规则](./README.md#分阶段实施与验收)独立验证、自审、提交并报告，等 owner 验收后再继续。用可分发的小样本和临时库，报告给出实际主调用链和下列运行记录。按[测试归属](../governance/testing/test-design-standards.md#41-归属层)定向验证，样本转换与运行条件在 Lab 验证，装配、路由和读写经过真实组件。
+
+### 第一阶段　导入原文，重开后按轮回查
+
+交付独立实例的局部总线访问、仅传给话题库的接收时钟、样本转换、清单与 `import / read`。只开话题库。清单中的归属与映射供后两阶段直接使用。
+
+- 用旧格式样本核对空组、不完整组的跳过数。无可用交互或轮次无效时，在登记导入前报告原因。另将转换后的 A、B、A 三轮交错交付，在第二轮后中断，从头重交。
+- 并列展示首次与重交的来源标识、实际话题、位置、接收时间和 `appended`。前两轮沿用原回执的位置和时间，最后一轮落在 A 的第 2 位。完成后重开，按来源话题读回原文，核对映射、最大接收时刻与冻结后的重复导入拒绝。
+- 结合[话题交付](../../tests/integration/patchouli/test_topics.py)和[装配启停](../../tests/unit/patchouli/test_system.py)核对内容冲突、两个实验目录互不串库、停机后路由撤下和目录可重开。
+
+### 第二阶段　无模型预览划分
+
+交付空进展库上的 `plan`。从第一阶段的清单取得归属和默认观测时刻。Lab 自行构造观测，调用现有规划路由，保留[生产感知](../../tests/integration/patchouli/test_perception.py)的观测、推进和交接方式。`--run` 随第三阶段的运行记录交付。
+
+按第 4 节的三个时刻预览，记录每次取得的一份末位表、传入规划的观测、实际补读区间、结束段的积量与原因、残余。A 的末位始终是 3，只有超过停顿阈值时第 3 轮才单独结束。同一时刻再预览结果相同，未解析模型、未创建正式运行或写入进展。核对停用、清单话题缺失与读取失败各自的输出。
+
+### 第三阶段　写成进展，续跑并按编号回查
+
+交付 `write / show` 和 `plan --run`。本阶段一起接通划分到任务的转换、运行条件与用量记录、[单条写作](../../tests/integration/patchouli/test_short_term.py)和短期条目读取的契约、绑定、处理者与调用方。条目读取随短期库启停。
+
+- **续跑。** 通过命令重现第 6 节的失败与停止线。并列报告任务范围、每次尝试的用量、实际写成位置。A 的第二项失败后重开，`plan --run` 不解析模型，沿用记录的观测时刻和阈值，A 只补读第 3 轮，B 不读原文。核对已写越界时整次规划失败，同一模型标识解析出的生成参数改变时拒绝混写。
+- **回查。** 换模型另开运行，从空库写作。关闭模型和感知，在话题目录不可用时凭清单与各自进展库读回两份正文。恢复话题目录，再用 `--with-source` 核对 A 的第 2 条指向第 3 轮、首末交互标识和末事件序号。分清条目未命中、所需库缺失与来源不符。
+- **与生产对照。** 相同原文、时刻和生成条件下，从两座空进展库分别运行 `write` 和真实周期加工。用[模型替身](../../tests/helpers/llm.py)按材料回复，按题对齐 Lab 逐项写作与生产整批接纳的任务，核对顺序、次数、模型消息、非敏感参数、正文和来源。跨题顺序与写成时间可以不同。生产侧通过 `SHORT_TERM_LAST_POSITIONS` 限时等到 A、B 分别写到 3、1，重开再核对条目，并回归[宿主接续](../../tests/integration/system/test_patchouli_generation.py)。
+
+### 回退与收尾
+
+回退时按实施逆序撤下对应代码与测试。撤下第三阶段时一并恢复生产原有的任务组装，保留空库预览。撤下第二阶段仍可导入和回查原文。撤下第一阶段恢复原装配入口。各阶段都保留实验目录、清单和已写条目，不改日常库格式。
+
+组合验收时按第 2 节跑通命令，运行[快速测试集](../governance/testing/test-design-standards.md#35-运行集合)、覆盖率与 [CI 静态检查](../../.github/workflows/ci.yml)。真实模型质量与费用另需服务、凭据和费用授权。按[晋升规则](../DOCUMENTATION.md#28-收尾时的文档更新)更新独立装配、观测与任务交付、条目读取说明，补充 Lab 操作帮助和入口，清理计划与入链。
 
 ## 阻塞问题
 
