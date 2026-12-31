@@ -55,7 +55,7 @@ async def test_host_writes_progress_with_the_shared_service_and_the_registry_mod
 
     await system.start()
     try:
-        local_bus = system._patchouli._runtime.local_bus
+        local_bus = system._patchouli.local_bus
         receipt = await local_bus.request(
             PatchouliLocalRoutes.TOPIC_RECEIVE,
             belong_to=workspace,
@@ -106,7 +106,7 @@ async def test_host_writes_progress_on_its_periodic_check_and_a_new_assembly_con
         system = SystemAssembler(config).assemble()
         await system.start()
         try:
-            local_bus = system._patchouli._runtime.local_bus
+            local_bus = system._patchouli.local_bus
             receipt = await local_bus.request(
                 PatchouliLocalRoutes.TOPIC_RECEIVE,
                 belong_to=workspace,

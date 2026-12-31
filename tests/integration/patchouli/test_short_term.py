@@ -83,8 +83,7 @@ def running(tmp_path):
         )
         await system.start()
         try:
-            # 局部总线只在 Patchouli 内部，从运行时取得。
-            yield system._runtime.local_bus
+            yield system.local_bus
         finally:
             await system.stop()
 
@@ -170,6 +169,32 @@ async def test_each_entry_is_written_from_the_entries_before_it_and_its_own_turn
         (3, "第三条", 5, 6, "a5", "a6", 1),
     ]
     assert covered == 6
+
+
+async def test_written_entries_are_read_back_by_number(running):
+    """按编号闭区间读回写成的条目：不设限得到全部，-1 是末条，超出已有编号的落空。"""
+    llm = ScriptedLLMService('{"entry": "第一条"}', '{"entry": "第二条"}')
+
+    async with running(llm) as bus:
+        a = await _deliver(bus, 2)
+        written = (await _write(bus, a, 1, 1), await _write(bus, a, 2, 2))
+        listed = {
+            ends: await bus.request(
+                R.SHORT_TERM_LIST_ENTRIES,
+                belong_to=HERE,
+                topic_id=a,
+                first_entry=ends[0],
+                last_entry=ends[1],
+            )
+            for ends in ((None, None), (-1, -1), (2, 2), (3, None))
+        }
+
+    assert listed == {
+        (None, None): written,
+        (-1, -1): written[1:],
+        (2, 2): written[1:],
+        (3, None): (),
+    }
 
 
 async def test_an_attempt_calls_the_model_once_and_reads_each_source_once(running, reads):

@@ -140,10 +140,9 @@ class _Harness:
     """一次装配：局部总线、感知使魔，以及装配时建出、供测试在感知之外写进展的进展库（没有开启时为空）。"""
 
     def __init__(self, system: PatchouliSystem, short_term: ShortTermMemoryStore | None) -> None:
-        runtime = system._runtime
         self.system = system
-        self.bus = runtime.local_bus
-        self.perception = runtime.perception
+        self.bus = system.local_bus
+        self.perception = system._runtime.perception
         self.short_term = short_term
 
     async def scan(self) -> int:
@@ -242,14 +241,13 @@ def clock() -> _Clock:
 
 @pytest.fixture
 def assembled(monkeypatch, clock) -> list[ShortTermMemoryStore]:
-    """每次装配建出的进展库；话题库按测试时钟记接收时间，感知按测试时钟观察。"""
+    """每次装配建出的进展库；感知按测试时钟观察。话题库的接收时钟由装配时传入。"""
     built: list[ShortTermMemoryStore] = []
 
     def short_term(db_path):
         built.append(ShortTermMemoryStore(db_path))
         return built[-1]
 
-    monkeypatch.setattr(library_module, "TopicStore", partial(TopicStore, clock=clock))
     monkeypatch.setattr(library_module, "ShortTermMemoryStore", short_term)
     monkeypatch.setattr(
         runtime_module, "PerceptionFamiliar", partial(PerceptionFamiliar, clock=clock)
@@ -278,7 +276,7 @@ def _config(
 
 
 @pytest.fixture
-def running(tmp_path, assembled):
+def running(tmp_path, assembled, clock):
     """启动一次，结束时停止；再次进入代表重启。``enabled`` 选择开启的业务，缺省三项全开；
     ``perception`` 覆盖感知段的阈值。给出 ``writer`` 时接上写作与周期检查，模型服务换成它；检查登记在
     专用的调度器上。传入调度器时随实例启停，每 0.02 秒检查一次；否则只登记，由测试直接检查。"""
@@ -294,11 +292,12 @@ def running(tmp_path, assembled):
         before = len(assembled)
         config = _config(tmp_path, enabled, writing=writer is not None, **perception)
         if writer is None:
-            system = PatchouliSystem(config=config, global_bus=GlobalSystemBus())
+            system = PatchouliSystem(config=config, global_bus=GlobalSystemBus(), clock=clock)
         else:
             system = PatchouliSystem(
                 config=config,
                 global_bus=GlobalSystemBus(),
+                clock=clock,
                 llm_service=writer.service,
                 resolve_model=_resolve,
                 maintenance=MaintenanceTasksConfig(perception_scan_interval_seconds=0.02),
@@ -308,7 +307,6 @@ def running(tmp_path, assembled):
         if scheduler is not None:
             scheduler.start()
         try:
-            # 局部总线只在 Patchouli 内部，从运行时取得。
             yield _Harness(system, assembled[-1] if len(assembled) > before else None)
         finally:
             try:

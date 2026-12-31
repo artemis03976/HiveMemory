@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import time
+from collections.abc import Callable
 from contextlib import AsyncExitStack
 
 from hivememory.config.patchouli import MemoryLibraryConfig, QdrantConfig
@@ -49,11 +51,14 @@ class MemoryLibrary:
         )
         return self._agent_profiles
 
-    def add_topics(self) -> TopicStore:
-        """添加话题库，话题保存在配置给出的目录；这里不访问目录，开馆之后才能读写。"""
+    def add_topics(self, *, clock: Callable[[], float] = time.time) -> TopicStore:
+        """添加话题库，话题保存在配置给出的目录；这里不访问目录，开馆之后才能读写。
+
+        ``clock`` 是话题库建题与首次接收一轮时的取时，缺省用系统时间。
+        """
         if self._topics is not None or self._opened:
             raise RuntimeError("话题库只能在开馆之前添加一次")
-        self._topics = TopicStore(self._config.topics.root_dir)
+        self._topics = TopicStore(self._config.topics.root_dir, clock=clock)
         return self._topics
 
     def add_short_term(self) -> ShortTermMemoryStore:

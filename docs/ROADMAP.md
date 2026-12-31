@@ -40,9 +40,11 @@ last_reviewed: 2026-12-31
 
 **本阶段在 `dev/patchouli-rebuild` 上优先验证 Patchouli 的架构。** 第一次原型已冻结在 `prototype/memory-redesign-1`。话题和短期记忆各自能运行，组合时书库却要借话题线程才能开馆。这次从数据及其读写语义出发，让相邻领域逐步用上已有能力，再从实际组合中确定对外接口。可以先做几个领域各自的一小部分，无须等一个系统全部完成。
 
-**已有基础。** [Patchouli](./patchouli/README.md#当前实现) 已能独立启停，按配置装配各库。可接收已封口的交互，按周期把话题写成[短期进展](./patchouli/generation.md)。话题库交付各话题的末位，[感知](./patchouli/perception.md)比较两次观测、只交出新结束的段，前一批还在写时短期把新的一批排在后面按序写成；状态丢失或重启之后，从短期已经接手的位置补读。中期记录可独立读写与搜索。chat 和 Import Bus 尚未交付整轮，中期生成与检索编排尚未接入。日常实例仍从主线打包。
+**已有基础。** [Patchouli](./patchouli/README.md#当前实现) 已能独立启停，按配置装配各库。可接收已封口的交互，按周期把话题写成[短期进展](./patchouli/generation.md)。话题库交付各话题的末位，[感知](./patchouli/perception.md)比较两次观测、只交出新结束的段，前一批还在写时短期把新的一批排在后面按序写成；状态丢失或重启之后，从短期已经接手的位置补读。中期记录可独立读写与搜索。Lab 能在自己装配的独立实例上导入一份已分好话题的原文，按选定的观测时刻无模型查看划分，换模型分别写进展，之后按编号回查进展与它依据的原文（[Lab 回放](./help/lab-replay.md)）。chat 和 Import Bus 尚未交付整轮，中期生成与检索编排尚未接入。日常实例仍从主线打包。
 
-下一项实施尚未选定。[短期向中期的有序沉淀](./plans/ordered-short-to-mid-term-settlement.md)要求的“先让进展覆盖本批交互”现在有了实际的写作者，短期也能分别回答已经接手与已经写成的位置，可以用它们核对这份草稿的前提。
+下一项实施尚未选定。
+
+[短期向中期的有序沉淀](./plans/ordered-short-to-mid-term-settlement.md)要求的“先让进展覆盖本批交互”现在有了实际的写作者，短期也能分别回答已经接手与已经写成的位置，可以用它们核对这份草稿的前提。
 
 [记忆核心的写入链路](./plans/memory-flow-write-path.md)也保留为草稿。休眠、复活与合并等出现实际调用方再设计。Profile 预设如何分发、发布时是否默认启用仍待决定。
 
@@ -52,7 +54,7 @@ last_reviewed: 2026-12-31
 
 **另有两项需要做的工作。**
 
-- 正常运行、Lab 实验与自动化测试共用同一套生产实现。[Lab 工具的重建](./plans/lab-tools-on-production-implementation.md)（草稿）等被观察的能力重新建立后再推进。届时还要复核[试验实例](../src/hivememory_lab/instance.py)对 Qdrant 和旧配置段的依赖。空装配、Agent Profile 与接收交互可直接通过生产入口验证。
+- [Lab 中期回放、提示词评测与工作台](./plans/lab-tools-on-production-implementation.md)等中期生成恢复后再推进。届时还要复核[试验实例](../src/hivememory_lab/instance.py)对 Qdrant 和旧配置段的依赖。
 - 暂停记忆加工、接续已接纳的任务与调用方感知可用能力的问题，等相关业务恢复时再处理。
 
 #### 重建之前登记的工作

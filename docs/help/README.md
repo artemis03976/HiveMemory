@@ -15,7 +15,7 @@ code_paths:
   - scripts/
 related_contracts:
   - docs/contracts/routes-and-events.md
-last_reviewed: 2026-12-11
+last_reviewed: 2026-12-31
 ---
 
 # HiveMemory Help
@@ -35,7 +35,8 @@ last_reviewed: 2026-12-11
 - [在 HaluMem 上评测记忆生成](./halumem-evaluation.md)：开发者用的隔离试验实例，HaluMem 对话的导入、按官方协议判分与报告；
 - [把历史会话记录导入试验实例的话题](./history-import.md)：开发者用，把本机 Claude Code 与 Codex 的历史会话记录按发生的先后导入试验实例，逐轮查看话题的落点与增长；
 - [提示词小评测集：对照几组生成提示词](./prompt-evaluation.md)：开发者用，在两份冻结的小切片上同时运行几组代码、每组几次，判定写出的记忆并按组汇总；
-- [在 MERIT 上评测记忆是否改变行动](./merit-evaluation.md)：开发者用，HiveMemory 作为 MERIT 的一个记忆条件，按世界的终态判 agent 用了记忆之后有没有做对。
+- [在 MERIT 上评测记忆是否改变行动](./merit-evaluation.md)：开发者用，HiveMemory 作为 MERIT 的一个记忆条件，按世界的终态判 agent 用了记忆之后有没有做对；
+- [在实验目录中导入话题原文并回放短期进展](./lab-replay.md)：开发者用，导入一次已分好话题的原文，无模型查看划分，换模型分别写进展，之后按编号回查进展与它依据的原文。
 
 ## 选择运行方式
 

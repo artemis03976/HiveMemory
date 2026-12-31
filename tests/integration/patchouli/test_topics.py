@@ -276,6 +276,25 @@ async def test_timeline_survives_the_loss_of_its_index(root):
     assert len(content.splitlines()) == 3
 
 
+async def test_the_clock_given_at_assembly_dates_the_topic_and_each_first_receipt(root):
+    """装配时给出的时钟就是话题库的取时：建题与每轮首次接收都取它此刻的值，重交返回首次的时刻。"""
+    clock = [100.0]
+    bus = GlobalSystemBus()
+    patchouli = PatchouliSystem(config=_config(root), global_bus=bus, clock=lambda: clock[0])
+    await patchouli.start()
+    try:
+        first = await _deliver(bus, make_interaction("i1"))
+        clock[0] = 3700.0
+        second = await _deliver(bus, make_interaction("i2"), first.topic_id)
+        again = await _deliver(bus, make_interaction("i1"))
+    finally:
+        await patchouli.stop()
+
+    assert (first.received_at, second.received_at, again.received_at) == (100.0, 3700.0, 100.0)
+    [content] = _files(root).values()
+    assert json.loads(content.splitlines()[0])["created_at"] == 100.0
+
+
 # ---- 只装话题库：读者经局部总线观测时间线，各自按上次观测求增量 ----
 
 
@@ -289,7 +308,7 @@ async def _topics_only(root: Path) -> AsyncIterator[tuple[GlobalSystemBus, Async
     patchouli = PatchouliSystem(config=config, global_bus=bus)
     await patchouli.start()
     try:
-        yield bus, patchouli._runtime.local_bus
+        yield bus, patchouli.local_bus
     finally:
         await patchouli.stop()
 

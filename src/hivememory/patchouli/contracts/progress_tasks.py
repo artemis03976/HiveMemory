@@ -3,8 +3,12 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 from hivememory.core.models import WorkspaceIdentity
+
+if TYPE_CHECKING:
+    from hivememory.engines.perception import ProgressPlan
 
 
 @dataclass(frozen=True)
@@ -21,4 +25,14 @@ class ProgressTask:
     last_position: int
 
 
-__all__ = ["ProgressTask"]
+def progress_tasks(
+    belong_to: WorkspaceIdentity, topic_id: str, plan: ProgressPlan
+) -> tuple[ProgressTask, ...]:
+    """一个话题这次结束的各段，按位置各成一项任务；尾段没有结束，不交出任务。"""
+    return tuple(
+        ProgressTask(belong_to, topic_id, span.first_position, span.last_position)
+        for span in plan.ranges
+    )
+
+
+__all__ = ["ProgressTask", "progress_tasks"]

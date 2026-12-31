@@ -12,7 +12,7 @@ from hivememory.core.models import WorkspaceIdentity
 from hivememory.engines.perception import MemoryPerceptionEngine, PendingProgress, ProgressPlan
 from hivememory.memory_library.topics.models import TimelineObservation, TopicInteraction
 from hivememory.patchouli.contracts.local_routes import PatchouliLocalRoutes as R
-from hivememory.patchouli.contracts.progress_tasks import ProgressTask
+from hivememory.patchouli.contracts.progress_tasks import progress_tasks
 
 
 class PerceptionFamiliar:
@@ -130,10 +130,7 @@ class PerceptionFamiliar:
                 for topic_id, plan in plans.items():
                     if not plan.ranges:
                         continue
-                    tasks = tuple(
-                        ProgressTask(owner, topic_id, span.first_position, span.last_position)
-                        for span in plan.ranges
-                    )
+                    tasks = progress_tasks(owner, topic_id, plan)
                     await self._bus.request(R.PROGRESS_ACCEPT, tasks=tasks)
                     accepted += 1
                 self.advance_progress(observation, plans)

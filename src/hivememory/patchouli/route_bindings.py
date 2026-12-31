@@ -64,6 +64,7 @@ def short_term_local_bindings(
     scheduled = controller.scheduled_until if controller is not None else familiar.last_positions
     return (
         RouteBinding.of(R.SHORT_TERM_LAST_POSITIONS, familiar.last_positions),
+        RouteBinding.of(R.SHORT_TERM_LIST_ENTRIES, familiar.list_entries),
         RouteBinding.of(R.SHORT_TERM_GET_SCHEDULED_UNTIL, scheduled),
     )
 

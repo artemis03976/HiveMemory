@@ -231,7 +231,7 @@ enabled: true
 
 **位置。** 进展库不能放进话题目录：话题库会移除自己用不了的索引，放进去就可能被当作索引删掉。数据库与 SQLite 的伴随文件也不能与中期记录库共用。这两条只比较配置中的路径，不打开任何库。
 
-代码与测试：`ShortTermMemoryStore` 提供追加 `append_entry`、按编号读 `get_entry`、按区间读 `list_entries` 与查覆盖位置 `last_positions`，条目模型是 `ProgressEntry`，接续规则是 `check_progress_start`；两个正式库共用的开库、格式检查与事务在 [`infrastructure/sqlite_database.py`](../../src/hivememory/infrastructure/sqlite_database.py)。见 [`memory_library/short_term/`](../../src/hivememory/memory_library/short_term/)、[`tests/unit/memory_library/short_term/`](../../tests/unit/memory_library/short_term/) 与 [`tests/unit/infrastructure/test_sqlite_database.py`](../../tests/unit/infrastructure/test_sqlite_database.py)。
+代码与测试：`ShortTermMemoryStore` 提供追加 `append_entry`、按编号读 `get_entry`、按区间读 `list_entries` 与查覆盖位置 `last_positions`，条目模型是 `ProgressEntry`，接续规则是 `check_progress_start`；按区间读与查覆盖位置经短期使魔在局部总线上提供（[记忆生成](./generation.md#参考)）；两个正式库共用的开库、格式检查与事务在 [`infrastructure/sqlite_database.py`](../../src/hivememory/infrastructure/sqlite_database.py)。见 [`memory_library/short_term/`](../../src/hivememory/memory_library/short_term/)、[`tests/unit/memory_library/short_term/`](../../tests/unit/memory_library/short_term/) 与 [`tests/unit/infrastructure/test_sqlite_database.py`](../../tests/unit/infrastructure/test_sqlite_database.py)。
 
 ## 中期记录与检索索引
 
