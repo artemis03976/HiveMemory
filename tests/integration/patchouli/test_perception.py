@@ -1,10 +1,10 @@
-"""感知经真实的局部总线读取话题库与进展库，按时间线与已写的进展交回现在可以写的各段；周期检查把各归属
-的任务按话题整批交给进展的接纳，逐项写成进展，写作期间短期分别回答已安排与已写的位置；不规划时两座
-库照常各自读取。
+"""感知经真实的局部总线观测话题时间线，按两次观测之间新增的原文与旧尾段划分各题：只看划分时不推进，
+没有上次观测时从短期的已安排位置之后补读。周期检查把各归属新结束的段按话题整批交给进展的接纳，排在
+已有任务后面逐项写成，写作期间短期分别回答已安排与已写的位置；不规划时两座库照常各自读取。
 
 经 PatchouliSystem 启停，局部总线取自它的运行时；话题库与感知使魔改用测试时钟。只规划时进展由测试在
 感知之外写入；接上写作时只替换模型服务，回复按材料里的轮号写出，可以让一次调用停在模型里。停止之后
-重新装配并启动代表重启，感知从首次扫描开始。
+重新装配并启动代表重启，感知从已安排位置补读。
 """
 
 from __future__ import annotations
@@ -34,6 +34,7 @@ from hivememory.core.errors import (
 )
 from hivememory.core.models import TurnEvent, WorkspaceIdentity
 from hivememory.core.models.model_definition import ModelSelection
+from hivememory.engines.perception import PendingProgress, ProgressPlan
 from hivememory.infrastructure.llm.base import LLMRequestParams
 from hivememory.memory_library import library as library_module
 from hivememory.memory_library.short_term.store import ShortTermMemoryStore
@@ -158,14 +159,38 @@ class _Harness:
         )
         return receipt.topic_id
 
+    async def preview(self, belong_to: WorkspaceIdentity = HERE) -> dict[str, ProgressPlan]:
+        """一次观测的划分，不推进感知保存的观测与残余。"""
+        observation = await self.perception.observe_timelines(belong_to=belong_to)
+        return await self.bus.request(R.PERCEPTION_PLAN_PROGRESS_TASKS, observation=observation)
+
     async def plan(self, belong_to: WorkspaceIdentity = HERE) -> dict[str, list[tuple[int, int]]]:
-        """各话题的任务按交出的先后列出首末位置；不同话题之间不规定先后。"""
-        tasks = await self.bus.request(R.PERCEPTION_PLAN_PROGRESS_TASKS, belong_to=belong_to)
-        grouped: dict[str, list[tuple[int, int]]] = {}
-        for task in tasks:
-            assert task.belong_to == belong_to
-            grouped.setdefault(task.topic_id, []).append((task.first_position, task.last_position))
-        return grouped
+        """只看一次划分：各话题这一次结束的段的首末位置，没有结束的段的话题不列出。"""
+        return _ranges(await self.preview(belong_to))
+
+    async def pending(self, belong_to: WorkspaceIdentity = HERE) -> dict[str, PendingProgress]:
+        """只看一次划分：各话题留下的尾段。"""
+        plans = await self.preview(belong_to)
+        return {topic_id: plan.pending for topic_id, plan in plans.items() if plan.pending}
+
+    async def plan_and_advance(
+        self, belong_to: WorkspaceIdentity = HERE
+    ) -> dict[str, ProgressPlan]:
+        """一次划分，记下之后推进感知；独立实例逐次观察划分时这样用。"""
+        observation = await self.perception.observe_timelines(belong_to=belong_to)
+        plans = await self.bus.request(R.PERCEPTION_PLAN_PROGRESS_TASKS, observation=observation)
+        self.perception.advance_progress(observation, plans)
+        return plans
+
+    async def positions(self, topic_id: str) -> tuple[int, int]:
+        """这个话题的（已安排，已写）位置。"""
+        scheduled = await self.bus.request(
+            R.SHORT_TERM_GET_SCHEDULED_UNTIL, belong_to=HERE, topic_ids=(topic_id,)
+        )
+        written = await self.bus.request(
+            R.SHORT_TERM_LAST_POSITIONS, belong_to=HERE, topic_ids=(topic_id,)
+        )
+        return scheduled[topic_id], written[topic_id]
 
     async def write_progress(self, topic_id: str, first: int, last: int) -> None:
         rows = await self.bus.request(
@@ -176,6 +201,15 @@ class _Harness:
             last_position=last,
         )
         self.short_term.append_entry(HERE, topic_id, rows, text=f"第 {first}～{last} 轮的进展")
+
+
+def _ranges(plans: dict[str, ProgressPlan]) -> dict[str, list[tuple[int, int]]]:
+    """各话题这一次结束的段的首末位置；没有结束的段的话题不列出。"""
+    return {
+        topic_id: [(span.first_position, span.last_position) for span in plan.ranges]
+        for topic_id, plan in plans.items()
+        if plan.ranges
+    }
 
 
 def _turn(key: str, amount: int):
@@ -271,7 +305,7 @@ def running(tmp_path, assembled):
     return run
 
 
-# ---- 一条时间线：阈值取随附配置的 1,800 秒与 32,768 ----
+# ---- 独立划分：阈值取随附配置的 1,800 秒与 32,768 ----
 
 # A 第 9～14 轮的首次接收秒数与估算量。
 _A_TURNS = {
@@ -303,14 +337,15 @@ async def _written_until_8(harness: _Harness, clock: _Clock) -> tuple[str, str]:
     return a, b
 
 
-async def test_tasks_follow_the_timeline_and_the_written_progress(running, clock):
-    """第 9～14 轮依次到来，进展在感知之外写到第 10、13、14 轮；重复检查、重交与重启都不改变任务，
-    感知自己不写进展。"""
+async def test_previews_start_over_from_the_scheduled_position(running, clock):
+    """只看划分、从不推进时，每次都从短期的已安排位置之后重新计量。第 9～14 轮依次到来，进展在感知
+    之外写到第 10、13、14 轮；重复预览、重交与重启都不改变划分，感知自己不写进展。"""
     async with running() as harness:
         a, _ = await _written_until_8(harness, clock)
         await _deliver_a(harness, clock, a, 9, 10)
         clock.now = 300
         assert await harness.plan() == {}  # 9～10 积到 7,000，还在积累。
+        assert await harness.pending() == {a: PendingProgress(9, 10, 300, 7000)}
 
         clock.now = 500
         await harness.deliver("a10", a, amount=4000)  # 重交第 10 轮。
@@ -343,33 +378,50 @@ async def test_tasks_follow_the_timeline_and_the_written_progress(running, clock
         assert await harness.plan() == {}
 
 
-async def test_progress_written_inside_a_range_starts_the_range_over(running, clock):
-    """进展写到旧段 11～13 中间的第 12 轮：从第 13 轮重新计量，13～14 停顿之后成为一段，不只剩第 14 轮。"""
+async def _three_short_turns(harness: _Harness, clock: _Clock) -> str:
+    """三个短轮在第 0、300、3,600 秒收到，第 2、3 轮之间停顿 55 分钟；返回它们的话题。"""
+    topic = NEW_TOPIC
+    for clock.now, key in ((0, "t1"), (300, "t2"), (3600, "t3")):
+        topic = await harness.deliver(key, topic)
+    return topic
+
+
+async def test_advancing_after_each_plan_hands_each_range_out_once(running, clock):
+    """三个短轮。只预览时，第 3,600 秒得 1～2、剩 3，到第 5,401 秒再规划得 1～2 与 3。独立实例每次
+    划分之后推进：第 3,600 秒交出 1～2，第 5,400 秒只剩 3，第 5,401 秒只交出 3，之后什么也不交出。"""
     async with running() as harness:
-        a, _ = await _written_until_8(harness, clock)
-        await _deliver_a(harness, clock, a, 9, 10, 11, 12, 13, 14)
-        assert await harness.plan() == {a: [(9, 10), (11, 13)]}
+        a = await _three_short_turns(harness, clock)
+        assert await harness.plan() == {a: [(1, 2)]}
+        assert await harness.pending() == {a: PendingProgress(3, 3, 3600, 2)}
+        clock.now = 5401
+        assert await harness.plan() == {a: [(1, 2), (3, 3)]}
 
-        await harness.write_progress(a, 9, 12)
-        clock.now = 4100
-        assert await harness.plan() == {}
-        clock.now = 4020 + 1801
-        assert await harness.plan() == {a: [(13, 14)]}
+    async with running() as harness:
+        steps = []
+        for clock.now in (3600, 5400, 5401, 5402):
+            plans = await harness.plan_and_advance()
+            steps.append((_ranges(plans), {t: plan.pending for t, plan in plans.items()}))
+
+    assert steps == [
+        ({a: [(1, 2)]}, {a: PendingProgress(3, 3, 3600, 2)}),
+        ({}, {a: PendingProgress(3, 3, 3600, 2)}),
+        ({a: [(3, 3)]}, {a: None}),
+        ({}, {}),
+    ]
 
 
-# ---- 周期检查把任务按话题整批交给写作，逐项写成 ----
+# ---- 周期检查把新结束的段按话题整批交给写作，排在已有任务后面逐项写成 ----
 
 
 @pytest.fixture
-def handoffs(monkeypatch) -> list[tuple[list[tuple[int, int]], bool]]:
-    """每次交给接纳的一批任务的首末位置，以及是否接纳；接纳照常进行。"""
-    log: list[tuple[list[tuple[int, int]], bool]] = []
+def handoffs(monkeypatch) -> list[list[tuple[int, int]]]:
+    """每次已经接纳的一批任务的首末位置；接纳照常进行。"""
+    log: list[list[tuple[int, int]]] = []
     accept = ProgressGenerationController.accept
 
-    async def recording(self, *, tasks: tuple[ProgressTask, ...]) -> bool:
-        accepted = await accept(self, tasks=tasks)
-        log.append(([(task.first_position, task.last_position) for task in tasks], accepted))
-        return accepted
+    async def recording(self, *, tasks: tuple[ProgressTask, ...]) -> None:
+        await accept(self, tasks=tasks)
+        log.append([(task.first_position, task.last_position) for task in tasks])
 
     monkeypatch.setattr(ProgressGenerationController, "accept", recording)
     return log
@@ -377,7 +429,7 @@ def handoffs(monkeypatch) -> list[tuple[list[tuple[int, int]], bool]]:
 
 @pytest.fixture
 def reads(monkeypatch) -> list[tuple[int, int]]:
-    """每次从话题库读取整轮的首末位置；读取照常进行。"""
+    """每次从话题库读取整轮的首末位置，感知与写作者的读取都在内；读取照常进行。"""
     log: list[tuple[int, int]] = []
     get_interactions = TopicStore.get_interactions
 
@@ -389,54 +441,73 @@ def reads(monkeypatch) -> list[tuple[int, int]]:
     return log
 
 
-async def test_periodic_checks_write_the_timeline_through_the_last_turn(
-    running, clock, handoffs, reads
+async def test_a_preview_does_not_advance_the_periodic_check(running, clock, handoffs):
+    """自动加工的实例中先预览再检查：同一时刻的检查仍交出 1～2，检查之后才推进，再预览不再划出。"""
+    writer = _Writer()
+    async with running(writer=writer) as harness:
+        a = await _three_short_turns(harness, clock)
+        assert await harness.plan() == {a: [(1, 2)]}
+        assert await harness.scan() == 1
+        assert await harness.plan() == {}
+        await _until(lambda: harness.covered(a) == 2)
+
+    assert handoffs == [[(1, 2)]]
+
+
+@pytest.mark.parametrize("first_check", [300, 3900])
+async def test_periodic_checks_hand_over_each_range_once(
+    running, clock, handoffs, reads, first_check
 ):
-    """沿第 9～14 轮的时间线逐次检查：第一项停在模型里时第 14 轮到来，已有一批便不再接纳；第一项写成
-    后直接领取第二项，第二项停在模型里时经过第 5,820 与 5,821 秒；第二项写成后的检查只交出第 14 轮。
-    每项在领取时才取材，背景是当时已有的全部进展；重复检查只补读新增的轮次。"""
+    """沿第 9～14 轮的时间线检查，首次检查在第 300 或第 3,900 秒，两种节奏都只交接两批。第一项停在
+    模型里时第 14 轮到来，只留作尾段；第 5,820 秒恰好停顿不交接，第 5,821 秒只交出 14，排在仍在写的
+    11～13 后面，同一时刻再检查不再交接。11～13 写成之后不再检查，写作者直接取截至 13 的进展与第
+    14 轮。感知只读新增的轮次，写作者在领取时各取一次材料。"""
     writer = _Writer()
     async with running(writer=writer) as harness:
         a, _ = await _written_until_8(harness, clock)
-        await _deliver_a(harness, clock, a, 9, 10, 11, 12, 13)
         first, second = writer.pause_next(), writer.pause_next()
         reads.clear()
+        record = []
 
-        assert await harness.scan() == 1  # 第 3,900 秒。
+        async def check() -> None:
+            accepted = await harness.scan()
+            record.append((clock.now, accepted, *await harness.positions(a)))
+
+        await _deliver_a(harness, clock, a, 9, 10)
+        if first_check == 300:
+            await check()
+        await _deliver_a(harness, clock, a, 11, 12, 13)
+        await check()
         await _until(lambda: len(writer.prompts) == 1)
         await _deliver_a(harness, clock, a, 14)
-        assert await harness.scan() == 0
+        await check()
 
         clock.now = 4200
         first.set()
         await _until(lambda: len(writer.prompts) == 2)
-        assert harness.covered(a) == 10
-
-        clock.now = 4020 + 1800  # 恰好停顿 1,800 秒，第 14 轮仍在积累。
-        assert await harness.scan() == 0
-        clock.now += 1
-        assert await harness.scan() == 0
-        assert harness.covered(a) == 10
-
+        for clock.now in (5820, 5821, 5821):
+            await check()
         second.set()
-        await _until(lambda: harness.covered(a) == 13)
-        assert await harness.scan() == 1
         await _until(lambda: harness.covered(a) == 14)
-        assert await harness.scan() == 0
 
-    assert handoffs == [
-        ([(9, 10), (11, 13)], True),
-        ([(9, 10), (11, 13)], False),
-        ([(11, 13)], False),
-        ([(11, 13), (14, 14)], False),
-        ([(14, 14)], True),
+    # （时刻，接纳的批数，已安排，已写）
+    assert record == [
+        *([(300, 0, 8, 8)] if first_check == 300 else []),
+        (3900, 1, 13, 8),
+        (4020, 0, 13, 8),
+        (5820, 0, 13, 10),
+        (5821, 1, 14, 10),
+        (5821, 0, 14, 10),
     ]
+    assert handoffs == [[(9, 10), (11, 13)], [(14, 14)]]
     assert [_seen(prompt) for prompt in writer.prompts] == [
         (["第 1～8 轮的进展"], [9, 10]),
         (["第 1～8 轮的进展", "第 9～10 轮的进展"], [11, 12, 13]),
         (["第 1～8 轮的进展", "第 9～10 轮的进展", "第 11～13 轮的进展"], [14]),
     ]
-    assert reads == [(9, 13), (9, 10), (14, 14), (11, 13), (14, 14)]
+    perceived = [(9, 10), (11, 13)] if first_check == 300 else [(9, 13)]
+    # 感知与写作者的读取交错：写作者读 9～10 在感知读第 14 轮之前，读 11～13 与 14 在其后。
+    assert reads == [*perceived, (9, 10), (14, 14), (11, 13), (14, 14)]
 
 
 async def test_scheduled_and_written_positions_are_answered_apart(running, clock):
@@ -448,18 +519,12 @@ async def test_scheduled_and_written_positions_are_answered_apart(running, clock
         await _deliver_a(harness, clock, a, 9, 10, 11, 12, 13)
         first, second = writer.pause_next(), writer.pause_next()
 
-        async def positions() -> tuple[dict[str, int], dict[str, int]]:
-            scheduled = await harness.bus.request(
-                R.SHORT_TERM_GET_SCHEDULED_UNTIL, belong_to=HERE, topic_ids=(a, b)
-            )
-            written = await harness.bus.request(
-                R.SHORT_TERM_LAST_POSITIONS, belong_to=HERE, topic_ids=(a, b)
-            )
-            return scheduled, written
+        async def positions() -> tuple[tuple[int, int], tuple[int, int]]:
+            return await harness.positions(a), await harness.positions(b)
 
         record = [await positions()]
         batch = tuple(ProgressTask(HERE, a, first, last) for first, last in ((9, 10), (11, 13)))
-        assert await harness.bus.request(R.PROGRESS_ACCEPT, tasks=batch)
+        await harness.bus.request(R.PROGRESS_ACCEPT, tasks=batch)
         await _until(lambda: len(writer.prompts) == 1)
         record.append(await positions())
         first.set()
@@ -469,11 +534,40 @@ async def test_scheduled_and_written_positions_are_answered_apart(running, clock
         await _until(lambda: harness.covered(a) == 13)
         record.append(await positions())
 
-    assert [(s[a], w[a], s[b], w[b]) for s, w in record] == [
-        (8, 8, 2, 2),
-        (13, 8, 2, 2),
-        (13, 10, 2, 2),
-        (13, 13, 2, 2),
+    assert record == [
+        ((8, 8), (2, 2)),
+        ((13, 8), (2, 2)),
+        ((13, 10), (2, 2)),
+        ((13, 13), (2, 2)),
+    ]
+
+
+@pytest.mark.parametrize("every", [1, 6, 18], ids=["each-turn", "every-6", "at-the-end"])
+async def test_checks_at_any_frequency_hand_over_the_same_ranges(running, clock, handoffs, every):
+    """连续 18 轮各 7,006、相隔 60 秒、没有停顿，逐轮、每 6 轮或只在最后检查：按话题串起历次接纳的
+    各项，顺序与次数都是 1～5、6～10、11～15，16～18 留作尾段。首项一直停在模型里时，后面的项照样
+    入队；放行之后按序写成。"""
+    writer = _Writer()
+    async with running(writer=writer) as harness:
+        gate = writer.pause_next()
+        topic = NEW_TOPIC
+        for position in range(1, 19):
+            clock.now = 60.0 * position
+            topic = await harness.deliver(f"t{position}", topic, amount=7006)
+            if position % every == 0:
+                await harness.scan()
+                await _yield_loop()
+        assert len(writer.prompts) == 1
+        assert await harness.pending() == {topic: PendingProgress(16, 18, 1080, 3 * 7006)}
+        gate.set()
+        await _until(lambda: harness.covered(topic) == 15)
+
+    assert [span for batch in handoffs for span in batch] == [(1, 5), (6, 10), (11, 15)]
+    assert len(handoffs) == (1 if every == 18 else 3)
+    assert [_seen(prompt)[1] for prompt in writer.prompts] == [
+        [1, 2, 3, 4, 5],
+        [6, 7, 8, 9, 10],
+        [11, 12, 13, 14, 15],
     ]
 
 
@@ -491,9 +585,12 @@ async def test_a_check_hands_each_workspace_only_its_own_batches(running):
         assert await harness.scan() == 0
 
 
+# ---- 中断与恢复 ----
+
+
 async def test_a_workspace_that_cannot_be_planned_does_not_hold_up_the_others(running, tmp_path):
     """这一归属读取新增原文时发现话题 A 缩短：另一归属照常接纳并写成，这次检查最后报告读取失败；
-    这一归属的观察没有记下，下一次检查去掉 A、照样发现同一归属里 B 的新一轮。"""
+    这一归属保留原来的观测，下一次检查去掉 A、照样发现同一归属里 B 的新一轮。"""
     writer = _Writer()
     async with running(writer=writer, progress_record_after_tokens=1) as harness:
         a = await harness.deliver("a1")
@@ -517,14 +614,114 @@ async def test_a_workspace_that_cannot_be_planned_does_not_hold_up_the_others(ru
         assert (harness.covered(a), len(writer.prompts)) == (1, 5)
 
 
-async def test_a_running_scheduler_writes_the_history_left_by_the_last_run(running, clock):
-    """上次写到第 8 轮，原文已有 14 轮。重启后没有新请求，调度器先写到 13，停顿到期后续写最后
-    一轮。再完成一次周期检查也不会重复写作。"""
+async def test_a_failed_plan_keeps_the_observation_and_the_tail(
+    running, clock, tmp_path, handoffs, reads
+):
+    """第 300 秒的检查留下 A 的尾段 9～10。第 3,900 秒 A 新到 11～13、B 新到一轮，读 B 时发现原文
+    缩短：这一归属不推进，检查传出读取失败。下一次检查仍对照第 300 秒的观测，只读 A 的 11～13，接着
+    旧尾段划出 9～10 与 11～13；B 停用之后不再计算。"""
+    writer = _Writer()
+    async with running(writer=writer) as harness:
+        a, b = await _written_until_8(harness, clock)
+        await _deliver_a(harness, clock, a, 9, 10)
+        assert await harness.scan() == 0
+        await _deliver_a(harness, clock, a, 11, 12, 13)
+        await harness.deliver("b3", b)
+        path = tmp_path / "topics" / f"{b}.jsonl"
+        path.write_bytes(path.read_bytes()[:-10])
+
+        with pytest.raises(StorageReadError):
+            await harness.scan()
+        reads.clear()
+        assert await harness.scan() == 1
+        assert reads == [(11, 13)]
+        await _until(lambda: harness.covered(a) == 13)
+
+    assert handoffs == [[(9, 10), (11, 13)]]
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [RuntimeError("accept failed"), asyncio.CancelledError()],
+    ids=["failed", "cancelled"],
+)
+async def test_an_interrupted_handoff_resubmits_only_what_was_not_accepted(
+    running, monkeypatch, failure
+):
+    """同一归属里 A 的一批已经接纳，B 的一批接纳失败或被取消：这次检查传出原来的失败或取消，清掉
+    这个归属的观测；下一次检查按已安排位置补读，A 的第 1 轮仍在写，不再交出，只重交 B。每一轮都
+    越过积量阈值，各成一段。"""
+    requests: list[list[tuple[str, int, int]]] = []
+    accept = ProgressGenerationController.accept
+
+    async def failing_the_second(self, *, tasks: tuple[ProgressTask, ...]) -> None:
+        requests.append([(t.topic_id, t.first_position, t.last_position) for t in tasks])
+        if len(requests) == 2:
+            raise failure
+        await accept(self, tasks=tasks)
+
+    monkeypatch.setattr(ProgressGenerationController, "accept", failing_the_second)
+    writer = _Writer()
+    async with running(writer=writer, progress_record_after_tokens=1) as harness:
+        gate = writer.pause_next()
+        a = await harness.deliver("a1")
+        b = await harness.deliver("b1")
+        await harness.deliver("b2", b)
+
+        with pytest.raises(type(failure)):
+            await harness.scan()
+        await _until(lambda: len(writer.prompts) == 1)
+        assert await harness.scan() == 1
+        gate.set()
+        await _until(lambda: (harness.covered(a), harness.covered(b)) == (1, 2))
+
+    assert requests == [[(a, 1, 1)], [(b, 1, 1), (b, 2, 2)], [(b, 1, 1), (b, 2, 2)]]
+    assert [_seen(prompt)[1] for prompt in writer.prompts] == [[1], [1], [2]]
+
+
+async def test_planning_without_its_state_rereads_after_the_scheduled_position(
+    running, clock, reads
+):
+    """11～13 仍在写、队尾在 13 时清掉感知的观测与残余：下一次检查只重读第 14 轮，尾段积量仍为 2,000，
+    到第 5,821 秒才交出。全部写成之后重新开馆，已安排等于末位，不再读原文。"""
+    writer = _Writer()
+    async with running(writer=writer) as harness:
+        a, _ = await _written_until_8(harness, clock)
+        first, second = writer.pause_next(), writer.pause_next()
+        await _deliver_a(harness, clock, a, 9, 10, 11, 12, 13)
+        assert await harness.scan() == 1
+        await _deliver_a(harness, clock, a, 14)
+        assert await harness.scan() == 0
+        clock.now = 4200
+        first.set()
+        await _until(lambda: len(writer.prompts) == 2)
+
+        harness.perception.clear()
+        reads.clear()
+        assert await harness.scan() == 0
+        assert reads == [(14, 14)]
+        assert await harness.pending() == {a: PendingProgress(14, 14, 4020, 2000)}
+        clock.now = 5821
+        assert await harness.scan() == 1
+        second.set()
+        await _until(lambda: harness.covered(a) == 14)
+
+    reads.clear()
+    async with running(writer=_Writer()) as harness:
+        assert await harness.scan() == 0
+        assert (reads, harness.covered(a)) == ([], 14)
+
+
+async def test_a_running_scheduler_writes_the_history_left_by_the_last_run(running, clock, reads):
+    """上次写到第 8 轮，原文已有 14 轮，队列随上次运行清空。重启后没有新请求，调度器的首次检查从
+    已写的第 8 轮之后补读 9～14，先写到 13，停顿到期后续写最后一轮。再完成一次周期检查也不会重复
+    写作。"""
     async with running(enabled=("topics", "short_term")) as harness:
         a, _ = await _written_until_8(harness, clock)
         await _deliver_a(harness, clock, a, 9, 10, 11, 12, 13, 14)
 
     clock.now = 5820
+    reads.clear()
     writer = _Writer()
     scheduler = AsyncMaintenanceScheduler(tick_seconds=0.01)
     async with running(writer=writer, scheduler=scheduler) as harness:
@@ -543,12 +740,13 @@ async def test_a_running_scheduler_writes_the_history_left_by_the_last_run(runni
         assert harness.covered(a) == 14
 
     assert [_seen(prompt)[1] for prompt in writer.prompts] == [[9, 10], [11, 12, 13], [14]]
+    assert reads == [(9, 14), (9, 10), (11, 13), (14, 14)]
 
 
 async def test_stopping_while_the_model_writes_keeps_what_it_needs_until_the_write_ends(running):
     """A 的首项暂时失败、等着重试，A 的第二项在后面等，B 超窗而暂停，C 的首项停在模型里时请求停止：
-    接纳随即停止，局部路由与书库仍可用，取消停止的等待也不提前拆掉它们；C 写成、消费者退出之后才
-    闭馆。重新开馆后 C 从写成的位置之后检查，A 与 B 从头重新规划。"""
+    接纳随即停止，局部路由与书库仍可用，没有新原文时划分为空，C 却仍在写；取消停止的等待也不提前
+    拆掉它们。C 写成、消费者退出之后才闭馆。重新开馆后按已写位置补读：C 不再交出，A 与 B 从头规划。"""
     writer = _Writer()
     async with running(writer=writer, progress_record_after_tokens=1) as harness:
         a = await harness.deliver("a1")
@@ -560,18 +758,18 @@ async def test_stopping_while_the_model_writes_keeps_what_it_needs_until_the_wri
         gate = writer.pause_next()
         assert await harness.scan() == 3
         await _until(lambda: len(writer.prompts) == 3)
-        unwritten = {a: [(1, 1), (2, 2)], b: [(1, 1)], c: [(1, 1)]}
 
         stopping = asyncio.create_task(harness.system.stop())
         await _yield_loop()
         with pytest.raises(WorkQueueClosedError):
-            await harness.scan()
-        assert await harness.plan() == unwritten
+            await harness.bus.request(R.PROGRESS_ACCEPT, tasks=(ProgressTask(HERE, c, 2, 2),))
+        assert await harness.plan() == {}
+        assert await harness.positions(c) == (1, 0)
 
         stopping.cancel()
         await _yield_loop()
         assert not stopping.done()
-        assert await harness.plan() == unwritten
+        assert await harness.plan() == {}
 
         gate.set()
         with pytest.raises(asyncio.CancelledError):
@@ -595,9 +793,9 @@ async def test_stopping_while_the_model_writes_keeps_what_it_needs_until_the_wri
 # ---- 不规划时两座库照常各自读取 ----
 
 
-async def _timeline_reads(harness: _Harness, a: str) -> tuple[int, list[int]]:
+async def _timeline_reads(harness: _Harness, a: str) -> tuple[int | None, list[int]]:
     """A 的时间线末位，以及按位置读回的第 11～14 轮。"""
-    _, ends = await harness.bus.request(R.TOPIC_SCAN_TIMELINES, belong_to=HERE)
+    ends = await harness.bus.request(R.TOPIC_GET_TIMELINE_POSITIONS, belong_to=HERE)
     rows = await harness.bus.request(
         R.TOPIC_GET_INTERACTIONS, belong_to=HERE, topic_id=a, first_position=11, last_position=14
     )
@@ -638,7 +836,7 @@ async def test_each_library_reads_back_without_planning(running, clock):
         assert await harness.plan() == {a: [(11, 13)]}
 
 
-# ---- 归属与异常：每一轮都越过积量阈值，各成一段 ----
+# ---- 归属与停用：只预览，每一轮都越过积量阈值，各成一段 ----
 
 
 async def test_each_workspace_gets_only_its_own_tasks(running):
@@ -653,7 +851,7 @@ async def test_each_workspace_gets_only_its_own_tasks(running):
 
 
 async def test_a_topic_disabled_before_the_first_scan_gives_no_tasks(running, tmp_path):
-    """开馆时原文就缺了的话题不交出任务，也不妨碍同一归属的其他话题；其他归属看不到它。"""
+    """开馆时原文就缺了的话题不划出段，也不妨碍同一归属的其他话题；其他归属看不到它。"""
     async with running(progress_record_after_tokens=1) as harness:
         a = await harness.deliver("a1")
         b = await harness.deliver("b1")
@@ -668,8 +866,8 @@ async def test_a_topic_disabled_before_the_first_scan_gives_no_tasks(running, tm
 
 
 async def test_a_topic_disabled_after_it_has_candidates_is_dropped(running, tmp_path):
-    """读取新增原文时才发现 A 缩短：这一次原样报错，不交出空结果，也不记下这次观察，同时到来的 B 的
-    新一轮下次照样发现；之后不再交出 A 的旧任务。"""
+    """读取新增原文时才发现 A 缩短：这一次原样报错，不交出空结果，同时到来的 B 的新一轮下次照样发现；
+    之后 A 停用，不再划出它的段。"""
     async with running(progress_record_after_tokens=1) as harness:
         a = await harness.deliver("a1")
         b = await harness.deliver("b1")

@@ -48,7 +48,6 @@ def topic_local_bindings(familiar: TopicFamiliar) -> tuple[RouteBinding, ...]:
         RouteBinding.of(R.TOPIC_RECEIVE, familiar.receive),
         RouteBinding.of(R.TOPIC_LIST_WORKSPACES, familiar.list_workspaces),
         RouteBinding.of(R.TOPIC_GET_TIMELINE_POSITIONS, familiar.get_timeline_positions),
-        RouteBinding.of(R.TOPIC_SCAN_TIMELINES, familiar.scan_timelines),
         RouteBinding.of(R.TOPIC_GET_INTERACTIONS, familiar.get_interactions),
     )
 

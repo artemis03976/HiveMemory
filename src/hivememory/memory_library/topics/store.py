@@ -169,8 +169,8 @@ class TopicStore:
     def list_workspaces(self) -> tuple[WorkspaceIdentity, ...]:
         """有非空时间线的全部归属，每个归属一次；只读索引，不打开话题文件。
 
-        停用的话题仍按索引计入它的归属，由 ``timeline_positions`` 与 ``scan_timelines`` 报告它的末位
-        为 ``None``。空话题与只登记了归属、原文还没有到达的一轮不计入。
+        停用的话题仍按索引计入它的归属，由 ``timeline_positions`` 报告它的末位为 ``None``。空话题与
+        只登记了归属、原文还没有到达的一轮不计入。
         """
         index = self._ready_index()
         with _reading("read"):
@@ -191,22 +191,6 @@ class TopicStore:
                 for topic_id, end in ends.items()
             }
         )
-
-    def scan_timelines(
-        self, workspace: WorkspaceIdentity, *, after: int | None = None
-    ) -> tuple[int, dict[str, int | None]]:
-        """这一归属下时间线增长过的话题及其末位，连同下一次扫描的游标。
-
-        ``after`` 为空时列出全部非空时间线；否则只列出上一次扫描之后有交互写成或补进索引的话题。
-        停用的话题在本次开馆期间每次都列出，末位为 ``None``。游标只对同一次开馆期间、同一归属的
-        下一次扫描有效；其他归属的增长也会让它前进。只读索引，不打开话题文件。
-        """
-        index = self._ready_index()
-        with _reading("read"):
-            upper, ends = index.timeline_ends(workspace, after=after, include=tuple(self._disabled))
-        return upper, {
-            topic_id: None if topic_id in self._disabled else end for topic_id, end in ends.items()
-        }
 
     # ---- 交互归属与原文 ----
 

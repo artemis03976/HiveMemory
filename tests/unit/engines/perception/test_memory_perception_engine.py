@@ -111,70 +111,67 @@ def test_turn_amount_is_estimated_once_for_the_whole_turn():
     assert estimate_turn_tokens(events) == 1
 
 
-# ---- 原文确定的边界与这一次观察结束的尾段 ----
+# ---- 结束的段与留下的尾段 ----
 
 
 def test_a_new_turn_after_a_pause_closes_the_earlier_range(engine):
     """第 11 轮晚了 55 分钟，前一段止于第 10 轮；第 11～13 轮积到 36,000，第 14 轮刚到，仍在积累。"""
-    plan, ready = engine.plan_progress_ranges(_TIMELINE, observed_at=4020.0)
+    plan = engine.plan_progress_ranges(_TIMELINE, observed_at=4020.0)
 
-    assert _spans(ready) == [(9, 10, "idle_timeout"), (11, 13, "volume_threshold")]
-    assert plan == ProgressPlan(ready, PendingProgress(14, 14, 4020.0, 2000))
-
-
-def test_the_tail_closed_by_the_observation_is_delivered_but_not_kept(engine):
-    """尚无第 11 轮时，只能按观察时刻判断停顿：交付 9～10，划分中它仍是尾段，下一次重新判断。"""
-    prior, ready = engine.plan_progress_ranges(_TIMELINE[:2], observed_at=300.0)
-    assert ready == ()
-    assert prior.pending == PendingProgress(9, 10, 300.0, 7000)
-
-    plan, ready = engine.plan_progress_ranges((), previous=prior, observed_at=2101.0)
-
-    assert _spans(ready) == [(9, 10, "idle_timeout")]
-    assert plan == prior
+    assert _spans(plan.ranges) == [(9, 10, "idle_timeout"), (11, 13, "volume_threshold")]
+    assert plan.pending == PendingProgress(14, 14, 4020.0, 2000)
 
 
-def test_later_turns_continue_from_the_previous_plan(engine):
+def test_a_tail_closed_by_the_observation_is_delivered_once(engine):
+    """尚无第 11 轮时，只能按观测时刻判断停顿：9～10 结束后只出现在这一次的范围里，不再留作尾段，
+    之后没有原文也没有尾段的划分为空。"""
+    prior = engine.plan_progress_ranges(_TIMELINE[:2], observed_at=300.0)
+    assert prior == ProgressPlan((), PendingProgress(9, 10, 300.0, 7000))
+
+    closed = engine.plan_progress_ranges((), pending=prior.pending, observed_at=2101.0)
+    after = engine.plan_progress_ranges((), pending=closed.pending, observed_at=2102.0)
+
+    assert _spans(closed.ranges) == [(9, 10, "idle_timeout")]
+    assert (closed.pending, after) == (None, ProgressPlan())
+
+
+def test_later_turns_continue_from_the_previous_tail(engine):
     """接着上一次的尾段只计量新到的 11～13，结果与一次计量全部原文相同。"""
-    prior, _ = engine.plan_progress_ranges(_TIMELINE[:2], observed_at=300.0)
+    prior = engine.plan_progress_ranges(_TIMELINE[:2], observed_at=300.0)
 
-    plan, ready = engine.plan_progress_ranges(_TIMELINE[2:5], previous=prior, observed_at=3900.0)
+    plan = engine.plan_progress_ranges(_TIMELINE[2:5], pending=prior.pending, observed_at=3900.0)
 
-    assert _spans(ready) == [(9, 10, "idle_timeout"), (11, 13, "volume_threshold")]
-    assert plan == ProgressPlan(ready)
-    assert (plan, ready) == engine.plan_progress_ranges(_TIMELINE[:5], observed_at=3900.0)
+    assert _spans(plan.ranges) == [(9, 10, "idle_timeout"), (11, 13, "volume_threshold")]
+    assert plan.pending is None
+    assert plan == engine.plan_progress_ranges(_TIMELINE[:5], observed_at=3900.0)
 
 
 def test_an_explicit_cutoff_closes_only_the_tail(engine):
-    """截止只结束尾段，不移动已经形成的边界，也不写进划分；截止落在已经止住的末轮时不多交一段。"""
-    prior, _ = engine.plan_progress_ranges(_TIMELINE, observed_at=4020.0)
+    """截止只结束尾段，不移动已经形成的边界；截止落在已经止住的末轮时不多交一段。"""
+    prior = engine.plan_progress_ranges(_TIMELINE, observed_at=4020.0)
 
-    plan, ready = engine.plan_progress_ranges(
-        (), previous=prior, observed_at=4020.0, force_through=14
+    cut = engine.plan_progress_ranges(
+        (), pending=prior.pending, observed_at=4020.0, force_through=14
     )
-    assert _spans(ready) == [
-        (9, 10, "idle_timeout"),
-        (11, 13, "volume_threshold"),
-        (14, 14, "explicit"),
-    ]
-    assert plan == prior
+    assert cut == ProgressPlan((ProgressRange(14, 14, 2000, "explicit"),))
 
-    closed, _ = engine.plan_progress_ranges(_TIMELINE[:5], observed_at=3900.0)
-    _, ready = engine.plan_progress_ranges(
-        (), previous=closed, observed_at=3900.0, force_through=13
-    )
-    assert ready == closed.ranges
+    closed = engine.plan_progress_ranges(_TIMELINE[:5], observed_at=3900.0, force_through=13)
+    assert closed == engine.plan_progress_ranges(_TIMELINE[:5], observed_at=3900.0)
 
 
 @pytest.mark.parametrize(
-    ("previous", "force_through"),
-    [(ProgressPlan(), 1), (ProgressPlan(pending=PendingProgress(1, 2, 0.0, 1)), 1)],
-    ids=["nothing-measured", "before-the-end"],
+    ("rows", "pending", "force_through"),
+    [
+        ((), None, 1),
+        ((), PendingProgress(1, 2, 0.0, 1), 1),
+        ((_row(1, 0.0, 1),), None, 2),
+    ],
+    ids=["nothing-measured", "before-the-end", "beyond-the-end"],
 )
-def test_a_cutoff_other_than_the_measured_end_is_refused(engine, previous, force_through):
+def test_a_cutoff_other_than_the_measured_end_is_refused(engine, rows, pending, force_through):
     with pytest.raises(ValueError):
         engine.plan_progress_ranges(
-            (), previous=previous, observed_at=0.0, force_through=force_through
+            rows, pending=pending, observed_at=0.0, force_through=force_through
         )
 
 
@@ -182,34 +179,35 @@ def test_a_cutoff_other_than_the_measured_end_is_refused(engine, previous, force
 
 
 def test_the_pause_threshold_is_strictly_exceeded(engine):
-    """恰好相隔 1,800 秒不算停顿：新一轮并入同一段，观察时刻也不结束尾段；多 1 秒才算。"""
+    """恰好相隔 1,800 秒不算停顿：新一轮并入同一段，观测时刻也不结束尾段；多 1 秒才算。"""
     rows = (_row(1, 0.0, 1), _row(2, AFTER_SECONDS, 1))
 
-    plan, ready = engine.plan_progress_ranges(rows, observed_at=2 * AFTER_SECONDS)
-    assert (ready, plan.pending) == ((), PendingProgress(1, 2, AFTER_SECONDS, 2))
+    plan = engine.plan_progress_ranges(rows, observed_at=2 * AFTER_SECONDS)
+    assert plan == ProgressPlan((), PendingProgress(1, 2, AFTER_SECONDS, 2))
 
-    _, ready = engine.plan_progress_ranges((), previous=plan, observed_at=2 * AFTER_SECONDS + 1)
-    assert _spans(ready) == [(1, 2, "idle_timeout")]
+    later = engine.plan_progress_ranges((), pending=plan.pending, observed_at=2 * AFTER_SECONDS + 1)
+    assert _spans(later.ranges) == [(1, 2, "idle_timeout")]
 
 
 def test_the_volume_threshold_is_strictly_exceeded(engine):
     """两轮恰好积到阈值不止住，第三轮的 1 越过阈值，止于越过的这一轮。"""
     rows = (_row(1, 0.0, AFTER_TOKENS - 1), _row(2, 1.0, 1), _row(3, 2.0, 1))
 
-    plan, ready = engine.plan_progress_ranges(rows, observed_at=2.0)
+    plan = engine.plan_progress_ranges(rows, observed_at=2.0)
 
-    assert ready == (ProgressRange(1, 3, AFTER_TOKENS + 1, "volume_threshold"),)
-    assert plan.pending is None
+    assert plan == ProgressPlan((ProgressRange(1, 3, AFTER_TOKENS + 1, "volume_threshold"),))
 
 
 def test_an_oversized_turn_stays_whole_and_leaves_no_remainder(engine):
     """超长的一轮不切开，与之前的轮次一起止住；下一段从零累计。"""
     rows = (_row(1, 0.0, 100), _row(2, 1.0, 10 * AFTER_TOKENS), _row(3, 2.0, 100))
 
-    plan, ready = engine.plan_progress_ranges(rows, observed_at=2.0)
+    plan = engine.plan_progress_ranges(rows, observed_at=2.0)
 
-    assert ready == (ProgressRange(1, 2, 100 + 10 * AFTER_TOKENS, "volume_threshold"),)
-    assert plan.pending == PendingProgress(3, 3, 2.0, 100)
+    assert plan == ProgressPlan(
+        (ProgressRange(1, 2, 100 + 10 * AFTER_TOKENS, "volume_threshold"),),
+        PendingProgress(3, 3, 2.0, 100),
+    )
 
 
 @pytest.mark.parametrize(
@@ -230,47 +228,47 @@ def test_a_position_closes_once_by_the_first_reason(
     engine, rows, observed_at, force_through, expected
 ):
     """几个条件落在同一位置时只划一段，原因按积量、停顿、明确截止的顺序取第一个。"""
-    _, ready = engine.plan_progress_ranges(
-        rows, observed_at=observed_at, force_through=force_through
-    )
+    plan = engine.plan_progress_ranges(rows, observed_at=observed_at, force_through=force_through)
 
-    assert _spans(ready) == expected
+    assert _spans(plan.ranges) == expected
 
 
 def test_a_clock_moving_backwards_is_no_pause(engine):
-    """第 2 轮的接收时间早于第 1 轮，观察时刻也早于末轮：都不算停顿，轮次仍按位置排列。"""
+    """第 2 轮的接收时间早于第 1 轮，观测时刻也早于末轮：都不算停顿，轮次仍按位置排列。"""
     rows = (_row(1, 10_000.0, 1), _row(2, 0.0, 1))
 
-    plan, ready = engine.plan_progress_ranges(rows, observed_at=-10_000.0)
+    plan = engine.plan_progress_ranges(rows, observed_at=-10_000.0)
 
-    assert (ready, plan.pending) == ((), PendingProgress(1, 2, 0.0, 2))
+    assert plan == ProgressPlan((), PendingProgress(1, 2, 0.0, 2))
 
 
 # ---- 分批计量 ----
 
 
-def test_measuring_in_batches_gives_the_plan_of_one_pass(engine):
-    """连续 18 轮各 7,006、没有停顿：一次计量、分三批与逐轮计量都划出 1～5、6～10、11～15，
-    16～18 留待以后；明确截止才把它们交付。"""
+def test_measuring_in_batches_gives_the_ranges_of_one_pass(engine):
+    """连续 18 轮各 7,006、没有停顿：一次计量、分三批与逐轮计量，串起各次结束的段都是 1～5、6～10、
+    11～15，16～18 留作尾段；明确截止才把它结束。"""
     rows = tuple(_row(position, 60.0 * position, 7006) for position in range(1, 19))
     observed_at = rows[-1].received_at
-    whole, ready = engine.plan_progress_ranges(rows, observed_at=observed_at)
+    whole = engine.plan_progress_ranges(rows, observed_at=observed_at)
 
-    assert [(item.first_position, item.last_position) for item in ready] == [
+    assert [(item.first_position, item.last_position) for item in whole.ranges] == [
         (1, 5),
         (6, 10),
         (11, 15),
     ]
     assert whole.pending == PendingProgress(16, 18, observed_at, 3 * 7006)
     for batches in ((rows[:3], rows[3:9], rows[9:]), tuple((row,) for row in rows)):
-        plan = ProgressPlan()
+        ranges: tuple[ProgressRange, ...] = ()
+        pending = None
         for batch in batches:
-            plan, ready = engine.plan_progress_ranges(
-                batch, previous=plan, observed_at=batch[-1].received_at
+            plan = engine.plan_progress_ranges(
+                batch, pending=pending, observed_at=batch[-1].received_at
             )
-        assert (plan, ready) == (whole, whole.ranges)
+            ranges, pending = ranges + plan.ranges, plan.pending
+        assert ProgressPlan(ranges, pending) == whole
 
-    _, ready = engine.plan_progress_ranges(
-        (), previous=whole, observed_at=observed_at, force_through=18
+    cut = engine.plan_progress_ranges(
+        (), pending=whole.pending, observed_at=observed_at, force_through=18
     )
-    assert _spans(ready)[-1] == (16, 18, "explicit")
+    assert _spans(cut.ranges) == [(16, 18, "explicit")]

@@ -1,4 +1,4 @@
-"""TopicFamiliar：为一轮交互确定话题，把封口的一轮写进它的话题，并为读者交付时间线的末位、增长与原文。"""
+"""TopicFamiliar：为一轮交互确定话题，把封口的一轮写进它的话题，并为读者交付时间线的末位与原文。"""
 
 from __future__ import annotations
 
@@ -78,12 +78,6 @@ class TopicFamiliar:
     ) -> Mapping[str, int | None]:
         """这一归属下各非空时间线此刻的末位，停用的话题为 ``None``；只读索引。"""
         return self._store.timeline_positions(belong_to)
-
-    async def scan_timelines(
-        self, *, belong_to: WorkspaceIdentity, after: int | None = None
-    ) -> tuple[int, dict[str, int | None]]:
-        """时间线增长过的话题与末位，连同下一次扫描的游标；只读索引。"""
-        return self._store.scan_timelines(belong_to, after=after)
 
     async def get_interactions(
         self,

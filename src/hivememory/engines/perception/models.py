@@ -1,4 +1,4 @@
-"""进展范围的划分结果：可以交付的一段、尚在积累的尾段，以及可以接着计算的整体划分。"""
+"""进展范围的划分结果：这一次结束的各段，以及尚在积累、下一次接着计量的尾段。"""
 
 from __future__ import annotations
 
@@ -37,38 +37,14 @@ class PendingProgress:
 
 @dataclass(frozen=True)
 class ProgressPlan:
-    """从一段连续原文算出的划分：原文已经确定边界的各段，以及其后的尾段。
+    """一次划分：旧尾段与这一次计入的整轮，恰好分成这一次结束的各段与一个可选的尾段。
 
-    只记下原文本身决定的边界。因为观察时刻或明确截止才结束的尾段仍留在 ``pending``，下一次按当时的
-    原文与观察重新判断。
+    结束的段只出现在 ``ranges``，不论是因为原文、观测时刻还是明确截止而结束；没有结束的部分只出现在
+    ``pending``，下一次划分接着它计量。
     """
 
     ranges: tuple[ProgressRange, ...] = ()
     pending: PendingProgress | None = None
-
-    @property
-    def last_position(self) -> int | None:
-        """已经计量的末轮；还没有计量任何一轮时为 ``None``。"""
-        if self.pending is not None:
-            return self.pending.last_position
-        return self.ranges[-1].last_position if self.ranges else None
-
-    def remaining_after(self, covered: int) -> ProgressPlan:
-        """进展已经写到 ``covered`` 时，这份划分中仍然成立、可以接着计算的部分。
-
-        写满的整段按段移除。剩下的第一段不从 ``covered`` 的下一轮开始时（例如写到了某段中间），后面
-        每个积量边界都随起点改变，无法由旧段的总量推出，返回空的划分，由调用方从 ``covered`` 之后
-        重新计量。
-        """
-        first = self.ranges[0] if self.ranges else self.pending
-        if first is None or first.first_position == covered + 1:
-            return self
-
-        ranges = tuple(item for item in self.ranges if item.last_position > covered)
-        first = ranges[0] if ranges else self.pending
-        if first is None or first.first_position != covered + 1:
-            return ProgressPlan()
-        return ProgressPlan(ranges, self.pending)
 
 
 __all__ = ["PendingProgress", "ProgressPlan", "ProgressRange", "ProgressRangeReason"]

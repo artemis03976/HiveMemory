@@ -1,4 +1,4 @@
-"""TopicStore：建题与取题、交互归属的登记、追加顺序与重交核对、写入中断后的认定、时间线的增长与按位置读取，以及 Workspace 之间的隔离。"""
+"""TopicStore：建题与取题、交互归属的登记、追加顺序与重交核对、写入中断后的认定、时间线的末位与按位置读取，以及 Workspace 之间的隔离。"""
 
 from __future__ import annotations
 
@@ -395,69 +395,9 @@ def test_positions_hold_nothing_of_a_same_named_workspace_of_another_user(store)
     assert store.timeline_positions(SAME_NAME) == {theirs: 2}
 
 
-# ---- 时间线的增长 ----
-
-
-def test_first_scan_lists_every_timeline_with_turns(store):
-    """空库没有可列的时间线；首次扫描列出每个有交互的话题及其末位，空话题不列出。"""
-    assert store.scan_timelines(HERE)[1] == {}
-    a = store.create_topic(HERE).topic_id
-    b = store.create_topic(HERE).topic_id
-    store.create_topic(HERE)
-    for interaction_id, topic_id in [("a1", a), ("b1", b), ("a2", a)]:
-        store.append_interaction(HERE, make_interaction(interaction_id), topic_id)
-
-    _, ends = store.scan_timelines(HERE)
-
-    assert ends == {a: 2, b: 1}
-
-
-def test_later_scans_list_only_timelines_that_grew(store):
-    """之后只列出新写成过交互的话题与新末位；建空题、登记归属与重交都不算增长。"""
-    a = store.create_topic(HERE).topic_id
-    b = store.create_topic(HERE).topic_id
-    store.append_interaction(HERE, make_interaction("a1"), a)
-    store.append_interaction(HERE, make_interaction("b1"), b)
-    cursor, _ = store.scan_timelines(HERE)
-
-    store.append_interaction(HERE, make_interaction("a2"), a)
-    store.append_interaction(HERE, make_interaction("a3"), a)
-    d, _ = store.append_interaction(HERE, make_interaction("d1"), NEW_TOPIC)
-    cursor, ends = store.scan_timelines(HERE, after=cursor)
-    assert ends == {a: 3, d.topic_id: 1}
-
-    store.create_topic(HERE)
-    store.register_interaction(HERE, "r", b)
-    store.append_interaction(HERE, make_interaction("a1"), b)
-    assert store.scan_timelines(HERE, after=cursor)[1] == {}
-
-
-def test_turn_recovered_into_the_index_counts_as_growth(store):
-    """原文写成、索引提交失败的一轮在下一次调用开头补进索引，扫描把它当作新增。"""
-    cursor, _ = store.scan_timelines(HERE)
-    a = _written_without_index(store)
-
-    assert store.scan_timelines(HERE, after=cursor)[1] == {a: 1}
-
-
-def test_scan_lists_nothing_of_a_same_named_workspace_of_another_user(store):
-    """首次与之后的扫描都只列出这一归属的话题，同名 Workspace 中的增长不交出。"""
-    mine = store.create_topic(HERE).topic_id
-    theirs = store.create_topic(SAME_NAME).topic_id
-    store.append_interaction(HERE, make_interaction("m1"), mine)
-    store.append_interaction(SAME_NAME, make_interaction("t1"), theirs)
-    cursor, ends = store.scan_timelines(HERE)
-    assert ends == {mine: 1}
-
-    store.append_interaction(SAME_NAME, make_interaction("t2"), theirs)
-
-    assert store.scan_timelines(HERE, after=cursor)[1] == {}
-    assert store.scan_timelines(SAME_NAME)[1] == {theirs: 2}
-
-
 def test_every_owner_with_turns_is_listed_once(store, root):
     """有交互的话题所属的归属各列一次，同名 Workspace 属于另一个用户时分开列出；只有空话题、只登记了
-    一轮的归属不列出。原文缺失而停用的话题仍算在它的归属下，末位由扫描报告为空。"""
+    一轮的归属不列出。原文缺失而停用的话题仍算在它的归属下，位置表中它的末位为空。"""
     registered = make_workspace_identity(workspace_id="registered_workspace")
     assert store.list_workspaces() == ()
     a = store.create_topic(HERE).topic_id
@@ -474,7 +414,7 @@ def test_every_owner_with_turns_is_listed_once(store, root):
     store.open()
 
     assert sorted(store.list_workspaces(), key=repr) == sorted([HERE, SAME_NAME], key=repr)
-    assert store.scan_timelines(SAME_NAME)[1] == {theirs.topic_id: None}
+    assert store.timeline_positions(SAME_NAME) == {theirs.topic_id: None}
 
 
 # ---- 按位置读取 ----

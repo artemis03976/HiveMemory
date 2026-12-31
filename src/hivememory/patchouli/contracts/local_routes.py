@@ -19,8 +19,9 @@ if TYPE_CHECKING:
         StoredAgentProfile,
         WorkspaceIdentity,
     )
+    from hivememory.engines.perception import ProgressPlan
     from hivememory.memory_library.short_term.models import ProgressEntry
-    from hivememory.memory_library.topics.models import TopicInteraction
+    from hivememory.memory_library.topics.models import TimelineObservation, TopicInteraction
     from hivememory.patchouli.contracts.interaction_submission import InteractionReceipt
     from hivememory.patchouli.contracts.progress_tasks import ProgressTask
 
@@ -75,17 +76,7 @@ class PatchouliLocalRoutes:
         """这一归属下各非空时间线此刻的末位，以话题标识作键；停用的话题末位为 ``None``。
 
         每次交出一份新的只读位置表，之后写成的轮次不改变它；建空话题、登记归属与原样重交都不占位置。
-        读者自行记下观测时刻并保存观测，比较两次观测得到各话题新增的区间。
-        """
-        raise NotImplementedError  # 仅声明签名，不执行此函数。
-
-    @route("patchouli.local.topic.scan_timelines")
-    async def TOPIC_SCAN_TIMELINES(
-        *, belong_to: WorkspaceIdentity, after: int | None = None
-    ) -> tuple[int, dict[str, int | None]]:
-        """这一归属下时间线增长过的话题与末位，连同下一次扫描的游标；停用的话题末位为 ``None``。
-
-        ``after`` 为空时列出全部非空时间线；游标只对同一次开馆期间、同一归属的下一次扫描有效。
+        读者自行记下观测时刻并保存观测，比较两次观测得到各话题新增的区间。只读索引。
         """
         raise NotImplementedError  # 仅声明签名，不执行此函数。
 
@@ -125,17 +116,21 @@ class PatchouliLocalRoutes:
 
     @route("patchouli.local.perception.plan_progress_tasks")
     async def PERCEPTION_PLAN_PROGRESS_TASKS(
-        *, belong_to: WorkspaceIdentity
-    ) -> tuple[ProgressTask, ...]:
-        """这一归属下现在可以写成进展的各段；只组装任务，不写进展，也不接纳或排队。"""
+        *, observation: TimelineObservation
+    ) -> dict[str, ProgressPlan]:
+        """按这次观测划分各题：有原文要读或有旧残余的话题各给出这次结束的段与留下的尾段。
+
+        只划分，不推进感知保存的观测与残余，不组装任务，也不接纳或写进展；同一状态下重复调用得到
+        同样的划分。
+        """
         raise NotImplementedError  # 仅声明签名，不执行此函数。
 
     @route("patchouli.local.progress.accept")
-    async def PROGRESS_ACCEPT(*, tasks: tuple[ProgressTask, ...]) -> bool:
-        """整批接纳同一话题、已按位置排列的一组任务，逐项写成进展。
+    async def PROGRESS_ACCEPT(*, tasks: tuple[ProgressTask, ...]) -> None:
+        """整批接纳同一话题、已按位置排列的一组任务，排在这个话题已有的任务后面，逐项写成进展。
 
-        这个话题已有一批没有移除的任务时整组不接纳，返回 ``False``；消费者没有运行时以
-        ``WorkQueueClosedError`` 拒绝。接纳不代表写成，实际写到哪里以进展库为准。
+        正常返回即已接纳；消费者没有运行时以 ``WorkQueueClosedError`` 拒绝。不判断范围是否与已有的
+        任务重复。接纳不代表写成，实际写到哪里以进展库为准。
         """
         raise NotImplementedError  # 仅声明签名，不执行此函数。
 

@@ -31,11 +31,12 @@ _RETRY_DELAYS = (30, 300)
 class ProgressGenerationController:
     """进展写作的唯一调用方：每次开馆一份队列与一个消费者。
 
-    同一话题的任务按位置逐项写，不同话题轮流写；一项写成就交还，同话题的下一项不必等下一次检查。
-    写入之前的暂时失败（超时、提供商失败、回复不合格、读不到存储）按间隔重试，原范围重新取材与生成；
-    次数用尽、超窗、接续冲突、写入结果不明、写作被单独取消与其他失败都暂停这个话题直到这次运行结束，
-    后项不越过它，新的一批也不追加。实际写到哪里以进展库为准，队列不另记进度；已经安排到哪里由队尾
-    回答，队里没有任务时就是已写的位置。
+    同一话题的任务按接纳的先后逐项写，前一批还在写时新的一批排在后面；不同话题轮流写。一项写成就
+    交还，同话题的下一项不必等下一次检查，领取时才取当时已有的进展与这一段的原文。写入之前的暂时
+    失败（超时、提供商失败、回复不合格、读不到存储）按间隔重试，原范围重新取材与生成；次数用尽、超窗、
+    接续冲突、写入结果不明、写作被单独取消与其他失败都暂停这个话题直到这次运行结束，后项与之后接纳的
+    任务都在它后面等待，其他话题照常写。实际写到哪里以进展库为准，队列不另记进度；已经安排到哪里由
+    队尾回答，队里没有任务时就是已写的位置。
 
     队列、尝试次数与暂停只属于一次运行，停止时一并丢弃；下次开馆由感知按实际写成的位置重新规划。
     """
@@ -65,21 +66,17 @@ class ProgressGenerationController:
         queue.close()
         await join_shielded(consumer)
 
-    async def accept(self, *, tasks: tuple[ProgressTask, ...]) -> bool:
-        """整批接纳同一话题、已按位置排列的一组任务；这个话题已有一批没有移除时整组不接纳。
+    async def accept(self, *, tasks: tuple[ProgressTask, ...]) -> None:
+        """整批接纳同一话题、已按位置排列的一组任务，排在这个话题已有的任务后面。
 
-        等待、领取中、延迟与暂停的任务都占着这个话题。消费者没有运行时以 ``WorkQueueClosedError``
-        拒绝。从检查到加入队列不让出事件循环，同一话题不会并存两批。
+        正常返回即已接纳；消费者没有运行时以 ``WorkQueueClosedError`` 拒绝。不判断范围是否与已有的
+        任务重复或相接：接纳的任务都由周期检查按已安排位置交来，写作时再由短期库核对接续。
         """
         queue = self._queue
         if self._consumer is None or self._consumer.done() or queue is None:
             raise WorkQueueClosedError("Progress consumer is not running")
         head = tasks[0]
-        key = (head.belong_to, head.topic_id)
-        if queue.has_pending(key):
-            return False
-        queue.submit_many(tasks, key=key)
-        return True
+        queue.submit_many(tasks, key=(head.belong_to, head.topic_id))
 
     async def scheduled_until(
         self, *, belong_to: WorkspaceIdentity, topic_ids: tuple[str, ...]

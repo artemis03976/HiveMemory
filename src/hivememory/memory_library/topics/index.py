@@ -225,38 +225,6 @@ class TopicIndex:
         )
         return dict(rows)
 
-    def timeline_ends(
-        self, workspace: WorkspaceIdentity, *, after: int | None, include: tuple[str, ...]
-    ) -> tuple[int, dict[str, int]]:
-        """这一归属下有交互的话题及其末位，连同此刻交互行的上界。
-
-        ``after`` 为空时列出全部；否则只列出 ``after`` 之后到上界之间新增过交互行的话题，以及
-        ``include`` 中属于这一归属的话题。交互行只增不删，``rowid`` 随登记先后递增，只用来划分
-        两次查询之间新增的行，与话题内的先后无关。
-        """
-        [(upper,)] = self._connection.execute("SELECT COALESCE(MAX(rowid), 0) FROM interactions")
-        if after == upper and not include:
-            return upper, {}
-        query = (
-            "SELECT topic_id, last_position FROM topics"
-            " WHERE owner_user_id = ? AND workspace_key = ? AND workspace_id = ?"
-            " AND last_position > 0"
-        )
-        params: list[str | int] = [
-            workspace.owner_user_id,
-            workspace.workspace_key,
-            workspace.workspace_id,
-        ]
-        if after is not None:
-            grown = "topic_id IN (SELECT topic_id FROM interactions WHERE rowid > ? AND rowid <= ?)"
-            params += [after, upper]
-            if include:
-                listed = ", ".join("?" for _ in include)
-                grown = f"({grown} OR topic_id IN ({listed}))"
-                params += include
-            query += f" AND {grown}"
-        return upper, dict(self._connection.execute(query, params))
-
     # ---- 写入 ----
 
     def add_topic(self, topic: Topic, end: int) -> None:
