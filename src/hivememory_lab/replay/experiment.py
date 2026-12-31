@@ -18,13 +18,14 @@ import time
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Any
 from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from hivememory.components.bus.async_bus import AsyncSystemBus
 from hivememory.components.bus.global_bus import GlobalSystemBus
-from hivememory.config.patchouli import PatchouliConfig
+from hivememory.config.patchouli import PatchouliConfig, PerceptionConfig
 from hivememory.core.models import WorkspaceIdentity
 from hivememory.patchouli.system import PatchouliSystem
 from hivememory_lab.replay.sample import REPLAY_MARKER
@@ -117,15 +118,19 @@ class Experiment:
         if not self.topics_dir.is_dir():
             raise ExperimentError(f"topic library missing: {self.topics_dir}")
 
-    def topics_config(self) -> PatchouliConfig:
-        """只装配话题库，库在本实验目录里；不使用模型。"""
-        return PatchouliConfig.model_validate(
-            {
-                "llm": None,
-                "topics": {"enabled": True},
-                "memory_library": {"topics": {"root_dir": str(self.topics_dir)}},
-            }
-        )
+    def config(
+        self, *, progress_db: Path | None = None, perception: PerceptionConfig | None = None
+    ) -> PatchouliConfig:
+        """装配本实验目录的话题库；给出位置时装配那座进展库，给出感知段时开启规划。不使用模型，
+        不请求周期检查。"""
+        library: dict[str, Any] = {"topics": {"root_dir": str(self.topics_dir)}}
+        sections: dict[str, Any] = {"llm": None, "topics": {"enabled": True}}
+        if progress_db is not None:
+            library["short_term"] = {"db_path": str(progress_db)}
+            sections["short_term"] = {"enabled": True}
+        if perception is not None:
+            sections["perception"] = {**perception.model_dump(), "enabled": True}
+        return PatchouliConfig.model_validate({**sections, "memory_library": library})
 
 
 def file_sha256(content: bytes) -> str:

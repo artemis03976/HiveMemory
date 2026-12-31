@@ -16,19 +16,15 @@
 from __future__ import annotations
 
 import argparse
-import asyncio
-import json
-import sys
 from collections.abc import Callable, Iterable
 from pathlib import Path
-from typing import Any, NoReturn
 
 from hivememory.components.bus.async_bus import AsyncSystemBus
 from hivememory.core.constants import NEW_TOPIC
-from hivememory.core.errors import DomainError
 from hivememory.core.models import WorkspaceIdentity
 from hivememory.patchouli.contracts.interaction_submission import InteractionReceipt
 from hivememory.patchouli.contracts.local_routes import PatchouliLocalRoutes as R
+from hivememory_lab.replay.cli import Emit, emit_line, experiment_dir, run_command
 from hivememory_lab.replay.experiment import (
     Experiment,
     ExperimentError,
@@ -37,15 +33,10 @@ from hivememory_lab.replay.experiment import (
     file_sha256,
     running,
 )
-from hivememory_lab.replay.sample import SampleError, SampleTurn, convert_sample
+from hivememory_lab.replay.sample import SampleTurn, convert_sample
 
-Emit = Callable[[dict[str, Any]], None]
 # 每收到一个回执调用一次：来源话题与这一轮的回执。
 ReportReceipt = Callable[[str, InteractionReceipt], None]
-
-
-def emit_line(row: dict[str, Any]) -> None:
-    print(json.dumps(row, ensure_ascii=False), flush=True)
 
 
 async def import_turns(
@@ -118,7 +109,7 @@ async def import_sample(root: Path, source: Path, emit: Emit = emit_line) -> Imp
         )
 
     clock = ReplayClock()
-    async with running(experiment.topics_config(), clock=clock) as bus:
+    async with running(experiment.config(), clock=clock) as bus:
         ids, latest = await import_turns(bus, manifest.owner, clock, sample.turns, report)
     imported = ImportedTopics(topic_ids=ids, latest_received_at=latest)
     experiment.write_manifest(manifest.model_copy(update={"imported": imported}))
@@ -141,7 +132,7 @@ async def read_turns(
         raise ExperimentError(f"source topic not in manifest: {source_topic_id}")
     experiment.require_topics()
     owner = manifest.owner
-    async with running(experiment.topics_config()) as bus:
+    async with running(experiment.config()) as bus:
         if last is None:
             positions = await bus.request(R.TOPIC_GET_TIMELINE_POSITIONS, belong_to=owner)
             if topic_id not in positions:
@@ -161,25 +152,10 @@ async def read_turns(
         emit({"source_topic_id": source_topic_id, **row.model_dump(mode="json")})
 
 
-def _reason(exc: BaseException) -> str:
-    """失败的原因，不含原文：领域错误写错误码与 ``details``，其余写异常的说明。"""
-    if isinstance(exc, DomainError):
-        return f"{exc.code} {json.dumps(exc.details, ensure_ascii=False)}"
-    return str(exc)
-
-
-def _fail(message: str) -> NoReturn:
-    print(message, file=sys.stderr, flush=True)
-    raise SystemExit(1)
-
-
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="把话题原文导入实验目录，按来源话题与轮次读回")
     commands = parser.add_subparsers(dest="command", required=True)
-    directory = argparse.ArgumentParser(add_help=False)
-    directory.add_argument(
-        "--dir", dest="root", type=Path, required=True, help="实验目录，一份数据集一个"
-    )
+    directory = experiment_dir()
 
     p = commands.add_parser("import", parents=[directory], help="导入一份样本，完成后冻结")
     p.add_argument("--source", type=Path, required=True, help="原型导出的 topics.jsonl")
@@ -193,13 +169,10 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> None:
     args = build_parser().parse_args(argv)
-    try:
-        if args.command == "import":
-            asyncio.run(import_sample(args.root, args.source))
-        else:
-            asyncio.run(read_turns(args.root, args.topic, args.first, args.last))
-    except (DomainError, ExperimentError, SampleError, ValueError, OSError) as exc:
-        _fail(_reason(exc))
+    if args.command == "import":
+        run_command(import_sample(args.root, args.source))
+    else:
+        run_command(read_turns(args.root, args.topic, args.first, args.last))
 
 
 if __name__ == "__main__":
