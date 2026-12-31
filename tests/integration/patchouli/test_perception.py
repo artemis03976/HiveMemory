@@ -65,14 +65,16 @@ class _Clock:
 class _Writer:
     """模型服务的替身：按材料里的轮号写出“第 m～n 轮的进展”，记下每次看到的用户提示词。
 
-    还没有开始的调用依次按 ``pause_next`` 与 ``fail_next`` 给出的结局作答：停在模型里直到测试放行，
-    或者抛出给定的错误。``release`` 放行全部，测试中途失败时停机不会一直等着停住的调用。
+    材料里含有 ``pause_on`` 或 ``fail_on`` 给出的那一轮时，第一次调用按它的结局作答；其余调用依次按
+    ``pause_next`` 给出的结局作答。结局是停在模型里直到测试放行，或者抛出给定的错误。按轮给出结局时
+    不必知道各话题被领取的先后。``release`` 放行全部，测试中途失败时停机不会一直等着停住的调用。
     """
 
     def __init__(self) -> None:
         self.prompts: list[str] = []
         self._gates: list[asyncio.Event] = []
-        self._outcomes: deque[asyncio.Event | BaseException] = deque()
+        self._outcomes: deque[asyncio.Event] = deque()
+        self._by_turn: dict[str, asyncio.Event | BaseException] = {}
         self.service = CallbackLLMService(complete=self._complete)
 
     def pause_next(self) -> asyncio.Event:
@@ -81,8 +83,14 @@ class _Writer:
         self._outcomes.append(gate)
         return gate
 
-    def fail_next(self, error: BaseException) -> None:
-        self._outcomes.append(error)
+    def pause_on(self, key: str) -> asyncio.Event:
+        gate = asyncio.Event()
+        self._gates.append(gate)
+        self._by_turn[key] = gate
+        return gate
+
+    def fail_on(self, key: str, error: BaseException) -> None:
+        self._by_turn[key] = error
 
     def release(self) -> None:
         for gate in self._gates:
@@ -91,10 +99,13 @@ class _Writer:
     async def _complete(self, messages, params) -> str:
         prompt = messages[-1]["content"]
         self.prompts.append(prompt)
-        if self._outcomes:
+        keyed = [key for key in self._by_turn if _marker(key) in prompt]
+        outcome = self._by_turn.pop(keyed[0]) if keyed else None
+        if outcome is None and self._outcomes:
             outcome = self._outcomes.popleft()
-            if isinstance(outcome, BaseException):
-                raise outcome
+        if isinstance(outcome, BaseException):
+            raise outcome
+        if outcome is not None:
             await outcome.wait()
         turns = [int(n) for n in re.findall(r"^\[Turn (\d+)\]$", prompt, re.MULTILINE)]
         return json.dumps({"entry": f"第 {turns[0]}～{turns[-1]} 轮的进展"}, ensure_ascii=False)
@@ -212,9 +223,15 @@ def _ranges(plans: dict[str, ProgressPlan]) -> dict[str, list[tuple[int, int]]]:
     }
 
 
+def _marker(key: str) -> str:
+    return f"<{key}>"
+
+
 def _turn(key: str, amount: int):
-    """只有一条 ASCII 用户消息，四个字符折一个 token。"""
-    message = TurnEvent(kind="user_message", sequence=0, content="x" * (4 * amount))
+    """只有一条 ASCII 用户消息，四个字符折一个 token；消息以这一轮的标记开头，替身据此认出它。"""
+    marker = _marker(key)
+    assert len(marker) <= 4 * amount
+    message = TurnEvent(kind="user_message", sequence=0, content=marker.ljust(4 * amount, "x"))
     return make_interaction(key, turn_events=(message,))
 
 
@@ -646,11 +663,12 @@ async def test_a_failed_plan_keeps_the_observation_and_the_tail(
     ids=["failed", "cancelled"],
 )
 async def test_an_interrupted_handoff_resubmits_only_what_was_not_accepted(
-    running, monkeypatch, failure
+    running, clock, reads, monkeypatch, failure
 ):
-    """同一归属里 A 的一批已经接纳，B 的一批接纳失败或被取消：这次检查传出原来的失败或取消，清掉
-    这个归属的观测；下一次检查按已安排位置补读，A 的第 1 轮仍在写，不再交出，只重交 B。每一轮都
-    越过积量阈值，各成一段。"""
+    """A、B 在第 0、60 秒各收两轮，第一次检查各留尾段 1～2；第 3,600 秒各收第 3 轮，两题各结束 1～2。
+    先交接的一题接纳，后交接的一题接纳失败或被取消：这次检查传出原来的失败或取消，清掉这个归属的
+    观测与残余。下一次检查按已安排位置补读，已接纳的一题只读第 3 轮，另一题重读 1～3，只重交它的
+    1～2，两题都留下尾段 3。两题谁先交接都一样，每段只接纳一次。"""
     requests: list[list[tuple[str, int, int]]] = []
     accept = ProgressGenerationController.accept
 
@@ -662,21 +680,34 @@ async def test_an_interrupted_handoff_resubmits_only_what_was_not_accepted(
 
     monkeypatch.setattr(ProgressGenerationController, "accept", failing_the_second)
     writer = _Writer()
-    async with running(writer=writer, progress_record_after_tokens=1) as harness:
-        gate = writer.pause_next()
+    async with running(writer=writer) as harness:
         a = await harness.deliver("a1")
         b = await harness.deliver("b1")
+        clock.now = 60
+        await harness.deliver("a2", a)
         await harness.deliver("b2", b)
+        assert await harness.scan() == 0
+        clock.now = 3600
+        await harness.deliver("a3", a)
+        await harness.deliver("b3", b)
 
         with pytest.raises(type(failure)):
             await harness.scan()
-        await _until(lambda: len(writer.prompts) == 1)
+        [(accepted, _, _)], [(refused, _, _)] = requests
+        assert {accepted, refused} == {a, b}
+        reads.clear()
         assert await harness.scan() == 1
-        gate.set()
-        await _until(lambda: (harness.covered(a), harness.covered(b)) == (1, 2))
+        assert sorted(reads) == [(1, 3), (3, 3)]
+        tail = PendingProgress(3, 3, 3600, 2)
+        assert await harness.pending() == {a: tail, b: tail}
 
-    assert requests == [[(a, 1, 1)], [(b, 1, 1), (b, 2, 2)], [(b, 1, 1), (b, 2, 2)]]
-    assert [_seen(prompt)[1] for prompt in writer.prompts] == [[1], [1], [2]]
+        clock.now = 5401
+        assert await harness.scan() == 2
+        await _until(lambda: (harness.covered(a), harness.covered(b)) == (3, 3))
+
+    assert requests[:3] == [[(accepted, 1, 2)], [(refused, 1, 2)], [(refused, 1, 2)]]
+    assert sorted(requests[3:]) == sorted([[(a, 3, 3)], [(b, 3, 3)]])
+    assert sorted(_seen(prompt)[1] for prompt in writer.prompts) == [[1, 2], [1, 2], [3], [3]]
 
 
 async def test_planning_without_its_state_rereads_after_the_scheduled_position(
@@ -744,19 +775,22 @@ async def test_a_running_scheduler_writes_the_history_left_by_the_last_run(runni
 
 
 async def test_stopping_while_the_model_writes_keeps_what_it_needs_until_the_write_ends(running):
-    """A 的首项暂时失败、等着重试，A 的第二项在后面等，B 超窗而暂停，C 的首项停在模型里时请求停止：
-    接纳随即停止，局部路由与书库仍可用，没有新原文时划分为空，C 却仍在写；取消停止的等待也不提前
-    拆掉它们。C 写成、消费者退出之后才闭馆。重新开馆后按已写位置补读：C 不再交出，A 与 B 从头规划。"""
+    """A 的首项暂时失败、等着重试，A 的第二项在后面等，B 超窗而暂停；之后到来的 C 的首项停在模型里时
+    请求停止：接纳随即停止，局部路由与书库仍可用，没有新原文时划分为空，C 却仍在写；取消停止的等待
+    也不提前拆掉它们。C 写成、消费者退出之后才闭馆。重新开馆后按已写位置补读：C 不再交出，A 与 B 从头
+    规划。C 在 A、B 都有了结局之后才交接：只有一个消费者，先领取的一项停在模型里会挡住其余话题。"""
     writer = _Writer()
     async with running(writer=writer, progress_record_after_tokens=1) as harness:
+        writer.fail_on("a1", ModelProviderError("busy"))
+        writer.fail_on("b1", ModelContextWindowExceededError("too long"))
+        gate = writer.pause_on("c1")
         a = await harness.deliver("a1")
         await harness.deliver("a2", a)
         b = await harness.deliver("b1")
+        assert await harness.scan() == 2
+        await _until(lambda: len(writer.prompts) == 2)
         c = await harness.deliver("c1")
-        writer.fail_next(ModelProviderError("busy"))
-        writer.fail_next(ModelContextWindowExceededError("too long"))
-        gate = writer.pause_next()
-        assert await harness.scan() == 3
+        assert await harness.scan() == 1
         await _until(lambda: len(writer.prompts) == 3)
 
         stopping = asyncio.create_task(harness.system.stop())
