@@ -78,7 +78,7 @@ class WorkQueue[T]:
         """整批排到这个键的队尾，要么全部接纳，要么一项也不接纳。
 
         已关闭时以 ``WorkQueueClosedError``、超出剩余容量时以 ``WorkQueueCapacityError`` 拒绝。
-        这个键已有在途的项时照样追加，是否独占由调用方先用 ``has_pending`` 决定。
+        这个键已有在途的项时照样追加，排在它们后面；队列不判断前后两批是否重复。
         """
         if not items:
             # 空列会让这个键永远在途，又没有首项可取。
@@ -94,9 +94,13 @@ class WorkQueue[T]:
         self._empty.clear()
         self._wake.set()
 
-    def has_pending(self, key: Hashable) -> bool:
-        """这个键还有没移除的项，包括已领取、延迟与暂停的项。"""
-        return key in self._groups
+    def peek_last(self, key: Hashable) -> T | None:
+        """这个键最后提交、还没移除的一项，可能正被领取、延迟或暂停；这个键没有项时为 ``None``。
+
+        只读，不改变任何项的状态。
+        """
+        group = self._groups.get(key)
+        return group[-1].item if group else None
 
     @asynccontextmanager
     async def take(self) -> AsyncIterator[Work[T] | None]:

@@ -172,7 +172,7 @@ async def test_each_file_is_a_complete_topic_and_restores_the_index(root):
     async with _opened(root) as store:
         assert store.get_topic(HERE, TOPIC_A) == make_topic(TOPIC_A, topic_summary="看看报错")
         assert {key: store.get_interaction(HERE, key) for key in records} == records
-        assert store.scan_timelines(HERE)[1] == {TOPIC_A: 2, TOPIC_B: 1}
+        assert store.timeline_positions(HERE) == {TOPIC_A: 2, TOPIC_B: 1}
         following, _ = store.append_interaction(HERE, make_interaction("a3"), TOPIC_A)
     assert following.position == 3
 
@@ -287,8 +287,8 @@ async def test_clean_reopening_opens_no_topic_file(root, monkeypatch):
 
     monkeypatch.setattr(topic_store, "open", recording_open, raising=False)
     async with _opened(root) as store:
-        # 扫描时间线也只读索引。
-        assert store.scan_timelines(HERE)[1] == {TOPIC_A: 2, TOPIC_B: 1}
+        # 时间线的末位也只读索引。
+        assert store.timeline_positions(HERE) == {TOPIC_A: 2, TOPIC_B: 1}
         assert [name for name in opened if name.endswith(".jsonl")] == []
         store.get_topic(HERE, TOPIC_B)
     assert [name for name in opened if name.endswith(".jsonl")] == [f"{TOPIC_B}.jsonl"]
@@ -468,23 +468,6 @@ async def test_lost_text_disables_the_topic_until_the_file_is_restored(root, rea
     assert following.position == 3
 
 
-async def test_every_scan_reports_a_disabled_topic_without_its_end(root):
-    """开馆时停用的话题在这次开馆期间每次扫描都列出，末位为空；其他话题照常增长，其他归属看不到它。"""
-    await _populate(root)
-    _file(root, TOPIC_A).unlink()
-
-    async with _opened(root) as store:
-        cursor, ends = store.scan_timelines(HERE)
-        assert ends == {TOPIC_A: None, TOPIC_B: 1}
-        store.append_interaction(HERE, make_interaction("b2"), TOPIC_B)
-        cursor, ends = store.scan_timelines(HERE, after=cursor)
-        assert ends == {TOPIC_A: None, TOPIC_B: 2}
-        assert store.scan_timelines(HERE, after=cursor)[1] == {TOPIC_A: None}
-
-        elsewhere, _ = store.scan_timelines(ELSEWHERE)
-        assert store.scan_timelines(ELSEWHERE, after=elsewhere)[1] == {}
-
-
 @pytest.mark.parametrize(
     ("damage", "reason"),
     [
@@ -493,18 +476,26 @@ async def test_every_scan_reports_a_disabled_topic_without_its_end(root):
     ],
     ids=["truncated", "removed"],
 )
-async def test_topic_disabled_while_open_is_reported_by_the_next_scan(root, damage, reason):
-    """读取一段时才发现原文缩短或不在了：不交出读到的部分，之后的扫描列出它且末位为空。"""
+async def test_topic_disabled_while_open_keeps_its_key_without_an_end(root, damage, reason):
+    """读取一段时才发现原文缩短或不在了：不交出读到的部分。这次开馆期间位置表保留它的键、末位为空，
+    其他话题照常推进，其他归属看不到它；恢复文件之后重新开馆，末位重新可读。"""
     records = await _populate(root)
+    original = _file(root, TOPIC_A).read_bytes()
 
     async with _opened(root) as store:
-        cursor, ends = store.scan_timelines(HERE)
-        assert ends == {TOPIC_A: 2, TOPIC_B: 1}
+        assert store.timeline_positions(HERE) == {TOPIC_A: 2, TOPIC_B: 1}
         damage(_file(root, TOPIC_A))
 
         assert _reason(lambda: store.get_interactions(HERE, TOPIC_A, 1, 2)) == reason
-        assert store.scan_timelines(HERE, after=cursor)[1] == {TOPIC_A: None}
         assert store.get_interactions(HERE, TOPIC_B, 1, 1) == (records["b1"],)
+        assert store.timeline_positions(HERE) == {TOPIC_A: None, TOPIC_B: 1}
+        store.append_interaction(HERE, make_interaction("b2"), TOPIC_B)
+        assert store.timeline_positions(HERE) == {TOPIC_A: None, TOPIC_B: 2}
+        assert store.timeline_positions(ELSEWHERE) == {}
+
+    _file(root, TOPIC_A).write_bytes(original)
+    async with _opened(root) as store:
+        assert store.timeline_positions(HERE) == {TOPIC_A: 2, TOPIC_B: 2}
 
 
 async def test_removing_the_index_accepts_only_the_remaining_files(root):

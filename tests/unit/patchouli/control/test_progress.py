@@ -1,6 +1,7 @@
-"""ProgressGenerationController：整批接纳与在途去重，逐项写作的轮转、重试间隔与暂停，停止与重新启动。
+"""ProgressGenerationController：整批接纳与同一话题的追加，逐项写作的轮转、重试间隔与暂停，已安排位置，
+停止与重新启动。
 
-使用真实的局部总线与工作队列；写作的处理者是按测试给定结局作答的替身，队列的时钟由测试推进。
+使用真实的局部总线与工作队列；写作与已写位置的处理者是按测试给定结局作答的替身，队列的时钟由测试推进。
 """
 
 from __future__ import annotations
@@ -20,6 +21,7 @@ from hivememory.core.errors import (
     StorageReadError,
     StorageWriteError,
 )
+from hivememory.core.models import WorkspaceIdentity
 from hivememory.memory_library.short_term.models import ProgressEntry
 from hivememory.patchouli.contracts.local_routes import PatchouliLocalRoutes as R
 from hivememory.patchouli.contracts.progress_tasks import ProgressTask
@@ -39,10 +41,25 @@ class _Clock:
         return self.now
 
 
-def _task(topic_id: str, position: int) -> ProgressTask:
+def _task(topic_id: str, first: int, last: int | None = None) -> ProgressTask:
     return ProgressTask(
-        belong_to=HERE, topic_id=topic_id, first_position=position, last_position=position
+        belong_to=HERE, topic_id=topic_id, first_position=first, last_position=last or first
     )
+
+
+class _Written:
+    """进展库已写位置的替身：按 ``positions`` 作答，没有给出的话题为 0；记下每次查询的话题。"""
+
+    def __init__(self) -> None:
+        self.positions: dict[str, int] = {}
+        self.requests: list[tuple[str, ...]] = []
+
+    async def last_positions(
+        self, *, belong_to: WorkspaceIdentity, topic_ids: tuple[str, ...]
+    ) -> dict[str, int]:
+        assert belong_to == HERE
+        self.requests.append(topic_ids)
+        return {topic_id: self.positions.get(topic_id, 0) for topic_id in topic_ids}
 
 
 class _Writer:
@@ -101,10 +118,21 @@ def writer() -> _Writer:
     return _Writer()
 
 
-@pytest_asyncio.fixture
-async def controller(clock, writer) -> AsyncIterator[ProgressGenerationController]:
+@pytest.fixture
+def written() -> _Written:
+    return _Written()
+
+
+@pytest.fixture
+def bus(writer, written) -> AsyncSystemBus:
     bus = AsyncSystemBus()
     bus.register(R.SHORT_TERM_WRITE_PROGRESS, writer.write)
+    bus.register(R.SHORT_TERM_LAST_POSITIONS, written.last_positions)
+    return bus
+
+
+@pytest_asyncio.fixture
+async def controller(bus, clock, writer) -> AsyncIterator[ProgressGenerationController]:
     controller = ProgressGenerationController(bus=bus, clock=clock)
     controller.start()
     yield controller
@@ -121,25 +149,25 @@ async def _idle() -> None:
 async def _advance(controller: ProgressGenerationController, clock: _Clock, now: float) -> None:
     """把队列的时钟推进到 ``now``，再交来另一个话题的一项唤醒消费者。"""
     clock.now = now
-    assert await controller.accept(tasks=(_task(f"wake-{now}", 1),))
+    await controller.accept(tasks=(_task(f"wake-{now}", 1),))
     await _idle()
 
 
-async def test_a_topic_takes_one_batch_at_a_time(controller, writer):
-    """同一话题已有一批没有移除时整组不接纳，另一个话题照常接纳；写完之后同一话题又能接纳。"""
+async def test_a_batch_for_a_busy_topic_waits_behind_the_earlier_one(controller, writer):
+    """同一话题的首项还在写时接纳新的一批，排在已有任务后面；首项写成后按接纳的先后逐项写，另一个
+    话题照常轮转。"""
     gate = asyncio.Event()
     writer.script("A", 1, gate)
 
-    assert await controller.accept(tasks=(_task("A", 1), _task("A", 2)))
+    await controller.accept(tasks=(_task("A", 1), _task("A", 2)))
     await _idle()
-    assert not await controller.accept(tasks=(_task("A", 1), _task("A", 2), _task("A", 3)))
-    assert await controller.accept(tasks=(_task("B", 1),))
+    await controller.accept(tasks=(_task("A", 3), _task("A", 4)))
+    await controller.accept(tasks=(_task("B", 1),))
+    assert writer.requests == [("A", 1)]
     gate.set()
     await _idle()
-    assert await controller.accept(tasks=(_task("A", 3),))
-    await _idle()
 
-    assert writer.of("A") == [1, 2, 3]
+    assert writer.of("A") == [1, 2, 3, 4]
     assert writer.of("B") == [1]
 
 
@@ -149,8 +177,8 @@ async def test_a_failing_topic_waits_without_holding_up_others(controller, write
     gate = asyncio.Event()
     writer.script("B", 1, gate)
 
-    assert await controller.accept(tasks=(_task("A", 1), _task("A", 2)))
-    assert await controller.accept(tasks=(_task("B", 1),))
+    await controller.accept(tasks=(_task("A", 1), _task("A", 2)))
+    await controller.accept(tasks=(_task("B", 1),))
     await _idle()
     assert writer.requests == [("A", 1), ("B", 1)]
 
@@ -165,7 +193,7 @@ async def test_a_transient_failure_is_retried_after_30_then_300_seconds_then_hel
     controller, writer, clock
 ):
     writer.script("A", 1, *(ModelProviderError("busy") for _ in range(3)))
-    assert await controller.accept(tasks=(_task("A", 1), _task("A", 2)))
+    await controller.accept(tasks=(_task("A", 1), _task("A", 2)))
     await _idle()
 
     attempts = []
@@ -174,8 +202,9 @@ async def test_a_transient_failure_is_retried_after_30_then_300_seconds_then_hel
         attempts.append(len(writer.of("A")))
 
     assert attempts == [1, 2, 2, 3, 3]
+    await controller.accept(tasks=(_task("A", 3),))
+    await _idle()
     assert writer.of("A") == [1, 1, 1]
-    assert not await controller.accept(tasks=(_task("A", 1),))
 
 
 @pytest.mark.parametrize(
@@ -194,16 +223,17 @@ async def test_each_failure_is_retried_or_holds_its_topic(
     controller, writer, clock, failure, attempts
 ):
     """写入之前的暂时失败重试两次，超窗、写入结果不明与写作被单独取消都只试一次；最终都暂停这个
-    话题到停止为止，后项不越过它，新的一批也不追加，其他话题照常写。"""
+    话题到停止为止，后项与之后接纳的任务都在它后面等待，其他话题照常写。"""
     writer.script("A", 1, *(failure for _ in range(3)))
-    assert await controller.accept(tasks=(_task("A", 1), _task("A", 2)))
+    await controller.accept(tasks=(_task("A", 1), _task("A", 2)))
     await _idle()
 
     for now in (30, 330, 10_000):
         await _advance(controller, clock, now)
 
+    await controller.accept(tasks=(_task("A", 3),))
+    await _idle()
     assert writer.of("A") == [1] * attempts
-    assert not await controller.accept(tasks=(_task("A", 3),))
     assert [topic for topic, _ in writer.requests if topic != "A"] == [
         "wake-30",
         "wake-330",
@@ -220,7 +250,7 @@ async def test_failure_logs_keep_diagnostics_without_exception_contents(controll
     writer.script("C", 1, JSONParseError("private-parse", raw_output="private-reply"))
 
     for topic in ("A", "B", "C"):
-        assert await controller.accept(tasks=(_task(topic, 1),))
+        await controller.accept(tasks=(_task(topic, 1),))
     await _idle()
 
     assert "error_class=RuntimeError" in caplog.text
@@ -230,6 +260,46 @@ async def test_failure_logs_keep_diagnostics_without_exception_contents(controll
     assert "private-" not in caplog.text
 
 
+async def test_scheduled_positions_take_the_queue_tail_before_the_written_progress(
+    controller, writer, written
+):
+    """有任务的话题取最后一项的末轮，暂停、领取中与等待的都算；没有任务的话题合查一次已写位置，
+    还没有进展的为 0；全部都有任务时不查已写位置。"""
+    written.positions = {"A": 8, "B": 5}
+    writer.script("C", 1, ModelContextWindowExceededError("too long"))
+    writer.script("A", 9, asyncio.Event())
+    await controller.accept(tasks=(_task("C", 1),))
+    await _idle()
+    await controller.accept(tasks=(_task("A", 9, 10), _task("A", 11, 13)))
+    await _idle()
+    # C 暂停在第 1 轮，A 的首项停在写作中，第二项在等它。
+    assert writer.requests == [("C", 1), ("A", 9)]
+
+    scheduled = await controller.scheduled_until(belong_to=HERE, topic_ids=("A", "B", "C", "D"))
+    both_queued = await controller.scheduled_until(belong_to=HERE, topic_ids=("A", "C"))
+
+    assert scheduled == {"A": 13, "B": 5, "C": 1, "D": 0}
+    assert both_queued == {"A": 13, "C": 1}
+    assert written.requests == [("B", "D")]
+
+
+async def test_scheduled_positions_are_the_written_ones_outside_a_run(bus, clock, writer, written):
+    """启动之前与停止之后队里没有任务；运行中暂停的任务随停止丢弃，已安排回到已写的位置。"""
+    controller = ProgressGenerationController(bus=bus, clock=clock)
+    written.positions = {"A": 3}
+    before = await controller.scheduled_until(belong_to=HERE, topic_ids=("A",))
+
+    controller.start()
+    writer.script("A", 4, ModelContextWindowExceededError("too long"))
+    await controller.accept(tasks=(_task("A", 4, 6),))
+    await _idle()
+    held = await controller.scheduled_until(belong_to=HERE, topic_ids=("A",))
+    await controller.stop()
+    after = await controller.scheduled_until(belong_to=HERE, topic_ids=("A",))
+
+    assert (before, held, after) == ({"A": 3}, {"A": 6}, {"A": 3})
+
+
 async def test_stopping_finishes_the_taken_task_and_drops_the_rest(controller, writer):
     """停止时立即拒绝接纳；已领取的一项写完才退出，暂停与延迟的任务不挡住退出，没有领取的不再写。"""
     writer.script("A", 1, ModelContextWindowExceededError("too long"))
@@ -237,7 +307,7 @@ async def test_stopping_finishes_the_taken_task_and_drops_the_rest(controller, w
     gate = asyncio.Event()
     writer.script("C", 1, gate)
     for topic_id in ("A", "B", "C"):
-        assert await controller.accept(tasks=(_task(topic_id, 1), _task(topic_id, 2)))
+        await controller.accept(tasks=(_task(topic_id, 1), _task(topic_id, 2)))
     await _idle()
     assert writer.requests == [("A", 1), ("B", 1), ("C", 1)]
 
@@ -253,30 +323,28 @@ async def test_stopping_finishes_the_taken_task_and_drops_the_rest(controller, w
 
 
 async def test_a_new_run_starts_from_an_empty_queue(controller, writer):
-    """暂停只属于一次运行：停止之后重新启动，同一话题可以再次接纳并写作。"""
+    """暂停只属于一次运行：排在暂停项后面的任务随停止丢弃；重新启动之后同一话题从空队列接纳并写作。"""
     writer.script("A", 1, ModelContextWindowExceededError("too long"))
-    assert await controller.accept(tasks=(_task("A", 1),))
+    await controller.accept(tasks=(_task("A", 1),))
     await _idle()
-    assert not await controller.accept(tasks=(_task("A", 1),))
+    await controller.accept(tasks=(_task("A", 2),))
 
     await controller.stop()
     controller.start()
-    assert await controller.accept(tasks=(_task("A", 1),))
+    await controller.accept(tasks=(_task("A", 1),))
     await _idle()
 
     assert writer.of("A") == [1, 1]
 
 
-async def test_a_cancelled_consumer_keeps_its_task_and_accepts_nothing_more(clock, writer):
+async def test_a_cancelled_consumer_keeps_its_task_and_accepts_nothing_more(bus, clock, writer):
     """消费者自己被取消时传播取消，正在写的一项不算写完；之后的接纳以队列关闭拒绝，不再有人写。"""
-    bus = AsyncSystemBus()
-    bus.register(R.SHORT_TERM_WRITE_PROGRESS, writer.write)
     controller = ProgressGenerationController(bus=bus, clock=clock)
     before = asyncio.all_tasks()
     controller.start()
     (consumer,) = asyncio.all_tasks() - before
     writer.script("A", 1, asyncio.Event())
-    assert await controller.accept(tasks=(_task("A", 1), _task("A", 2)))
+    await controller.accept(tasks=(_task("A", 1), _task("A", 2)))
     await _idle()
 
     consumer.cancel()

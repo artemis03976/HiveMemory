@@ -3,7 +3,7 @@ title: Plans
 status: current
 owner: project
 scope: plan-rules-and-navigation-by-maturity
-last_reviewed: 2026-12-30
+last_reviewed: 2026-12-31
 ---
 
 # Plans
@@ -16,7 +16,7 @@ last_reviewed: 2026-12-30
 
 ## 已成型（`planned`）
 
-- [话题时间线观测、感知划分与短期进展任务交接](./perception-progress-handoff.md) | 读者比较两次观测取得新增原文，感知只提交新划出的段，短期按同题顺序执行
+当前没有。
 
 ## 未成型（`draft`）
 

@@ -10,7 +10,7 @@ updates:
   - docs/ideas/
   - docs/todo/
   - docs/archive/plans/
-last_reviewed: 2026-12-30
+last_reviewed: 2026-12-31
 ---
 
 # HiveMemory 开发路线图
@@ -40,11 +40,9 @@ last_reviewed: 2026-12-30
 
 **本阶段在 `dev/patchouli-rebuild` 上优先验证 Patchouli 的架构。** 第一次原型已冻结在 `prototype/memory-redesign-1`。话题和短期记忆各自能运行，组合时书库却要借话题线程才能开馆。这次从数据及其读写语义出发，让相邻领域逐步用上已有能力，再从实际组合中确定对外接口。可以先做几个领域各自的一小部分，无须等一个系统全部完成。
 
-**已有基础。** [Patchouli](./patchouli/README.md#当前实现) 已能独立启停，按配置装配各库。可接收已封口的交互，按周期把话题写成[短期进展](./patchouli/generation.md)，从已写位置接续。中期记录可独立读写与搜索。chat 和 Import Bus 尚未交付整轮，中期生成与检索编排尚未接入。日常实例仍从主线打包。
+**已有基础。** [Patchouli](./patchouli/README.md#当前实现) 已能独立启停，按配置装配各库。可接收已封口的交互，按周期把话题写成[短期进展](./patchouli/generation.md)。话题库交付各话题的末位，[感知](./patchouli/perception.md)比较两次观测、只交出新结束的段，前一批还在写时短期把新的一批排在后面按序写成；状态丢失或重启之后，从短期已经接手的位置补读。中期记录可独立读写与搜索。chat 和 Import Bus 尚未交付整轮，中期生成与检索编排尚未接入。日常实例仍从主线打包。
 
-**当前要验证每个读者能否独立取得增量，感知能否只提交新划出的段。** [话题时间线观测、感知划分与短期进展任务交接](./plans/perception-progress-handoff.md)已成型。隔离实验中，第 11～13 轮仍在写时，第 14 轮已能单独入队并按序接上。重建分支尚待实施与验收。
-
-下一项实施尚未选定。[短期向中期的有序沉淀](./plans/ordered-short-to-mid-term-settlement.md)要求的“先让进展覆盖本批交互”现在有了实际的写作者，可以用它核对这份草稿的前提。
+下一项实施尚未选定。[短期向中期的有序沉淀](./plans/ordered-short-to-mid-term-settlement.md)要求的“先让进展覆盖本批交互”现在有了实际的写作者，短期也能分别回答已经接手与已经写成的位置，可以用它们核对这份草稿的前提。
 
 [记忆核心的写入链路](./plans/memory-flow-write-path.md)也保留为草稿。休眠、复活与合并等出现实际调用方再设计。Profile 预设如何分发、发布时是否默认启用仍待决定。
 

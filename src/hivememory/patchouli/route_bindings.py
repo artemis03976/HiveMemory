@@ -47,7 +47,7 @@ def topic_local_bindings(familiar: TopicFamiliar) -> tuple[RouteBinding, ...]:
     return (
         RouteBinding.of(R.TOPIC_RECEIVE, familiar.receive),
         RouteBinding.of(R.TOPIC_LIST_WORKSPACES, familiar.list_workspaces),
-        RouteBinding.of(R.TOPIC_SCAN_TIMELINES, familiar.scan_timelines),
+        RouteBinding.of(R.TOPIC_GET_TIMELINE_POSITIONS, familiar.get_timeline_positions),
         RouteBinding.of(R.TOPIC_GET_INTERACTIONS, familiar.get_interactions),
     )
 
@@ -56,8 +56,16 @@ def topic_public_bindings(api: TopicPublicApi) -> tuple[RouteBinding, ...]:
     return (RouteBinding.of(P.TOPIC_RECEIVE, api.receive_interaction),)
 
 
-def short_term_local_bindings(familiar: ShortTermFamiliar) -> tuple[RouteBinding, ...]:
-    return (RouteBinding.of(R.SHORT_TERM_LAST_POSITIONS, familiar.last_positions),)
+def short_term_local_bindings(
+    familiar: ShortTermFamiliar, controller: ProgressGenerationController | None
+) -> tuple[RouteBinding, ...]:
+    """已写位置总由进展库回答；装配了进展的接纳与执行时，已安排位置由持有队列的控制器回答，
+    否则没有排队的任务，已安排就是已写。"""
+    scheduled = controller.scheduled_until if controller is not None else familiar.last_positions
+    return (
+        RouteBinding.of(R.SHORT_TERM_LAST_POSITIONS, familiar.last_positions),
+        RouteBinding.of(R.SHORT_TERM_GET_SCHEDULED_UNTIL, scheduled),
+    )
 
 
 def progress_write_bindings(familiar: ShortTermFamiliar) -> tuple[RouteBinding, ...]:

@@ -112,7 +112,7 @@ class PatchouliRuntime:
             self.local_routes += topic_local_bindings(self.topics)
             self.public_routes += topic_public_bindings(TopicPublicApi(bus))
         if progress is not None:
-            self.local_routes += short_term_local_bindings(self.short_term)
+            self.local_routes += short_term_local_bindings(self.short_term, self.progress)
         if engine is not None:
             self.local_routes += perception_local_bindings(self.perception)
         if librarian is not None:

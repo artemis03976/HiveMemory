@@ -1,4 +1,4 @@
-"""进程内工作队列：整批接纳与容量，按键保序、异键轮转，延迟、暂停与异常退出，撤下、等空与关闭，
+"""进程内工作队列：整批接纳、容量与队尾，按键保序、异键轮转，延迟、暂停与异常退出，撤下、等空与关闭，
 以及两个队列互不影响。"""
 
 from __future__ import annotations
@@ -49,11 +49,11 @@ async def test_a_batch_beyond_the_remaining_capacity_is_rejected_whole():
 
     with pytest.raises(WorkQueueCapacityError):
         queue.submit_many(("A1", "A2"), key="A")
-    assert not queue.has_pending("A")
+    assert queue.peek_last("A") is None
 
     queue.submit("A1", key="A")
     assert [await _take_item(queue), await _take_item(queue)] == ["X1", "A1"]
-    assert not queue.has_pending("A")  # 被拒的那一批没有留下任何一项。
+    assert queue.peek_last("A") is None  # 被拒的那一批没有留下任何一项。
 
 
 async def test_an_unbounded_queue_delivers_a_large_batch_in_order():
@@ -63,7 +63,7 @@ async def test_an_unbounded_queue_delivers_a_large_batch_in_order():
     queue.submit_many(batch, key="A")
 
     assert [await _take_item(queue) for _ in batch] == list(batch)
-    assert not queue.has_pending("A")
+    assert queue.peek_last("A") is None
 
 
 async def test_taken_delayed_and_held_items_keep_their_place():
@@ -79,10 +79,39 @@ async def test_taken_delayed_and_held_items_keep_their_place():
         assert (delayed.item, held.item, taken.item) == ("D1", "H1", "T1")
         with pytest.raises(WorkQueueCapacityError):
             queue.submit("X1")
-        assert [queue.has_pending(key) for key in ("D", "H", "T")] == [True, True, True]
+        assert [queue.peek_last(key) for key in ("D", "H", "T")] == ["D1", "H1", "T1"]
 
-    assert not queue.has_pending("T")
+    assert queue.peek_last("T") is None
     queue.submit("X1")  # 正常交还的 T1 让出了位置。
+
+
+async def test_the_last_item_of_a_key_stays_readable_until_it_leaves():
+    """队尾是这个键最后提交、没有移除的一项：首项领取中、延迟或暂停时不变，追加之后换成新的一项，
+    其他键看不到它；这个键的项全部移除之后没有队尾。"""
+    clock = _Clock()
+    queue = WorkQueue[str](clock=clock)
+    assert queue.peek_last("A") is None
+    queue.submit_many(("A1", "A2"), key="A")
+    queue.submit("B1", key="B")
+
+    tails = []
+    async with queue.take() as work:
+        tails.append(queue.peek_last("A"))
+        work.retry_after(30)
+    tails.append(queue.peek_last("A"))
+    assert await _take_item(queue) == "B1"
+    clock.now = 30
+    async with queue.take() as work:
+        work.hold()
+    tails.append(queue.peek_last("A"))
+    queue.submit("A3", key="A")
+    tails.append(queue.peek_last("A"))
+    assert tails == ["A2", "A2", "A2", "A3"]
+    assert queue.peek_last("B") is None
+
+    assert queue.withdraw("A1")
+    assert [await _take_item(queue), await _take_item(queue)] == ["A2", "A3"]
+    assert queue.peek_last("A") is None
 
 
 async def test_an_empty_batch_is_refused():
@@ -90,7 +119,7 @@ async def test_an_empty_batch_is_refused():
 
     with pytest.raises(ValueError, match="empty"):
         queue.submit_many((), key="A")
-    assert not queue.has_pending("A")
+    assert queue.peek_last("A") is None
 
 
 # ---- 顺序 ----
@@ -174,7 +203,7 @@ async def test_a_held_key_stops_while_other_keys_go_on():
 
     waiting = await _started(_take_item(queue))
     assert not waiting.done()  # 同键后项不越过暂停的首项。
-    assert queue.has_pending("A")
+    assert queue.peek_last("A") == "A2"
     queue.close()
     assert await asyncio.wait_for(waiting, 1) is None
 
@@ -223,7 +252,7 @@ async def test_withdraw_removes_only_an_untaken_item_and_frees_its_place():
         assert await _take_item(queue) == "X"  # 既不是撤下的 U，也不是还在等 S1 的 S2。
 
     assert await _take_item(queue) == "S2"
-    assert not queue.has_pending("A")
+    assert queue.peek_last("A") is None
 
 
 async def test_withdrawing_a_delayed_head_lets_the_next_item_go_to_a_waiting_consumer():
@@ -327,15 +356,10 @@ async def test_close_drops_untaken_items_and_lets_the_taken_one_leave():
     async with queue.take() as taken:
         assert taken.item == "T1"
         queue.close()
-        assert [queue.has_pending(key) for key in ("D", "H", "W", "T")] == [
-            False,
-            False,
-            False,
-            True,
-        ]
+        assert [queue.peek_last(key) for key in ("D", "H", "W", "T")] == [None, None, None, "T1"]
         taken.retry_after(0)
 
-    assert not queue.has_pending("T")
+    assert queue.peek_last("T") is None
     assert await _take_item(queue) is None
 
 

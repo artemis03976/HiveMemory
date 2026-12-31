@@ -59,10 +59,13 @@ LOCAL_ROUTES = {
     "topics": [
         PatchouliLocalRoutes.TOPIC_RECEIVE,
         PatchouliLocalRoutes.TOPIC_LIST_WORKSPACES,
-        PatchouliLocalRoutes.TOPIC_SCAN_TIMELINES,
+        PatchouliLocalRoutes.TOPIC_GET_TIMELINE_POSITIONS,
         PatchouliLocalRoutes.TOPIC_GET_INTERACTIONS,
     ],
-    "short_term": [PatchouliLocalRoutes.SHORT_TERM_LAST_POSITIONS],
+    "short_term": [
+        PatchouliLocalRoutes.SHORT_TERM_LAST_POSITIONS,
+        PatchouliLocalRoutes.SHORT_TERM_GET_SCHEDULED_UNTIL,
+    ],
     "mid_term": [],
     "perception": [PatchouliLocalRoutes.PERCEPTION_PLAN_PROGRESS_TASKS],
     "generation": [PatchouliLocalRoutes.SHORT_TERM_WRITE_PROGRESS],
@@ -588,17 +591,18 @@ async def test_an_unselected_writer_never_resolves_the_model(shared_bus, tmp_pat
         }
     )
     patchouli = PatchouliSystem(config=config, global_bus=shared_bus, resolve_model=_resolve)
-    local_bus = patchouli._runtime.local_bus
+    runtime = patchouli._runtime
 
     await patchouli.start()
     try:
-        tasks = await local_bus.request(
-            PatchouliLocalRoutes.PERCEPTION_PLAN_PROGRESS_TASKS, belong_to=WORKSPACE
+        observation = await runtime.perception.observe_timelines(belong_to=WORKSPACE)
+        plans = await runtime.local_bus.request(
+            PatchouliLocalRoutes.PERCEPTION_PLAN_PROGRESS_TASKS, observation=observation
         )
     finally:
         await patchouli.stop()
 
-    assert tasks == ()
+    assert plans == {}
 
 
 @pytest.mark.asyncio
@@ -661,8 +665,8 @@ async def test_withdrawing_the_writer_keeps_its_entries(shared_bus, tmp_path):
 
 @pytest.mark.asyncio
 async def test_every_route_reaches_its_handler_through_both_buses(shared_bus, tmp_path):
-    """全开时：公开图纸路由经局部路由读写同一份图纸，公开接收交给话题使魔，规划组合其余三条读取；
-    停止后两级都不可寻址，重新启动读回同一批任务，交出的任务经写作写成之后不再交出。"""
+    """全开时：公开图纸路由经局部路由读写同一份图纸，公开接收交给话题使魔，规划组合位置表、已安排
+    位置与原文三条读取；停止后两级都不可寻址，重新启动划出同样的段，按它写成之后不再划出。"""
     config = PatchouliConfig.model_validate(
         {
             "memory_library": _locations(tmp_path),
@@ -682,13 +686,26 @@ async def test_every_route_reaches_its_handler_through_both_buses(shared_bus, tm
         resolve_model=_resolve,
     )
     local_bus = patchouli._runtime.local_bus
+    perception = patchouli._runtime.perception
     scope = make_identity_scope(agent_id=SYSTEM_AGENT_ID)
     workspace = scope.workspace_identity
+
+    async def planned() -> list[tuple[str, int, int]]:
+        """只看划分，不推进感知。"""
+        observation = await perception.observe_timelines(belong_to=workspace)
+        plans = await local_bus.request(
+            PatchouliLocalRoutes.PERCEPTION_PLAN_PROGRESS_TASKS, observation=observation
+        )
+        return [
+            (topic_id, span.first_position, span.last_position)
+            for topic_id, plan in plans.items()
+            for span in plan.ranges
+        ]
 
     await patchouli.start()
     try:
         await patchouli.start()
-        assert len(local_bus.list_routes()) == 12
+        assert len(local_bus.list_routes()) == 13
         assert len(shared_bus.list_routes()) == len(before) + 6
 
         await shared_bus.request(PatchouliRoutes.AGENT_PROFILE_CREATE, "reviewer", {})
@@ -706,12 +723,7 @@ async def test_every_route_reaches_its_handler_through_both_buses(shared_bus, tm
             requested_topic_id=NEW_TOPIC,
             interaction=make_interaction("a1"),
         )
-        tasks = await local_bus.request(
-            PatchouliLocalRoutes.PERCEPTION_PLAN_PROGRESS_TASKS, belong_to=workspace
-        )
-        assert [(t.topic_id, t.first_position, t.last_position) for t in tasks] == [
-            (receipt.topic_id, 1, 1)
-        ]
+        assert await planned() == [(receipt.topic_id, 1, 1)]
     finally:
         await patchouli.stop()
 
@@ -725,22 +737,13 @@ async def test_every_route_reaches_its_handler_through_both_buses(shared_bus, tm
     await patchouli.start()
     try:
         assert await shared_bus.request(PatchouliRoutes.AGENT_PROFILE_LIST) == []
-        assert (
-            await local_bus.request(
-                PatchouliLocalRoutes.PERCEPTION_PLAN_PROGRESS_TASKS, belong_to=workspace
-            )
-            == tasks
-        )
+        assert await planned() == [(receipt.topic_id, 1, 1)]
         entry = await local_bus.request(
-            PatchouliLocalRoutes.SHORT_TERM_WRITE_PROGRESS, task=tasks[0]
+            PatchouliLocalRoutes.SHORT_TERM_WRITE_PROGRESS,
+            task=ProgressTask(workspace, receipt.topic_id, 1, 1),
         )
         assert (entry.text, entry.first_position, entry.last_position) == ("第一轮的进展", 1, 1)
-        assert (
-            await local_bus.request(
-                PatchouliLocalRoutes.PERCEPTION_PLAN_PROGRESS_TASKS, belong_to=workspace
-            )
-            == ()
-        )
+        assert await planned() == []
     finally:
         await patchouli.stop()
 
@@ -748,8 +751,8 @@ async def test_every_route_reaches_its_handler_through_both_buses(shared_bus, tm
 @pytest.mark.parametrize("mid_term", [False, True], ids=["without-mid-term", "with-mid-term"])
 @pytest.mark.asyncio
 async def test_restarting_the_same_instance_starts_perception_over(shared_bus, tmp_path, mid_term):
-    """闭馆时清空感知的观察：一次开馆时缺了原文的话题，恢复文件后同一实例重新启动就重新发现它。
-    接收交互不会顺带写进展或开放别的公开路由。"""
+    """闭馆时清空感知的观测与残余：每次规划之后都推进，一次开馆时缺了原文的话题，恢复文件后同一实例
+    重新启动就按已安排位置重新发现它。接收交互不会顺带写进展或开放别的公开路由。"""
     locations = _locations(tmp_path)
     config = PatchouliConfig.model_validate(
         {
@@ -764,14 +767,21 @@ async def test_restarting_the_same_instance_starts_perception_over(shared_bus, t
     patchouli = PatchouliSystem(config=config, global_bus=shared_bus)
     # 感知还没有公开路由，从内部的局部总线进入。
     local_bus = patchouli._runtime.local_bus
+    perception = patchouli._runtime.perception
     scope = make_identity_scope(agent_id=SYSTEM_AGENT_ID)
 
     async def planned() -> set[tuple[str, int, int]]:
-        tasks = await local_bus.request(
-            PatchouliLocalRoutes.PERCEPTION_PLAN_PROGRESS_TASKS,
-            belong_to=scope.workspace_identity,
+        """划分之后推进，下一次只看新增的原文。"""
+        observation = await perception.observe_timelines(belong_to=scope.workspace_identity)
+        plans = await local_bus.request(
+            PatchouliLocalRoutes.PERCEPTION_PLAN_PROGRESS_TASKS, observation=observation
         )
-        return {(task.topic_id, task.first_position, task.last_position) for task in tasks}
+        perception.advance_progress(observation, plans)
+        return {
+            (topic_id, span.first_position, span.last_position)
+            for topic_id, plan in plans.items()
+            for span in plan.ranges
+        }
 
     await patchouli.start()
     a, b = [
@@ -786,6 +796,7 @@ async def test_restarting_the_same_instance_starts_perception_over(shared_bus, t
         for key in ("a1", "b1")
     ]
     assert await planned() == {(a, 1, 1), (b, 1, 1)}
+    assert await planned() == set()
     assert shared_bus.list_routes() == sorted([NEIGHBOUR_PING, PatchouliRoutes.TOPIC_RECEIVE])
     await patchouli.stop()
 
