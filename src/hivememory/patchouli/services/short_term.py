@@ -59,6 +59,20 @@ class ShortTermFamiliar:
         assert self._store is not None
         return self._store.last_positions(belong_to, topic_ids)
 
+    async def list_entries(
+        self,
+        *,
+        belong_to: WorkspaceIdentity,
+        topic_id: str,
+        first_entry: int | None,
+        last_entry: int | None,
+    ) -> tuple[ProgressEntry, ...]:
+        """一个话题按编号闭区间依次的进展条目，沿用库的区间读取与归属核对。"""
+        assert self._store is not None
+        return self._store.list_entries(
+            belong_to, topic_id, first_entry=first_entry, last_entry=last_entry
+        )
+
     async def write_progress(self, *, task: ProgressTask) -> ProgressEntry:
         """把任务的一段整轮写成下一条进展，只调用一次模型。
 

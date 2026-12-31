@@ -94,6 +94,21 @@ class PatchouliLocalRoutes:
         """各话题的进展已经覆盖到的位置，还没有进展的话题为 0。"""
         raise NotImplementedError  # 仅声明签名，不执行此函数。
 
+    @route("patchouli.local.short_term.list_entries")
+    async def SHORT_TERM_LIST_ENTRIES(
+        *,
+        belong_to: WorkspaceIdentity,
+        topic_id: str,
+        first_entry: int | None,
+        last_entry: int | None,
+    ) -> tuple[ProgressEntry, ...]:
+        """一个话题按编号闭区间依次的进展条目，为 ``None`` 的一端不设限。
+
+        负数从末条向前数，``-1`` 是末条；超出已有编号的部分落空，没有这样的条目时为空。任一端为 0 时
+        以 ``ValueError`` 拒绝。
+        """
+        raise NotImplementedError  # 仅声明签名，不执行此函数。
+
     @route("patchouli.local.short_term.get_scheduled_until")
     async def SHORT_TERM_GET_SCHEDULED_UNTIL(
         *, belong_to: WorkspaceIdentity, topic_ids: tuple[str, ...]

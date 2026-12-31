@@ -64,6 +64,7 @@ LOCAL_ROUTES = {
     ],
     "short_term": [
         PatchouliLocalRoutes.SHORT_TERM_LAST_POSITIONS,
+        PatchouliLocalRoutes.SHORT_TERM_LIST_ENTRIES,
         PatchouliLocalRoutes.SHORT_TERM_GET_SCHEDULED_UNTIL,
     ],
     "mid_term": [],
@@ -665,7 +666,7 @@ async def test_withdrawing_the_writer_keeps_its_entries(shared_bus, tmp_path):
 @pytest.mark.asyncio
 async def test_every_route_reaches_its_handler_through_both_buses(shared_bus, tmp_path):
     """全开时：公开图纸路由经局部路由读写同一份图纸，公开接收交给话题使魔，规划组合位置表、已安排
-    位置与原文三条读取；停止后两级都不可寻址，重新启动划出同样的段，按它写成之后不再划出。"""
+    位置与原文三条读取；停止后两级都不可寻址，重新启动划出同样的段，按它写成、按编号读回之后不再划出。"""
     config = PatchouliConfig.model_validate(
         {
             "memory_library": _locations(tmp_path),
@@ -704,7 +705,7 @@ async def test_every_route_reaches_its_handler_through_both_buses(shared_bus, tm
     await patchouli.start()
     try:
         await patchouli.start()
-        assert len(local_bus.list_routes()) == 13
+        assert len(local_bus.list_routes()) == 14
         assert len(shared_bus.list_routes()) == len(before) + 6
 
         await shared_bus.request(PatchouliRoutes.AGENT_PROFILE_CREATE, "reviewer", {})
@@ -742,6 +743,13 @@ async def test_every_route_reaches_its_handler_through_both_buses(shared_bus, tm
             task=ProgressTask(workspace, receipt.topic_id, 1, 1),
         )
         assert (entry.text, entry.first_position, entry.last_position) == ("第一轮的进展", 1, 1)
+        assert await local_bus.request(
+            PatchouliLocalRoutes.SHORT_TERM_LIST_ENTRIES,
+            belong_to=workspace,
+            topic_id=receipt.topic_id,
+            first_entry=None,
+            last_entry=None,
+        ) == (entry,)
         assert await planned() == []
     finally:
         await patchouli.stop()

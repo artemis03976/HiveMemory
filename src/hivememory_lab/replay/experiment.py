@@ -3,7 +3,8 @@
 ```text
 <root>/
   manifest.json   来源、实验归属，导入完成后加上来源话题到实际话题的对应与最大接收时刻
-  topics/         正式话题库，只由话题库占用
+  topics/         正式话题库，只由话题库占用，多次实验顺序共用
+  runs/<run>/     一次运行的记录、正式进展库与每次尝试的用量
 ```
 
 一份数据集用一个只属于它的 ``WorkspaceIdentity``，首次导入时生成并写进清单。库只建在调用方明确
@@ -18,7 +19,7 @@ import time
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -27,11 +28,16 @@ from hivememory.components.bus.async_bus import AsyncSystemBus
 from hivememory.components.bus.global_bus import GlobalSystemBus
 from hivememory.config.patchouli import PatchouliConfig, PerceptionConfig
 from hivememory.core.models import WorkspaceIdentity
+from hivememory.core.models.model_definition import ModelSelection
 from hivememory.patchouli.system import PatchouliSystem
 from hivememory_lab.replay.sample import REPLAY_MARKER
 
+if TYPE_CHECKING:
+    from hivememory.infrastructure.llm.base import BaseLLMService, LLMRequestParams
+
 MANIFEST_NAME = "manifest.json"
 TOPICS_DIR_NAME = "topics"
+RUNS_DIR_NAME = "runs"
 
 
 class ExperimentError(Exception):
@@ -118,18 +124,38 @@ class Experiment:
         if not self.topics_dir.is_dir():
             raise ExperimentError(f"topic library missing: {self.topics_dir}")
 
+    def run_dir(self, name: str) -> Path:
+        """一次运行在 ``runs/`` 下的子目录；运行名只能是一级目录名。"""
+        if not name or name in (".", "..") or Path(name).name != name:
+            raise ExperimentError(f"run name must be a single directory name: {name!r}")
+        return self.root / RUNS_DIR_NAME / name
+
     def config(
-        self, *, progress_db: Path | None = None, perception: PerceptionConfig | None = None
+        self,
+        *,
+        topics: bool = True,
+        progress_db: Path | None = None,
+        perception: PerceptionConfig | None = None,
+        model: ModelSelection | None = None,
+        timeout_seconds: float | None = None,
     ) -> PatchouliConfig:
-        """装配本实验目录的话题库；给出位置时装配那座进展库，给出感知段时开启规划。不使用模型，
-        不请求周期检查。"""
+        """按这次命令要用的能力装配：``topics`` 决定是否打开本实验目录的话题库，给出位置时装配那座
+        进展库，给出感知段时开启规划，给出模型选择与写作时限时开启单条写作。不请求周期检查。"""
         library: dict[str, Any] = {"topics": {"root_dir": str(self.topics_dir)}}
-        sections: dict[str, Any] = {"llm": None, "topics": {"enabled": True}}
+        sections: dict[str, Any] = {"llm": None, "topics": {"enabled": topics}}
+        short_term: dict[str, Any] = {}
         if progress_db is not None:
             library["short_term"] = {"db_path": str(progress_db)}
-            sections["short_term"] = {"enabled": True}
+            short_term["enabled"] = True
         if perception is not None:
             sections["perception"] = {**perception.model_dump(), "enabled": True}
+        if model is not None:
+            if timeout_seconds is None:
+                raise ValueError("writing needs a timeout")
+            sections["llm"] = model.model_dump()
+            short_term.update(generation_enabled=True, generation_timeout_seconds=timeout_seconds)
+        if short_term:
+            sections["short_term"] = short_term
         return PatchouliConfig.model_validate({**sections, "memory_library": library})
 
 
@@ -149,13 +175,24 @@ class ReplayClock:
 
 @asynccontextmanager
 async def running(
-    config: PatchouliConfig, *, clock: Callable[[], float] = time.time
+    config: PatchouliConfig,
+    *,
+    clock: Callable[[], float] = time.time,
+    llm: BaseLLMService | None = None,
+    resolve: Callable[[ModelSelection], LLMRequestParams] | None = None,
 ) -> AsyncIterator[AsyncSystemBus]:
     """按配置启动一次独立的 Patchouli，交出它的局部总线；请求退出之后停机，取消照常传播。
 
-    全局总线只为这一次运行新建，没有其他使用方。
+    全局总线只为这一次运行新建，没有其他使用方。模型服务与解析只在开启写作时给出，由调用方建立与
+    收尾。
     """
-    system = PatchouliSystem(config=config, global_bus=GlobalSystemBus(), clock=clock)
+    system = PatchouliSystem(
+        config=config,
+        global_bus=GlobalSystemBus(),
+        clock=clock,
+        llm_service=llm,
+        resolve_model=resolve,
+    )
     await system.start()
     try:
         yield system.local_bus
