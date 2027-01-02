@@ -3,7 +3,7 @@ title: Plans
 status: current
 owner: project
 scope: plan-rules-and-navigation-by-maturity
-last_reviewed: 2026-12-31
+last_reviewed: 2027-01-01
 ---
 
 # Plans
@@ -20,11 +20,11 @@ last_reviewed: 2026-12-31
 
 ## 未成型（`draft`）
 
-- [记忆生成的来源引用](./memory-generation-source-references.md)：按版本定位生成时的交互范围，核对实际引用的原话
-- [生成任务的材料引用与按需装配](./memory-generation-task-material.md)：接纳时固定取材范围，执行时按引用装配生成材料
-- [生成任务的持久化与恢复](./memory-generation-task-recovery.md)：重启后按原顺序和范围继续已接纳的工作，避免遗漏或重复提交
-- [短期向中期的有序沉淀](./ordered-short-to-mid-term-settlement.md)：先让进展覆盖本批交互，再交给中期处理，后续交互仍可进入话题
-- [记忆核心：写入链路](./memory-flow-write-path.md)：从短期到中期：两条写入路径的汇合、主动写入的背景、Patchouli 作为馆长与保存来源
+- [中期记忆生成材料的构建](./mid-term-memory-generation.md) | 给定复核范围，构建进展目录，回读原文，核对已有知识与材料出处
+- [记忆生成的来源引用](./memory-generation-source-references.md) | 按版本定位生成时的交互范围，核对实际引用的原话
+- [生成任务的材料引用与按需装配](./memory-generation-task-material.md) | 核对任务携带的引用，排队和重试后仍能按原范围取材
+- [生成任务的持久化与恢复](./memory-generation-task-recovery.md) | 重启后按原顺序和范围继续已接纳的工作，避免遗漏或重复提交
+- [短期向中期的有序沉淀](./ordered-short-to-mid-term-settlement.md) | 只等待本批明确依赖的在途进展，按沉淀范围交付已有目录与未覆盖原文
 - [话题路由：新话题只由明确的请求开启](./topic-opened-by-explicit-request.md) | 派生会话如何交代来源，没有请求又无处续接的一轮如何处理
 - [Lab 中期回放、提示词评测与工作台](./lab-tools-on-production-implementation.md) | 在相同材料上比较中期生成与提示词，复用生产实现
 

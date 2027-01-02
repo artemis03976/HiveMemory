@@ -4,7 +4,7 @@ status: accepted
 owner: project
 scope: memory-library-custody-criteria-and-independence-contract
 decided_at: 2026-09-23
-last_reviewed: 2026-12-27
+last_reviewed: 2027-01-01
 ---
 
 # ADR-0004：记忆库的管护权与书库的独立运行
@@ -68,7 +68,7 @@ async def read_topic(config, workspace, topic_id):
 
 空书库能开闭馆，各库的读写可以分别验证。反过来，断开 Patchouli 后，宿主仍能履行自己的职责，依赖缺失的操作明确报告不可用。库内写入的成功不依赖库外缓存的失效确认，通知无人接收或接收失败也不撤销已经成立的写入。
 
-存储侧为此要自行管理介质资源，跨层加工仍需在实际组合处验证。当前重建只接入图纸库和话题库，三级记忆分层独立运行是设计要求。
+存储侧为此要自行管理介质资源，跨层加工仍需在实际组合处验证。三级记忆分层独立运行是设计要求。各库已能单独验证的能力见[书库](../../patchouli/memory-library.md#开馆与闭馆)。
 
 ## Status
 

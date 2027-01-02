@@ -11,8 +11,7 @@ related_docs:
   - docs/archive/legacy-architecture/patchouli/retrieval.md
   - docs/ideas/memory-three-tier-architecture.md
   - docs/ideas/memory-maintenance.md
-  - docs/ideas/memory-core-evolution-slices.md
-last_reviewed: 2026-12-12
+last_reviewed: 2027-01-01
 ---
 
 # 生命力分数计算：长期演进方向
@@ -21,21 +20,23 @@ last_reviewed: 2026-12-12
 
 ## 0. 现状与设计矛盾
 
-当前三段式公式、四种强化事件、定期 gardening 和显式 archive/revive 提供了讨论的起点。下面五个方向还需分别验证。
+三段式公式、四种强化事件、定期 gardening 和显式 `archive/revive` 来自重建前的实现。下面的公式和样本用来比较候选方向。
 
-其中“短→中→长逐层晋升”的原始设想与当前存储语义存在关键冲突。ShortTermMemoryStore 保存的是对话 topic buffers，并不是 MemoryAtom 的初级层；Generation 从结算材料生成 MemoryAtom 后直接写入 MidTerm；退出普通检索热集合的记忆是中期自身的 `dormant` 休眠状态（记忆核心切片 1 起不再有单独的冷归档存储），而不是高价值记忆的成熟层。关于这一冲突的上位解耦方向（让长期层回归跨周期固化与慢演化，并与短期 → 中期采用同构的“变冷 + 跨语境高频”按主题簇沉淀）见[三层架构、同构代谢与工作态驱动](./memory-three-tier-architecture.md)。未来若研究 consolidation，必须先定义“语义巩固”究竟意味着生成摘要、合并版本、冻结策略还是新的存储状态，不能直接复用现有 `archive/revive` 名称制造相反语义。
+[当前书库](../patchouli/memory-library.md)分别保存话题原文、短期进展和中期记忆原子。旧系统曾让低活跃的中期记忆进入 `dormant` 状态，退出普通检索。重建分支已恢复正式记录和可选索引，尚未接回休眠与复活。
+
+一条发布规则可能很少用，却仍对生产环境有效。它是否退出日常检索，和它能否在其他项目中成立，要用不同证据判断。[三层架构](./memory-three-tier-architecture.md#31-剥离冷热存储与长期记忆)把长期提炼留给跨周期的经验。研究巩固（consolidation）时，需说清预期产物是摘要、版本修订、策略冻结还是存储状态变化。
 
 这个 Idea 升级为 Plan 前至少需要：
 
-1. 收集真实命中、引用、反馈、归档与复活数据，建立当前公式的校准基线；
+1. 收集真实命中、引用、反馈、归档与复活数据，建立三段式公式的校准基线。
 2. 每次只引入一个可解释的新状态，证明收益超过参数和迁移复杂度；
 3. 明确事件历史、用户隔离、schema migration、回滚和旧 atom 默认值；
 4. 若涉及 retrieval，先证明新信号不会把“需要复习”误当成“与当前问题相关”；
-5. 若涉及 consolidation，先形成与当前 MemoryLibrary 状态机一致的独立语义，再建立可验收 Plan。
+5. 若涉及巩固，先说明它与中期记忆的活跃、休眠状态有何关系，再提取可以独立验证的工作。
 
 ## 背景
 
-当前公式是**三段式语义**（[记忆生命周期（重建前）](../archive/legacy-architecture/patchouli/lifecycle.md)）：
+作为对照的[旧实现](../archive/legacy-architecture/patchouli/lifecycle.md)采用三段式公式。
 
 ```
 V(t) = V_0 · D(t) + A(access) + B(events)
@@ -68,7 +69,7 @@ V(t) = V_0 · D(t) + A(access) + B(events)
 
 将衰减率 `λ` 从全局配置改为**每条记忆的私有字段**。每次 CITATION 让该记忆的 `λ *= 0.85`（举例），即**"被反复回忆成功的记忆衰减得更慢"**。HIT 只表示检索把记忆交付给了 agent，不表示被用上，现在不改变生命力，所以自阻尼不由 HIT 触发。
 
-这是艾宾浩斯曲线最核心的生物学直觉：**记住一次，下次遗忘得更慢**。当前全局 λ 让"被反复验证的核心记忆"和"昙花一现的记忆"走同一条衰减曲线，丢失了分化信号。
+这是艾宾浩斯曲线最核心的生物学直觉：**记住一次，下次遗忘得更慢**。旧系统的全局 λ 让"被反复验证的核心记忆"和"昙花一现的记忆"走同一条衰减曲线，丢失了分化信号。
 
 ### 落点
 
@@ -94,7 +95,7 @@ V(t) = V_0 · D(t) + A(access) + B(events)
 
 ### 核心想法
 
-当前代码有 ShortTerm topic buffer 与 MidTerm MemoryAtom，中期记忆经 `archive/revive` 在活跃与休眠之间切换。它们是不同对象和访问状态，不是 MemoryAtom 从幼年到成熟的阶梯；把高生命力记忆直接“晋升”为休眠反而会使它退出普通检索。
+短期进展和中期原子分别记录工作的变化与可复用的知识。旧 `archive/revive` 只改变中期记忆的活跃与休眠状态。如果把高生命力条目直接转入休眠，反而会使它退出普通检索。
 
 仍值得保留的核心问题是：能否把**生物学巩固（consolidation）**显式建模为一次可解释的语义演化，例如把稳定、反复验证的一组记忆合并为更高层摘要，冻结特定版本，或形成新的可检索稳定态。具体落点必须经过数据验证后再定，不能预设为短→中→长搬运。
 
@@ -109,13 +110,13 @@ V(t) = V_0 · D(t) + A(access) + B(events)
 
 - 让高价值记忆从“分数高”演进为可解释、可追溯的稳定知识；
 - 让 consolidation 结果通过 provenance 指回组成它的证据和旧版本；
-- 在不破坏现有 archive/revive 冷热语义的前提下，为后续检索提供更少、更稳的候选。
+- 在不破坏冷热状态语义的前提下，为后续检索提供更少、更稳的候选。
 
 ### 风险
 
 - 自动合并可能放大错误记忆，必须保留来源、版本和人工纠正入口；
 - “稳定”与“正确”不能由 vitality 单独推出；
-- 如果需要新的成熟度状态，应先扩展正式状态机和迁移语义，而不是改写现有休眠（archive）状态的含义。
+- 如果需要新的成熟度状态，应先扩展正式状态机和迁移语义，而不是改写原有休眠（archive）状态的含义。
 
 ---
 
@@ -151,7 +152,7 @@ V(t) = V_0 · D(t) + A(access) + B(events)
 
 ### 核心想法
 
-现在公式是扁平的 `V_0 · D(t) + A + B`，**不区分用户主动 WRITE 与 Agent 被动观察**。但代码里已有现成的语义切分点：
+重建前的公式是扁平的 `V_0 · D(t) + A + B`，**不区分用户主动 WRITE 与 Agent 被动观察**。当时可以从以下字段区分来源。
 
 - **Mode B (WRITE)**: 用户/Agent 明确要求保存 → extractor 强制 `confidence=1.0`，对用户重要度高
 - **Mode A (被动观察)**: LLM 判断有价值才入库，重要度中等
@@ -184,7 +185,7 @@ V(t) = V_0 · D(t) + A(access) + B(events)
 
 ### 核心想法
 
-认知科学里"前摄/后摄干扰"：学新知识会让旧的相关记忆退化。当前查重只给出 CREATE 或 TOUCH：相似度落在 `SIMILAR` 范围时先新建记忆，再由生成队列中的 MERGE 任务把它融合进已有记忆（见 `engines/generation/engine.py` 的 `MemoryGenerationEngine._dedup_and_resolve` 与[记忆生成（重建前）](../archive/legacy-architecture/patchouli/generation.md#4-查重与合并)第 4 节），**不会削弱旧记忆的 vitality**。
+认知科学里"前摄/后摄干扰"：学新知识会让旧的相关记忆退化。重建前的查重只给出 CREATE 或 TOUCH：相似度落在 `SIMILAR` 范围时先新建记忆，再由生成队列中的 MERGE 任务把它融合进已有记忆（见 `engines/generation/engine.py` 的 `MemoryGenerationEngine._dedup_and_resolve` 与[记忆生成（重建前）](../archive/legacy-architecture/patchouli/generation.md#4-查重与合并)第 4 节），**不会削弱旧记忆的 vitality**。
 
 增加一步：当 dedup 决策为 CREATE 但与某条旧记忆有重叠时，给旧记忆施加小幅干扰（`SIMILAR` 范围内的新记忆会被合并进旧记忆，干扰建模须先定义它与合并范围的关系）：
 - `event_vitality_boost -= 2` (或类似小幅度)
@@ -220,17 +221,17 @@ V(t) = V_0 · D(t) + A(access) + B(events)
 
 ## 现状记 (修复前公式与艾宾浩斯意图的偏差)
 
-旧公式 `V = (C × I) × D(t) × 100 + A` 存在以下与"模拟人类记忆衰退/强化"意图的系统性偏差，是 100→67 缺陷的根因，也提示了上述演进方向；当前公式对每一项的处理附在后面：
+旧公式 `V = (C × I) × D(t) × 100 + A` 存在以下与"模拟人类记忆衰退/强化"意图的系统性偏差，是 100→67 缺陷的根因，也提示了上述演进方向；三段式公式对每一项的处理附在后面：
 
-1. **confidence 既是"初值系数"又是"质量分"，语义混淆** — 低置信度记忆不是"衰减得更慢/更快"，而是从一开始就低，违背艾宾浩斯 V_0 应为高值的直觉。当前公式把 V_0 固定，与 confidence 解耦。
+1. **confidence 既是"初值系数"又是"质量分"，语义混淆** — 低置信度记忆不是"衰减得更慢/更快"，而是从一开始就低，违背艾宾浩斯 V_0 应为高值的直觉。三段式公式把 V_0 固定，与 confidence 解耦。
 
-2. **D(t) 只跟 `updated_at` 走，且所有事件重置 updated_at** — 衰减钟一直被归零，时间衰减实际只在"从未被访问"的记忆上起作用。当前衰减以 `decay_anchor_at` 为唯一基准，只有 CITATION 与内容提交推进它，HIT 不推进。
+2. **D(t) 只跟 `updated_at` 走，且所有事件重置 updated_at** — 衰减钟一直被归零，时间衰减实际只在"从未被访问"的记忆上起作用。三段式公式的衰减以 `decay_anchor_at` 为唯一基准，只有 CITATION 与内容提交推进它，HIT 不推进。
 
-3. **access_boost 封顶太低 (10 次封顶)** — 强化效果被压平，"反复强化累积"失去梯度。当前公式改为对数曲线。
+3. **access_boost 封顶太低 (10 次封顶)** — 强化效果被压平，"反复强化累积"失去梯度。三段式公式改为对数曲线。
 
-4. **clamp 在 100 截断** — 公式原始输出 `[0, 120]`，靠 clamp 到 100。提示 base+boost 的设计没有预留 hit_boost/feedback_boost 的叠加空间。当前公式保留 clamp，公式扩展时需要重新审视上限。
+4. **clamp 在 100 截断** — 公式原始输出 `[0, 120]`，靠 clamp 到 100。提示 base+boost 的设计没有预留 hit_boost/feedback_boost 的叠加空间。三段式公式保留 clamp，公式扩展时需要重新审视上限。
 
-5. **confidence 缺乏上行通道** — `reinforce()` 只在负反馈时改 confidence（×0.5），正向事件都不提升 confidence。"被反复验证有效应提升记忆强度"的语义在当前公式实现不了。**当前公式没有处理这一项**，留给方向 1、4。置信度本身的起始值与浮动见[记忆置信度](./memory-confidence.md)。
+5. **confidence 缺乏上行通道** — `reinforce()` 只在负反馈时改 confidence（×0.5），正向事件都不提升 confidence。三段式公式没有表达多次独立验证成功带来的变化。这一问题留给方向 1、4。置信度本身的起始值与浮动见[记忆置信度](./memory-confidence.md)。
 
 ---
 

@@ -4,16 +4,18 @@ status: todo
 owner: patchouli
 scope: active-write-and-update-prompt-prefix-cache
 code_paths:
-  - src/hivememory/engines/generation/extractor.py
   - src/hivememory/i18n/prompts.py
 related_docs:
-  - docs/patchouli/generation.md
-last_reviewed: 2026-12-09
+  - docs/archive/legacy-architecture/patchouli/generation.md
+  - docs/ideas/memory-write-side.md
+last_reviewed: 2027-01-01
 ---
 
 # 主动写入与更新的提示词命中前缀缓存
 
-主动写入（WRITE）与主动更新（UPDATE）的用户消息把每次都变的草稿、目标记忆与修改指令排在相对稳定的背景之前，最后还接一段固定说明。同一轮里连续写入几次，背景每次都按未命中缓存计费，固定说明永远命中不了。
+重建前，主动写入（WRITE）与主动更新（UPDATE）的用户消息把每次都变的草稿、目标记忆与修改指令排在相对稳定的背景之前，最后还接一段固定说明。同一轮里连续写入几次，背景每次都按未命中缓存计费，固定说明永远命中不了。
+
+当前尚未接回主动生成。恢复时先核对[发起时能看到的材料](../ideas/memory-write-side.md#32-发起时能看到什么候选)，再用相同材料比较排布。缓存命中不能以第二次委托沿用第一次的背景为代价。
 
 ## 问题与证据（2026-12-09）
 
@@ -37,4 +39,4 @@ last_reviewed: 2026-12-09
 - 有一份能检验主动写入与更新的评测之后再改，并在那份评测上对照改动前后的读数与缓存命中；
 - 用户消息改为背景（进展记录 → 最近几轮）在前，草稿或目标记忆与修改指令在后；固定的说明并入系统提示词；
 - 提示词排布在提示词的单元测试中覆盖；
-- [记忆生成（重建前）](../archive/legacy-architecture/patchouli/generation.md)中主动写入与更新的消息结构随之更新。
+- 按最终实现更新主动写入与更新的消息结构说明。旧消息结构保留作对照。

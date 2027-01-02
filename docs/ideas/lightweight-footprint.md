@@ -7,16 +7,15 @@ scope: reduce-model-dependence-runtime-memory-package-size-install-and-startup-t
 code_paths:
   - desktop/scripts/package.mjs
   - desktop/src/
-  - src/hivememory/infrastructure/embedding/
-  - src/hivememory/infrastructure/rerank/
-  - src/hivememory/infrastructure/storage/
+  - src/hivememory/infrastructure/embedding.py
+  - src/hivememory/memory_library/mid_term/
   - src/hivememory/infrastructure/llm/
 related_docs:
   - docs/frontend/desktop-client.md
   - docs/archive/legacy-architecture/patchouli/retrieval.md
-  - docs/patchouli/generation.md
+  - docs/patchouli/memory-library.md
   - docs/patchouli/README.md
-last_reviewed: 2026-12-14
+last_reviewed: 2027-01-01
 ---
 
 # 轻量化：模型依赖、运行内存与包体
@@ -26,6 +25,8 @@ last_reviewed: 2026-12-14
 轻量化是项目的目标之一：减轻对 embedding 与 reranker 模型的依赖，降低运行内存与包体大小。不需要研究的减量先做（第 4.1 节，已实施），其余方向在评测数据的指引下研究。
 
 第 4.2 节起是候选方向与开放问题，不代表排期。背景见[桌面客户端](../frontend/desktop-client.md)、[检索（重建前）](../archive/legacy-architecture/patchouli/retrieval.md)与[记忆生成（重建前）](../archive/legacy-architecture/patchouli/generation.md)。
+
+以下资源读数与已经实施的减量对应重建前的安装版。重建分支的[中期记录库](../patchouli/memory-library.md#中期记录与检索索引)可以单独运行。比较依赖和内存时需分别记录只开记录库、再启用索引与嵌入模型、完整检索和重排三种条件。第三种尚未接回。
 
 ## 1. 问题
 
@@ -102,7 +103,9 @@ HiveMemory 是在用户自己电脑上常驻运行的个人软件。资源占用
 
 ### 4.5 存储
 
-个人规模（几千到上万条记忆）下，暴力余弦计算也只要毫秒级。嵌入式存储（SQLite，加 FTS5 做 BM25，再加向量矩阵或 sqlite-vec）可以去掉 Qdrant 这个独立进程、83 MB 的程序、端口管理与长路径限制。它牵涉记忆库的存储端口、过滤与权限查询，改动最大，适合在嵌入方向确定之后评估，以 ADR 记录。
+[中期记录库](../patchouli/memory-library.md#中期记录与检索索引)已能独立保存正式内容。只按标识查记录时，可以不装配 Qdrant。还需检验的是个人规模下能否在保留语义查找能力的同时，省去独立的检索进程、端口管理与安装负担。 旧安装版的 Qdrant 程序约 83 MB，还有数据目录的路径长度限制。
+
+可用几千到上万条相同记录，对照现有索引与 SQLite FTS5 词法检索加轻量向量检索（向量矩阵或 sqlite-vec）。让各方案遵守相同的 Workspace 归属、可见性与过滤条件，比较精确线索和模糊查询的漏查、延迟、内存、更新与重建开销。固定嵌入模型后，若轻量方案能满足实际查找需求，再评估更换检索实现，选定后用 ADR 记录取舍。正式记录、修订历史和来源不因试验改写。
 
 ### 4.6 Electron 外壳
 

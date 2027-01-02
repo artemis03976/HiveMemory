@@ -6,18 +6,16 @@ owner: patchouli
 scope: memory-confidence-initial-value-and-event-driven-updates
 code_paths:
   - src/hivememory/core/models/memory.py
-  - src/hivememory/engines/generation/engine.py
-  - src/hivememory/patchouli/services/memory_generation.py
-  - src/hivememory/engines/lifecycle/reinforcement.py
-  - src/hivememory/engines/retrieval/
   - src/hivememory/engines/memory_compiler/handlers/prompt.py
   - src/hivememory/i18n/prompts.py
 related_docs:
   - docs/ideas/memory-type-system.md
   - docs/ideas/VitalityScoringLongTermEvolutionIdeas.md
   - docs/archive/legacy-architecture/patchouli/lifecycle.md
-  - docs/patchouli/generation.md
-last_reviewed: 2026-12-07
+  - docs/archive/legacy-architecture/patchouli/generation.md
+  - docs/ideas/memory-write-side.md
+  - docs/ideas/memory-read-side.md
+last_reviewed: 2027-01-01
 ---
 
 # 记忆置信度：起始值与浮动
@@ -28,7 +26,7 @@ last_reviewed: 2026-12-07
 
 **最初的设计**：置信度是一个浮动值。创建时按来源给出预设的起始值，之后随验证与使用浮动；低置信的草稿不得覆盖高置信的旧记忆（[类型体系](./memory-type-system.md)第 2 节）。浮动依赖的生命周期维护一直没有开发，置信度因此停在一个尴尬的状态：有使用方，没有信号。
 
-**现状**（以代码为准）：
+下列行为来自[重建前的生成](../archive/legacy-architecture/patchouli/generation.md)和检索。当前书库保留置信度字段，尚未接回中期生成和强化。比较[主动写入与被动沉淀](./memory-write-side.md#41-对照已有记忆)时应分别核对当事人的保存意愿与事实依据。一次 UPDATE 不能单独证明一次验证成功。
 
 - 起始值由模型给出，不按来源预设。被动生成与馆长的提示词只有一句判断标准（用户陈述或工具结果证实的高，AI 推理的低）；主动写入的提示词要求一律写 1.0；WRITE 解析失败时的兜底草稿写死为 1.0（`_build_fallback_draft`）。
 - 只能往上走：任何一次 UPDATE 提交（馆长修订、MCP 更新、合并）都把置信度重置为 1.0，与修订依据的来源无关。往下只有负反馈（×0.5），而负反馈只有前端对话页一个发出方：对本轮预检索命中的记忆逐条或整轮反馈，经记忆管理接口记录；plugin 模式下没有发出方。
@@ -69,14 +67,16 @@ last_reviewed: 2026-12-07
    - 资源记忆的机械检查，即路径、符号还在不在，网址能不能打开（[类型体系](./memory-type-system.md)第 7.1 节候选），作为验证状态的写入方。
    - 用户在后续对话中的确认与纠正。
 
+可先在同一条工具使用说明上核对信号由谁产生、谁能使用、能说明什么。检索后打开全文，只能供[读取侧检验候选](./memory-read-side.md#61-让真实用法改善下一次查找)。检查器在指定版本中找到了文件和符号，可以支持“该版本仍有这个入口”。用户试过后明确纠正了适用条件，才有了针对原说法的纠错证据。三种结果分别交给排序、验证和修订使用，不能凭打开次数提高事实置信度。
+
 ## 4. 主要未知项与验证方式
 
 - 来源标记怎样判：“说过的”可以核对原话是否出现在用户轮次中，“归纳的”仍要靠模型；类型体系中的来源标记尚未实施。
 - 置信度按条还是按段给出：[类型体系](./memory-type-system.md)第 7.2、8 节倾向于逐段，但存储与展示现在都是整条。
-- 存量记忆怎样处理：按新规则重算起始值，还是保留现值、只对新写入生效。
+- 存量记忆可以保留旧值，也可以在有来源可核对时重算。用同一批查询比较两种做法，逐条检查哪些记忆因为起始值或修订规则改变而跨过 `min_confidence` 门槛，哪些只改变了排名。
 - 验证：
   - 分布不再塌缩，可以复用上面的只读统计；
-  - 来源判定在回放中的稳定性，用 `scripts/replay/mid_term.py`；
+  - 用同一份材料多次回放，检查来源判定是否稳定。旧工具见 `2484e52a` 的 `src/hivememory_lab/replay/mid_term.py`。
   - 展示之后 agent 的采信行为是否改变，目前测不了。
 
 ## 5. 升级为 Plan 的条件

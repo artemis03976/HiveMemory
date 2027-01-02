@@ -3,7 +3,7 @@ title: Ideas
 status: current
 owner: project
 scope: unimplemented-design-rules-and-index
-last_reviewed: 2026-12-29
+last_reviewed: 2027-01-01
 ---
 
 # Ideas
@@ -24,17 +24,15 @@ last_reviewed: 2026-12-29
 | [长时间运行 Agent 的 Turn 内上下文折叠](./long-running-agent-intra-turn-context-folding.md) | 长 turn 内的原子事件流、分段、封口与恢复 |
 | [轻量化：模型依赖、运行内存与包体](./lightweight-footprint.md) | 减少模型依赖、常驻内存、安装包体积与启动耗时 |
 | [记忆置信度：起始值与浮动](./memory-confidence.md) | 置信度的起始值由来源推出，并由带证据的事件推动浮动 |
-| [记忆核心：v0.8.2 之后的候选演进切片](./memory-core-evolution-slices.md) | 记忆核心中可以分别验证的问题、各自的依据与前提 |
 | [记忆核心：类型体系](./memory-type-system.md) | 记忆类型的用途、划分与回放检验 |
 | [记忆核心：读取链路](./memory-read-side.md) | 读取与工作的双循环，怎样组合互补的记忆，并在新证据改变问题时重新查证 |
 | [查询长度与分数阈值](./query-length-and-score-thresholds.md) | agent 写的短查询稳不稳，固定的余弦阈值在不同长度的查询上是否还是同一个意思 |
 | [Artifact 如何为各层记忆保存证据](./cross-layer-artifact-evidence.md) | 从进展和记忆版本回查同一份证据，区分附件来源校验、记录完整性与原文保全 |
 | [工具调用结果在记忆加工中的计量、表达与取用](./tool-results-in-memory-processing.md) | 工具输出怎样影响进展划分，各层先看什么、何时展开原文核对 |
-| [记忆核心：感知系统](./memory-perception.md) | 从时间线增长、停顿与明确委托发现工作，按各层目的衡量积累、划定范围并形成生成任务 |
-| [记忆核心：生成系统](./memory-write-side.md) | 从任务出发选取材料、写进展或复核知识，核对草稿、提交改动并保留证据 |
+| [记忆核心：感知系统](./memory-perception.md) | 按不同加工目的发现任务，区分时间线观测、划分、交接和丢失观测后的接续 |
+| [记忆核心：生成系统](./memory-write-side.md) | 写进展、复核知识与兑现主动委托，比较生成模式、取材范围、提交和版本依据 |
 | [记忆操作回流后的回声处理](./memory-operation-echo.md) | 原始交互完整保存，回查、计量与生成怎样区分记忆操作带回的内容和新证据 |
 | [短期记忆：话题的进展及其维护](./short-term-memory-and-context-compaction.md) | 怎样从进展和后续原文恢复当前状态，何时值得写一条，如何处理持续增长的目录和轮内进展 |
-| [话题命名的更新：话题漂移多少还算原话题](./topic-naming-and-drift.md) | 让话题的标题与摘要随进展更新，先要回答话题漂移到什么程度还算原话题 |
 
 ## 长期方向与概念（`long-term`）
 
@@ -43,13 +41,13 @@ last_reviewed: 2026-12-29
 | [孵化场、试验场与垃圾回收场：低成本地定型、验证与搁置想法](./experiment-field.md) | 项目的开发规范：孵化场定型模糊的想法，试验场在冻结的真实数据上验证机制并承载 v0.8 评测，垃圾回收场冷藏说不清的想法与失败的方案 |
 | [外部 Actor 的接入登记与运行时访问](./external-actor-registration-and-runtime-access.md) | 外部 harness 与 agent 的接入登记和运行时访问 |
 | [执行环境](./execution-environment.md) | 执行任务的 CPU 与执行环境 |
-| [话题系统：交错对话中的上下文连续性](./topic-system.md) | 一轮交互怎样在执行前进入话题、在话题换出后写回，外部回流如何沿用同一归属。比较直接查原文、沿话题展开和接入记忆的效果 |
+| [话题系统：交错对话中的上下文连续性](./topic-system.md) | 讨论转向后怎样辨认和命名话题，怎样确认归属、换出后写回与回查原文，如何检验记忆加工的帮助 |
 | [外部会话消息的接收与 Topic 投影](./external-session-and-topic-projection.md) | 外部会话的输入、交接与话题投影 |
 | [任务进程表与任务请求唯一注册入口](./task-process-table-and-registration-entry.md) | 任务进程表、注册入口与四阶段骨架的演进 |
 | [第五代架构：Workspace 网络](./fifth-generation-architecture.md) | 第五代架构的核心理念及其检验问题 |
 | [AE2 与 HiveMemory 的架构同构性](./ae2-hivememory-architecture-analogy.md) | 以 AE2 的子网、Pattern 与合成 CPU 类比 HiveMemory 的架构方向 |
 | [生命力分数长期演进](./VitalityScoringLongTermEvolutionIdeas.md) | 生命力评分、衰减与复习时机怎样利用真实使用数据校准 |
-| [记忆核心：三层架构、同构代谢与工作态驱动](./memory-three-tier-architecture.md) | 按工作连续性、跨工作复用和跨周期延续划分三层，对照原型中短期进展、中期记录与派生索引的存储边界 |
+| [记忆核心：三层架构、同构代谢与工作态驱动](./memory-three-tier-architecture.md) | 按工作连续性、跨工作复用和跨周期延续划分三层，对照原型中短期进展、中期记录与派生索引的存储边界，区分停用与暂停加工 |
 | [MemoryCompiler 如何统一表达话题交互与三层记忆](./memory-compiler-cross-layer-views.md) | 比较不同来源怎样进入统一中间表示，按读取、生成与维护的需要呈现材料和依据 |
 | [记忆核心：记忆的维护与演化](./memory-maintenance.md) | 怎样复核已入库的知识，区分纠错、条件变化与冲突，保留判断的依据 |
 | [Gateway：在工作中发现记忆需求](./gateway-memory-demand-discovery.md) | 工作中出现新线索时，Gateway 能否帮助判断何时值得回查记忆、何时值得提示执行者 |

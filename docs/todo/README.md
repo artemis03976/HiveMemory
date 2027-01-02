@@ -3,7 +3,7 @@ title: Todo
 status: current
 owner: project
 scope: small-defects-and-technical-debt-rules-and-index
-last_reviewed: 2026-12-28
+last_reviewed: 2027-01-01
 ---
 
 # Todo
@@ -11,6 +11,11 @@ last_reviewed: 2026-12-28
 本目录用于范围较小、排期灵活的缺陷和技术债，写法见文末的“规则”。
 
 当前事项：
+
+- [进展条目与旧话题快照的坐标](./progress-entry-model-merge.md)：核对概况、回查和中期取材所用的条目编号与原文位置。
+- [进展写作中的发言边界](./progress-material-message-boundaries.md)：多行消息里的角色标记与独立发言产生相同的材料。
+- [单个话题的进展冲突阻塞同一 Workspace 的规划](./perception-topic-progress-conflict.md)：核对原文与已写位置冲突时其他话题能否继续加工。
+- [周期检查被同名替换后的注销归属](./patchouli-scan-registration-ownership.md)：停机时可能一并移除别人的替代登记。
 
 - [Memory 域之外的时间语义统一](./time-semantics-outside-memory-domain.md)：限流器、耗时统计与话题域的时间字段仍用墙钟或 naive 时间；
 - [自定义背景，以及桌面端界面偏好的持久化](./custom-background-and-preference-persistence.md)：自定义背景与毛玻璃，以及重启后保留主题等界面偏好；

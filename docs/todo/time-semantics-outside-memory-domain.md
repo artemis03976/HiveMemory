@@ -10,15 +10,15 @@ code_paths:
   - src/hivememory/memory_library/short_term/store.py
   - src/hivememory/engines/perception/memory_perception_engine.py
   - src/hivememory/core/models/interaction.py
-  - src/hivememory/engines/retrieval/
+  - src/hivememory/memory_library/topics/store.py
   - src/hivememory/server/app.py
   - src/hivememory/agent_runtime/mtp/runtime.py
-  - src/hivememory/patchouli/runtime/core.py
+  - src/hivememory/patchouli/runtime.py
   - src/hivememory/agent_runtime/tools/clock.py
 related_docs:
   - docs/archive/plans/v0.7.0-time-semantics-and-controllable-clock.md
   - docs/architecture/data-model.md
-last_reviewed: 2026-12-07
+last_reviewed: 2027-01-01
 ---
 
 # Memory 域之外的时间语义统一
@@ -30,6 +30,8 @@ last_reviewed: 2026-12-07
 Memory 领域的时间语义已在 v0.7.0 统一（[归档计划](../archive/plans/v0.7.0-time-semantics-and-controllable-clock.md)）：持久化的业务时间一律 UTC-aware，取时经局部注入的 now，耗时用 monotonic 测量。Memory 域之外仍是统一之前的写法，该计划的附录 D 列了当时的清单。系统时钟回拨或 NTP 跳变时，用墙钟计算的相对时间会给出错误的等待、过期判定与负的耗时；新代码也无从判断某处能不能用本地时间。
 
 ## 证据（2026-12-07 核对代码）
+
+下列位置与统计保留核对时的基线。重建已移除旧检索和话题日志。核对重启后是否仍能识别停顿时，按[话题首次接收时间](../patchouli/memory-library.md#话题原文)与[感知的观察时刻](../patchouli/perception.md#基本概念)验证，不再用旧话题的驻留时间推断。
 
 - **墙钟当作相对时间**：[限流器](../../src/hivememory/infrastructure/rate_limiter.py)的令牌桶用 `time.time()` 计算补充与过期。
 - **耗时用墙钟**：检索（`engines/retrieval/engine.py`、`retriever.py`）、Server（`server/app.py`）、MTP runtime 与 Patchouli runtime 中有 `time.time()`。
@@ -47,7 +49,7 @@ Memory 领域的时间语义已在 v0.7.0 统一（[归档计划](../archive/pla
 
 ## 动手前要确认
 
-- 话题已经跨重启恢复（[短期记忆（重建前）](../archive/legacy-architecture/patchouli/short-term-memory.md#7-保存与重启)第 7 节）：驻留的访问时间仍是单调时钟、不写进话题的日志，读回时话题停下多久重新计时；日志记录的发生时间 `at`（读取值的 `last_update`、`written_at` 与 `folded_at` 由它得到）与块的 `created_at` 仍是 naive epoch 秒，改为 UTC 业务时间时要兼顾读回已有的日志；
+- 旧话题恢复的约束（[短期记忆（重建前）](../archive/legacy-architecture/patchouli/short-term-memory.md#7-保存与重启)第 7 节）：驻留的访问时间仍是单调时钟、不写进话题的日志，读回时话题停下多久重新计时；日志记录的发生时间 `at`（读取值的 `last_update`、`written_at` 与 `folded_at` 由它得到）与块的 `created_at` 仍是 naive epoch 秒，改为 UTC 业务时间时要兼顾读回已有的日志；
 - 限流器的桶语义改用 monotonic 之后，外部可见的行为是否变化；
 - `StreamMessage.timestamp` 删除还是迁到 UTC，这涉及公共模型；
 - 前端是否消费数值形态的后端时间字段。

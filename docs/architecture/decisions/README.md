@@ -3,7 +3,7 @@ title: Architecture Decision Records
 status: current
 owner: project
 scope: architecture-decisions
-last_reviewed: 2026-12-26
+last_reviewed: 2027-01-01
 ---
 
 # Architecture Decision Records
@@ -56,7 +56,7 @@ ADR 解释 HiveMemory 在几种可行的设计中选择了哪一种，为什么�
 | 恢复会话和追溯一件事为什么会读到不同的历史？ | [ADR-0013　会话、交互与话题](./0013-sessions-interactions-and-topics.md) |
 | 能读到代码，也有 RUN 许可，为什么仍不能执行记忆？ | [ADR-0001　Memory-as-a-Tool 与 MTP RUN](./0001-memory-as-a-tool-and-mtp-run-boundary.md) |
 
-核对已接通的能力时，查 [Patchouli 当前实现](../../patchouli/README.md#当前实现)和 [MTP 的 RUN 处理](../../../src/hivememory/agent_runtime/mtp/verbs/run.py)。书库的分层独立性是设计要求，当前实现支持空书库、Agent Profile 库和话题库。
+核对已接通的能力时，查 [Patchouli 当前实现](../../patchouli/README.md#当前实现)和 [MTP 的 RUN 处理](../../../src/hivememory/agent_runtime/mtp/verbs/run.py)。书库的分层独立性是设计要求，空书库、图纸库、话题库、进展库和中期库的实际依赖见[书库](../../patchouli/memory-library.md#开馆与闭馆)。
 
 ## 已失效的设计
 

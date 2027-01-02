@@ -7,6 +7,7 @@ code_paths:
   - src/hivememory/server/deps.py
   - src/hivememory/core/contracts/route.py
   - src/hivememory/patchouli/contracts/public_routes.py
+  - src/hivememory/patchouli/route_bindings.py
   - src/hivememory/gateway/contracts/public_routes.py
   - src/hivememory/alice/interface/cpu.py
   - src/hivememory/alice/interface/output.py
@@ -30,7 +31,7 @@ related_contracts:
 related_docs:
   - docs/workspace/README.md
   - docs/system/import-bus.md
-last_reviewed: 2026-12-28
+last_reviewed: 2027-01-01
 ---
 
 # 公开路由与事件
@@ -75,7 +76,7 @@ Pub/Sub 是通知语义，不能用于要求调用方获得确定返回值的工
 
 一个公开调用的契约由三部分共同构成：route 字符串确定能力身份，handler 参数名和调用形式确定交接方式，公共模型确定输入输出语义。只同步其中一项仍可能让注册方与调用方在运行时分叉，因此参数重命名、模型字段变化和 route 重命名都属于契约变更。
 
-声明一条路由不等于它有处理者。Patchouli 正在重建，第 2.2 至 2.4 节的 `patchouli.public.*` 路由中，目前只有两项业务的路由有实现，启用对应的业务后才挂载：Agent Profile 的五条（`agent_profile.create`、`update`、`delete`、`list` 与 `get_agent_profile`），以及接收交互的一条（`topic.receive`）。请求其余的路由，或在业务关闭时请求它的路由，都按第 1.1 节以路由未注册失败（`KeyError`），不返回空结果或默认值；各表描述的是这些路由约定的输入输出（[Patchouli](../patchouli/README.md#当前实现)）。
+[Patchouli 的公开声明](../../src/hivememory/patchouli/contracts/public_routes.py)只有第 2.2 节的六条。启用相应业务才会[绑定处理者](../../src/hivememory/patchouli/route_bindings.py)。已声明但未挂载时，总线按第 1.1 节报告路由未注册（`KeyError`）。第 2.3、2.4 节记录的旧路由在 #305 已从声明中移除，开启存储或后台加工也不能调用它们。
 
 ### 2.1 Gateway
 
@@ -83,7 +84,26 @@ Pub/Sub 是通知语义，不能用于要求调用方获得确定返回值的工
 |:---|:---|:---|:---|
 | `gateway.public.process` | `GatewayService.process` | message、`IdentityScope`、ingress mode、`session_turns: tuple[GatewaySessionTurn, ...] = ()`、可选 `request_timeout_ms`、可选 `designated_topic_id`（用户指定的话题；不在候选中时抛 `DesignatedTopicUnavailableError`） | `GatewayProcessResult`（命令结果只携带解析结果） |
 
-### 2.2 Patchouli Chat / Retrieval
+### 2.2 Patchouli 当前公开路由
+
+| Route | Handler | 输入摘要 | 输出 |
+|:---|:---|:---|:---|
+| `patchouli.public.agent_profile.create` | `create_agent_profile` | `agent_id`、`fields`（title、summary、persona、model、temperature、top_p、enabled 中给出的部分） | `StoredAgentProfile`（Profile 与文件的修改时间）；同名已存在抛 `AgentProfileExistsError`，标识或字段不合格抛 `InvalidAgentProfileError` |
+| `patchouli.public.agent_profile.update` | `update_agent_profile` | `agent_id`、`changes`（同上，只改给出的字段；`agent_id` 不可改） | `StoredAgentProfile`；不存在抛 `ResourceNotFoundError`，目标是保留名、原文件已损坏或结果不合格抛 `InvalidAgentProfileError` |
+| `patchouli.public.agent_profile.delete` | `delete_agent_profile` | `agent_id` | `bool`（是否确有 Profile 被删除），损坏的文件同样可以删除；目标是保留名抛 `InvalidAgentProfileError` |
+| `patchouli.public.agent_profile.list` | `list_agent_profiles` | 无 | 按 `agent_id` 排序的 `StoredAgentProfile` 列表，含停用的；不合格的文件不在其中 |
+| `patchouli.public.get_agent_profile` | `get_agent_profile` | `agent_alias`，传 `None` 时取内置图纸 | 可以执行的 `AgentProfile`；缺失抛 `ResourceNotFoundError`，文件不合格或已停用抛 `ProfileResolutionError`（[错误模型](./error-model.md#45-memory-输入校验与存储错误)） |
+| `patchouli.public.topic.receive` | `TopicPublicApi.receive_interaction` | `identity_scope`、`requested_topic_id`（已有话题的标识，或 `NEW_TOPIC`）、`interaction: Interaction` | `InteractionReceipt`：写成之后才返回，给出实际所在的话题、位置与首次接收时间；只接受目标 Workspace 的 `system` 操作；目前没有生产调用方（[子系统契约](./subsystem-contracts.md#37-接收一轮交互)第 3.7 节） |
+
+[话题接收](../patchouli/README.md#接收一轮交互)确认一轮已写成并返回实际归属。短期加工由感知另行观测。接收回执不确认进展已经生成，也不表示中期任务已接纳。chat 与 Import Bus 尚未接到这条路由。
+
+### 2.3 Patchouli Memory
+
+以下列出重建前检索、交互、主动意图和记忆管理的调用约定，用于核对[子系统间的责任](./subsystem-contracts.md#3-patchouli-契约)。表中的旧签名、处理者和下文的调用次序均属拆除前的系统。
+
+<details>
+<summary>重建前的读取、提交与管理路由</summary>
+
 
 | Route | Handler | 输入摘要 | 输出 |
 |:---|:---|:---|:---|
@@ -94,7 +114,7 @@ Pub/Sub 是通知语义，不能用于要求调用方获得确定返回值的工
 | `patchouli.public.memory.record_retrieval_hits` | `PatchouliService.record_retrieval_hits` | memory ids、`IdentityScope`、source | `None`；逐条记录 HIT，同一批去重，单条失败只记日志 |
 | `patchouli.public.storage.available` | `PatchouliService.storage_available` | 无 | `bool`：记忆存储是否可用，供提示词的离线提示 |
 
-交互与主动意图提交：
+重建前的交互与主动意图提交
 
 | Route | Handler | 输入摘要 | 输出 |
 |:---|:---|:---|:---|
@@ -109,7 +129,7 @@ Pub/Sub 是通知语义，不能用于要求调用方获得确定返回值的工
 
 Patchouli 公共 handler 验证 scope 后拆分身份，内部服务、引擎与存储只接收 `belong_to` 和需要的 `from_actor`。scope 不跨 root 方法调用保存：任务进程的确定话题、存储健康与交互提交各自在 root API 入口以系统的 root 工作 actor 授权，交互的参与者（本轮的执行 Agent）显式传入。
 
-### 2.3 Patchouli Memory
+重建前的记忆管理
 
 | Route | Handler | 输入摘要 | 输出 |
 |:---|:---|:---|:---|
@@ -122,23 +142,23 @@ Patchouli 公共 handler 验证 scope 后拆分身份，内部服务、引擎与
 
 创建与编辑路由只接收材料（`patchouli.contracts.memory_management`），原子由 Patchouli 构造或修改：记忆 ID、时间戳、来源记录（取发起者）、默认访问策略与生命周期都在提交边界确定，字段非法以 `InvalidMemoryFieldError` 拒绝。
 
-### 2.4 Patchouli Tasks / Profiles / Topics / Readiness
+</details>
+
+### 2.4 Patchouli 旧任务、预设、话题管理与就绪路由
+
+<details>
+<summary>重建前的其余路由，现有图纸和话题接收见第 2.2 节</summary>
+
 
 | Route | Handler | 输入摘要 | 输出 |
 |:---|:---|:---|:---|
 | `patchouli.public.memory_task.list` | `list_memory_tasks` | `identity_scope` | 本 Workspace 的 task 列表 |
 | `patchouli.public.memory_task.get` | `get_memory_task` | task id、`identity_scope` | task；越域与不存在统一抛 `ResourceNotFoundError` |
 | `patchouli.public.memory_task.cancel` | `cancel_memory_task` | task id、`identity_scope` | `bool`；越域与不存在统一抛 `ResourceNotFoundError` |
-| `patchouli.public.agent_profile.create` | `create_agent_profile` | `agent_id`、`fields`（title、summary、persona、model、temperature、top_p、enabled 中给出的部分） | `StoredAgentProfile`（Profile 与文件的修改时间）；同名已存在抛 `AgentProfileExistsError`，标识或字段不合格抛 `InvalidAgentProfileError` |
-| `patchouli.public.agent_profile.update` | `update_agent_profile` | `agent_id`、`changes`（同上，只改给出的字段；`agent_id` 不可改） | `StoredAgentProfile`；不存在抛 `ResourceNotFoundError`，目标是保留名、原文件已损坏或结果不合格抛 `InvalidAgentProfileError` |
-| `patchouli.public.agent_profile.delete` | `delete_agent_profile` | `agent_id` | `bool`（是否确有 Profile 被删除），损坏的文件同样可以删除；目标是保留名抛 `InvalidAgentProfileError` |
-| `patchouli.public.agent_profile.list` | `list_agent_profiles` | 无 | 按 `agent_id` 排序的 `StoredAgentProfile` 列表，含停用的；不合格的文件不在其中 |
 | `patchouli.public.agent_profile.seed_presets` | `seed_preset_agent_profiles` | 无 | 写入的 `agent_id` 列表；约定写入缺少的预设 Profile 文件，已有同名文件的跳过，不经授权。目前没有实现，也没有调用方 |
-| `patchouli.public.get_agent_profile` | `get_agent_profile` | agent alias，不给出时取内置图纸 | 可以执行的 `AgentProfile`；缺失抛 `ResourceNotFoundError`，文件不合格或已停用抛 `ProfileResolutionError`（[错误模型](./error-model.md#45-memory-输入校验与存储错误)） |
 | `patchouli.public.topic.list_active` | `list_active_topics` | `identity_scope`、`include_empty` | `tuple[TopicSnapshot, ...]` |
 | `patchouli.public.topic.get_data` | `get_topic_data` | `identity_scope`、topic id | `TopicData | None`：只交出话题池中的话题，越域、已退役与已删除的都为 `None`；调用方是 Gateway 与 workspace 读取视图（agent 读话题句柄） |
 | `patchouli.public.topic.of_interaction` | `topic_of_interaction` | `identity_scope`、interaction id | `str | None`：收下这一轮交互的话题标识，只认目标 Workspace 中日志还在的话题（池中的，与等最后一次沉淀的退役话题），找不到时为 `None`；由话题日志回答，进程重启之后同样查得到；调用方是 root API 为外部交互路由时查上一轮所在的话题 |
-| `patchouli.public.topic.receive` | `TopicPublicApi.receive_interaction` | `identity_scope`、`requested_topic_id`（已有话题的标识，或 `NEW_TOPIC`）、`interaction: Interaction` | `InteractionReceipt`：写成之后才返回，给出实际所在的话题、位置与首次接收时间；只接受目标 Workspace 的 `system` 操作；目前没有生产调用方（[子系统契约](./subsystem-contracts.md#37-接收一轮交互)第 3.7 节） |
 | `patchouli.public.topic.prepare` | `TopicManagementService.prepare_topic` | `identity_scope`、`target_topic_id`、这一轮的 `user_message` | 真实话题标识；已有话题确认存在并刷新驻留（不存在抛 `ResourceNotFoundError`），`NEW_TOPIC` 以标题“新建话题”、摘要为 `user_message`（压成一行、截到 200 字）建立新话题，池满时先按 LRU 结算（候选都被占用抛 `TopicBusyError`）；不检索 |
 | `patchouli.public.topic.settle_and_retire` | `settle_and_retire_topic` | `identity_scope`、`topic_id` | `TopicSettleResult` |
 | `patchouli.public.topic.delete` | `delete_topic` | `identity_scope`、topic id | `TopicDeleteResult` |
@@ -146,6 +166,8 @@ Patchouli 公共 handler 验证 scope 后拆分身份，内部服务、引擎与
 | `patchouli.public.models.prefetch` | `prefetch_models` | 无 | `None`；在后台开始加载尚未加载的推理模型并立即返回，只保证加载已经开始；已加载或正在加载的模型不受影响 |
 | `patchouli.public.models.ready` | `is_models_ready` | 无 | `bool`：每个启用的推理模型至少成功加载过一次，且当前不处于加载失败状态；空闲卸载不改变结果 |
 | `patchouli.public.models.failed` | `failed_models` | 无 | `list[str]`：最近一次加载失败的推理模型名；重新开始加载后不再列出 |
+
+</details>
 
 ### 2.5 CPU 端口与交互输出
 
@@ -157,7 +179,9 @@ Alice 不缓存交互事件，背压由进程的输出通道施加：通道写�
 
 ## 3. 全局业务事件
 
-当前 `GlobalEvents` 包含 canonical 失效、PendingAtom 结算通知与结算后的改指：
+重建分支没有挂载 `PatchouliBridge`，也没有下表中五个业务事件的声明与转发。中期库独立写入不会沿这条路径通知 Workspace。读写意图的登记表仍在，不能从它的存在推断结算通知已接通。
+
+以下为重建前的失效、结算与改指约定，供核对[读取视图与写入意图](../workspace/read-view-and-write-intents.md)。
 
 | Event | Publisher | Subscriber | Payload |
 |:---|:---|:---|:---|
@@ -167,9 +191,9 @@ Alice 不缓存交互事件，背压由进程的输出通道施加：通道写�
 | `patchouli.events.pending_atom.cancelled` | PatchouliBridge | workspace WriteIntentRegistry | `pending_alias`、`intent_id` |
 | `patchouli.events.pending_atom.merged` | PatchouliBridge | workspace WriteIntentRegistry | `settlement`（`MERGED`，指向保留的记忆，含 `pending_alias`、`intent_id`）、`absorbed_memory_uuid` |
 
-中期库的 upsert、patch_payload、delete、archive、revive 与 commit_merge 在提交调用的 finally 中各内联发布变更通知（commit_merge 为保留与被吸收的两条各发一次），包括提交失败与删除未命中；只改 `meta.lifecycle` 动态状态的 patch_payload 不发布；通知不证明提交成功。store 只依赖注入发布端口，本地发布器与 bridge 顺序 await 转发，写入返回前失效订阅者已执行。订阅者先清原子及 alias、清源 Profile，再推进 Workspace 代次，之后不回填值；普通订阅异常由总线记录，不反向改变存储结果。首版不补齐未送达或重试。
+重建前，中期库的 upsert、patch_payload、delete、archive、revive 与 commit_merge 在提交调用的 finally 中各内联发布变更通知（commit_merge 为保留与被吸收的两条各发一次），包括提交失败与删除未命中；只改 `meta.lifecycle` 动态状态的 patch_payload 不发布；通知不证明提交成功。store 只依赖注入发布端口，本地发布器与 bridge 顺序 await 转发，写入返回前失效订阅者已执行。订阅者先清原子及 alias、清源 Profile，再推进 Workspace 代次，之后不回填值；普通订阅异常由总线记录，不反向改变存储结果。首版不补齐未送达或重试。
 
-结算的权威发布方是 Patchouli，事件名使用发布方的命名空间，由 bridge 从 Patchouli 本地总线以同名转发到全局总线、交给 workspace 登记。四个事件都携带 `pending_alias` 与 `intent_id`：alias 永不复用，intent_id 再区分过时事件，登记只在两者都匹配时迁移状态。settled、failed、cancelled 是终态通知，每个 alias 至多发布一次；merged 是合并任务成功后的改指，发生在句柄已以 `CREATED` 结算之后，不占用这一次终态，登记只对仍以 `CREATED` 指向 `absorbed_memory_uuid` 的句柄替换结算，不迁移状态（[读取视图与写入意图](../workspace/read-view-and-write-intents.md)）。主动生成任务规范中的两者总是同时出现，缺一即构造失败。登记不回填 canonical 缓存，正式物化写入触发上述失效。
+旧链路中，结算的权威发布方是 Patchouli，事件名使用发布方的命名空间，由 bridge 从 Patchouli 本地总线以同名转发到全局总线、交给 workspace 登记。四个事件都携带 `pending_alias` 与 `intent_id`：alias 永不复用，intent_id 再区分过时事件，登记只在两者都匹配时迁移状态。settled、failed、cancelled 是终态通知，每个 alias 至多发布一次；merged 是合并任务成功后的改指，发生在句柄已以 `CREATED` 结算之后，不占用这一次终态，登记只对仍以 `CREATED` 指向 `absorbed_memory_uuid` 的句柄替换结算，不迁移状态（[读取视图与写入意图](../workspace/read-view-and-write-intents.md)）。主动生成任务规范中的两者总是同时出现，缺一即构造失败。登记不回填 canonical 缓存，正式物化写入触发上述失效。
 
 ## 4. RuntimeEvent 观测契约
 
@@ -195,8 +219,8 @@ RuntimeEvent 不通过 `GlobalSystemBus` 发布，而通过独立 `RuntimeEventS
 | Gateway | `gateway.workflow.started`、`completed`、`failed`（逐步结果汇总在终态事件中，不逐步发事件），`gateway.analysis.capability.completed` | Gateway workflow 与查询分析 | 所在运行的 `trace_id` | `completed`、`failed`；取消直接离开 Gateway，不发终态 |
 | Import Bus | `import.turn.accepted`、`duplicate`、`skipped`、`deferred`；拆除前的提交生命周期复用 `work.*` | Import Bus | 这一轮导入的 `trace_id` | 每轮一个结局 |
 | Actor 操作 | `actor.operation` | 操作入口 | 所在运行的 `trace_id`；线程提交另带 `process_id` | 一次操作一个事件，`status` 为 `completed`、`rejected` 或 `failed` |
-| 话题 | `topic.created`、`topic.settled`、`topic.deleted`、`topic.folded`、`topic.progress_recorded`、`topic.named` | Patchouli 感知层 | `topic_id`；在运行内发生时带所在运行的 `trace_id` | `settled`、`deleted`；写进展记录与命名开始时一个 `started`，写下或失败时一个结局；一次性沉淀写回折叠时只有结局；结局的 `status` 为 `completed` 或 `failed` |
-| Memory Task | `memory.task.*` | 生成任务 controller | `task_id` | `completed`、`cancelled`、`failed` |
+| 话题 | `topic.created`、`topic.settled`、`topic.deleted`、`topic.folded`、`topic.progress_recorded`、`topic.named` | 重建前的 Patchouli 感知层，当前无发布方 | `topic_id`；在运行内发生时带所在运行的 `trace_id` | `settled`、`deleted`；写进展记录与命名开始时一个 `started`，写下或失败时一个结局；一次性沉淀写回折叠时只有结局；结局的 `status` 为 `completed` 或 `failed` |
+| Memory Task | `memory.task.*` | 重建前的生成任务控制器，当前无发布方 | `task_id` | `completed`、`cancelled`、`failed` |
 | Work Queue | `work.*` | 当前没有：工作队列不发布事件，类型保留供读取拆除前记录的事件 | `task_id`（work id） | `succeeded`、`cancelled`、`dead_lettered`；`rejected` 单独出现 |
 | Maintenance | `maintenance.task.completed`、`failed` | 维护调度器 | 单条 | — |
 | System lifecycle | `system.starting`、`ready`、`start_failed`、`shutting_down`、`stopped`、`stop_failed` | System | 单条 | `ready`、`start_failed`、`stopped`、`stop_failed` |
@@ -211,9 +235,9 @@ RuntimeEvent 不通过 `GlobalSystemBus` 发布，而通过独立 `RuntimeEventS
 
 `actor.operation` 由操作入口在一次 actor 操作结束时发布，`subsystem=workspace`、`component=operation_entry`；`agent_id` 与 `workspace_id` 是工作 actor 的 Agent 与驻留 Workspace，只作标签，执行线程的提交另带 `process_id`，MCP 的请求级提交没有。`data` 带 `operation`（`WorkspaceOperation` 的值）、`entry`（`thread` 或 `request`）、`duration_ms` 与按操作的摘要：检索为 `result_count`；读取为 `requested_count` 与 `delivered_count`（解析为正式记忆、重定向或读到话题的数量）；RUN 为 `resolution`（解析结果的 kind）；写入与更新为 `pending_alias`；CALL 为 `callee_agent_id`。`rejected` 的领域错误带受约束的 `details.reason` 时另带 `error_reason`（如同为 `workspace.operation_denied` 的 `operation_not_allowed` 与 `root_required`），`details` 的其余字段不进入事件；`failed` 另带 `error_class`。事件不带检索文本、记忆正文或请求参数。
 
-`topic.*` 由 Patchouli 感知层发布，`subsystem=patchouli`、`component=perception`，信封带 `topic_id` 与 `workspace_id`。`topic.created` 的 `data.created_by` 为 `interaction`（应用交互时建立）或 `prepare`（为写入预先确定话题时建立）；`topic.settled` 在沉淀被生成队列接纳或话题退役时发布（不是生成完成时），`data` 带 `reason`（结算原因：`idle_timeout` 停下、`volume_threshold` 按量、`manual_settle`、`lru_eviction`）、`generation_submitted`（已完成与在途的沉淀之后没有新交互、不提交生成时为 false）与 `retired`（这次是否随之退役、离开话题池；停下或按量的沉淀为 false，LRU、手动结算，以及空话题在空闲时的退役为 true）；`topic.deleted` 是不经结算的删除，`data` 为空。`topic.progress_recorded` 与 `topic.named` 在一次写进展记录或命名开始时先发布一次，`status` 为 `started`，`data` 为空；接收交互时开始的命名，开始事件先于这一轮的提交结果发出。写下或失败时再发布一次，结局在信封的 `status`：`completed`，或 `failed`（`severity=warning`，`reason` 为 `progress_record_failed` 或 `topic_naming_failed`，`data.error_class` 为异常类名）；`data.duration_ms` 为耗时。没有写下东西的维护只有开始事件，不发结局，例如话题已经命名、维护期间话题退役或被删除，以及关闭时被取消：没写下就不发结局，免得发出无意义的事件。外面据开始事件与结局知道一件维护是否还在做（历史导入据此等维护做完），事件不决定任何业务结果。`topic.folded` 只在一次性生成沉淀、生成任务请感知折叠并把这一次的折叠写回话题时发布，它不是话题的维护，没有开始事件：写下为 `completed`，磁盘写不下、写回失败为 `failed`（`severity=warning`，`reason` 为 `topic_fold_failed`，`data.error_class` 为异常类名）；`data.duration_ms` 是写这一次摘要的耗时；话题已经删除、不写回时不发布，退役话题在日志删除之前照常写回。`topic.named` 的 `data` 不带标题与摘要。
+以下两段解释重建前的事件记录。`topic.*` 由 Patchouli 感知层发布，`subsystem=patchouli`、`component=perception`，信封带 `topic_id` 与 `workspace_id`。`topic.created` 的 `data.created_by` 为 `interaction`（应用交互时建立）或 `prepare`（为写入预先确定话题时建立）；`topic.settled` 在沉淀被生成队列接纳或话题退役时发布（不是生成完成时），`data` 带 `reason`（结算原因：`idle_timeout` 停下、`volume_threshold` 按量、`manual_settle`、`lru_eviction`）、`generation_submitted`（已完成与在途的沉淀之后没有新交互、不提交生成时为 false）与 `retired`（这次是否随之退役、离开话题池；停下或按量的沉淀为 false，LRU、手动结算，以及空话题在空闲时的退役为 true）；`topic.deleted` 是不经结算的删除，`data` 为空。`topic.progress_recorded` 与 `topic.named` 在一次写进展记录或命名开始时先发布一次，`status` 为 `started`，`data` 为空；接收交互时开始的命名，开始事件先于这一轮的提交结果发出。写下或失败时再发布一次，结局在信封的 `status`：`completed`，或 `failed`（`severity=warning`，`reason` 为 `progress_record_failed` 或 `topic_naming_failed`，`data.error_class` 为异常类名）；`data.duration_ms` 为耗时。没有写下东西的维护只有开始事件，不发结局，例如话题已经命名、维护期间话题退役或被删除，以及关闭时被取消：没写下就不发结局，免得发出无意义的事件。外面据开始事件与结局知道一件维护是否还在做（历史导入据此等维护做完），事件不决定任何业务结果。`topic.folded` 只在一次性生成沉淀、生成任务请感知折叠并把这一次的折叠写回话题时发布，它不是话题的维护，没有开始事件：写下为 `completed`，磁盘写不下、写回失败为 `failed`（`severity=warning`，`reason` 为 `topic_fold_failed`，`data.error_class` 为异常类名）；`data.duration_ms` 是写这一次摘要的耗时；话题已经删除、不写回时不发布，退役话题在日志删除之前照常写回。`topic.named` 的 `data` 不带标题与摘要。
 
-生成任务与话题维护的终态事件带上这项工作调用模型的用量 `model_usage`：`memory.task.completed`、`cancelled` 与 `failed`，以及 `topic.progress_recorded`、`topic.named` 的 `completed` 与 `failed`。它按模型标识（请求参数中的模型，如 `deepseek/deepseek-flash`）分开，每个模型一项：`calls`（提供商报告了用量的完整调用次数）、`prompt_tokens`、`cached_prompt_tokens`（其中命中提供商上下文缓存、按缓存价计费的部分，提供商没有报告时为 0）与 `total_tokens`。生成任务的用量包括准备材料时的折叠、提取输出不合格后带着错误的重试，以及提供商失败后重试成功的那次调用；失败、超时与取消时是中断之前已经完成的调用。没有调用模型时没有这一项。提供商失败的调用与流式调用拿不到用量，不计入，所以它是这项工作花费的下界，精确的花费以提供商的账单为准。用量只在事件中，不进入任务快照与任务查询接口；怎样汇总见 [System 装配](../system/composition.md#13-llm-bundle)第 1.3 节。
+重建前，生成任务与话题维护的终态事件带上这项工作调用模型的用量 `model_usage`：`memory.task.completed`、`cancelled` 与 `failed`，以及 `topic.progress_recorded`、`topic.named` 的 `completed` 与 `failed`。它按模型标识（请求参数中的模型，如 `deepseek/deepseek-flash`）分开，每个模型一项：`calls`（提供商报告了用量的完整调用次数）、`prompt_tokens`、`cached_prompt_tokens`（其中命中提供商上下文缓存、按缓存价计费的部分，提供商没有报告时为 0）与 `total_tokens`。生成任务的用量包括准备材料时的折叠、提取输出不合格后带着错误的重试，以及提供商失败后重试成功的那次调用；失败、超时与取消时是中断之前已经完成的调用。没有调用模型时没有这一项。提供商失败的调用与流式调用拿不到用量，不计入，所以它是这项工作花费的下界，精确的花费以提供商的账单为准。用量只在事件中，不进入任务快照与任务查询接口；怎样汇总见 [System 装配](../system/composition.md#13-llm-bundle)第 1.3 节。
 
 ### 4.1 投递语义
 
@@ -247,7 +271,7 @@ Alice CPU 端口的交互输出与 `/runtime-events/stream` 是两条独立通�
 | Gateway workflow failed 的 `reason` | `gateway_timeout`、`dependency_unavailable` 或 `workflow_failed`；message 为固定失败说明 |
 | Gateway workflow 终态事件的 `data.fallbacks` | 发生过的降级，每项为 `step_id` 与 `reason`，`reason` 为 `request_deadline_exceeded`、`step_timeout` 或 `dependency_unavailable`；没有降级时为空列表。同一 `data` 中的 `step_durations_ms` 是按执行顺序的各步耗时 |
 | 查询分析 capability 的 `data.error` | 失败为 `query_understanding_failed`，成功为 None |
-| 生成 lane 的 `work.failed.reason` 与 `memory.task.failed.reason` | `merge_aborted.<memory_missing、not_mergeable、version_changed 或 model_output_invalid>`、`model_context_window_exceeded`、`model_provider_failed`、`memory_generation_timed_out`、其他领域错误的 `code`，其余为 `memory_generation_failed`（[Patchouli 生成（重建前）](../archive/legacy-architecture/patchouli/generation.md#61-失败原因码)第 6.1 节）；`memory.task.failed` 的 `data.error_class` 为异常类名，取消终态的 `reason` 为取消原因 |
+| 重建前生成 lane 的 `work.failed.reason` 与 `memory.task.failed.reason` | `merge_aborted.<memory_missing、not_mergeable、version_changed 或 model_output_invalid>`、`model_context_window_exceeded`、`model_provider_failed`、`memory_generation_timed_out`、其他领域错误的 `code`，其余为 `memory_generation_failed`（[Patchouli 生成（重建前）](../archive/legacy-architecture/patchouli/generation.md#61-失败原因码)第 6.1 节）；`memory.task.failed` 的 `data.error_class` 为异常类名，取消终态的 `reason` 为取消原因 |
 | `maintenance.task.failed.reason` | `maintenance_task_failed`；`data.error_class` 为维护回调抛出的异常类名，堆栈由调度器写入日志 |
 | `system.start_failed.reason` / `system.stop_failed.reason` | `start_step_failed` / `stop_step_failed`；`data.failed_step` 为第一个失败的步骤，`data.error_class` 为它的异常类名。启动被取消同样发布 `system.start_failed`，类名为 `CancelledError` |
 | `subsystem.operation.failed.reason` | `operation_failed`；`data.error_class` 为异常类名，异常由操作观测重新抛出 |

@@ -24,7 +24,7 @@ related_docs:
   - docs/archive/legacy-architecture/patchouli/artifacts.md
   - docs/archive/plans/v0.7.2-generation-material-and-raw-evidence.md
   - docs/archive/todo/generation-material-filtering-and-truncation.md
-last_reviewed: 2026-12-27
+last_reviewed: 2027-01-01
 ---
 
 # 原始资料保存：交互、话题归属与生成来源
@@ -68,7 +68,7 @@ last_reviewed: 2026-12-27
 | Session | [ConversationSessionService](../../src/hivememory/workspace/sessions/service.py)按封口顺序保存 `ConversationTurn` 与 payload 深拷贝；有容量限制，同会话只允许一个进程认领；删除不级联 Topic/Memory，关闭时清空（[会话资源](../workspace/sessions.md)） | 进程内记录，没有编辑、回退、分支或会话持久化；保存范围受 payload 与生产者实际输出约束 |
 | 主动交接 | [交互封口](../../src/hivememory/core/protocol/sealing.py)组装 `InteractionPayload`。任务进程对有输出的 completed/cancelled/failed 轮次封口，提交交互后写入会话 | 只在轮次封口时交接。Session 写入与 Patchouli 应用没有跨系统原子事务 |
 | 旧话题日志 | [短期库（重建前）](../archive/legacy-architecture/patchouli/short-term-memory.md#7-保存与重启)一起保存交互、进展与折叠记录 | 原文能否跨重启取回取决于退役时是否清理日志 |
-| [话题原文](../patchouli/memory-library.md#话题原文)与[短期进展](./short-term-memory-and-context-compaction.md#原型的存储与读取) | 重建分支按话题独立保存已收下的交互。原型另存进展及其原文坐标 | 有了进展覆盖范围，仍不能推断哪段被某个中期版本实际引用 |
+| [话题原文](../patchouli/memory-library.md#话题原文)与[短期进展](./short-term-memory-and-context-compaction.md#原型的存储与读取) | 重建分支按话题独立保存已收下的交互。短期库独立保存进展及其原文坐标 | 有了进展覆盖范围，仍不能推断哪段被某个中期版本实际引用 |
 | 旧沉淀与生成 | [沉淀（重建前）](../archive/legacy-architecture/patchouli/generation.md#21-材料与渲染)取交互、折叠与进展，主动写入另取进展与最近几轮 | 冻结时可能还没有这批交互的进展 |
 | 旧来源 Artifact | [交互快照（重建前）](../archive/legacy-architecture/patchouli/artifacts.md#21-interactionartifact)保存交互与折叠，未保存进展 | 捕获失败时生成仍能继续，版本记录成功也无法证明原文已保全 |
 
@@ -208,3 +208,23 @@ Memory 关联来源 Artifact，不把原始对话嵌入每条知识正文。一�
 4. 按 [Plans](../plans/README.md#成型时补齐的内容) 在成型时确定相关契约、迁移与验证归属。
 
 会话原始数据持久化可以独立立项，不是开始梳理和贯通进程内完整资料链的前置条件。
+
+### 9.4 旧资料怎样安全接续（候选）
+
+日常实例的历史未必采用[当前书库格式](../patchouli/memory-library.md)。冻结原型 `18154947` 的两份迁移草稿分别处理两类旧资料。两者都要求先辨认备份实际保留了什么，不能把转换悄悄放回日常开馆流程。
+
+- **旧话题日志。** `topic-log-migration` 面向混存原文、进展、折叠和沉淀位置的旧日志。原型的目标是按 Workspace 保存的时间线，重建采用每个话题一个文件和可重建索引。文件名相似也不能直接互换。核对归属、交互标识、顺序、首次接收时间、事件和附件后，分别追查已有进展、折叠、引用与生成结果。旧沉淀位置不能证明某项任务已经成功。缺失的来源要标明，不能靠正文相似或相近时间合并两轮。已删除的退役日志无法凭索引补回。
+- **旧中期记录。** `lab-legacy-mid-term-migration` 只针对正式记录迁入 SQLite 之前的备份。活跃原子在 Qdrant 完整载荷中，休眠原子另存于冷归档。两边都要核对，记录重复项的版本、时间和取舍。跨归属的标识冲突及同一 Workspace 的别名冲突须单独报告。已有完整 SQLite 记录时以记录库为准，仅有检索投影时无法还原正文。
+
+两类备份有不同的核对方法。下表保留原型的候选处理，是否适用于新库，还要按现有记录与归属规则验证。
+
+| 核对对象 | 旧资料可能缺什么 | 怎样检验 |
+|---|---|---|
+| 旧轮次 | 可能没有会话标识，甚至没有真实交互标识 | 保留旧 `turn_id`、`block_id` 与原位置的对应。若按归属、话题与旧轮次派生迁入标识，注明它不能用于匹配外部重发。重建索引后缺失标记仍应可查，不放宽新交互的校验 |
+| 已结束的话题 | 重发一轮能认出旧结果，可能已不允许接续 | 分别验证重交与新增。保留已知的退役、丢弃限制，不从迁入记录重启命名或生成。保全任务和意图文件时不消费它们 |
+| 跨库引用 | 旧附件绑定、版本与校验值可能仍指向原坐标 | 保留映射并回查旧引用，不能通过改写旧版本制造一致。归属不清或无法定位时报告文件、位置与原因 |
+| 活跃与休眠原子重复 | 两处版本、时间和状态可能不同 | 旧方案在相同归属和标识下先比较版本，再比较更新时间，仍相同才保留活跃记录。核对两侧数量、每次取舍、正文与归档时间，另查新库全局标识约束 |
+
+可以在 Lab 显式选择冻结副本，先预检，再写入隔离的新库。重开后核对数量、标识、正文、出处与缺口。话题还要重建索引、重交一轮来验证首次位置。中期先核对记录，再从活跃记录另建检索索引。旧中期格式可从 `1c42c0d7` 的 `src/hivememory/memory_library/mid_term/migration.py` 核对。
+
+转换与切换分开验证。源、只读备份与输出目录分离，切换前核对来源未变。中断时保留来源和核对结果，不能把半成品当空库或可用备份。若新库已接收新资料，退回旧库前还要保住增量。实际升级方式与需要支持的备份范围尚未确定。

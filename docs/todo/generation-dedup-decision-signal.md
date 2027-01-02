@@ -4,23 +4,24 @@ status: todo
 owner: patchouli
 scope: generation-dedup-candidate-scoring-thresholds-and-update-semantics
 code_paths:
-  - src/hivememory/engines/generation/deduplicator.py
-  - src/hivememory/engines/generation/engine.py
   - src/hivememory/engines/memory_compiler/handlers/embedding.py
-  - src/hivememory/infrastructure/embedding/bge_m3.py
+  - src/hivememory/infrastructure/embedding.py
   - configs/config.yaml
 related_docs:
-  - docs/patchouli/generation.md
+  - docs/archive/legacy-architecture/patchouli/generation.md
+  - docs/ideas/memory-write-side.md
   - docs/archive/legacy-architecture/patchouli/retrieval.md
   - docs/archive/todo/import-bus-real-use-observation.md
   - docs/todo/reranker-int8-and-onnx-memory.md
   - docs/archive/ideas/settlement-multi-memory-extraction-and-dedup.md
-last_reviewed: 2026-12-07
+last_reviewed: 2027-01-01
 ---
 
 # 生成查重的决策信号
 
 ## 问题
+
+以下记录的是旧生成链的判定与样本。重建分支能[查相似内容](../patchouli/memory-library.md#派生索引与对账)，尚未接回查重或合并。比较[对照已有记忆](../ideas/memory-write-side.md#41-对照已有记忆)的不同做法时，可复用这些样本，分别看有没有找对候选、能否正确判断两条内容的关系。
 
 Mode A/B 生成的草稿按入库的嵌入文本形态编译为查询（2026-11-01 起；此前只拼接 `title summary`），对中期库做 dense top-1 检索，再按原始余弦与固定阈值判断：大于 0.95 时按内容是否一致判为 IDENTICAL 或 SIMILAR，0.75～0.95 判为 SIMILAR，其余判为 DISTINCT（[Patchouli 生成（重建前）](../archive/legacy-architecture/patchouli/generation.md#4-查重与合并)第 4 节）。2026-10-31 之前，SIMILAR 的两个区间判为 UPDATE，用草稿整体覆盖已有记忆；之后改为先新建、再由合并任务把两条记忆融合为一条。这个信号只作用于一次性生成（Mode A）与主动写入（Mode B）：馆长沉淀写下的草稿不查重，也不提名合并（同一节）；仓库随附配置（`configs/config.yaml`）的 `patchouli.generation.settle_mode` 为 `one_shot`，沉淀默认走一次性生成。
 

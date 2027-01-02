@@ -4,10 +4,7 @@ status: todo
 owner: patchouli
 scope: reranker-quantization-evaluation-onnx-cpu-arena-and-embedding-truncation
 code_paths:
-  - src/hivememory/infrastructure/rerank/fast_embed_reranker.py
-  - src/hivememory/infrastructure/rerank/base.py
-  - src/hivememory/infrastructure/embedding/bge_m3.py
-  - src/hivememory/engines/retrieval/reranker.py
+  - src/hivememory/infrastructure/embedding.py
   - src/hivememory/config/patchouli.py
   - src/hivememory/config/shared.py
   - configs/config.yaml
@@ -18,12 +15,14 @@ related_docs:
   - docs/help/setup.md
   - docs/archive/todo/inference-off-event-loop.md
   - docs/archive/plans/v0.7.1-model-idle-unload.md
-last_reviewed: 2026-10-30
+last_reviewed: 2027-01-01
 ---
 
 # 重排模型 int8 与 ONNX 内存池
 
 ## 问题
+
+本项的双模型基线和已经完成的调整来自重建前。重建分支的[中期索引](../patchouli/memory-library.md#派生索引与对账)可选装嵌入模型，未接回重排。核对下列数据时要区分模型未装配和已装配后资源消耗下降。
 
 plugin 模式下后端与 Qdrant 需要常驻，后端进程的常驻内存主要来自两个 ONNX 模型，以及 ONNX Runtime 在推理后保留的内存池。16 GB 内存的笔记本或小主机上压力明显。
 
@@ -78,7 +77,7 @@ Owner 决定（2026-10-30）：int8 现在不是必要项，移出 v0.7.1，未�
 - `use_fp16`、`device`、`batch_size` 三项配置删除或接通（已完成：前两项删除，`batch_size` 接通）。删除的键按从未生效键的先例处理：残留时由所在配置段拒绝未知键而加载失败，[配置](../system/configuration.md)中写明升级注意；只有设置被迁到别处的键才给出专门的迁移提示；
 - Docker 预下载读取当前的配置路径，并写入运行时使用的缓存目录（已完成）；
 - 归属层测试覆盖配置到会话选项、截断长度与模型文件的映射，不加载真实模型（已完成前四项的部分）；
-- 更新 [Patchouli（重建前）](../archive/legacy-architecture/patchouli/overview.md)、[配置](../system/configuration.md)与[安装指南](../help/setup.md)中受影响的模型、配置与下载说明（前四项已更新）。
+- 更新 [Patchouli](../patchouli/README.md)、[配置](../system/configuration.md)与[安装指南](../help/setup.md)中受影响的模型、配置与下载说明（前四项已更新）。
 
 ## 相关文档
 

@@ -7,22 +7,21 @@ scope: reviewing-stored-knowledge-against-evidence-and-changing-conditions
 code_paths:
   - src/hivememory/core/models/memory.py
   - src/hivememory/core/models/artifact.py
-  - src/hivememory/patchouli/services/memory_generation.py
-  - src/hivememory/engines/lifecycle/
   - src/hivememory/memory_library/mid_term/
 related_current:
-  - docs/patchouli/generation.md
+  - docs/patchouli/README.md
   - docs/patchouli/memory-library.md
 related_docs:
+  - docs/archive/legacy-architecture/patchouli/generation.md
   - docs/archive/legacy-architecture/patchouli/artifacts.md
   - docs/archive/legacy-architecture/patchouli/lifecycle.md
-  - docs/plans/memory-flow-write-path.md
+  - docs/ideas/memory-write-side.md
   - docs/ideas/memory-read-side.md
   - docs/ideas/memory-confidence.md
   - docs/ideas/VitalityScoringLongTermEvolutionIdeas.md
   - docs/ideas/memory-three-tier-architecture.md
   - docs/research/memory-core-external-references.md
-last_reviewed: 2026-12-12
+last_reviewed: 2027-01-01
 ---
 
 # 记忆核心：记忆的维护与演化
@@ -48,7 +47,7 @@ last_reviewed: 2026-12-12
 
 | 工作 | 从什么出发 | 要回答的问题 |
 |:---|:---|:---|
-| [写入](../plans/memory-flow-write-path.md#21-对照已有记忆判断与修订的形态) | 一次主动写入或待沉淀的新材料 | 这份材料足以新建或修订哪条记忆？ |
+| [写入](./memory-write-side.md#41-对照已有记忆) | 一次主动写入或待沉淀的新材料 | 这份材料足以新建或修订哪条记忆？ |
 | [读取](./memory-read-side.md#12-读取与工作的双循环) | 执行者眼前的目标和新观测 | 这一步该依据什么，是否还要继续查证？ |
 | 维护 | 库中已有的结论、来源与使用中暴露的问题 | 哪些结论需要复核，查清之后是否要改变后来的人读到的内容？ |
 
@@ -76,13 +75,17 @@ last_reviewed: 2026-12-12
 
 最简单的做法是把适用条件和依据写清楚，沿现有版本记录追溯。如果读者从甲、乙任一端出发都需要查到这项判断，或经常只纠正判断而不改两条正文，再比较将它单独保存的收益。应能查清哪项约定取代了哪一项、涉及哪一版、谁依据什么作出判断、何时生效、适用于何处。两条记忆的标识本身解释不了这些问题。
 
-例如，后来发现乙只在故障演练期间生效，应能纠正这项判断，又能解释此前为何那样处理。若正文和判断必须同时改变才能成立，就要考虑[哪些改动应当一起提交](../plans/memory-flow-write-path.md#35-一次结算中哪些改动应当一起提交候选)。具体保存形式取决于谁负责作出、复核和使用判断，不预设图结构或关联表。
+例如，后来发现乙只在故障演练期间生效，应能纠正这项判断，又能解释此前为何那样处理。若正文和判断必须同时改变才能成立，就要考虑[哪些改动应当一起提交](./memory-write-side.md#44-哪些改动需要一起提交)。具体保存形式取决于谁负责作出、复核和使用判断，不预设图结构或关联表。
+
+核实“乙仅在生产环境取代甲”后，可以给读者两个问题。问今天能否自动部署时，测试环境的例外仍应可见。问当初为何允许生产自动部署时，需要查到当时的版本、决定依据和后来变更的生效时间。对照只交付正文与同时交付已核实的取代关系，观察是否减少误用或反复查证。
 
 ### 3.4 让改动可以核实
 
 馆长可以在结算之外承担复核。涉及正式内容的修订、分拆或合并仍应经过 Patchouli 的[生成与提交入口（重建前）](../archive/legacy-architecture/patchouli/generation.md#5-artifact-与持久化顺序)，保留变更依据。只修复派生索引时，按[记录系统中的内容对账](../patchouli/memory-library.md#中期记录与检索索引)，无需改动知识正文。
 
 提交前要重查受影响的版本与可见范围。不能把受限来源里的细节写进公开记忆，也不能让读者通过一条关联推知不可见的另一端。复核期间内容已被修订或删除时，重新判断这次修改是否还成立。[显式删除记录](../patchouli/memory-library.md#记录系统)能说明哪一条被删过，不能单凭一次删除推断用户今后拒绝保存整类知识。
+
+例如，用户删除了某次发布的流水记录，又明确提出“以后不为每次发布单独记一条”。重新整理同一份原文时，先核对删除记录，避免照原样补回。下一次发布是否受限，要看这项指令的适用范围和有效期。若新证据改变了生产发布规则，仍需单独判断是否修订那条规则。可分别用只有删除记录、另有明确要求、后来撤回要求三种情况检验。
 
 ## 4. 怎样验证维护有没有帮助
 

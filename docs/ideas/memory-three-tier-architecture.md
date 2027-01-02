@@ -23,11 +23,10 @@ related_docs:
   - docs/archive/legacy-architecture/patchouli/retrieval.md
   - docs/archive/legacy-architecture/patchouli/lifecycle.md
   - docs/VISION.md
-  - docs/plans/memory-flow-write-path.md
   - docs/ideas/topic-system.md
   - docs/ideas/memory-maintenance.md
   - docs/evaluation/memory-evaluation.md
-  - docs/ideas/memory-core-evolution-slices.md
+  - docs/ideas/lightweight-footprint.md
   - docs/ideas/memory-read-side.md
   - docs/ideas/short-term-memory-and-context-compaction.md
   - docs/ideas/memory-type-system.md
@@ -39,7 +38,7 @@ related_docs:
   - docs/ideas/memory-write-side.md
   - docs/ideas/memory-compiler-cross-layer-views.md
   - docs/ideas/cross-layer-artifact-evidence.md
-last_reviewed: 2026-12-27
+last_reviewed: 2027-01-01
 ---
 
 # 记忆核心：三层架构、同构代谢与工作态驱动
@@ -48,7 +47,7 @@ last_reviewed: 2026-12-27
 
 本文是记忆核心的上位架构 Idea：界定短期、中期、长期三层各自解决的问题，将“冷热存储归档”从“长期记忆层”中剥离出来，建立短 → 中 → 长的同构代谢模型与“向上沉淀 + 向下工作态驱动”的双向联动，并明确“书本”隐喻下内部结构与文本阅览面的分工。
 
-本文保留三层记忆的候选设计。[重建分支的书库](../../src/hivememory/memory_library/library.py)已能按配置装配图纸库、话题库、短期进展库与中期记录库，中期可带检索索引，当前存储见 [MemoryLibrary](../patchouli/memory-library.md#短期进展)。原型实现到哪一步、恢复时有哪些差异，见[短期库与中期库分别保存什么](#34-短期库与中期库分别保存什么)。[候选演进切片](./memory-core-evolution-slices.md)保留早期评测与问题背景。
+本文保留三层记忆的候选设计。[重建分支的书库](../../src/hivememory/memory_library/library.py)已能按配置装配图纸库、话题库、短期进展库与中期记录库，中期可带检索索引，当前存储见 [MemoryLibrary](../patchouli/memory-library.md#短期进展)。原型实现到哪一步、恢复时有哪些差异，见[短期库与中期库分别保存什么](#34-短期库与中期库分别保存什么)。
 
 ## 1. 观察到的问题与架构张力
 
@@ -205,11 +204,30 @@ memory = await mid_term.get(ws, memory_id, from_actor=actor)
 
 [书库独立运行](../architecture/decisions/0004-memory-library-custody-criteria-and-independence-contract.md)允许每层单独开闭和读写。原型的中期精确读取只查记录库，但构造 `MidTermMemoryStore` 仍需传入向量索引，记录库的开闭也未纳入书库。重建分支已经让两库各自独立装配：只开中期记录库时不启动向量服务也能写入、关馆、重开并按标识读回，短期库也能独立读回已有进展（[MemoryLibrary](../patchouli/memory-library.md#短期进展)）。
 
+正式记录与检索索引分开后，可以在同一批记录上比较不同的查找方式。是否值得换用嵌入式检索，见[轻量化的存储对照](./lightweight-footprint.md#45-存储)。
+
 两套 SQLite 实现都引用了原型的 `src/hivememory/infrastructure/storage/sqlite.py`。该事务工具已随旧存储包移除。中期索引另依赖原型的 Qdrant 客户端和检索过滤转换器。核对记录读写时可以单独看事务边界，核对索引时再比较向量输入和过滤字段的变化。原型 `mid_term/qdrant_vector_index.py` 能在向量输入未变时只更新过滤字段，省去重新生成向量的开销。
 
-原型草稿 `docs/plans/memory-layer-switch-and-processing-pause.md` 还区分了停用某层和暂停加工。后者希望继续读已有资料、保留已接纳的任务，具体开关仍是候选。
+[资源身份](../architecture/decisions/0005-resource-identity-and-lifecycle.md)在实例内唯一，[资源归属](../architecture/decisions/0006-resource-ownership-and-workspace.md)仍按 Workspace 核对。原型 `memories` 表以所属用户、Workspace 和 `memory_id` 为联合主键。用两个 Workspace 各写入同一 `memory_id`，关库重开后，两条记录都能按各自的键读回。重建的[记录系统](../../src/hivememory/memory_library/mid_term/records.py)以 `memory_id` 为主键，跨 Workspace 不可重复占用同一标识。别名仍按 Workspace 核对。
 
-[资源身份](../architecture/decisions/0005-resource-identity-and-lifecycle.md)在实例内唯一，[资源归属](../architecture/decisions/0006-resource-ownership-and-workspace.md)仍按 Workspace 核对。原型 `memories` 表以所属用户、Workspace 和 `memory_id` 为联合主键。用两个 Workspace 各写入同一 `memory_id`，关库重开后，两条记录都能按各自的键读回。[现有模型](../../src/hivememory/core/models/memory.py)也仍有按 Workspace 描述记忆标识的旧注释。恢复时应能拒绝这样的第二次占用，同时允许不同 Workspace 中的两条不同记忆使用同一别名。
+### 3.5 停用一层与暂停加工（候选）
+
+冻结原型 `18154947` 中的 `memory-layer-switch-and-processing-pause` 讨论过一种日常需要。出差时暂时不用向量服务或生成模型，回来还想接着整理出差期间的工作。此时要分别问能否继续交回原文、查阅已有结果、交付新任务和接续旧任务。
+
+| 情况 | 对读写与已接手工作的影响 |
+|---|---|
+| 未装配某层 | 无须创建该层独占的库、索引和模型。只开话题库仍能接收交互。调用方不能把缺少提供方当作零命中 |
+| 已装配记录库，未启用生成 | 已存记录仍能独立读取。短期已有进展可以回查，新增原文仍由话题保存 |
+| 暂停新增加工（候选） | 分别核对进展、沉淀、主动写入与更新是否接纳。保留原承诺和证据，不能因暂时无法处理就宣称已完成或已过期 |
+| 选中的正式库打不开 | 冻结原型捕获短期库存储离线后允许话题继续运行。重建分支会[中止本次开馆并清理](../patchouli/memory-library.md)，与可选检索索引离线时仍可读写正式记录的行为不同 |
+
+**暂停时怎样拒绝新委托。** 可在原有授权通过后、解析底稿、派发话题、登记意图、改变缓存和提交任务之前说明加工不可用，不产生 ACK 或待结算句柄。原有句柄若暂时无法核实，需与确实过期分开。读者仍按权限取得可读的资料。模型提示、预检索、就绪检查与管理入口都要能解释缺少的是哪项能力。当前[局部与公开路由](../patchouli/README.md#配置决定装配哪些业务)随提供方挂载，不能假定停用的业务仍会回应请求。
+
+原型的 `memory-layer-pluggability` 问题仍有比较价值。先查询可用能力，能让提示词和管理页在调用前说明限制，但查询结果可能过时。调用时再处理不可用，省掉一次查询，代价是每轮都可能尝试不可用的操作。也可以让各层分别说明依赖，等出现重复判断再提取共用规则。原型曾提议给未装配的路由挂统一拒绝处理者，这会改变现有的按需挂载约定。
+
+**接续时怎样保住旧委托。** 可比较先让在途工作收尾与保存后恢复两种方式。暂停时新增一轮原文，带着一笔已接纳的 WRITE 和一项已完成但未收到回执的沉淀反复启停。检查旧登记、任务和结果是否被误清理，是否把新原文算作已处理，恢复时能否[核对每项承诺](./memory-perception.md#51-中期生成停用后重新接入)。短期进展可以从原文重算，已经给出的写入承诺还需要单独的依据。
+
+原型还提出，暂停期间把意图和待办文件原样留在原处，反复启停也不读取消费。重建分支的 [Workspace 登记表](../workspace/read-view-and-write-intents.md#31-写盘读回与保留期)已经有自己的读回、写盘和保留期规则。如果要沿用这项设想，须先区分暂停加工、暂停登记与句柄过期，不能仅靠撤下生成消费者实现。
 
 ## 4. 三层联动：向上同构代谢与向下工作态驱动（候选）
 
@@ -224,7 +242,7 @@ flowchart TB
 
     ST -.->|"进展覆盖的原文"| H
     MT -.->|"版本引用的片段"| H
-    ST -->|"按话题整理材料，提炼可复用的知识"| MT
+    ST -->|"可用的进展目录，帮助定位原文"| MT
     MT -->|"在阶段结束或跨语境反复印证时<br/>从一组相关记忆中提炼原则"| LT
     LT -->|"提供跨周期适用的原则与偏好"| MT
     MT -->|"按当前工作查找适用约束与已有决定"| ST
@@ -232,13 +250,13 @@ flowchart TB
 
 ### 4.1 向上：短 → 中 与 中 → 长的同构代谢
 
-一次工作还在继续时可以多次向中期沉淀，话题也可能因容量退出活跃池。中期记忆同样可能在仍然活跃时就体现出跨周期的价值。两层都需要分别判断何时提炼、何时退出日常访问。
+一次工作还在继续时可以多次向中期沉淀。写进展和复核知识各有自己的起点与触发条件。中期按话题取原文，已有进展可以帮助定位，目录缺项时仍能[按本批范围取材](./memory-write-side.md#21-进展目录不完整时怎样取材候选)。中期记忆同样可能在仍然活跃时就体现出跨周期的价值。两层都需要分别判断何时提炼、何时退出日常访问。
 
 两层流转共享同一套生命周期原则——**沉淀与退场分离、双维触发、按语义聚集体沉淀、原物留作证据底库**：
 
 | 层次流转 | 活跃工作单位 | 触发沉淀（双维同构） | 向上产出 | 原地退场（留作证据与底库） |
 | :--- | :--- | :--- | :--- | :--- |
-| **短期 → 中期** | 同一话题下的工作材料 | 停下或积量达标，正常离池时可检查尚未沉淀的部分 | 中期知识原子与修订 | 工作结束后保留已有进展，原文和归属由话题系统保存 |
+| **短期 → 中期** | 同一话题下的工作材料 | 有新增材料，且[停顿或积量达标](./memory-perception.md#32-停顿与积量)。[换入换出](./topic-system.md#51-切换停下和离池)不触发沉淀 | 中期知识原子与修订 | 工作结束后保留已有进展，原文和归属由话题系统保存 |
 | **中期 → 长期** | 一组相关的中期记忆 | **时间变冷**（阶段结束/长期未用）**或 跨语境高频达标** | 长期基石与 Pattern（跨周期成立） | 休眠中期 → **深层档案**（退出热索引，可唤醒，并作长期来源） |
 
 两条必须守住的结构约束：
@@ -252,6 +270,8 @@ flowchart TB
 
 各层用出处衔接。读者从长期原则回查支撑它的中期记忆，再从相应版本的引用定位到具体交互。进展目录帮助理解那段交互的前后文。能查到哪一步取决于引用、证据留存和可见性。
 
+**怎样检验提炼时机。** 用有多次独立工作、实际结果和后续纠正的历史，比较阶段结束时复盘与跨语境多次印证后提前提炼。每次只看当时已有的材料，留出后来的项目检验原则能否迁移。记录提前避免了几次重复失误、误用了几次例外，以及遇到反例时能否沿中期版本回到原文修正。若只有一个项目反复转述同一条经验，还看不出它能否跨周期成立。
+
 ### 4.2 向下：工作态驱动的主动供给与记忆原生控制
 
 [读取链路](./memory-read-side.md)从当前工作出发，按读者还缺什么选择材料，决定何时展开或停止。三层分别提供不同的判断依据。
@@ -261,6 +281,8 @@ flowchart TB
 - **中期**提供跨工作积累的决定、约束和案例。核实时沿版本与引用读原文，遇到明确线索时也可以试验回查休眠记录。
 
 插件模式下，外部 harness 掌握上下文，只能在可获得的线索和可用的送达时机内提供帮助。自有运行时还可以让同一套判断参与上下文编译与任务恢复，见[记忆作为运行时状态与控制输入](../VISION.md#memory-as-runtime-state-and-control-input)。
+
+检验[愿景中的 H4](../VISION.md#h4alice-能产生外挂模式无法轻易获得的优势)时，以日常插件通过 MCP 查阅和 Import Bus 回流实际能做到的事为对照。固定模型、记忆库、权限和任务，分别观察 Alice 在编译上下文时选取工作所需的记忆、恢复任务时重查已变化的约束、发现旧阻塞条件解除后提示继续工作的效果。核对漏掉的约束、重复工作、无效打扰和等待时间。这样能分清改进来自更好的记忆内容、读取时机，还是原生运行时独有的状态。
 
 ## 5. 主要未知项与验证方向
 
@@ -277,10 +299,9 @@ flowchart TB
 
 ## 6. 与相邻文档的关系
 
-- **[记忆核心：v0.8.2 之后的候选演进切片](./memory-core-evolution-slices.md)**：承接本文理念，将落地路径拆分为可独立验证的候选切片与升级为 Plan 的门槛。
 - **[读取链路](./memory-read-side.md)** 说明如何按工作的需要选择、展开和核实材料，怎样在短期与中期之间双向回查，以及如何观察使用效果。
 - **[记忆的维护与演化](./memory-maintenance.md)** 讨论如何复核既有知识，判断哪些结论需要纠正、哪些只在特定条件下成立。
-- [感知系统](./memory-perception.md)讨论各层什么时候需要加工哪些材料。[生成系统](./memory-write-side.md)讨论如何取材、写进展、复核知识并留下证据。[写入链路草稿](../plans/memory-flow-write-path.md)保留已提取的问题。
+- [感知系统](./memory-perception.md)讨论各层什么时候需要加工哪些材料。[生成系统](./memory-write-side.md)讨论如何取材、写进展、复核知识并留下证据。
 - [话题系统](./topic-system.md)讨论怎样独立接收、接续和查阅交互。[短期记忆](./short-term-memory-and-context-compaction.md)讨论何时整理进展、怎样在有限预算内恢复工作状态。
 - **[记忆核心：类型体系](./memory-type-system.md)** 与 **[记忆置信度](./memory-confidence.md)**：承担记忆认识论地位与可信信号的具体表达。
 - **[生命力分数长期演进](./VitalityScoringLongTermEvolutionIdeas.md)** 讨论使用与衰减怎样影响生命力。知识的跨层沉淀与存储的冷热变化见本文第 3、4 节。

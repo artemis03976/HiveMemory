@@ -6,9 +6,8 @@ owner: patchouli
 scope: query-length-sensitivity-and-length-dependent-cosine-thresholds
 code_paths:
   - src/hivememory/mcp_server/server.py
-  - src/hivememory/engines/retrieval/retriever.py
-  - src/hivememory/engines/generation/deduplicator.py
-  - src/hivememory/infrastructure/embedding/bge_m3.py
+  - src/hivememory/infrastructure/embedding.py
+  - src/hivememory/memory_library/mid_term/index.py
   - configs/config.yaml
 related_docs:
   - docs/archive/legacy-architecture/patchouli/retrieval.md
@@ -17,18 +16,20 @@ related_docs:
   - docs/ideas/experiment-field.md
   - docs/ideas/memory-read-side.md
   - docs/research/single-vector-retrieval-limits-and-usage-signals.md
-last_reviewed: 2026-12-11
+last_reviewed: 2027-01-01
 ---
 
 # 查询长度与分数阈值
 
 ## 来由
 
+下文的检索、查重阈值和试验证据属于重建前的链路。重建分支可单独验证[中期检索索引](../patchouli/memory-library.md#派生索引与对账)。取回相似候选和决定能否修订已有记忆仍是两个问题，不能把旧阈值当作新库的写入规则。
+
 嵌入模型的分数会随查询的长度与措辞漂移，长文本的嵌入会彼此靠拢，余弦的尺度也因模型而异（[外部调研](../research/single-vector-retrieval-limits-and-usage-signals.md)第 1、4 节）。落到 HiveMemory 上，是两个具体问题：agent 写的短查询稳不稳；固定的余弦阈值，在不同长度的查询上是否还是同一个意思。本文只记这两个问题；查询怎样参与召回与交付，见[读取链路](./memory-read-side.md)。
 
 ## 一、agent 写的短查询
 
-### 现状
+### 重建前的查询
 
 - MCP `memory_search` 把 agent 给的 `query` 原样作为 `semantic_query`（`mcp_server/server.py`，[MCP 契约](../contracts/mcp.md)）。dense 与 sparse 两路都用它生成向量；Gateway 给出的 keywords 还没有进入检索（[检索（重建前）](../archive/legacy-architecture/patchouli/retrieval.md)第 4 节）。
 - 记忆一侧的向量文本由标题（不超过 200 字符）、类型、标签与摘要（不超过 500 字符）编译而成。agent 的查询常常只有一二十个字，两侧长度相差一个数量级。
@@ -51,7 +52,7 @@ last_reviewed: 2026-12-11
 
 ## 二、固定余弦阈值在不同长度下的含义
 
-### 现状
+### 重建前的判定
 
 - dense 召回对原始余弦设了 0.5 的阈值，这是检索链路中唯一的分数阈值（[检索（重建前）](../archive/legacy-architecture/patchouli/retrieval.md)第 4 节，`configs/config.yaml` 的 `patchouli.retrieval.retriever.dense.score_threshold`）。
 - 查重用 0.95 与 0.75 两个阈值。查重比较的是记忆对记忆，两侧模板已于 2026-11-01 对齐，长度相近，长度带来的偏差较小。那里的问题是相关对与无关对之间没有分数间隔，已由[生成查重的决策信号](../todo/generation-dedup-decision-signal.md)跟踪，本文不重复。

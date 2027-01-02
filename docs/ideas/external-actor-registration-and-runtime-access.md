@@ -15,7 +15,7 @@ code_paths:
   - src/hivememory/server/routers/import_bus.py
   - src/hivememory/workspace/contracts/
   - integrations/hivememory/connector/claude_code/reader.py
-  - src/hivememory/engines/perception/material.py
+  - src/hivememory/system/services/import_bus/models.py
   - src/hivememory/mcp_server/server.py
   - src/hivememory/workspace/intents/registry.py
 related_docs:
@@ -28,7 +28,7 @@ related_docs:
   - docs/VISION.md
   - docs/ideas/execution-environment.md
   - docs/archive/ideas/execution-thread-definition.md
-last_reviewed: 2026-12-13
+last_reviewed: 2027-01-01
 ---
 
 # 外部 Actor 的接入登记与运行时访问
@@ -372,9 +372,11 @@ Import Bus 不在 user turn 开始时返回记忆 context，取得记忆属于�
 
 ### E-8 plugin 模式写入意图的话题归属
 
-**问题**：Import Bus 在一轮交互完整结束后才做 Gateway 路由，交互进行中没有目标话题，而写入意图恰好在这段时间内提交；写入意图派发到 Patchouli 时必须携带话题（`MemoryIntent.topic_id` 必填，[意图契约](../../src/hivememory/patchouli/contracts/memory_intent.py)）。plugin 模式没有进程与线程，MCP 请求头是插件配置中的静态值，不携带外部会话或轮次标识。
+**重建前的约束。** Import Bus 在整轮结束后才做 Gateway 路由，写入意图却可能在这之前提交。旧 `MemoryIntent.topic_id` 必填（`2484e52a` 的 `src/hivememory/patchouli/contracts/memory_intent.py`）。plugin 模式没有进程与线程，MCP 请求头是插件配置中的静态值，不携带外部会话或轮次标识。
 
-**设计**：写入时就地确定话题（选项 D）。连接器以 `PreToolUse` hook 为 HiveMemory 的写入与更新工具补上外部会话与本轮的标识；本轮第一次写入时，以轮次结束时相同的输入对这一轮做话题路由并登记得到的话题，写入以该话题派发；轮次结束回流时，Import Bus 沿用登记的话题，不再路由。写入的话题因此就是本轮最终所在的话题，与主动链路中派发话题同义，生成材料同样不含本轮。现状见 [Import Bus](../system/import-bus.md#47-写入与读当前话题时确定话题)第 4.7 节与 [MCP 记忆访问](../contracts/mcp.md)第 6 节。
+**设计**：写入时就地确定话题（选项 D）。连接器以 `PreToolUse` hook 为 HiveMemory 的写入与更新工具补上外部会话与本轮的标识；本轮第一次写入时，以轮次结束时相同的输入对这一轮做话题路由并登记得到的话题，写入以该话题派发；轮次结束回流时，Import Bus 沿用登记的话题，不再路由。写入的话题因此就是本轮最终所在的话题，与主动链路中派发话题同义，生成材料同样不含本轮。交接约定见 [Import Bus](../system/import-bus.md#47-写入与读当前话题时确定话题)第 4.7 节与 [MCP 记忆访问](../contracts/mcp.md)第 6 节。
+
+[当前 Patchouli](../patchouli/README.md#当前实现)还没有接回主动写入。即使已经确认本轮属于哪个话题，也不能据此推断本轮事件已经可读。[写入时能拿到的背景](./memory-write-side.md#32-发起时能看到什么候选)另行讨论。
 
 不采用的选项：
 

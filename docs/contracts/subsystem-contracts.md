@@ -18,7 +18,7 @@ related_contracts:
 related_docs:
   - docs/workspace/README.md
   - docs/system/import-bus.md
-last_reviewed: 2026-12-27
+last_reviewed: 2027-01-01
 ---
 
 # 子系统公共契约
@@ -102,9 +102,9 @@ Gateway 只解析命令，不执行命令：`CommandParseResult` 与 `CommandPar
 
 ## 3. Patchouli 契约
 
-Patchouli 的公开面分为交互提交、记忆、任务、Agent Profile、话题与就绪状态。调用方不能直接调用 Patchouli local route。
+Patchouli 只通过公开路由向其他子系统提供服务。调用方不能直接调用 Patchouli local route。
 
-本节描述这些公开能力约定的行为。Patchouli 正在重建，目前只实现了 Agent Profile 与接收交互（第 3.7 节）；其余能力的路由没有处理者，请求以路由未注册失败（[Patchouli](../patchouli/README.md#当前实现)）。
+重建分支的[六条公开路由](./routes-and-events.md#22-patchouli-当前公开路由)提供 Agent Profile 管理与解析、接收一轮已封口的交互（第 3.7 节）。旧交互提交、话题准备、检索、记忆管理、写入意图派发、任务和就绪路由的声明与处理者均已移除。下文保留这些流程的交接与授权约束，具体调用和类型描述以拆除前的系统为背景。当前可用范围见 [Patchouli](../patchouli/README.md#当前实现)。
 
 这些能力虽然服务于不同用例，却共享一个核心约束：Patchouli 对长期状态和身份可见性拥有最终解释权。公开契约允许外部请求“创建、检索或提交”，但不会把 MemoryLibrary、Familiar 或生成 Controller 交给调用方直接操作。
 
@@ -154,7 +154,7 @@ storage.available() -> bool
 
 ### 3.4 其他公开能力
 
-| 能力组 | 当前公开行为 |
+| 能力组 | 交接约定（当前可用范围见第 3 节开头） |
 |:---|:---|
 | Interaction | 提交 `InteractionPayload` 到指定或新话题并等待应用，查询交互进度与等待应用（第 3.6 节）；提交接收 scope（归属）与显式的参与者（发起者），进入 submission lane 时由 `InteractionSubmission.belong_to/from_actor` 独立携带 |
 | Memory | 携带 `IdentityScope` 的 create/list/get/update/delete、feedback、retrieve、retrieve_by_aliases；create/update 在提交边界生成完整版本记录（无历史不成功），无变化的编辑不创建版本 |
@@ -166,9 +166,9 @@ storage.available() -> bool
 
 Memory 与 Topic 的 Workspace 归属和 actor 可见性由 Patchouli 执行，调用方不能仅凭拿到 id 就假设目标可见；操作授权由调用方一侧的授权点完成（第 3.5 节）。任务快照的 `belong_to` 必须等于 scope 的目标 Workspace，知道任务 ID 不构成权限。Topic ID 在领域上保持全局唯一；scope 在公共边界拆分，内部以 `belong_to + topic_id` 检查归属，不构造另一套局部 ID 命名空间。
 
-`MemoryGenerationTaskSpec`、只读快照 `MemoryGenerationTask` 与跨子系统请求 `PendingAtomMaterializeTask` 均独立保存必需的 `belong_to`、`from_actor`。WRITE/UPDATE 保留提交 Agent；手动、idle、LRU 和 shutdown SETTLE 统一使用 `system_actor_for_workspace(belong_to)`（owner 用户、保留的 system、无 Team），参与内容的 Agent 只记入贡献者，沉淀的查重只看到本 Workspace 的 PUBLIC 记忆。沉淀材料 `TopicSettleMaterial` 与 Topic lease 只保存资源归属，不保留最近访问者。
+重建前，`MemoryGenerationTaskSpec`、只读快照 `MemoryGenerationTask` 与跨子系统请求 `PendingAtomMaterializeTask` 均独立保存必需的 `belong_to`、`from_actor`。WRITE/UPDATE 保留提交 Agent；手动、idle、LRU 和 shutdown SETTLE 统一使用 `system_actor_for_workspace(belong_to)`（owner 用户、保留的 system、无 Team），参与内容的 Agent 只记入贡献者，沉淀的查重只看到本 Workspace 的 PUBLIC 记忆。沉淀材料 `TopicSettleMaterial` 与 Topic lease 只保存资源归属，不保留最近访问者。
 
-Profile、Topic 与交互提交的公共失败定义在 `patchouli.contracts.errors`；会话、意图与任务进程交互提交的失败定义在 `workspace.contracts.errors`，共享访问、资源和存储类型位于 `core.errors`。调用者按类型处理，HTTP/MTP 在各自出口呈现；完整分类见[错误模型](./error-model.md)。Profile 不可见与缺失同样隐藏，类型或配置损坏、或 Profile 已停用（`AgentProfile.enabled` 为假）显式失败，不回退内置 Profile。任务进程的交互提交没有跨过接纳或应用时，由进程以 Workspace 领域错误 `ActiveInteractionFinalizationError`（`patchouli.interaction.finalization_failed`）失败，`details` 中的 `stage` 区分接纳与应用；接纳被拒以外的提交异常原样传播，不声称没有副作用。
+现有 `patchouli.contracts.errors` 定义 `ProfileResolutionError`；会话、意图与任务进程交互提交的失败定义在 `workspace.contracts.errors`，共享访问、资源和存储类型位于 `core.errors`。调用者按类型处理，HTTP/MTP 在各自出口呈现；完整分类见[错误模型](./error-model.md)。Profile 不可见与缺失同样隐藏，类型或配置损坏、或 Profile 已停用（`AgentProfile.enabled` 为假）显式失败，不回退内置 Profile。任务进程的交互提交没有跨过接纳或应用时，由进程以 Workspace 领域错误 `ActiveInteractionFinalizationError`（`patchouli.interaction.finalization_failed`）失败，`details` 中的 `stage` 区分接纳与应用；接纳被拒以外的提交异常原样传播，不声称没有副作用。
 
 ### 3.5 工作 actor 与操作授权
 

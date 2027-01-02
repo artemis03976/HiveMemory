@@ -5,7 +5,7 @@ owner: system
 scope: cross-subsystem-state-durability-and-crash-recovery
 code_paths:
   - src/hivememory/components/
-  - src/hivememory/patchouli/runtime/
+  - src/hivememory/patchouli/runtime.py
   - src/hivememory/patchouli/control/
   - src/hivememory/agent_runtime/
   - src/hivememory/alice/interface/
@@ -23,7 +23,7 @@ related_docs:
   - docs/alice/pending-atom.md
   - docs/alice/agent-runtime.md
   - docs/components/observability.md
-last_reviewed: 2026-12-29
+last_reviewed: 2027-01-01
 ---
 
 # 运行时状态持久化与故障恢复治理
@@ -41,15 +41,15 @@ last_reviewed: 2026-12-29
 | 短期进展 | [进展库](../../patchouli/memory-library.md#短期进展)的 SQLite 文件记录已写条目及覆盖范围 | 写入报错不保证没有生效 | 重新规划以实际覆盖的末位为准 |
 | WorkspaceAsset / opaque ref | Workspace 的进程内 `WorkspaceAssetStore` | 资产、表示、引用与租借随关闭清空 | 原文保留引用不代表可以跨重启取回附件 |
 | 进展生成任务 | [进展生成控制器](../../patchouli/generation.md#停止与重启)在本次运行内登记与执行 | 等待、重试和暂停状态不写盘，未写成的范围可能再次调用模型 | 开馆后由感知根据原文与已写进展重新规划 |
-| PendingAtom / alias / intent | workspace `WriteIntentRegistry`，唯一状态机；正常关闭时写盘、启动时读回（[读取视图与写入意图](../../workspace/read-view-and-write-intents.md#31-写盘读回与保留期)） | 句柄自登记起保留 7 天；崩溃时这段时间的登记丢失；没有 replay 或通知未送达补偿，结局不明经重试提交仍然不明时保持 MATERIALIZING 直到保留期满 | 持久化 intent、状态、resolution 和 settlement cursor |
+| PendingAtom / alias / intent | Workspace 的 `WriteIntentRegistry`，正常关闭时[写盘、启动时读回](../../workspace/read-view-and-write-intents.md#31-写盘读回与保留期) | 句柄默认保留 7 天。读回后文件即删除，崩溃时可能丢失尚未写回的登记。当前未接入中期生成结算 | 按意图核对登记、任务接纳与结算结果 |
 | Agent frame / run | `ExecutionFrame` 与 Alice runtime 内存对象 | frame、迭代进度和消息事实不可恢复；请求迁移后不能继续执行 | 版本化 checkpoint 与明确 resume policy |
 | Workspace 读取缓存 | `WorkspaceReadView` 持有原子缓存。Profile 直接按别名解析 | 进程内缓存不跨重启保留 | 失效只删除派生项，重新读取时按归属与访问策略检查 |
 | RuntimeEvent | 进程内 bounded ring buffer | 允许丢失、不可跨进程连续，不是审计账本 | 继续作为 best-effort 观测；需要历史时建立独立审计/任务查询模型 |
-| feedback/reinforcement history 与 GC stats | 主要为进程内历史 | 跨会话无法解释反馈来源，维护统计重启即归零 | 按产品与审计需要选择持久化事件或聚合快照 |
+| 反馈、强化与清理统计 | 重建前主要保存在进程内，当前未接入这条维护链 | 难以跨重启解释反馈来源 | 按产品与审计需要选择持久化事件或聚合快照 |
 
-canonical 变更事件已经覆盖每次中期提交尝试的进程内失效（只改 `meta.lifecycle` 动态状态的 patch 不影响读取视图，不发布），但它不是 durable accepted 或持久化确认。PendingAtom 结算仍经功能事件更新 registry；事件丢失可能留下 MATERIALIZING，当前没有权威任务结果对账恢复。登记直接进入 MATERIALIZING，ACK 等待生成队列接纳；后续 CPU 失败、取消或进程关闭不撤回写入。正常关闭时登记与未执行的工作一起写盘、下次启动读回，崩溃时一起丢失，不能把 ACK 当作 durable accepted。证据见[写入意图与读取缓存集成测试](../../../tests/integration/workspace/test_intent_registry_and_read_cache.py)和[中期变更事件集成测试](../../../tests/integration/patchouli/test_memory_change_events.py)。
+[当前 Patchouli](../../patchouli/README.md#当前实现)能按原文和已写进展重新规划短期工作。Workspace 保存的[写入意图登记](../../../src/hivememory/workspace/intents/registry.py)不能用于恢复中期生成任务。重建前，[正常关闭时保存的任务](../../archive/legacy-architecture/patchouli/generation.md#62-提交阶段关闭时保存与启动时继续)与意图登记分开保存。[缓存失效与意图结算通知](../../contracts/routes-and-events.md#3-全局业务事件)当时也只在进程内送达，结算通知丢失可能让登记停在 `MATERIALIZING`。
 
-这些对象不能使用同一个“是否持久化”开关解决。Active topic 的原始 blocks 可能因隐私、容量和成本而保持短期；PendingAtom 的写意图、已接受的 interaction 和已经对用户承诺的 task 状态则不能在重启后无声消失。
+重建时须保留[主动写入的交接约定](../../workspace/read-view-and-write-intents.md#5-派发与结算)。ACK 只保证意图已登记、生成队列已接纳。派发后不因调用方失败、取消、停止或断连撤回。正式记忆是否已写成、生成任务能否在进程崩溃后恢复，都需要各自的依据。原文可回读也不能证明某项任务已经接手了它。
 
 ## 2. 目标与非目标
 

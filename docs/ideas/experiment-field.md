@@ -8,7 +8,6 @@ code_paths:
   - src/hivememory_lab/
   - src/hivememory/config/files.py
   - src/hivememory/config/patchouli.py
-  - src/hivememory/engines/artifacts/
   - tests/unit/architecture/test_self_contained_comments.py
 related_docs:
   - docs/evaluation/memory-evaluation.md
@@ -19,7 +18,7 @@ related_docs:
   - docs/frontend/desktop-client.md
   - docs/contracts/mcp.md
   - docs/archive/legacy-architecture/patchouli/artifacts.md
-last_reviewed: 2026-12-11
+last_reviewed: 2027-01-01
 ---
 
 # 孵化场、试验场与垃圾回收场：低成本地定型、验证与搁置想法
@@ -44,20 +43,22 @@ last_reviewed: 2026-12-11
 - owner 跟着直觉走：觉得哪个看起来是对的就推进，不太对就退回去重新考虑，始终处在核心的决策位置，没法放开。原因之一是不完全信任 agent，之二是希望始终保持透彻的理解，因为 owner 才是维护者。owner 同时是产品经理与 tech lead，既管全局又管实现细节，对代码结构要求很高，时常重构以控制复杂度。这些因素叠加，使 owner 成为效率最大的瓶颈，也是最费精力的位置。
 - 三个场的比喻：先有一个"孵化场"，用来定型那些完全模糊的想法；再是"试验场"，集中通过实验证明机制的有效性或无效性；再有一个"垃圾回收场"，记录那些未能成功明确的想法和失败的试验方案。这样可以让现有的 Idea 文档真正起到指导设计与计划的作用，而不是平铺。
 
-## 2. 现状（以代码为准）
+## 2. 实验依赖哪些能力
 
-- **回放脚本**：离线回放在 `src/hivememory_lab/replay/` 下，入口在 `scripts/replay/`；与评测共用的读写、代码版本与并发工具在包的基座 [`common.py`](../../src/hivememory_lab/common.py)。中期记忆生成的回放 [`mid_term.py`](../../src/hivememory_lab/replay/mid_term.py) 只读已有数据，结果写到调用方给出的位置，不启动后端，也不写记忆。
+[重建分支的短期回放](../help/lab-replay.md)在独立的 Patchouli 实例上导入已分好话题的原文，按指定观测时刻预览划分，按任务写进展并回查。它不能代替历史话题路由实验，也不能重放中期生成。下列工具与实例以重建前的 `2484e52a` 为基线，[中期回放与提示词工作台](../plans/lab-tools-on-production-implementation.md)仍是草稿。
+
+- **重建前的回放脚本。** 离线回放在 `src/hivememory_lab/replay/` 下，入口在 `scripts/replay/`；与评测共用的读写、代码版本与并发工具在包的基座 [`common.py`](../../src/hivememory_lab/common.py)。中期记忆生成的回放 `mid_term.py` 只读已有数据，结果写到调用方给出的位置，不启动后端，也不写记忆。
   - `export` 从一个 Workspace 的 Artifact 目录导出被动结算的生成材料，以及每条记忆建成时的类型与正文；
   - `extract` 与 `classify` 用当前的提取器，或一份自定义提示词，把同一批材料重复跑几次；
   - `agreement` 统计多次运行是否一致。
 
   它没有标准答案，也不经过话题、查重与检索（[记忆评测](../evaluation/memory-evaluation.md)第 4 节）。
 
-  短期记忆的回放 [`short_term.py`](../../src/hivememory_lab/replay/short_term.py) 导出按话题合并的交互记录，在上面按生产的规则与写作者重新写出每个话题的进展记录；`plan` 不调用模型，只列出会在哪些位置写、因为停下还是积量。
+  旧短期记忆的回放 `short_term.py` 导出按话题合并的交互记录，在上面按生产的规则与写作者重新写出每个话题的进展记录；`plan` 不调用模型，只列出会在哪些位置写、因为停下还是积量。
 
   短期记忆的回放调用模型时记下每次调用的用量，累计到停止线时停下。
 
-  话题路由的结果由历史导入得到：[`history_import.py`](../../src/hivememory_lab/eval/history_import.py) 把本机 Claude Code 与 Codex 的原始会话记录按发生的先后，逐轮导入一个用于历史导入的试验实例，让路由、命名、进展记录与折叠照生产跑一遍；每一轮记下落进哪个话题、由模型选出还是按规则续接或兜底，以及之后的话题池；`view` 写成一个独立的网页，按时间线逐轮看每一轮的落点、当时的话题池与会话上下文，以及每个话题怎样增长（[把历史会话记录导入试验实例的话题](../help/history-import.md)）。
+  旧路由实验的结果来自历史导入。[`history_import.py`](../../src/hivememory_lab/eval/history_import.py) 把本机 Claude Code 与 Codex 的原始会话记录按发生的先后，逐轮导入一个用于历史导入的试验实例，让路由、命名、进展记录与折叠照生产跑一遍；每一轮记下落进哪个话题、由模型选出还是按规则续接或兜底，以及之后的话题池；`view` 写成一个独立的网页，按时间线逐轮看每一轮的落点、当时的话题池与会话上下文，以及每个话题怎样增长（[把历史会话记录导入试验实例的话题](../help/history-import.md)）。
 - **两套实例**（[桌面客户端](../frontend/desktop-client.md)第 1、5 节）：
 
   | | 安装版（日常，插件接入） | 用 checkout 运行（开发） |
@@ -331,7 +332,7 @@ owner 可能一眼否掉两种，或者发现自己想的是第四种；这一�
 
 ### 4.9 垃圾回收场：冷藏说不清的想法与失败的方案
 
-名字对应 HiveMemory 生命周期里的垃圾回收：那里的回收不删除记忆，低生命力的记忆转为休眠、退出检索，需要时经 `MemoryLibrary.revive` 复活（[垃圾回收器](../../src/hivememory/engines/lifecycle/garbage_collector.py)、[MemoryLibrary](../../src/hivememory/memory_library/library.py)）。垃圾回收场按同样的方式对待想法：
+这个名字来自[重建前的垃圾回收](../archive/legacy-architecture/patchouli/lifecycle.md#4-gardening-与垃圾回收)。低生命力的记忆可以退出检索，保留内容供日后复活。搁置一个想法时也可以保留它当初要解决的问题和重新考虑的条件。
 
 - **不删除，只冷藏**：`graveyard.md` 一行一条，来源有三种：孵化场时间盒用完的题目、定型时被否掉但还值得留的解读、试验场淘汰的方案。每条写名称、来自哪个场、停下的原因、复活条件，以及记录所在的位置（备忘的路径，或实验报告）。
 - **带复活条件**：写明什么变化会让它值得再试，例如有了新的数据（带响应序号的交互记录）、某个机制已经落地、模型的能力或成本到了某个程度。复活条件满足时，这一条回到孵化场，从它留下的五行记录接着想，并从 `graveyard.md` 删掉这一行。

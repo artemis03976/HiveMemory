@@ -3,7 +3,7 @@ title: Archived Plans
 status: current
 owner: project
 scope: completed-or-superseded-plans
-last_reviewed: 2026-12-31
+last_reviewed: 2027-01-01
 ---
 
 # Archived Plans
@@ -17,6 +17,7 @@ last_reviewed: 2026-12-31
 - 话题系统：交互时间线的建立与回读，2026-12-23。原实现见 PR #286，重建分支将保留的设计并入[话题时间线与原文](../../ideas/topic-system.md#33-哪些事实要经得起重启)。删除前最后一版 `a66b8d92`。
 - 话题系统与短期记忆的分离，2026-12-23。旧库拆分方案作废，职责边界并入[话题与记忆加工](../../ideas/topic-system.md#7-让记忆加工成为可插拔的能力)。删除前最后一版 `a66b8d92`。
 - 话题历史的持续保存，2026-12-23。保留与重交约定并入[话题系统](../../ideas/topic-system.md#43-回执丢失后怎样认出重交)。删除前最后一版 `a66b8d92`。
+- 记忆核心：写入链路。2026-12-15 随 PR #287 退回 Idea（原稿 `9f6360f2`），撤销该 PR 时一并恢复。2027-01-01 重建分支恢复原决定，内容分入[生成系统](../../ideas/memory-write-side.md)与[感知系统](../../ideas/memory-perception.md)。原 `path-meet` 见[主动写入的背景](../../ideas/memory-write-side.md#32-发起时能看到什么候选)。重建分支删除前最后一版 `93bcf1f8`。
 
 - Lab 话题原文导入与短期记忆回放：Lab 在自己装配的独立 Patchouli 上把一份已分好话题的原文导入实验目录，按来源话题回读，中断后从头重交；自行选定观测时刻、构造观测并请求规划，在空的临时进展库上无模型预览划分；逐项请求单条写作，按运行记录续跑、按停止线收住，关掉模型与感知后按编号回查进展与原文；Patchouli 交出自己的局部总线与只给话题库的接收时钟，划分到任务的转换由生产与 Lab 共用，新增按编号读出进展条目的局部路由：2026-12-31，PR #315；计划与实施在同一个 PR 中，计划正文在该 PR 的提交 `bacc7d27`；[Lab 回放](../../help/lab-replay.md)、[Patchouli](../../patchouli/README.md#独立运行与接入宿主是同一个入口)、[感知](../../patchouli/perception.md#推进)、[记忆生成](../../patchouli/generation.md#参考)
 - 话题时间线观测、感知划分与短期进展任务交接：话题库按 Workspace 交出各话题末位的只读快照，读者比较两次观测取得各自的增量；感知把观测、规划与推进分开，只交出新结束的段，状态丢失时从短期的已安排位置补读；同一话题的新批次排在已有任务之后，短期分别回答已安排与已写的位置：2026-12-31，PR #314；计划与实施在同一个 PR 中，计划正文在该 PR 的提交 `448ec110`；[感知](../../patchouli/perception.md)、[记忆生成](../../patchouli/generation.md#已安排位置)、[MemoryLibrary](../../patchouli/memory-library.md#话题原文)、[运行时机制](../../components/runtime-and-bus.md#3-进程内工作队列)
@@ -28,7 +29,7 @@ last_reviewed: 2026-12-31
 - 话题库的重建与交互接收：每个话题一份 JSONL 原文，全库一份可重建的索引；独立运行的 Patchouli 按调用方明确的目标接收一轮交互，中断或丢失回执后重交，仍只有一个话题、一轮原文：2026-12-25，PR #304；计划与实施在同一个 PR 中，计划正文在该 PR 的提交 `18840408`；[MemoryLibrary](../../patchouli/memory-library.md#话题原文)、[Patchouli](../../patchouli/README.md#接收一轮交互)、[数据模型](../../architecture/data-model.md#410-话题时间线interaction-与-topicinteraction)
 - Agent Profile 的独立装配与管理：只启用这项业务时，独立实例与完整宿主都能创建、管理图纸并按别名解析，关闭后回到空书库、已有文件保留；Server 启动时不再写入预设：2026-12-23，PR #303；计划与实施在同一个 PR 中，计划正文在该 PR 的提交 `cdfac34a`；[Patchouli](../../patchouli/README.md#当前实现)、[MemoryLibrary](../../patchouli/memory-library.md#图纸文件)、[图纸解析](../../patchouli/README.md#图纸管理与解析)
 - Patchouli 的独立装配与基础生命周期：空 Patchouli 经同一个入口独立运行与接入宿主，宿主与 Server 在装配、启停中断时释放资源、保全写入意图：2026-12-23，PR #302；计划与实施在同一个 PR 中，计划正文在该 PR 的提交 `61adb3fd`；[Patchouli](../../patchouli/README.md#当前实现)、[System 组合根](../../system/composition.md#2-启动顺序)
-- 记忆核心：中期库的形状、索引与维护（拆分），2026-12-12。存储见 PR #280，候选设计分入[读取链路](../../ideas/memory-read-side.md)、写入链路和[记忆的维护与演化](../../ideas/memory-maintenance.md)。删除前最后一版 `827ff6d4`，主线拆分前版本 `341c9269`。
+- 记忆核心：中期库的形状、索引与维护（拆分），2026-12-12。存储见 PR #280，候选设计分入[读取链路](../../ideas/memory-read-side.md)、[生成系统](../../ideas/memory-write-side.md)和[记忆的维护与演化](../../ideas/memory-maintenance.md)。删除前最后一版 `827ff6d4`，主线拆分前版本 `341c9269`。
 - 记忆核心：SQLite 记录系统底座与派生热索引：SQLite 成为中期记忆的唯一记录系统，Qdrant 退为按当前状态对账、可随时重建的派生索引，归档与复活改为状态切换，合并单事务提交，显式删除留下记录：2026-12-11，PR #280；计划与实施在同一个 PR 中，计划正文在该 PR 的提交 `e2da62ba`；[MemoryLibrary 与存储层](../legacy-architecture/patchouli/memory-library.md#12-中期记录系统与派生索引)、[记忆生命周期](../legacy-architecture/patchouli/lifecycle.md#5-archive-与-revive)
 - 记忆生成：共享的原则提示词与提示词小评测集：五种生成模式共享一份原则提示词，写入三条“不要写”；几组代码各跑几次、成本低的提示词对照评测：2026-12-10，PR #278；计划与实施在同一个 PR 中，计划正文在该 PR 的提交 `c6b0dd73`；[记忆生成](../legacy-architecture/patchouli/generation.md#3-三种生成模式)、[提示词小评测集](../../help/prompt-evaluation.md)
 
@@ -61,7 +62,7 @@ last_reviewed: 2026-12-31
 ## v0.8.0
 
 - [v0.8.0 版本收尾审计](./v0.8.0-release-closeout-audit.md)：2026-11-21，PR #238；[PROJECT](../../PROJECT.md)
-- 写入时的更新：馆长修订、主动 UPDATE 与合并改用编辑集：2026-11-21，PR #236；删除前最后版本在 `dbc1e8ab`；[记忆生成](../legacy-architecture/patchouli/generation.md#34-编辑集修订已有记忆的共同形式)、[写入链路](../../plans/memory-flow-write-path.md#21-对照已有记忆判断与修订的形态)
+- 写入时的更新：馆长修订、主动 UPDATE 与合并改用编辑集：2026-11-21，PR #236；删除前最后版本在 `dbc1e8ab`；[记忆生成](../legacy-architecture/patchouli/generation.md#34-编辑集修订已有记忆的共同形式)、[对照已有记忆](../../ideas/memory-write-side.md#41-对照已有记忆)
 - 试验场第一版：在 HaluMem 上评测一次性生成与馆长：2026-11-20，PR #234；删除前最后版本在 `8ba22fc3`；[在 HaluMem 上评测记忆生成](../../help/halumem-evaluation.md)、[HaluMem 第一次评测](../../evaluation/halumem-2026-11-21.md)
 - 馆长 agent：话题结算可选馆长，先看本话题的写入与库中相关记忆再写：2026-11-19，PR #231；删除前最后版本在 `96e7a701`；[记忆生成](../legacy-architecture/patchouli/generation.md#31-mode-a被动观察--archive)、[System 配置](../../system/configuration.md)
 - 生成的记忆指向交互轮次：事件记下模型响应，记忆引用到段：2026-11-18，PR #228；删除前最后版本在 `84d95b22`；[记忆生成](../legacy-architecture/patchouli/generation.md#22-段标签与记忆引用)、[感知与短期话题](../legacy-architecture/patchouli/perception.md#2-结构化摄入)
